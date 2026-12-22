@@ -1,22 +1,6 @@
-.summary-extraction-methods, .summary-recipients {
+.summary-recipients {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   gap: var(--space-md);
 }
-.summary-method {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-sm);
-  padding: var(--space-md);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-.summary-method:hover:not(:has(:disabled)) { background: var(--bg-hover); }
-.summary-method:has(:checked) { background: var(--accent-wash); border-color: var(--accent); }
-.summary-method:has(:disabled) { cursor: default; opacity: var(--disabled-opacity); }
-.summary-method input { flex: none; margin: 0.2em 0 0; }
-.summary-method span { display: grid; gap: var(--space-xs); min-width: 0; overflow-wrap: anywhere; }
-.summary-method strong { font-weight: var(--weight-semibold); }
-.summary-method small { color: var(--text-secondary); font-size: var(--font-size-sm); }
 .summary-delegation-status { margin: 0; overflow-wrap: anywhere; }

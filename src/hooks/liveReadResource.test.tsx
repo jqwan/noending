@@ -1,13 +1,10 @@
+import { deferred } from "../test/deferred";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createLiveReadResource } from "./liveReadResource";
 
 const events = [{ name: "live-test-change" }, { name: "live-test-bind" }];
 const emit = () => window.dispatchEvent(new Event(events[0].name));
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  return { promise: new Promise<T>(done => { resolve = done; }), resolve: (value: T) => resolve(value) };
-}
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it("shares a read, merges notifications, and never publishes a superseded snapshot", async () => {

@@ -1,4 +1,4 @@
-import type { AgentHeartbeat, ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule, SessionScheduleDefinition } from "./types";
+import type { ScheduleFrequency, ScheduleDefinition, ScheduleTemplate, SessionSchedule } from "./types";
 import { invalidateTargets } from "./app/removedTargets";
 import { openDesktopSession } from "./app/desktopRestart";
 import { invoke } from "@tauri-apps/api/core";
@@ -13,13 +13,11 @@ import type {
 
   Session, SessionListItem, SessionContextView, SessionDetail, SessionPermissions,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
-  SessionUpdateOutcome,
-  WorkstreamCardData, WorkstreamContextView,
-  WorkstreamUpdateOutcome,
+  WorkstreamCardData,
 } from "./types";
 
 export type TaskWrite = "task_create" | "task_update" | "task_transfer" | "task_close"
-  | "item_create" | "item_update" | "task_review" | "document_save" | "document_restore";
+  | "item_create" | "item_update" | "task_review";
 
 export const api = {
   getOperationStatus: () => invoke<import("./types").OperationStatus[]>("get_operation_status"),
@@ -108,13 +106,11 @@ export const api = {
   backgroundRestart: (confirmedTerminals: string[]) => invoke<void>("background_restart", { confirmedTerminals }),
   backgroundQuit: () => invoke<void>("background_quit"),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
-  /** Open the active Home's Context extraction diagnostics folder. */
-  openContextExtractionLogs: () => invoke<void>("open_context_extraction_logs"),
   taskProjects: () => invoke<import("./types").TaskProjectOption[]>("task_projects"),
-  taskRead: <T,>(name: "task_get" | "task_list" | "document_list" | "document_get" | "dispatch_get", args: Record<string, unknown>) =>
+  taskRead: <T,>(name: "task_get" | "task_leads" | "task_list" | "dispatch_get", args: Record<string, unknown>) =>
     invoke<T>("task_read", {name, args}),
   taskWrite: (name: TaskWrite, args: Record<string, unknown>, requestId: string) =>
-    invoke<{id?: string; task_id?: string; version?: number}>("task_write", {name, args, requestId}),
+    invoke<{id?: string; task_id?: string; version?: number; handoff_sent?: boolean}>("task_write", {name, args, requestId}),
   async listWorkstreamCards(): Promise<WorkstreamCardData[]> {
     const rows: WorkstreamCardData[] = [];
     let after: string | number | undefined;
@@ -210,25 +206,9 @@ export const api = {
   getIngestionStatus: () => invoke<IngestTaskStatus | null>("get_ingestion_status"),
 
 
-  // Explicit Context update (read + one-click update)
   /** Session 摘要 + 待更新状态。纯读取，不摄入、不调用模型。 */
   getSessionContext: (sessionId: string) =>
     invoke<SessionContextView>("get_session_context", { sessionId }),
-  getWorkstreamContextState: (workstreamId: string) =>
-    invoke<WorkstreamContextView>("get_workstream_context_state", { workstreamId }),
-  /** 当前摘要与增量消息整合，最多启动一次 AgentTool。 */
-  updateSessionContext: (sessionId: string) =>
-    invoke<SessionUpdateOutcome>("update_session_context", { sessionId }),
-  /** 从完整有效历史重新生成，不沿用当前摘要。 */
-  regenerateSessionContext: (sessionId: string) =>
-    invoke<SessionUpdateOutcome>("regenerate_session_context", { sessionId }),
-  /** 一次点击 → 最多一次模型调用 → 相关 Session 摘要与 Workstream 状态一起更新。 */
-  updateWorkstreamContext: (workstreamId: string) =>
-    invoke<WorkstreamUpdateOutcome>("update_workstream_context", { workstreamId }),
-
-
-  regenerateWorkstreamContext: (workstreamId: string) =>
-    invoke<WorkstreamUpdateOutcome>("regenerate_workstream_context", { workstreamId }),
 
   previewNewSession: (agent: AgentTool, cwd?: string, runtime?: AgentRuntimeOverrides) =>
     invoke<CwdResolution>("preview_new_session", {
@@ -288,10 +268,10 @@ export const api = {
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
-  sendSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string, mode: "update" | "regenerate", recipient: string, requestId: string) =>
-    invoke<void>("send_summary_delegation", { kind, target, mode, recipient, requestId }),
-  latestSummaryDelegation: (kind: import("./types").SummaryTargetKind, target: string) =>
-    invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { kind, target }),
+  sendSummaryDelegation: (target: string, mode: "update" | "regenerate", recipient: string, requestId: string) =>
+    invoke<void>("send_summary_delegation", { target, mode, recipient, requestId }),
+  latestSummaryDelegation: (target: string) =>
+    invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { target }),
   mailboxSend: (session: string, body: string, requestId:string, expectedAgentId?: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, expectedAgentId }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
@@ -331,10 +311,6 @@ export const api = {
 
   getDefaultTool: () => invoke<AgentTool | null>("get_default_tool"),
 
-  getExtractionSettings: () => invoke<import("./types").ExtractionSettings>("get_extraction_settings"),
-  setExtractionSettings: (settings: import("./types").ExtractionSettings) =>
-    invoke<import("./types").ExtractionSettings>("set_extraction_settings", { settings }),
-
   getToolRuntimeSettings: (agent: AgentTool) =>
     invoke<AgentRuntimeSettings>("get_tool_runtime_settings", { agent }),
   refreshToolRuntimeOptions: (agent: AgentTool) =>
@@ -349,8 +325,7 @@ export const api = {
   publishSessionSchedule: (sessionId: string, id: string, newTemplate: boolean) =>
     invoke<void>("publish_session_schedule", { sessionId, id, newTemplate }),
   listSessionSchedules: (sessionId: string) => invoke<SessionSchedule[]>("list_session_schedules", { sessionId }),
-  listAgentHeartbeats: (agentId: string) => invoke<AgentHeartbeat[]>("list_agent_heartbeats", { agentId }),
-  saveSessionSchedule: (sessionId: string, id: string | null, definition: SessionScheduleDefinition, templateId: string | null) =>
+  saveSessionSchedule: (sessionId: string, id: string | null, definition: ScheduleDefinition, templateId: string | null) =>
     invoke<void>("save_session_schedule", { sessionId, id, definition, templateId }),
   triggerSessionSchedule: (sessionId: string, id: string) =>
     invoke<string>("trigger_session_schedule", { sessionId, id }),

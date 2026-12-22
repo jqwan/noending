@@ -22,6 +22,21 @@ it("archives without navigating, and offers unarchive/delete only on archived ca
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it.each(["full", "list"] as const)("opens a long title once and keeps its deadline and action separate in %s mode", mode => {
+  const title = "长标题".repeat(60);
+  const task = { ...card, title, due_at: "2026-12-25", updated_at: "2026-12-21T12:00:00Z" };
+  const navigate = vi.fn();
+  const archive = vi.fn();
+  render(<WorkstreamCard card={task} mode={mode} navigate={navigate} onArchive={archive} />);
+  screen.getByText("2026-12-25 截止");
+  screen.getByTitle(task.updated_at);
+  fireEvent.click(screen.getByTitle(title));
+  expect(navigate.mock.calls).toEqual([[{ view: "workstream", workstreamId: task.id, initialTitle: title }]]);
+  fireEvent.click(screen.getByRole("button", { name: "归档" + title }));
+  expect(archive).toHaveBeenCalledWith(task);
+  expect(navigate).toHaveBeenCalledTimes(1);
+});
+
 it("displays task overview and project count without individual project names", () => {
   const cardData = {
     ...card,

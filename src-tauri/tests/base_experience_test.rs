@@ -3,12 +3,12 @@
 //! Ingestion is the AUTOMATIC half: AgentTool sources flow through the typed
 //! adapters, resolve against the logical Session graph, and land as messages,
 //! cursors and the fact generation. It NEVER calls AI and NEVER writes
-//! Context — the Session summary and Workstream state are written only by an
-//! explicit user action. Pinned end to end through `ingestion::ingest_session`,
-//! the one path reconcilers and launch preparation share.
+//! the session summary. Updating a summary requires a separate submission.
+//! Pinned end to end through `ingestion::ingest_session`, the one path
+//! reconcilers and launch preparation share.
 
 use noending::domain::{
-    AgentTool, Session, SessionContextFields, SessionMessageRole, SourceCursorUpdate, Workstream,
+    AgentTool, Session, SessionContextFields, SessionMessageRole, SourceCursorUpdate,
 };
 use noending::storage::{new_id, now, Db};
 use noending::{ingestion, lifecycle};
@@ -86,19 +86,6 @@ fn session_row(db: &Db, path: &std::path::Path) -> Session {
     db.get_session(&id).unwrap().unwrap()
 }
 
-fn ws_row(db: &Db, title: &str) -> Workstream {
-    let w = Workstream {
-        id: new_id(),
-        title: title.into(),
-        description: String::new(),
-        visibility: "normal".into(),
-        created_at: now(),
-        updated_at: now(),
-    };
-    db.upsert_workstream(&w).unwrap();
-    w
-}
-
 #[test]
 fn an_empty_replacement_generation_preserves_the_current_session_summary() {
     let db = open_db("empty-generation-context");
@@ -145,22 +132,11 @@ fn an_empty_replacement_generation_preserves_the_current_session_summary() {
     )
     .unwrap();
 
-    assert!(
-        noending::context::session_context_view(&db, &session.id)
-            .unwrap()
-            .pending
-    );
-    let home_dir = unique_dir("context-empty-rewrite-home");
-    let home =
-        noending::workspace::home::NoEndingHome::new(home_dir.to_str().unwrap(), None).unwrap();
-    let outcome = noending::context::update_session(&db, &session.id, Some(&home)).unwrap();
-    assert_eq!(
-        outcome.status,
-        noending::domain::ContextUpdateStatus::Updated
-    );
-
     let view = noending::context::session_context_view(&db, &session.id).unwrap();
-    assert!(!view.pending);
+    assert!(view.pending);
+    assert_eq!(view.revision, 1);
+    assert_eq!(view.processed_through_seq, 0);
+    assert_eq!(view.freshness.history_rewritten_sessions, 1);
     assert_eq!(view.fields.as_ref().unwrap().summary, expected_summary);
     assert_eq!(view.ingest_generation, initial_generation + 1);
 }
@@ -171,27 +147,6 @@ fn count(db: &Db, table: &str) -> i64 {
         .unwrap()
 }
 
-/// Ingestion may write facts, but never summaries or task consumption progress.
-fn context_footprint(db: &Db) -> (i64, i64, i64) {
-    let summaries = db
-        .read()
-        .query_row(
-            "SELECT COUNT(*) FROM workstream_context_state WHERE json_array_length(summary,'$.items') > 0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let consumed: i64 = db
-        .read()
-        .query_row(
-            "SELECT COUNT(*) FROM workstream_context_state WHERE processed_through_seq>0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    (consumed, summaries, count(db, "session_contexts"))
-}
-
 /// Ingestion writes facts independently of Context.
 #[test]
 fn ingestion_writes_facts_and_zero_context() {
@@ -199,7 +154,6 @@ fn ingestion_writes_facts_and_zero_context() {
     let db = open_db("facts-only");
     let file = write_transcript(&dir, 3);
     let s = session_row(&db, &file);
-    let ws = ws_row(&db, "NoEnding");
 
     let ingested = ingestion::ingest_session(&db, &s).unwrap();
     assert_eq!(ingested, 3, "every AgentTool event is ingested");
@@ -241,24 +195,10 @@ fn ingestion_writes_facts_and_zero_context() {
     );
 
     // The Context footprint is exactly zero: no AI call, no Context write.
-    assert_eq!(context_footprint(&db), (0, 0, 0), "zero Context writes");
+    assert_eq!(count(&db, "session_contexts"), 0, "zero Context writes");
     assert!(
         db.get_session_context(&s.id).unwrap().is_none(),
         "no Session summary was ever generated"
-    );
-    assert!(
-        db.get_workstream_context_state(&ws.id)
-            .unwrap()
-            .summary
-            .is_empty(),
-        "the task has no summary"
-    );
-    assert_eq!(
-        db.get_workstream_context_state(&ws.id)
-            .unwrap()
-            .context_revision,
-        0,
-        "the Context revision never moved"
     );
 }
 
@@ -306,7 +246,6 @@ fn incremental_ingest_skips_an_unchanged_source_and_adds_only_the_append() {
     let db = open_db("delta");
     let file = write_transcript(&dir, 2);
     let s = session_row(&db, &file);
-    let ws = ws_row(&db, "Delta");
 
     assert_eq!(ingestion::ingest_session(&db, &s).unwrap(), 2);
     assert_eq!(ingestion::ingest_session(&db, &s).unwrap(), 0);
@@ -327,13 +266,7 @@ fn incremental_ingest_skips_an_unchanged_source_and_adds_only_the_append() {
         generation,
         "an append extends the current generation"
     );
-    assert_eq!(context_footprint(&db), (0, 0, 0));
-    assert_eq!(
-        db.get_workstream_context_state(&ws.id)
-            .unwrap()
-            .context_revision,
-        0
-    );
+    assert_eq!(count(&db, "session_contexts"), 0);
 }
 
 /// Trash is a visibility filter, not an ingestion gate: a trashed Session keeps
@@ -366,7 +299,7 @@ fn per_session_refresh_still_ingests_source_appends_after_archive() {
             > cursor_before.byte_offset,
         "the session cursor advances exactly as it would for an active session"
     );
-    assert_eq!(context_footprint(&db), (0, 0, 0));
+    assert_eq!(count(&db, "session_contexts"), 0);
 }
 
 /// The Conversation reader: a preview is the TAIL of the conversation, and the

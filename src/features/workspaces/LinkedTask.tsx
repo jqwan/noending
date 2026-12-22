@@ -1,27 +1,16 @@
-import { TaskStats } from "../workstreams/WorkstreamCard";
-import TaskProgress from "../workstreams/TaskProgress";
-import {dispatchRecord,needsStopCheck,itemRows,filterItems} from "../../taskLabels";
+import { ItemFilter, TaskInfo, TaskOverview } from "../workstreams/TaskOverview";
+import {dispatchRecord,taskLeadLabel,needsStopCheck,itemRows,filterItems} from "../../taskLabels";
 import { useState } from "react";
-import { Field } from "../../components/common";
 import { DetailLayout } from "../../components/DetailLayout";
-import { DetailContent, DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import type { MobileApi, Task, TaskDetail } from "../../mobile/contracts";
 import { useRead } from "../../mobile/hooks";
-import { taskDate } from "../../taskDate";
-import { priorityLabels, taskStatus } from "../workstreams/taskSpace";
 import type { LinkedSource } from "./linked";
 import type { Destination } from "./clients";
 
 type Read = { api: MobileApi; onError: (e: unknown) => void };
-function Document({ api, id, doc, onError }: Read & { id: string; doc: NonNullable<TaskDetail["documents"]>[number] }) {
-  const { data, error } = useRead(() => api.taskDocument!(id, doc.id, doc.version), doc.version, onError);
-  if (error) return <Notice>{error}</Notice>;
-  return data ? <DetailContent label={data.title} className="linked-prose">{data.body || "暂无正文"}</DetailContent>
-    : <DetailLoading>正在读取文档…</DetailLoading>;
-}
-
 function Item({ item, rounds, states }: { states: string[]; rounds: TaskDetail["dispatches"]; item: TaskDetail["items"][number] }) {
   const check = rounds?.some(needsStopCheck);
   return <DetailSection sectionId={"item-" + item.id} variant="row" label={item.title} defaultExpanded={false}
@@ -40,59 +29,29 @@ export default function LinkedTask({ task, source, api, onError, open }: Read & 
   task: Task; source: LinkedSource; open: (target: Destination) => void;
 }) {
   const [filter, setFilter] = useState("all");
-  const [opened, setOpened] = useState("");
   const [revision, setRevision] = useState(0);
   const { data, error } = useRead(() => api.task(task.id), (Date.parse(task.updated_at ?? "") || 0) + revision, onError);
   const projects = source.projects.filter(p => task.project_ids?.includes(p.id));
-  const {shown, filters} = filterItems(itemRows(data?.items ?? [], data?.dispatches), filter);
+  const {shown, filters} = filterItems(itemRows(data?.items ?? [], data?.dispatches), filter, true);
   const flow = data ?? task;
-  return <DetailLayout panel={<>
-    <DetailSection sectionId="properties" label="任务信息" title={<><Icon name="info" />任务信息</>}>
-      <DetailFields>
-        <Field label="负责人">{flow.owner_name || "无负责人"}</Field>
-        {flow.lead_session_id && <Field label="负责会话">{flow.lead_session_id}</Field>}
-        {flow?.status && <Field label="状态">{taskStatus[flow.status as keyof typeof taskStatus]}</Field>}
-        {flow?.priority && <Field label="优先级">{priorityLabels[flow.priority as keyof typeof priorityLabels]}</Field>}
-        {flow?.due_at && <Field label="截止日期">{taskDate(flow.due_at)}</Field>}
-      </DetailFields>
-    </DetailSection>
+  const openLead = (id: string) => open({ kind: "session", id, title: taskLeadLabel(flow) });
+  return <DetailLayout panel={<TaskInfo task={flow} openLead={openLead}>
     <DetailSection sectionId="projects" label="关联项目" title={<><Icon name="project" />关联项目（{projects.length}）</>}>
       <DetailList label="关联项目列表">{projects.map(p => <DetailListRow key={p.id} icon={<Icon name="project" />} title={p.name}
         onOpen={() => open({ kind: "project", id: p.id, title: p.name })} />)}
         {!projects.length && <p className="detail-empty">未关联项目</p>}
       </DetailList>
     </DetailSection>
-    <DetailIdentifiers><Field label="任务 ID" copyValue={task.id}>{task.id}</Field></DetailIdentifiers>
-  </>}>
-    <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse" />当前进展</>}>
-      <div className="flow-fields task-overview">
-        <div className="flow-meta"><TaskStats card={flow} /></div>
-        <TaskProgress counts={flow.counts} />
-        {flow.conclusion && <div className="flow-result flow-wrap">交付结论 · {flow.conclusion}</div>}
-      </div>
-    </DetailSection>
-    <DetailSection defaultExpanded={false} sectionId="description" label="任务描述" title={<><Icon name="info" />任务描述</>}>
-      <DetailContent label="说明" className="linked-prose">{(data ?? task).description || "暂无说明"}
-      </DetailContent>
-    </DetailSection>
+  </TaskInfo>}>
+    <TaskOverview task={flow} items={data?.items} openLead={openLead} />
     {error ? <Notice>{error} <button className="btn small" onClick={() => setRevision(n => n+1)}>重试</button></Notice> :
       !data ? <DetailLoading>正在读取任务…</DetailLoading> : <>
-        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasks" />任务事项</>}
-          actions={data.items.length > 0 && <div className="settings-seg task-linked-filters" role="group" aria-label="筛选事项">
-            {filters.map(({value, label, count}) => <button key={value} className={value === filter ? "on" : ""} aria-pressed={value === filter}
-              onClick={() => setFilter(value)}>{label} {count}</button>)}
-          </div>}>
+        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{shown.length}）</>}
+          actions={({expanded}) => expanded && data.items.length > 0 &&
+            <ItemFilter filters={filters} value={filter} onChange={setFilter} />}>
           {shown.map(({item,history,states}) => <Item key={item.id} item={item} states={states} rounds={history} />)}
           {!shown.length && <p className="detail-empty">{data.items.length ? "没有符合条件的事项" : "暂无事项"}</p>}
         </DetailSection>
-        {api.taskDocument && !!data.documents?.length && <DetailSection sectionId="documents" label="共享文档"
-          title={<><Icon name="file" />共享文档（{data.documents.length}）</>}>
-          <DetailList label="共享文档列表">{data.documents.map(doc => <div key={doc.id}>
-            <DetailListRow icon={<Icon name="file" />} title={doc.title} meta={"第 " + doc.version + " 版"}
-              onOpen={() => setOpened(doc.id === opened ? "" : doc.id)} />
-            {doc.id === opened && <Document key={doc.version} id={task.id} doc={doc} api={api} onError={onError} />}
-          </div>)}</DetailList>
-        </DetailSection>}
       </>}
   </DetailLayout>;
 }

@@ -41,19 +41,19 @@ pub struct AgentRuntimeCapabilities {
 pub fn capabilities_of(agent: AgentTool) -> AgentRuntimeCapabilities {
     use RuntimeFieldCapability::{Discoverable, Suggested, Unsupported};
     match agent {
-        // codex exec -m <model> -c model_reasoning_effort=<effort>
+        // codex -m <model> -c model_reasoning_effort=<effort>
         AgentTool::Codex => AgentRuntimeCapabilities {
             model: Discoverable,
             provider: Unsupported,
             effort: Suggested,
         },
-        // claude -p --model <model> --effort <level>; no provider switch
+        // claude --model <model> --effort <level>
         AgentTool::ClaudeCode => AgentRuntimeCapabilities {
             model: Suggested,
             provider: Unsupported,
             effort: Suggested,
         },
-        // pi -p --provider <p> --model <m> --thinking <level>
+        // pi --provider <p> --model <m> --thinking <level>
         AgentTool::Pi => AgentRuntimeCapabilities {
             model: Discoverable,
             provider: Discoverable,

@@ -768,50 +768,6 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
         Ok(command)
     }
 
-    fn build_exec_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &ExecOptions,
-        prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        let mut args: Vec<String> = vec![
-            "exec".into(),
-            "-s".into(),
-            "read-only".into(),
-            "--skip-git-repo-check".into(),
-        ];
-        args.extend(runtime_args(opts));
-        args.push(prompt.to_string());
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: None, // headless analysis never touches user repos
-        })
-    }
-
-    fn build_context_extraction_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &ExecOptions,
-        prompt: &str,
-        runtime_dir: &Path,
-    ) -> Result<AgentToolCommand> {
-        let mut args: Vec<String> = vec![
-            "exec".into(),
-            "--ephemeral".into(),
-            "-s".into(),
-            "workspace-write".into(),
-            "--skip-git-repo-check".into(),
-        ];
-        args.extend(runtime_args(opts));
-        args.push(prompt.to_string());
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: Some(runtime_dir.to_path_buf()),
-        })
-    }
-
     /// ChatGPT (the Codex desktop app) and CLI share `~/.codex`.
     /// Continue still defaults to terminal; Windows uses the codex URI handler.
     fn desktop_app_name(&self) -> Option<&'static str> {
@@ -1064,32 +1020,13 @@ mod rollout_tests {
     }
 
     fn root_session(path: &Path) -> Session {
-        Session {
-            id: "sess-codex".into(),
-            agent: AgentTool::Codex,
-            root_native_session_id: SESSION_ID.into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "codex_rollout".into(),
-            source_path: path.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session(
+            "sess-codex",
+            AgentTool::Codex,
+            SESSION_ID,
+            "codex_rollout",
+            path,
+        )
     }
 
     #[cfg(windows)]

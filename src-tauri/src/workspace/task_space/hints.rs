@@ -12,19 +12,15 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
     )?;
     let hint = next(&task, reconcile);
     if name == "task_create" {
-        // Match task_targets for linked local projects, excluding the lead.
-        let candidates: i64 = c.query_row(
-            "SELECT count(*) FROM workstream_projects l JOIN projects p ON p.id=l.project_id
-             JOIN project_session_membership m ON m.project_id=p.id JOIN sessions s ON s.id=m.session_id
-             WHERE l.workstream_id=? AND p.visibility='normal' AND p.id!='noending-system'
-             AND NOT EXISTS(SELECT 1 FROM project_agents WHERE project_id=p.id)
-             AND s.id!=? AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
-             AND s.agent_tool IN ('codex','claude_code','pi','antigravity')",
-            params![id, lead],
-            |r| r.get(0),
-        )?;
+        let mut candidates = 0;
+        dispatch::visit_targets(c, dispatch::TargetScope::Linked { lead, task: id }, |_| {
+            candidates += 1;
+            true
+        })?;
         if candidates > 0 {
-            return Ok(format!("本地有 {candidates} 个候选会话，{hint}"));
+            return Ok(format!(
+                "关联的本地普通项目有 {candidates} 个候选会话，{hint}"
+            ));
         }
     }
     Ok(hint.into())
@@ -60,7 +56,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
     }
     if count("pending") > 0 {
         if task["project_ids"].as_array().is_some_and(Vec::is_empty) {
-            return "用 task_update 关联项目，跨设备先用 task_projects 选项目。";
+            return "用 task_targets 查可指定会话，或先用 task_update 关联普通项目再自动派工。";
         }
         return "未派事项默认用 task_assign 传 project_id，需特定上下文才查 task_targets 指定会话。";
     }
@@ -96,15 +92,6 @@ mod tests {
         for viewer in [None, Some("y"), Some("s")] {
             assert!(get(viewer).get("hint").is_none());
         }
-        let saved = write(
-            &db,
-            Some("y"),
-            "document_save",
-            &json!({"task_id":id,"title":"共享","body":"内容","item_ids":[],"summary":"新增"}),
-            "save",
-        )
-        .unwrap();
-        assert!(saved.get("hint").is_none());
 
         let item = &created["items"][0]["item_id"];
         let update = |name, args| write(&db, Some("x"), name, &args, &new_id()).unwrap();
@@ -125,7 +112,7 @@ mod tests {
         assert!(!detail.to_string().contains("private feedback"));
         let reviewed = update(
             "task_review",
-            json!({"task_id":id,"item_id":item,"reply_id":reply.id,"approved":true,"text":"通过"}),
+            json!({"task_id":id,"item_id":item,"reply_id":reply.id,"approved":true}),
         );
         assert!(reviewed["hint"].as_str().unwrap().contains("task_close"));
         assert_eq!(reviewed["hint"], get(Some("x"))["hint"]);
@@ -155,7 +142,7 @@ mod tests {
         assert!(!next(&task, false).contains("task_assign"));
         task["status"] = "active".into();
         task["project_ids"] = json!([]);
-        assert!(next(&task, false).contains("task_projects"));
+        assert!(next(&task, false).contains("task_targets"));
         assert!(next(&task, false).contains("task_update"));
     }
 }

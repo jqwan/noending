@@ -15,13 +15,11 @@ vi.mock("../api", () => ({ api: {
   backgroundStatus: vi.fn().mockResolvedValue({ ready: true, terminals: 0, version: "1", pid: 12 }),
   backgroundRestart: vi.fn(), backgroundQuit: vi.fn(),
   backgroundSetKeepRunning: vi.fn(), backgroundSetStartOnLogin: vi.fn(),
-  getExtractionSettings: vi.fn().mockResolvedValue({ tool: "none" }),
   getWorkspaceSettings: vi.fn().mockResolvedValue({ noending_home: "/tmp/workspace", db_path: "/tmp/workspace/db" }),
 } }));
 vi.mock("../layout/Sidebar", () => ({ default: () => null }));
 vi.mock("../features/sessions/NewSessionView", () => ({ default: () => <p>新建页</p> }));
-vi.mock("../features/settings/ContextSettings", () => ({ default: () => <input aria-label="摘要设置草稿" /> }));
-vi.mock("../features/settings/RemoteSettings", () => ({ default: () => null }));
+vi.mock("../features/settings/RemoteSettings", () => ({ default: () => <input aria-label="互联设置草稿" /> }));
 
 function nativeRequest() {
   const event = "background-settings-requested";
@@ -54,7 +52,7 @@ it("consumes the native request after subscribing and refocuses settings without
   expect(take).toHaveBeenCalledTimes(1);
   expect(document.activeElement).toBe(card);
 
-  const draft = screen.getByRole("textbox", { name: "摘要设置草稿" });
+  const draft = screen.getByRole("textbox", { name: "互联设置草稿" });
   const scroll = vi.fn();
   card.scrollIntoView = scroll;
   fireEvent.change(draft, { target: { value: "未保存" } });

@@ -17,10 +17,7 @@ pub struct SummaryFilter {
 }
 impl SummaryFilter {
     pub fn validate(&self) -> Result<()> {
-        if self
-            .kind
-            .as_deref()
-            .is_some_and(|kind| !matches!(kind, "session" | "task"))
+        if self.kind.as_deref().is_some_and(|kind| kind != "session")
             || !matches!(self.scope.as_str(), "unarchived" | "archived" | "all")
         {
             return Err(other("摘要类型或归档范围无效"));
@@ -48,11 +45,6 @@ WITH documents AS (
  FROM session_contexts c JOIN sessions s ON s.id=c.session_id
  WHERE s.id IN (SELECT value FROM json_each(?4, '$.session'))
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workspace_paths p WHERE p.id=s.workspace_path_id AND p.project_id=?2))
- UNION ALL
- SELECT 'task',w.id,w.title,w.visibility,c.context_revision,c.summary
- FROM workstream_context_state c JOIN workstreams w ON w.id=c.workstream_id
- WHERE w.id IN (SELECT value FROM json_each(?4, '$.task'))
- AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects p WHERE p.workstream_id=w.id AND p.project_id=?2))
 ), scoped AS (
  SELECT * FROM documents WHERE (?1 IS NULL OR kind=?1)
  AND (?3='all' OR (?3='archived' AND visibility='archived') OR (?3='unarchived' AND visibility='normal'))
@@ -144,31 +136,15 @@ pub(crate) fn search_page(
         .collect()
 }
 
-pub fn read_item(
-    db: &Db,
-    kind: &str,
-    id: &str,
-    revision: i64,
-    number: usize,
-) -> Result<SummaryItem> {
+pub fn read_item(db: &Db, id: &str, revision: i64, number: usize) -> Result<SummaryItem> {
     let index = number
         .checked_sub(1)
         .filter(|index| *index <= i64::MAX as usize)
         .ok_or_else(|| other("事项序号无效"))?;
-    let (table, key, version) = match kind {
-        "session" => ("session_contexts", "session_id", "revision"),
-        "task" => (
-            "workstream_context_state",
-            "workstream_id",
-            "context_revision",
-        ),
-        _ => return Err(other("摘要类型无效")),
-    };
-    // Select only the requested item's JSON, not the entire summary body.
-    let sql = format!("SELECT {version}, json_extract(summary,'$.items[' || ?2 || ']') FROM {table} WHERE {key}=?1");
+    let sql = "SELECT revision, json_extract(summary,'$.items[' || ?2 || ']') FROM session_contexts WHERE session_id=?1";
     let row: Option<(i64, Option<String>)> = db
         .read()
-        .query_row(&sql, params![id, index as i64], |r| {
+        .query_row(sql, params![id, index as i64], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .optional()?;
@@ -185,7 +161,6 @@ pub fn read_item(
 /// between this read and a mutation is rejected by the mutation's revision guard.
 pub fn resolve_number(
     db: &Db,
-    kind: &str,
     id: &str,
     revision: i64,
     number: Option<usize>,
@@ -194,7 +169,7 @@ pub fn resolve_number(
     if revision < 0 || number.is_some() == item_id.is_some() {
         return Err(other("需要当前摘要版本，并且只提供事项 ID 或序号之一"));
     }
-    let summary = super::query::target_summary(&db.read(), kind, id, revision)?.unwrap_or_default();
+    let summary = super::query::session_summary(&db.read(), id, revision)?.unwrap_or_default();
     if let Some(number) = number {
         if number == 0 || number > summary.items.len() {
             return Err(other("事项序号无效"));

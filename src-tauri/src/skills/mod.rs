@@ -1,9 +1,10 @@
 //! Skill discovery and management. agent tool load directories remain authoritative.
-mod bundled;
 mod files;
 mod inventory;
 mod operations;
 mod registry;
+mod retire;
+pub(crate) mod shortcuts;
 
 use crate::{
     domain::AgentTool,
@@ -12,14 +13,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[cfg(target_os = "macos")]
-pub(crate) use bundled::noending_terminal_files;
-pub use bundled::prepare_noending_skill;
-pub(crate) use bundled::FILES as BUNDLED_FILES;
 pub use inventory::{
     catalog, detail, detail_in_catalog, invalidate_catalog, list, list_catalog, merge_inventories,
 };
-pub(crate) use operations::prepare_project_skill_entries;
 pub use operations::{
     adopt_source, detail_project, detail_registered, disable_skill, disable_skill_all,
     disable_skill_project, discover_library_sources, enable_skill, enable_skill_all,
@@ -36,6 +32,7 @@ pub use registry::{
     remove_source, save as save_skill_registry, source_id, source_revision, SkillRegistry,
     SkillSource,
 };
+pub(crate) use retire::retire_builtin_sources;
 
 pub(crate) static MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

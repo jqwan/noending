@@ -16,7 +16,7 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
-import { dispatchNoticeLabel, remoteOrigin } from "./mailboxOrigin";
+import { dispatchNoticeLabel, mailKindLabel, remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
@@ -83,7 +83,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       </>}
     </span>
     <span className="mailbox-history-status">
-      {message.dispatch_id && <span className="badge">{message.reply_to ? "工作回信" : "工作指令"}</span>}
+      {mailKindLabel(message) && <span className="badge">{mailKindLabel(message)}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
     </span>

@@ -158,18 +158,8 @@ fn archived_task_deletion_preserves_other_tasks_and_sessions() {
 fn project_merge_folds_task_links_and_reassigns_sessions() {
     let f = Fixture::new();
     let task = f.task("Shared", &["a", "b"]);
-    let revision_before =
-        noending::storage::get_workstream_context_state_conn(&f.db().read(), &task)
-            .unwrap()
-            .input_revision;
     let merged = project::merge_projects(f.db(), "a", "b").unwrap();
     assert_eq!(merged.survivor, "b");
-    assert!(
-        noending::storage::get_workstream_context_state_conn(&f.db().read(), &task)
-            .unwrap()
-            .input_revision
-            > revision_before
-    );
     assert_eq!(
         relations::project_ids_for_workstream(&f.db().read(), &task).unwrap(),
         vec!["b"]
@@ -185,17 +175,9 @@ fn project_merge_folds_task_links_and_reassigns_sessions() {
     );
 }
 #[test]
-fn archive_restore_and_stale_object_edits_preserve_task_memberships_and_summary() {
+fn archive_restore_and_stale_object_edits_preserve_task_memberships() {
     let f = Fixture::new();
     let task = f.task("Lifecycle", &["a"]);
-    let expected_summary = noending_lib::domain::Summary::single("Retained summary");
-    f.db()
-        .write()
-        .execute(
-            "UPDATE workstream_context_state SET summary=?2 WHERE workstream_id=?1",
-            rusqlite::params![&task, &expected_summary],
-        )
-        .unwrap();
     let stale = f.db().get_workstream(&task).unwrap().unwrap();
     workstream::archive_workstream(f.db(), &task).unwrap();
     workstream::archive_workstream(f.db(), &task).unwrap();
@@ -205,12 +187,6 @@ fn archive_restore_and_stale_object_edits_preserve_task_memberships_and_summary(
     assert_eq!(
         relations::project_ids_for_workstream(&f.db().read(), &task).unwrap(),
         vec!["a"]
-    );
-    assert_eq!(
-        noending::storage::get_workstream_context_state_conn(&f.db().read(), &task)
-            .unwrap()
-            .summary,
-        expected_summary
     );
     assert!(workstream::create_workstream(f.db(), " ", "", &[]).is_err());
 }

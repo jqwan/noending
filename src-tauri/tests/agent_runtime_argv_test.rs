@@ -19,26 +19,12 @@ fn launchable() -> Vec<AgentTool> {
         .collect()
 }
 
-/// Agents with a wired headless exec (`build_exec_command`). Antigravity
-/// launches interactively but has no one-shot integration yet, so its exec
-/// builder still refuses.
-fn headless_exec() -> Vec<AgentTool> {
-    vec![AgentTool::Codex, AgentTool::ClaudeCode, AgentTool::Pi]
-}
-
 fn install(agent: AgentTool) -> AgentToolInstallation {
     AgentToolInstallation {
         agent,
         executable_path: format!("/usr/local/bin/{}", agent.as_str()),
         version: Some("test".into()),
     }
-}
-
-fn exec_args(agent: AgentTool, opts: &ExecOptions) -> Vec<String> {
-    adapter_for(agent)
-        .build_exec_command(&install(agent), opts, "prompt text")
-        .expect("build")
-        .args
 }
 
 fn new_args(agent: AgentTool, opts: &ExecOptions) -> Vec<String> {
@@ -61,13 +47,7 @@ fn resume_args(agent: AgentTool, opts: &ExecOptions) -> Vec<String> {
 fn every_launch_flow_leaves_runtime_defaults_to_the_cli() {
     for agent in launchable() {
         let opts = ExecOptions::default();
-        let mut flows = vec![new_args(agent, &opts), resume_args(agent, &opts)];
-        if headless_exec().contains(&agent) {
-            let exec = exec_args(agent, &opts);
-            assert_eq!(exec.last().map(String::as_str), Some("prompt text"));
-            flows.push(exec);
-        }
-        for args in flows {
+        for args in [new_args(agent, &opts), resume_args(agent, &opts)] {
             for flag in RUNTIME_FLAGS {
                 assert!(
                     !args.iter().any(|a| a.contains(flag)),
@@ -78,29 +58,7 @@ fn every_launch_flow_leaves_runtime_defaults_to_the_cli() {
     }
 }
 
-#[test]
-fn resume_keeps_its_session_selector() {
-    for (agent, selector) in [
-        (AgentTool::Codex, "resume"),
-        (AgentTool::ClaudeCode, "--resume"),
-        (AgentTool::Pi, "--session"),
-        (AgentTool::Antigravity, "--conversation"),
-    ] {
-        let args = resume_args(agent, &ExecOptions::default());
-        let at = args.iter().position(|a| a == selector).expect(selector);
-        if agent == AgentTool::Codex {
-            assert_eq!(args.last().map(String::as_str), Some("agent-session-id"));
-        } else {
-            assert_eq!(
-                args.get(at + 1).map(String::as_str),
-                Some("agent-session-id"),
-                "{agent:?} resume argv: {args:?}"
-            );
-        }
-    }
-}
-
-/// Every runtime flag any of the three CLIs understands.
+/// Runtime flags understood by the supported CLIs.
 const RUNTIME_FLAGS: &[&str] = &[
     "-m",
     "--model",
@@ -120,7 +78,6 @@ fn codex_renders_model_and_reasoning_effort() {
         initial_message: None,
     };
     for args in [
-        exec_args(AgentTool::Codex, &opts),
         new_args(AgentTool::Codex, &opts),
         resume_args(AgentTool::Codex, &opts),
     ] {
@@ -141,7 +98,6 @@ fn claude_renders_model_and_effort() {
         initial_message: None,
     };
     for args in [
-        exec_args(AgentTool::ClaudeCode, &opts),
         new_args(AgentTool::ClaudeCode, &opts),
         resume_args(AgentTool::ClaudeCode, &opts),
     ] {
@@ -166,7 +122,6 @@ fn pi_renders_provider_model_and_thinking() {
         initial_message: None,
     };
     for args in [
-        exec_args(AgentTool::Pi, &opts),
         new_args(AgentTool::Pi, &opts),
         resume_args(AgentTool::Pi, &opts),
     ] {
@@ -187,14 +142,14 @@ fn an_override_value_is_passed_literally_as_one_argv_element() {
     // Values come from user input (Custom model ID): the adapter must not
     // split, interpolate or quote them — quoting is the Platform layer's job.
     let value = "$(id) 'quote' two words";
-    let args = exec_args(
+    let args = new_args(
         AgentTool::Pi,
         &ExecOptions {
             model: Some(value.into()),
             provider: None,
             effort: None,
             root_session_id: None,
-            initial_message: None,
+            initial_message: Some("prompt text".into()),
         },
     );
     assert!(args.iter().any(|a| a == value), "{args:?}");
@@ -209,6 +164,7 @@ fn new_session_sends_the_first_message_in_interactive_mode() {
     for message in [
         "--model other",
         "resume",
+        "@someone 请检查代码\n保留消息内容",
         "  开始任务\n$(id) 'quoted' \"text\"  ",
     ] {
         for agent in launchable() {
@@ -222,7 +178,12 @@ fn new_session_sends_the_first_message_in_interactive_mode() {
             } else {
                 "--"
             };
-            assert_eq!(&args[args.len() - 2..], [selector, message], "{agent:?}");
+            let expected = if agent == AgentTool::Pi && message.starts_with('@') {
+                format!(" {message}")
+            } else {
+                message.to_owned()
+            };
+            assert_eq!(&args[args.len() - 2..], [selector, &expected], "{agent:?}");
             assert!(
                 !args.iter().any(|arg| arg == "--print" || arg == "-p"),
                 "{agent:?} must keep the interactive terminal open"
@@ -264,23 +225,6 @@ fn new_session_omits_blank_messages_and_keeps_runtime_and_birth_identity() {
     }
 }
 
-#[test]
-fn pi_keeps_at_prefixed_messages_textual_instead_of_attaching_files() {
-    let message = "@someone 请检查代码\n保留消息内容";
-    let args = new_args(
-        AgentTool::Pi,
-        &ExecOptions {
-            initial_message: Some(message.into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(args, ["--", &format!(" {message}")]);
-    assert!(
-        !args.last().unwrap().starts_with('@'),
-        "Pi parses @file even after --, so this must stay a text argument"
-    );
-}
-
 /// An AgentTool without terminal integration must fail loudly. Returning empty
 /// argv (or a guessed program) would look like a successful launch and hand the user a
 /// terminal that never opens — the failure mode "AgentTool owns defaults" exists
@@ -307,7 +251,6 @@ fn agents_without_terminal_integration_refuse_to_build_a_command() {
                 None,
                 None,
             ),
-            adapter_for(agent).build_exec_command(&install(agent), &ExecOptions::default(), "p"),
         ] {
             assert!(built.is_err(), "{agent:?} invented a command line");
         }
@@ -315,7 +258,7 @@ fn agents_without_terminal_integration_refuse_to_build_a_command() {
 }
 
 #[test]
-fn terminal_new_and_resume_use_full_access_without_changing_background_policy() {
+fn terminal_new_and_resume_use_full_access() {
     let opts = ExecOptions::default();
     for agent in launchable() {
         for args in [new_args(agent, &opts), resume_args(agent, &opts)] {
@@ -349,43 +292,6 @@ fn terminal_new_and_resume_use_full_access_without_changing_background_policy() 
             }
         }
     }
-    for agent in headless_exec() {
-        let extraction = adapter_for(agent)
-            .build_context_extraction_command(
-                &install(agent),
-                &opts,
-                "extract",
-                std::path::Path::new("/runtime"),
-            )
-            .unwrap();
-        for args in [exec_args(agent, &opts), extraction.args] {
-            for flag in [
-                "--dangerously-bypass-approvals-and-sandbox",
-                "--dangerously-skip-permissions",
-                "--settings",
-            ] {
-                assert!(
-                    !args.iter().any(|a| a == flag),
-                    "{agent:?} background policy: {args:?}"
-                );
-            }
-        }
-    }
-    assert!(exec_args(AgentTool::Codex, &opts)
-        .windows(2)
-        .any(|w| w == ["-s", "read-only"]));
-    let extraction = adapter_for(AgentTool::Codex)
-        .build_context_extraction_command(
-            &install(AgentTool::Codex),
-            &opts,
-            "extract",
-            std::path::Path::new("/runtime"),
-        )
-        .unwrap();
-    assert!(extraction
-        .args
-        .windows(2)
-        .any(|w| w == ["-s", "workspace-write"]));
 }
 
 #[test]
@@ -399,6 +305,24 @@ fn resume_followups_remain_single_literal_prompt_arguments_without_changing_the_
             ..Default::default()
         };
         let base = resume_args(agent, &opts);
+        let selector = match agent {
+            AgentTool::Codex => "resume",
+            AgentTool::ClaudeCode => "--resume",
+            AgentTool::Pi => "--session",
+            AgentTool::Antigravity => "--conversation",
+            _ => unreachable!(),
+        };
+        let pos = base.iter().position(|a| a == selector).expect(selector);
+        let id = if agent == AgentTool::Codex {
+            base.last()
+        } else {
+            base.get(pos + 1)
+        };
+        assert_eq!(
+            id.map(String::as_str),
+            Some("agent-session-id"),
+            "{agent:?}: {base:?}"
+        );
         for message in [
             "--model other",
             "中文😀\n$(id) 'text'",

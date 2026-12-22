@@ -851,50 +851,6 @@ impl crate::adapters::AgentAdapter for AntigravityAdapter {
         Ok(command)
     }
 
-    fn build_exec_command(
-        &self,
-        _install: &crate::platform::exec_resolver::AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        Err(other("Antigravity 尚未接入助手的一次性执行"))
-    }
-
-    fn build_context_extraction_command(
-        &self,
-        install: &crate::platform::exec_resolver::AgentToolInstallation,
-        opts: &ExecOptions,
-        prompt: &str,
-        runtime_dir: &Path,
-    ) -> Result<AgentToolCommand> {
-        // AGY records print-mode turns. Keep its store inside the disposable
-        // extraction directory so the normal session scanner never sees them.
-        let executable = crate::cli::executable()?;
-        // The sandbox needs to run the NoEnding CLI from outside its workspace.
-        let settings = serde_json::json!({
-            "toolPermission": "proceed-in-sandbox",
-            "permissions": {
-                "allow": [format!("read_file({})", executable.display())],
-            },
-        });
-        let mut args = vec![
-            format!("--gemini_dir={}", runtime_dir.join("agy").display()),
-            "--log-file".into(),
-            runtime_dir.join("agy.log").to_string_lossy().into_owned(),
-            "--disable-slash-commands".into(),
-            "--sandbox".into(),
-            "--settings".into(),
-            settings.to_string(),
-        ];
-        args.extend(runtime_args(opts));
-        args.extend(["--print".into(), prompt.into()]);
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: Some(runtime_dir.to_path_buf()),
-        })
-    }
-
     fn desktop_app_name(&self) -> Option<&'static str> {
         Some("Antigravity")
     }
@@ -1058,53 +1014,6 @@ mod tests {
         assert_eq!(bare.cwd, None);
     }
 
-    #[test]
-    fn extraction_uses_sandboxed_print_mode_and_redirects_the_agy_store() {
-        let install = crate::platform::exec_resolver::AgentToolInstallation {
-            agent: AgentTool::Antigravity,
-            executable_path: "agy".into(),
-            version: None,
-        };
-        let cwd = Path::new("extraction directory");
-        let options = ExecOptions {
-            model: Some("gemini-test".into()),
-            effort: Some("low".into()),
-            ..Default::default()
-        };
-        let command = AntigravityAdapter
-            .build_context_extraction_command(&install, &options, "summarize", cwd)
-            .unwrap();
-        assert_eq!(command.program, "agy");
-        assert_eq!(command.cwd.as_deref(), Some(cwd));
-        let settings = command
-            .args
-            .windows(2)
-            .find(|pair| pair[0] == "--settings")
-            .map(|pair| serde_json::from_str::<serde_json::Value>(&pair[1]).unwrap())
-            .unwrap();
-        let executable = crate::cli::executable().unwrap();
-        assert_eq!(
-            settings["permissions"]["allow"],
-            serde_json::json!([format!("read_file({})", executable.display())])
-        );
-        assert_eq!(settings["toolPermission"], "proceed-in-sandbox");
-        assert!(command.args.iter().any(|arg| arg == "--sandbox"));
-        assert!(command
-            .args
-            .contains(&format!("--gemini_dir={}", cwd.join("agy").display())));
-        assert!(command.args.ends_with(
-            &[
-                "--model",
-                "gemini-test",
-                "--effort",
-                "low",
-                "--print",
-                "summarize"
-            ]
-            .map(String::from)
-        ));
-    }
-
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "noending-antigravity-{}-{}",
@@ -1250,32 +1159,13 @@ mod tests {
     }
 
     fn root_session(db: &Path) -> Session {
-        Session {
-            id: "sess-ag".into(),
-            agent: AgentTool::Antigravity,
-            root_native_session_id: db.file_stem().unwrap().to_str().unwrap().into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "antigravity_ide_conversation".into(),
-            source_path: db.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session(
+            "sess-ag",
+            AgentTool::Antigravity,
+            db.file_stem().unwrap().to_str().unwrap(),
+            "antigravity_ide_conversation",
+            db,
+        )
     }
 
     /// User turn 14 → `19.2`; agent turn 15 → visible reply (`20.1`) only.

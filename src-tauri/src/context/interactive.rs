@@ -1,6 +1,7 @@
-//! Snapshot, read receipts, and submission rules shared by both extraction entry points.
+//! Session-bound snapshots, read receipts, and submissions for CLI and MCP.
 use super::*;
 use crate::cli::{transport, CliError, CliResult};
+use crate::error::other;
 use crate::workspace::home::NoEndingHome;
 use rmcp::schemars::{self, JsonSchema};
 use serde_json::{json, Value};
@@ -23,27 +24,12 @@ impl Mode {
         matches!(self, Self::Regenerate)
     }
 }
-impl From<bool> for Mode {
-    fn from(regenerate: bool) -> Self {
-        if regenerate {
-            Self::Regenerate
-        } else {
-            Self::Update
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Scope {
-    /// Only interactive, session-created contexts can be read through CLI/MCP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner_session: Option<String>,
-    kind: String,
-    target: String,
+struct Scope {
+    owner_session: String,
     mode: Mode,
-    sessions: Vec<SessionSnapshot>,
-    task: Option<task::Snapshot>,
+    snapshot: SessionSnapshot,
     delivered: HashMap<String, HashSet<usize>>,
     final_receipt: Option<SubmissionReceipt>,
     expires_at: chrono::DateTime<chrono::Utc>,
@@ -62,11 +48,16 @@ impl SubmissionReceipt {
     }
 }
 
+// Keep issued contexts and per-target locks at their existing paths.
+fn runtime_dir(home: &NoEndingHome) -> PathBuf {
+    home.runtime_dir.join("context-extraction")
+}
+
 fn directory(home: &NoEndingHome, id: &str) -> CliResult<PathBuf> {
     if uuid::Uuid::parse_str(id).is_err() {
         return Err(CliError::new("invalid_arguments", "提取上下文 ID 无效"));
     }
-    Ok(diagnostics::runtime_dir(home).join("queries").join(id))
+    Ok(runtime_dir(home).join("queries").join(id))
 }
 fn save(path: &Path, scope: &Scope) -> CliResult<()> {
     let temp = path.join("scope.tmp");
@@ -80,17 +71,6 @@ fn load(path: &Path) -> CliResult<Scope> {
             .map_err(|_| CliError::new("context_unavailable", "提取上下文不存在，请重新查询"))?,
     )
     .map_err(|_| CliError::new("context_unavailable", "提取上下文已失效，请重新查询"))?;
-    if scope.kind == "task"
-        && !scope
-            .task
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.matches(&scope.target, scope.owner_session.as_deref()))
-    {
-        return Err(CliError::new(
-            "context_unavailable",
-            "任务提取范围已失效，请重新查询",
-        ));
-    }
     if chrono::Utc::now() >= scope.expires_at {
         return Err(CliError::new(
             "context_expired",
@@ -101,114 +81,61 @@ fn load(path: &Path) -> CliResult<Scope> {
 }
 
 impl Scope {
-    pub(super) fn new(db: &Db, kind: &str, id: &str, mode: Mode) -> Result<Self> {
-        let mut scope = Self {
-            owner_session: None,
-            kind: kind.into(),
-            target: id.into(),
+    fn new(db: &Db, kind: &str, id: &str, mode: Mode, owner: &str) -> Result<Self> {
+        if kind != "session" {
+            return Err(other("未知提取目标"));
+        }
+        let scope = Self {
+            owner_session: owner.to_owned(),
             mode,
-            sessions: vec![],
-            task: None,
+            snapshot: SessionSnapshot::read(
+                db,
+                db.get_session(id)?.ok_or_else(stale)?,
+                mode.regenerate(),
+            )?,
             delivered: HashMap::new(),
             final_receipt: None,
             expires_at: chrono::Utc::now() + chrono::Duration::hours(24),
         };
-        match kind {
-            "session" => scope.sessions.push(SessionSnapshot::read(
-                db,
-                db.get_session(id)?.ok_or_else(stale)?,
-                mode.regenerate(),
-            )?),
-            "task" => {
-                let conn = db.read();
-                let tx = conn.unchecked_transaction()?;
-                scope.task = Some(task::Snapshot::read(&tx, id, mode.regenerate())?);
-                tx.commit()?;
-            }
-            _ => return Err(other("未知提取目标")),
-        }
         scope.validate_target(db)?;
         Ok(scope)
     }
 
-    pub(super) fn kind(&self) -> &str {
-        &self.kind
-    }
-
     fn target_key(&self) -> String {
-        format!("{}-{}", self.kind, self.target)
+        format!("session-{}", self.snapshot.session.id)
     }
 
-    pub(super) fn refresh_empty_session(&self, db: &Db) -> Result<Option<Value>> {
-        if self.kind != "session" {
-            return Ok(None);
-        }
-        let snapshot = &self.sessions[0];
-        if snapshot.latest != 0 || !snapshot.pending() {
-            return Ok(None);
-        }
-        // An empty replacement needs only a generation update. There is no
-        // new summary to extract and the last valid one remains available.
-        let revision = db.tx(|tx| {
-            let summary = query::target_summary(tx, "session", &self.target, snapshot.revision())?
-                .unwrap_or_default();
-            snapshot.commit(tx, &SessionContextFields { summary })
-        })?;
-        Ok(Some(json!(SessionUpdateOutcome {
-            session_id: self.target.clone(),
-            status: ContextUpdateStatus::Updated,
-            revision,
-        })))
-    }
-
-    pub(super) fn validate_target(&self, db: &Db) -> Result<()> {
+    fn validate_target(&self, db: &Db) -> Result<()> {
         let conn = db.read();
-        if let Some(snapshot) = &self.task {
-            snapshot.validate(&conn)
-        } else {
-            self.sessions[0].validate(&conn)
-        }
+        self.snapshot.validate(&conn)
     }
 
-    fn input_names(&self) -> Vec<String> {
-        vec![format!("{}.jsonl", self.target_key())]
+    fn input_name(&self) -> String {
+        format!("{}.jsonl", self.target_key())
     }
 
-    pub(super) fn describe(&self, db: &Db) -> Result<Value> {
-        let conn = db.read();
-        let inputs = self
-            .input_names()
-            .into_iter()
-            .map(|name| {
-                let record_count = self.input(&name)?.count(&conn)?;
-                Ok(json!({"name":name,"record_count":record_count}))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(
-            json!({"kind":self.kind,"id":self.target,"mode":self.mode,"expires_at":self.expires_at,
-            "inputs":inputs,"result_key":self.target_key()}),
-        )
+    fn describe(&self, db: &Db) -> Result<Value> {
+        let name = self.input_name();
+        let count = self.input(&name)?.count(&db.read())?;
+        Ok(json!({
+            "kind":"session","id":self.snapshot.session.id,"mode":self.mode,
+            "expires_at":self.expires_at,"result_key":self.target_key(),
+            "inputs":[{"name":name,"record_count":count}]
+        }))
     }
 
     fn input(&self, name: &str) -> Result<query::Input<'_>> {
-        if name == format!("{}.jsonl", self.target_key()) {
-            if let Some(snapshot) = &self.task {
-                return Ok(query::Input::Task { snapshot });
-            }
-            return Ok(self.session_input(&self.sessions[0]));
+        if name != self.input_name() {
+            return Err(invalid("输入不在本次提取范围内"));
         }
-        Err(invalid("输入不在本次提取范围内"))
-    }
-
-    fn session_input<'a>(&self, session: &'a SessionSnapshot) -> query::Input<'a> {
-        query::Input::Session {
-            snapshot: session,
+        Ok(query::Input {
+            snapshot: &self.snapshot,
             include_summary: !self.mode.regenerate()
-                && session.summary_generation == Some(session.generation),
-        }
+                && self.snapshot.summary_generation == Some(self.snapshot.generation),
+        })
     }
 
-    pub(super) fn read(
+    fn read(
         &mut self,
         db: &Db,
         name: &str,
@@ -240,7 +167,7 @@ impl Scope {
         Ok(())
     }
 
-    pub(super) fn submit(&mut self, db: &Db, submission: Submission) -> Result<Value> {
+    fn submit(&mut self, db: &Db, submission: Submission) -> Result<Value> {
         let canonical = serde_json::to_value(&submission)?;
         let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&canonical)?));
         let Submission { reply, results } = submission;
@@ -257,27 +184,13 @@ impl Scope {
                 error,
             )));
         }
-        let value = if let Some(value) = self.no_change(db)? {
+        let value = if let Some(value) = self.no_change() {
             if !results.is_empty() {
                 return Err(invalid("当前范围没有需要保存的摘要"));
             }
             value
-        } else if let Some(snapshot) = &self.task {
-            let fields = {
-                let conn = db.read();
-                self.require_read(&conn, &format!("{}.jsonl", self.target_key()))?;
-                summary::fields(
-                    &conn,
-                    "task",
-                    &self.target,
-                    snapshot.revision(),
-                    &reply,
-                    results,
-                )?
-            };
-            json!(snapshot.commit(db, &fields.summary, submitted_status(&reply))?)
         } else {
-            json!(self.commit_session(db, &self.sessions[0], &reply, results)?)
+            json!(self.commit_session(db, &reply, results)?)
         };
         self.final_receipt = Some(SubmissionReceipt {
             hash,
@@ -289,14 +202,14 @@ impl Scope {
     fn commit_session(
         &self,
         db: &Db,
-        snapshot: &SessionSnapshot,
         reply: &SessionReply,
         results: HashMap<String, Value>,
     ) -> Result<SessionUpdateOutcome> {
+        let snapshot = &self.snapshot;
         let id = &snapshot.session.id;
         let revision = db.tx(|tx| {
-            self.require_read(tx, &format!("session-{id}.jsonl"))?;
-            let fields = summary::fields(tx, "session", id, snapshot.revision(), reply, results)?;
+            self.require_read(tx, &self.input_name())?;
+            let fields = summary::fields(tx, id, snapshot.revision(), reply, results)?;
             snapshot.commit(tx, &fields)
         })?;
         Ok(SessionUpdateOutcome {
@@ -306,35 +219,14 @@ impl Scope {
         })
     }
 
-    pub(super) fn outcome(&self) -> Option<Value> {
-        self.final_receipt.as_ref().map(|r| r.value.clone())
-    }
-
-    pub(super) fn no_change(&self, db: &Db) -> Result<Option<Value>> {
-        let value = if let Some(snapshot) = &self.task {
-            if snapshot.needs_update(db)? {
-                return Ok(None);
-            }
-            let view = workstream_context_view(db, &self.target)?;
-            json!(WorkstreamUpdateOutcome {
-                workstream_id: self.target.clone(),
-                status: ContextUpdateStatus::NoChange,
-                context_revision: view.context_revision,
-                processed_through_seq: view.processed_through_seq,
-                remaining_pending: view.pending_messages,
-            })
-        } else {
-            let snapshot = &self.sessions[0];
-            if snapshot.pending() {
-                return Ok(None);
-            }
+    fn no_change(&self) -> Option<Value> {
+        (!self.snapshot.pending()).then(|| {
             json!(SessionUpdateOutcome {
-                session_id: self.target.clone(),
+                session_id: self.snapshot.session.id.clone(),
                 status: ContextUpdateStatus::NoChange,
-                revision: snapshot.revision(),
+                revision: self.snapshot.revision(),
             })
-        };
-        Ok(Some(value))
+        })
     }
 }
 
@@ -346,52 +238,23 @@ fn submitted_status(reply: &SessionReply) -> ContextUpdateStatus {
     }
 }
 
-pub(super) fn lock_scope(root: &Path, scope: &Scope) -> Result<fs::File> {
-    summary::lock_target(root, &scope.target_key())
-}
-
-fn target_kind(kind: &str) -> CliResult<crate::cli::service::Kind> {
-    use crate::cli::service::Kind;
-    match kind {
-        "session" => Ok(Kind::Session),
-        "task" => Ok(Kind::Task),
-        _ => Err(crate::cli::access::denied()),
-    }
-}
-
-fn authorize_input(db: &Db, scope: &Scope, access: &crate::cli::access::Access) -> CliResult<()> {
-    let kind = target_kind(scope.kind())?;
+fn authorize_input(scope: &Scope, access: &crate::cli::access::Access) -> CliResult<()> {
     access.require(
-        scope.owner_session.as_deref() == Some(&access.session)
-            && access.can_extract(kind, &scope.target)
-            && scope
-                .sessions
-                .iter()
-                .all(|snapshot| access.base_session_access(&snapshot.session.id)),
-    )?;
-    if let Some(snapshot) = &scope.task {
-        access.require(snapshot.readable_by(&db.read(), &access.session)?)?;
-    }
-    Ok(())
+        scope.owner_session == access.session
+            && access.can_extract(
+                crate::cli::service::Kind::Session,
+                &scope.snapshot.session.id,
+            ),
+    )
 }
 
 pub(crate) fn check_access(
-    db: &Db,
     home: &NoEndingHome,
     context_id: &str,
     access: &crate::cli::access::Access,
-    write: bool,
 ) -> CliResult<()> {
     let scope = load(&directory(home, context_id)?)?;
-    authorize_input(db, &scope, access)?;
-    if write {
-        access.require(access.can_save_summary(
-            db,
-            target_kind(scope.kind())?,
-            &scope.target,
-        )?)?;
-    }
-    Ok(())
+    authorize_input(&scope, access)
 }
 
 pub(crate) fn session_context(
@@ -402,24 +265,9 @@ pub(crate) fn session_context(
     mode: Mode,
     access: &crate::cli::access::Access,
 ) -> CliResult<Value> {
-    let mut scope = Scope::new(db, kind, id, mode)?;
-    scope.owner_session = Some(access.session.clone());
-    if let Some(snapshot) = &mut scope.task {
-        snapshot.authorize_session(&db.read(), &access.session)?;
-    }
-    authorize_input(db, &scope, access)?;
+    let scope = Scope::new(db, kind, id, mode, &access.session)?;
+    authorize_input(&scope, access)?;
     publish(db, home, scope)
-}
-
-#[cfg(test)]
-pub(crate) fn context(
-    db: &Db,
-    home: &NoEndingHome,
-    kind: &str,
-    id: &str,
-    mode: Mode,
-) -> CliResult<Value> {
-    publish(db, home, Scope::new(db, kind, id, mode)?)
 }
 
 fn publish(db: &Db, home: &NoEndingHome, scope: Scope) -> CliResult<Value> {
@@ -480,8 +328,8 @@ pub(crate) fn submit_with_delegation(
     let path = directory(home, id)?;
     let _lock = lock_snapshot(&path)?;
     let mut scope = load(&path)?;
-    let _targets = summary::lock_target(&diagnostics::runtime_dir(home), &scope.target_key())
-        .map_err(|error| {
+    let _targets =
+        summary::lock_target(&runtime_dir(home), &scope.target_key()).map_err(|error| {
             if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
                 CliError::new("summary_busy", "相关摘要正在提取，请稍后重试")
             } else {
@@ -489,7 +337,7 @@ pub(crate) fn submit_with_delegation(
             }
         })?;
     if let Some(mail) = mail {
-        if !super::delegation::matches(db, mail, &scope.kind, &scope.target, scope.mode)? {
+        if !super::delegation::matches(db, mail, &scope.snapshot.session.id, scope.mode)? {
             return Err(CliError::new(
                 "invalid_arguments",
                 "委托仅适用于指定目标、模式的最终提交",
@@ -524,7 +372,42 @@ pub(crate) fn submit_with_delegation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::tests::{append, seed, ServiceFixture};
+    use crate::context::tests::{append, context, read_all, seed, ServiceFixture};
+
+    #[test]
+    fn context_requires_its_original_session_and_current_access() {
+        use crate::cli::access::Access;
+        let f = ServiceFixture::new();
+        let db = f.db();
+        let home = f.home();
+        let id = f.add_session(1, 10);
+        let access = Access::load(db, &home, &id).unwrap();
+        let c = session_context(db, &home, "session", &id, Mode::Update, &access).unwrap();
+        let cid = c["context_id"].as_str().unwrap();
+        check_access(&home, cid, &access).unwrap();
+        let path = directory(&home, cid).unwrap();
+        let mut scope = load(&path).unwrap();
+        scope.owner_session = f.add_session(1, 10);
+        save(&path, &scope).unwrap();
+        assert_eq!(
+            check_access(&home, cid, &access).unwrap_err().code,
+            "permission_denied"
+        );
+        scope.owner_session = id.clone();
+        save(&path, &scope).unwrap();
+        db.write()
+            .execute(
+                "UPDATE sessions SET archived_at=?1 WHERE id=?2",
+                rusqlite::params![crate::storage::now(), id],
+            )
+            .unwrap();
+        let archived = Access::load(db, &home, &id).unwrap();
+        assert_eq!(
+            check_access(&home, cid, &archived).unwrap_err().code,
+            "permission_denied"
+        );
+    }
+
     #[test]
     fn snapshot_serializes_short_contention_and_refuses_a_busy_writer() {
         let dir = tempfile::tempdir().unwrap();
@@ -541,30 +424,6 @@ mod tests {
         );
     }
 
-    fn read_input(f: &ServiceFixture, c: &Value, input: &str) {
-        let mut cursor = 0;
-        loop {
-            let page = read(
-                f.db(),
-                &f.home(),
-                c["context_id"].as_str().unwrap(),
-                input,
-                cursor,
-                1,
-                None,
-            )
-            .unwrap();
-            match page["next_cursor"].as_u64() {
-                Some(next) => cursor = next as usize,
-                None => break,
-            }
-        }
-    }
-    fn read_all(f: &ServiceFixture, c: &Value) {
-        for input in c["inputs"].as_array().unwrap() {
-            read_input(f, c, input["name"].as_str().unwrap());
-        }
-    }
     fn complete(results: HashMap<String, Value>) -> Submission {
         Submission {
             reply: json!({"status":"completed"}),
@@ -584,12 +443,15 @@ mod tests {
         let db = f.db();
         let home = f.home();
         let target = f.add_session(2, 20);
-        let recipient = f.add_session(1, 8);
-        let latest = || delegation::latest(db, &home, "session", &target).unwrap();
+        let other = f.add_session(1, 8);
+        let recipient = target.clone();
+        assert!(delegation::send(db, &home, &target, Mode::Regenerate, &other, "invalid").is_err());
+        assert_eq!(db.mailbox_unread(&other).unwrap(), 0);
+        let latest = || delegation::latest(db, &home, &target).unwrap();
         let send = || {
             delegation::send(
                 db,
-                "session",
+                &home,
                 &target,
                 Mode::Regenerate,
                 &recipient,
@@ -611,7 +473,7 @@ mod tests {
             .unwrap()
             .body
             .contains(mail));
-        assert!(delegation::verify_recipient(db, mail, &target).is_err());
+        assert!(delegation::verify_recipient(db, mail, &other).is_err());
         delegation::verify_recipient(db, mail, &recipient).unwrap();
         db.mailbox_mark(&recipient, mail, 1, true).unwrap();
         assert_eq!(latest().unwrap().state, "read");
@@ -665,37 +527,36 @@ mod tests {
         let f = ServiceFixture::new();
         let db = f.db();
         let target = f.add_session(1, 5);
-        let recipient = f.add_session(1, 5);
+        let other = f.add_session(1, 5);
+        let recipient = target.clone();
         let event = crate::storage::new_id();
         let send = |recipient: &str| {
-            delegation::send(db, "session", &target, Mode::Update, recipient, &event)
+            delegation::send(db, &f.home(), &target, Mode::Update, recipient, &event)
         };
         std::thread::scope(|scope| {
             let concurrent = scope.spawn(|| send(&recipient).unwrap());
             let created = send(&recipient).unwrap();
             assert_ne!(concurrent.join().unwrap(), created);
         });
-        assert!(send(&target).is_err());
-        let current = delegation::latest(db, &f.home(), "session", &target)
-            .unwrap()
-            .unwrap();
+        assert!(send(&other)
+            .unwrap_err()
+            .to_string()
+            .contains("request_conflict"));
+        let current = delegation::latest(db, &f.home(), &target).unwrap().unwrap();
         assert_ne!(current.message_id, event);
         assert_eq!(db.mailbox_unread(&recipient).unwrap(), 1);
         db.mailbox_delete(&recipient, &current.message_id, 1)
             .unwrap();
         assert!(!send(&recipient).unwrap());
         assert_eq!(db.mailbox_unread(&recipient).unwrap(), 0);
-        assert!(delegation::latest(db, &f.home(), "session", &target)
+        assert!(delegation::latest(db, &f.home(), &target)
             .unwrap()
             .is_none());
     }
     #[test]
-    fn current_session_reads_and_submits_without_an_extraction_agent_and_appends_stay_pending() {
+    fn current_session_replays_submissions_and_leaves_later_appends_pending() {
         let f = ServiceFixture::new();
         let id = f.add_session(2, 20);
-        f.db()
-            .set_setting("context.extraction", r#"{"tool":"none","runtime":{}}"#)
-            .unwrap();
         let c = context(f.db(), &f.home(), "session", &id, Mode::Update).unwrap();
         append(&f, &id, "after snapshot", false);
         read_all(&f, &c);
@@ -809,32 +670,12 @@ mod tests {
     }
 
     #[test]
-    fn scope_changes_expiry_and_other_input_names_are_rejected() {
+    fn expiry_and_other_input_names_are_rejected() {
         let f = ServiceFixture::new();
         let id = f.add_session(2, 20);
-        let task =
-            crate::workspace::workstream::create_workstream(f.db(), "scope", "goal", &[]).unwrap();
-        let c = context(f.db(), &f.home(), "task", &task.id, Mode::Update).unwrap();
+        let c = context(f.db(), &f.home(), "session", &id, Mode::Update).unwrap();
         let cid = c["context_id"].as_str().unwrap();
         assert!(read(f.db(), &f.home(), cid, "session-other.jsonl", 0, 8, None).is_err());
-        let mut changed = task.clone();
-        changed.description = "new goal".into();
-        f.db().upsert_workstream(&changed).unwrap();
-        assert_eq!(
-            read(
-                f.db(),
-                &f.home(),
-                cid,
-                &format!("task-{}.jsonl", task.id),
-                0,
-                8,
-                None
-            )
-            .unwrap_err()
-            .code,
-            "stale_result"
-        );
-        let c = context(f.db(), &f.home(), "session", &id, Mode::Update).unwrap();
         let path = directory(&f.home(), c["context_id"].as_str().unwrap()).unwrap();
         let mut scope = load(&path).unwrap();
         scope.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1);

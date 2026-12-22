@@ -8,6 +8,20 @@
 use noending::domain::{AgentTool, Id, Project, Session, Workstream};
 use noending_lib as noending;
 
+/// Point the resolver at a binary that certainly exists so `resolve_install`
+/// never touches PATH (`current_exe` is real on macOS, Windows and Linux).
+pub fn seed_installation(db: &noending::storage::Db, agent: AgentTool) {
+    db.save_installation(&noending::platform::exec_resolver::AgentToolInstallation {
+        agent,
+        executable_path: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .to_string(),
+        version: Some("test".into()),
+    })
+    .unwrap();
+}
+
 pub fn session_desktop(
     home: &noending::workspace::home::NoEndingHome,
     sessions: &[&str],
@@ -125,20 +139,10 @@ pub fn workspace_manager(
     home: &noending::workspace::home::NoEndingHome,
     session: &str,
 ) {
-    let native = home.root.join("test-native-home");
-    std::fs::create_dir_all(&native).unwrap();
-    let roots = noending::skills::Roots {
-        codex: native.join(".codex"),
-        claude: native.join(".claude"),
-        pi: native.join(".pi/agent"),
-        dsh: native.join(".dsh"),
-        home: native,
-    };
     noending::agent::prepare_preset_profiles(
         db,
         home,
         &noending::workspace::wiring::WorkspaceLayer::new(home),
-        &roots,
     )
     .unwrap();
     let agent = db.get_setting("agent.preset.mora.id").unwrap().unwrap();

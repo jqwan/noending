@@ -17,7 +17,7 @@ vi.mock("../../api", () => ({ api: {
   terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(), workspaceSend: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
-const message: MailboxMessage = { origin:"local", id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
+const message: MailboxMessage = { kind:"normal", origin:"local", id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
 const notification: TerminalNotifications = { terminal_id: "t", session_id: "self", managed: false, writing: false, input_revision: 1, draft_revision: null, waiting: false, identity_revision: 2, revision: 1, error: null };
 const navigate = vi.fn();
 const contact = {
@@ -238,11 +238,6 @@ function mountComposer() {
     notification={{ ...notification, managed: true }} refresh={vi.fn().mockResolvedValue(undefined)} />);
 }
 
-it("submits the full user message directly to the bound terminal without writing mail", async () => {
-  mountComposer(); const input = await screen.findByRole("textbox", { name: "发送消息" }); await waitFor(() => expect(input).toHaveProperty("disabled", false));
-  const text = "长消息".repeat(1000); fireEvent.change(input, { target: { value: text } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  await waitFor(() => expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, text, "queue")); expect(api.mailboxSend).not.toHaveBeenCalled();
-});
 it("sends the direct message draft with Enter and leaves newlines and IME confirmation to the input", async () => {
   mountComposer();
   const input = await screen.findByRole("textbox", { name: "发送消息" });
@@ -254,10 +249,11 @@ it("sends the direct message draft with Enter and leaves newlines and IME confir
   expect(fireEvent.keyDown(input, { key: "Enter", repeat: true })).toBe(false);
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
 
-  const body = "请查看报告\n文件在工作区";
+  const body = "请查看报告\n" + "长消息".repeat(1000);
   fireEvent.change(input, { target: { value: body } });
   expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
   await waitFor(() => expect(input).toHaveProperty("value", ""));
+  expect(api.mailboxSend).not.toHaveBeenCalled();
   expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
   expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2, body, "queue");
 });
@@ -436,7 +432,7 @@ it("keeps a failed draft available for retry and clears it when switching recipi
 
 it("renders only local user letters and immutable work instructions", async () => {
   const local = { ...message, origin:"user" as const, sender_session_id:null, sender:undefined };
-  vi.mocked(api.mailboxList).mockResolvedValue({ items:[local,{...message,id:"notice",dispatch_id:"round"},remote],total:3,unread:3,next_cursor:null });
+  vi.mocked(api.mailboxList).mockResolvedValue({ items:[local,{...message,kind:"instruction",id:"notice",dispatch_id:"round"},remote],total:3,unread:3,next_cursor:null });
   mount();
   expect(await screen.findByText("用户")).toBeTruthy();
   expect(screen.getByText("工作指令")).toBeTruthy();
@@ -461,7 +457,7 @@ it("shows the personal agent and device, and replies only to the full remote add
 });
 
 it("opens only a verified local work letter's exact item and protects the original letter",async()=>{
-  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
+  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,kind:"instruction",dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
   vi.mocked(api.taskRead).mockResolvedValueOnce({items:[{id:"task"}]}).mockResolvedValueOnce({id:"dispatch",item_id:"item"});
   mount();
   fireEvent.click(await screen.findByRole("button",{name:/查看来信/}));
@@ -497,11 +493,23 @@ it("copies the complete local ID of each letter even when their prefixes coincid
 
 it("shows answered work in history without presenting it as fresh or marking it read", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ ...message, dispatch_id: "order", dispatch_answered: true }, { ...message, id: "other" }],
+    items: [{ ...message, kind:"instruction", dispatch_id: "order", dispatch_answered: true }, { ...message, id: "other" }],
     total: 2, unread: 1, next_cursor: null,
   });
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   await screen.findByText("已反馈");
   expect(screen.getAllByText("未读")).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
+});
+
+it("labels typed local and remote feedback without interpreting ordinary text", async () => {
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [
+    { ...message, body: "【送验】只是引用" },
+    { ...message, id:"block", kind:"blocked", dispatch_id:"b", reply_to:"work", body:"缺少设备" },
+    { ...remote, id:"review", origin:"remote_session", kind:"review", dispatch_id:"r", reply_to:"work", body:"验证完成" },
+  ], total:3, unread:3, next_cursor:null });
+  mount();
+  expect(await screen.findAllByText("送验")).toHaveLength(1);
+  expect(screen.getByText("受阻")).toBeTruthy();
+  expect(screen.getByText("【送验】只是引用")).toBeTruthy();
 });

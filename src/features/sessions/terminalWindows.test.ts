@@ -36,10 +36,6 @@ afterEach(() => {
   localStorage.removeItem("noending.terminal.windows.screenReader");
 });
 const write = (text: string) => new Promise<void>(resolve => term.write(text, resolve));
-it("leaves native window close available without delivering Alt+F4 to the AgentTool", () => {
-  expect(key("F4", { altKey: true, keyCode: 115 }).defaultPrevented).toBe(false);
-  expect(data).toEqual([]);
-});
 
 it("keeps Chromium composition submission single through xterm's native input path", async () => {
   term.focus();
@@ -97,6 +93,8 @@ it("copies wrapped selections, then leaves Ctrl+C without selection as interrupt
 });
 
 it("keeps AgentTool keys away from window shortcuts and lets Chromium input events deliver punctuation", () => {
+  expect(key("F4", { altKey: true, keyCode: 115 }).defaultPrevented).toBe(false);
+  expect(data).toEqual([]);
   const app = vi.fn();
   window.addEventListener("keydown", app);
   key("k", { ctrlKey: true, keyCode: 75 });
@@ -193,7 +191,6 @@ it("parses coalesced split UTF-8 and VT bytes with modern emoji cell widths", as
   expect(line.getCell(4)!.isBold()).toBeTruthy();
   output.dispose();
 });
-
 
 it("delivers consecutive deliberate keyboard and menu pastes in gesture order", async () => {
   const reads: ((text: string) => void)[] = [];

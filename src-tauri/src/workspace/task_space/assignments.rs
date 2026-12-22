@@ -100,9 +100,15 @@ pub(super) fn review(
     a: &Value,
 ) -> Result<Value> {
     let item = field(a, "item_id")?;
-    let text = field(a, "text")?;
     let approved = a["approved"].as_bool().ok_or_else(invalid)?;
-    let mut data = json!({"approved":approved,"text":text});
+    let text = if a["reply_id"].is_string() && approved {
+        if !a["text"].is_null() {
+            return Err(other("invalid_arguments: 派工通过无需填写意见"));
+        }
+        ""
+    } else {
+        field(a, "text")?
+    };
     let (revision, rework) = if let Some(reply) = a["reply_id"].as_str() {
         let lead = actor.ok_or_else(denied)?;
         let (dispatch,session,current):(String,String,i64)=c.query_row(
@@ -117,23 +123,12 @@ pub(super) fn review(
         if !a["revision"].is_null() && a["revision"] != current {
             return Err(stale());
         }
-        let ended = apply(
-            c,
-            task,
-            actor,
-            "dispatch_cancel",
-            &json!({"task_id":task,"dispatch_id":dispatch,
-            "reason":"负责人核对回信并结束本轮","verified_stop":format!("负责人核验回信 {reply} 后确认收尾")}),
-        )?;
+        // A verdict closes exactly the verified round. Manual stops alone need a reason and proof.
         c.execute(
-            "UPDATE dispatches SET conclusion=?2,approved=?3 WHERE id=?1",
-            params![dispatch, text, approved],
+            "UPDATE dispatches SET active=0,feedback='ended',approved=?2,updated_at=?3 WHERE id=?1",
+            params![dispatch, approved, now()],
         )?;
-        data["dispatch_id"] = dispatch.into();
-        (
-            ended["revision"].as_i64().ok_or_else(invalid)?,
-            (!approved).then_some((lead, session)),
-        )
+        (current, (!approved).then_some((lead, session)))
     } else {
         if !approved {
             return Err(other("invalid_arguments: 打回必须指定当前回信"));
@@ -148,9 +143,8 @@ pub(super) fn review(
          WHERE id=?1 AND task_id=?2 AND revision=?3 AND status IN ('pending','active') RETURNING revision",
         params![item,task,revision,status,conclusion,now()], |r| r.get::<_,i64>(0)
     ).optional()?.ok_or_else(stale)?;
-    let activity = task_flow::record(c, task, Some(item), actor, "task_review", &data)?;
-    let mut reviewed =
-        json!({"item_id":item,"revision":revision,"status":status,"activity_id":activity});
+    task_flow::touch(c, task)?;
+    let mut reviewed = json!({"item_id":item,"revision":revision,"status":status});
     if let Some((lead, session)) = rework {
         let next = queue(
             c,

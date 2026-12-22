@@ -1750,7 +1750,7 @@ fn spawn_prepared(
     let pty = spawn::PtyPair::open()?;
     #[cfg(target_os = "macos")]
     let mut wrapped = if let Some((db, home, scope, state)) = secured.as_ref() {
-        let files = crate::skills::noending_terminal_files(db)?;
+        let files = crate::packages::official::terminal_files(db, home, target.agent)?;
         let cli_bin = files
             .iter()
             .find(|path| path.ends_with("bin/ne"))
@@ -3201,28 +3201,7 @@ mod tests {
     }
 
     #[test]
-    fn continue_ignores_exited_terminals_but_scrollback_stays_attachable() {
-        let registry = registry();
-        let id = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
-        {
-            let records = registry.records.lock().unwrap();
-            let mut record = records[&id].lock().unwrap();
-            record.summary.live = false;
-            record.scrollback.push(b"retained output");
-        }
-        assert!(registry.for_session("session").is_none());
-        let listed = registry.list();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].terminal_id, id);
-        assert!(!listed[0].live);
-        let snapshot = registry.attach(&id).unwrap();
-        assert!(!snapshot.summary.live);
-        assert!(!snapshot.scrollback.is_empty());
-        assert!(registry.reserve_resume("session").is_ok());
-    }
-
-    #[test]
-    fn retained_terminal_list_includes_live_and_exited_in_creation_order() {
+    fn retained_terminals_are_ordered_but_only_live_ones_can_continue() {
         let registry = registry();
         let older = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
         let newer = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
@@ -3232,6 +3211,7 @@ mod tests {
             let mut record = records[&newer].lock().unwrap();
             record.summary.created_at = "2026-10-08T01:00:00Z".into();
             record.summary.live = false;
+            record.scrollback.push(b"retained output");
         }
         let listed = registry.list();
         assert_eq!(listed.len(), 2);
@@ -3241,6 +3221,16 @@ mod tests {
         assert!(listed[1].live);
         assert_eq!(registry.for_session("session").unwrap().terminal_id, older);
         assert!(registry.has_live("session"));
+        let snapshot = registry.attach(&newer).unwrap();
+        assert!(!snapshot.summary.live);
+        assert!(!snapshot.scrollback.is_empty());
+        registry.records.lock().unwrap()[&older]
+            .lock()
+            .unwrap()
+            .summary
+            .live = false;
+        assert!(registry.for_session("session").is_none());
+        assert!(registry.reserve_resume("session").is_ok());
     }
 
     #[test]
@@ -3380,7 +3370,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn terminal_spawn_replays_output_and_reports_exit() {
+    fn terminal_exit_preserves_scrollback_and_refuses_writes() {
         let registry = registry();
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("worker-started");
@@ -3416,6 +3406,8 @@ mod tests {
             replayed.contains("hello-pty"),
             "scrollback must replay after exit, got: {replayed:?}"
         );
+        let err = registry.write(&id, "x").unwrap_err();
+        assert!(err.to_string().contains("已退出"));
     }
 
     #[cfg(unix)]
@@ -3504,19 +3496,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn terminal_write_after_exit_is_refused_with_reason() {
-        let registry = registry();
-        let outcome = spawn_embedded(&sh("exit 0"), &target(&registry, "s-dead")).unwrap();
-        let id = outcome.terminal_id.clone().unwrap();
-        until("terminal to exit", || {
-            registry.attach(&id).ok().filter(|s| !s.summary.live)
-        });
-        let err = registry.write(&id, "x").unwrap_err();
-        assert!(err.to_string().contains("已退出"));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_managed_spawn_preserves_a_live_terminal_and_manages_its_replacement() {
         let registry = registry();
         let live = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
@@ -3540,18 +3519,6 @@ mod tests {
         assert!(registry.notification_state(replacement_id).unwrap().managed);
         assert!(registry.write(replacement_id, "人工输入").is_err());
         registry.close(replacement_id).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resize_updates_geometry_without_panicking() {
-        let registry = registry();
-        let outcome = spawn_embedded(&sh("sleep 5"), &target(&registry, "s-resize")).unwrap();
-        let id = outcome.terminal_id.clone().unwrap();
-        registry.resize(&id, 120, 40).unwrap();
-        let snap = registry.attach(&id).unwrap();
-        assert_eq!((snap.cols, snap.rows), (120, 40));
-        registry.kill_all();
     }
 
     #[cfg(unix)]
@@ -3611,7 +3578,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_explicit_close_kills_the_child_and_removes_the_record() {
+    fn a_running_terminal_can_be_resized_then_closed() {
         let registry = registry();
         let outcome = spawn_embedded(
             &sh("sleep 30"),
@@ -3629,6 +3596,9 @@ mod tests {
         let id = outcome.terminal_id.clone().unwrap();
         assert!(registry.has_live("s-live"));
 
+        registry.resize(&id, 120, 40).unwrap();
+        let snap = registry.attach(&id).unwrap();
+        assert_eq!((snap.cols, snap.rows), (120, 40));
         registry.close(&id).expect("closed");
 
         assert!(!registry.has_live("s-live"));

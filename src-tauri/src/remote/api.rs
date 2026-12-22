@@ -429,9 +429,6 @@ pub(super) fn dispatch(
             let profiles = crate::agent::board_profiles(db, home).map_err(|_| rejected())?;
             let conn = db.read();
             let tx = conn.unchecked_transaction().map_err(|_| rejected())?;
-            let mut owned = tx.prepare(
-                "SELECT id FROM workstreams WHERE owner_agent_id=?1 AND visibility='normal' ORDER BY updated_at DESC,id",
-            ).map_err(|_|rejected())?;
             let mut rows = Vec::new();
             for profile in profiles {
                 let Some(project) =
@@ -441,12 +438,8 @@ pub(super) fn dispatch(
                     continue;
                 };
                 if project.visibility == "normal" {
-                    let task_ids = owned
-                        .query_map([profile.id.to_string()], |r| r.get::<_, String>(0))
-                        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-                        .map_err(|_| rejected())?;
                     rows.push(json!({"id":profile.id,"name":project.name,
-                        "project_id":project.id,"task_ids":task_ids}));
+                        "project_id":project.id}));
                 }
             }
             Ok(json!(rows))
@@ -592,16 +585,7 @@ pub(super) fn dispatch(
         }
         ("GET", ["tasks", id]) => {
             query_allowed(q, &[])?;
-            task_detail(db, id, None)
-        }
-        ("GET", ["tasks", id, "documents", doc]) => {
-            query_allowed(q, &["version"])?;
-            let version = q
-                .get("version")
-                .map(|v| v.parse::<u32>())
-                .transpose()
-                .map_err(|_| invalid())?;
-            task_detail(db, id, Some((doc, version)))
+            task_detail(db, id)
         }
         ("GET", ["requests", id]) => {
             query_allowed(q, &[])?;
@@ -665,7 +649,6 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
             "created_at",
             "updated_at",
             "counts",
-            "owner_agent_id",
             "owner_name",
             "lead_session_id",
         ],
@@ -724,7 +707,6 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "issue",
                         "delivery",
                         "feedback",
-                        "conclusion",
                         "approved",
                         "active",
                         "stop_verified",
@@ -740,34 +722,14 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
 
 // Check the task and read its children in the same snapshot. Remote clients
 // cannot pass arbitrary task commands, authors, file paths or access flags.
-fn task_detail(db: &Db, id: &str, document: Option<(&str, Option<u32>)>) -> CliResult<Value> {
+fn task_detail(db: &Db, id: &str) -> CliResult<Value> {
     let conn = db.read();
     let tx = conn.unchecked_transaction().map_err(|_| rejected())?;
     crate::storage::get_workstream_conn(&tx, id)
         .map_err(|_| rejected())?
         .filter(|t| t.visibility == "normal")
         .ok_or_else(missing)?;
-    let docs = |query: Value| {
-        crate::workspace::task_space::documents::read(&tx, id, &query, None, false)
-            .map_err(|_| missing())
-    };
-    if let Some((doc, version)) = document {
-        let value = docs(json!({"kind":"document","id":doc,"version":version}))?;
-        return Ok(json!({"title":value["title"],"version":value["version"],"body":value["body"]}));
-    }
-    let mut documents = Vec::new();
-    loop {
-        let page = docs(json!({"kind":"documents","offset":documents.len(),"limit":100}))?;
-        for d in page["items"].as_array().ok_or_else(rejected)? {
-            documents.push(json!({"id":d["id"],"title":d["title"],"version":d["version"]}));
-        }
-        if page["more"] != true {
-            break;
-        }
-    }
-    let mut summary = task_projection(&tx, id, true)?;
-    summary["documents"] = Value::Array(documents);
-    Ok(summary)
+    task_projection(&tx, id, true)
 }
 
 #[cfg(test)]
@@ -790,10 +752,10 @@ mod tests {
         db.write()
             .execute(
                 "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
-                    target_session_id,project_id,task_version,native_id,tool,path_id,instruction,
+                    target_session_id,project_id,native_id,tool,path_id,instruction,
                     message_id,proof,reason,active,created_at,updated_at)
-                 VALUES('old',?1,'item',1,'local','lead','target','p',1,'','','','','old-mail','','',0,?2,?2),
-                       ('auto',?1,'item',2,'local','lead','','p',1,'','','','私密原信','private-mail',
+                 VALUES('old',?1,'item',1,'local','lead','target','p','','','','','old-mail','','',0,?2,?2),
+                       ('auto',?1,'item',2,'local','lead','','p','','','','私密原信','private-mail',
                         '私密证明','私密原因',1,?2,?2)",
                 rusqlite::params![task, at],
             )
@@ -805,7 +767,7 @@ mod tests {
                  WHERE dispatch_id='auto';",
             )
             .unwrap();
-        let pending = task_detail(&db, &task, None).unwrap();
+        let pending = task_detail(&db, &task).unwrap();
         let rounds = pending["dispatches"].as_array().unwrap();
         assert_eq!(rounds.len(), 2);
         assert_eq!(rounds[0]["id"], "old");
@@ -819,7 +781,7 @@ mod tests {
                 "id":"auto", "item_id":"item", "round":2, "target_session_id":"",
                 "delivery":"queued", "feedback":"none", "active":true, "stop_verified":false,
                 "created_at":at, "updated_at":at, "automatic":true, "attempt":2,
-                "accepted_at":null, "issue":"暂无可用会话", "conclusion":"", "approved":null
+                "accepted_at":null, "issue":"暂无可用会话", "approved":null
             })
         );
 
@@ -848,7 +810,7 @@ mod tests {
         assert_eq!(local["accepted_at"], accepted);
         assert_eq!(local["automatic"], true);
         assert_eq!(local["issue"], "派工异常");
-        let updated = task_detail(&db, &task, None).unwrap();
+        let updated = task_detail(&db, &task).unwrap();
         let round = &updated["dispatches"][1];
         assert_eq!(round["accepted_at"], accepted);
         assert_eq!(round["target_session_id"], "worker");
@@ -857,8 +819,8 @@ mod tests {
     }
 
     #[test]
-    fn task_documents_respect_the_visible_task_and_requested_version() {
-        use crate::workspace::{task_space::write, workstream::create_workstream};
+    fn task_details_exclude_private_dispatch_data_and_archived_tasks() {
+        use crate::workspace::workstream::create_workstream;
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
@@ -878,19 +840,6 @@ mod tests {
             .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
             .unwrap();
         let other = create_workstream(&db, "审核", "", &[]).unwrap().id;
-        let save = |action: Value| {
-            write(
-                &db,
-                None,
-                "document_save",
-                &action,
-                &crate::storage::new_id(),
-            )
-            .unwrap()
-        };
-        let result = save(json!({"task_id":task,"title":"说明","body":"初稿"}));
-        let id = result["id"].as_str().unwrap();
-        save(json!({"task_id":task,"id":id,"base_version":1,"title":"说明","body":"定稿"}));
         db.write()
             .execute(
                 "INSERT INTO task_items(id,task_id,title,status,description,created_at,updated_at)
@@ -899,18 +848,18 @@ mod tests {
             )
             .unwrap();
         db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
-            project_id,task_version,native_id,tool,path_id,instruction,message_id,proof,created_at,updated_at)
-            VALUES('dispatch',?1,'blocked',1,'local','sender','target','p',1,'native','codex','path','私密工作指令','private-mail','内部投递证明',?2,?2)",
+            project_id,native_id,tool,path_id,instruction,message_id,proof,created_at,updated_at)
+            VALUES('dispatch',?1,'blocked',1,'local','sender','target','p','native','codex','path','私密工作指令','private-mail','内部投递证明',?2,?2)",
             rusqlite::params![task,crate::storage::now()]).unwrap();
         db.write().execute_batch(
             "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
              VALUES('sender','codex','native','test','test');
-             INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at)
-             VALUES('00000000-0000-4000-8000-000000000001','sender','【受阻】硬件缺失','now');
+             INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,kind,reply_to,sender_session_id)
+             VALUES('00000000-0000-4000-8000-000000000001','sender','硬件缺失','now','blocked','private-mail','target');
              INSERT INTO dispatch_replies SELECT id,'dispatch',created_at,0 FROM mailbox_messages WHERE recipient_session_id='sender';
              UPDATE dispatches SET delivery='delivered',feedback='replied' WHERE id='dispatch';"
         ).unwrap();
-        let summary = task_detail(&db, &task, None).unwrap();
+        let summary = task_detail(&db, &task).unwrap();
         assert_eq!(summary["project_ids"], json!(["p"]));
         assert_eq!(tasks(&db, Some("p")).unwrap()[0]["id"], task);
         assert_eq!(tasks(&db, Some("q")).unwrap(), json!([]));
@@ -932,28 +881,17 @@ mod tests {
         assert!(listed.get("items").is_none());
         assert_eq!(listed["counts"], summary["counts"]);
         assert!(listed.get("dispatches").is_none());
-        for text in ["私密工作指令", "内部投递证明", "private-mail", "定稿"] {
+        for text in ["私密工作指令", "内部投递证明", "private-mail"] {
             assert!(!list.to_string().contains(text));
             assert!(!summary.to_string().contains(text));
         }
-        assert_eq!(
-            summary["documents"][0],
-            json!({"id":id,"title":"说明","version":2})
-        );
-        let version = Some((id, Some(1)));
-        assert_eq!(
-            task_detail(&db, &task, version).unwrap(),
-            json!({"title":"说明","version":1,"body":"初稿"})
-        );
-        assert!(task_detail(&db, &other, version).is_err());
         db.write()
             .execute(
                 "UPDATE workstreams SET visibility='archived' WHERE id=?1",
                 [&task],
             )
             .unwrap();
-        assert!(task_detail(&db, &task, version).is_err());
-        assert!(task_detail(&db, &task, None).is_err());
+        assert!(task_detail(&db, &task).is_err());
         let visible = tasks(&db, None).unwrap();
         assert_eq!(visible.as_array().unwrap().len(), 1);
         assert_eq!(visible[0]["id"], other);

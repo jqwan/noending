@@ -81,7 +81,6 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     project: id => request("/projects/" + enc(id)),
     tasks: projectId => request("/tasks" + query({ project_id: projectId })),
     task: id => request("/tasks/" + enc(id)),
-    taskDocument: (task, id, version) => request("/tasks/" + enc(task) + "/documents/" + enc(id) + query({ version })),
   };
 }
 export const mobileApi = createMobileApi((path, body, device, signal) => fetchRemote(path, body, undefined, device, signal));

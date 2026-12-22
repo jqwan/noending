@@ -22,7 +22,7 @@ const cases: { entry: NavigationItem; route: Route }[] = [
   { entry: item({ kind: "session", ref_id: "s", title: "Conversation", hint: "/repo" }), route: { view: "session", sessionId: "s", initialTitle: "Conversation", initialTool: "codex" } },
   { entry: item({ kind: "skill", ref_id: "review", title: "Review Skill", hint: "Code review helper", agent: null }), route: { view: "skill", resourceId: "review", initialTitle: "Review Skill" } },
   { entry: item({ kind: "agent", ref_id: "ap", title: "Mom", agent: null }), route: { view: "project", projectId: "ap", initialTitle: "Mom", entry: "agent", fromAgents: true } },
-  { entry: item({ kind: "schedule_template", ref_id: "schedule", title: "Heartbeat", agent: null }), route: { view: "schedule-template", templateId: "schedule", initialTitle: "Heartbeat" } },
+  { entry: item({ kind: "schedule_template", ref_id: "schedule", title: "Daily check", agent: null }), route: { view: "schedule-template", templateId: "schedule", initialTitle: "Daily check" } },
   { entry: item({ kind: "package", ref_id: "package", title: "Toolkit", agent: null }), route: { view: "package", packageId: "package", initialTitle: "Toolkit" } },
 ];
 it("opens the appropriate detail for each kind in a mixed result list", async () => {
@@ -37,17 +37,6 @@ it("opens the appropriate detail for each kind in a mixed result list", async ()
     expect(navigate).toHaveBeenLastCalledWith(route);
   }
   expect(onClose).toHaveBeenCalledTimes(cases.length);
-});
-
-it("ignores obsolete object kinds while keeping current results keyboard-accessible", async () => {
-  const removed = item({ kind: "obsolete" as NavigationItem["kind"], title: "旧收藏" });
-  vi.mocked(api.lookupNavigation).mockResolvedValue({ items: [removed, item()], has_more: false });
-  const navigate = vi.fn();
-  render(<CommandPalette navigate={navigate} onClose={vi.fn()} />);
-  await screen.findByRole("option", { name: /Codex/ });
-  expect(screen.queryByText("旧收藏")).toBeNull();
-  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-  expect(navigate).toHaveBeenCalledWith({ view: "agent-tools", agent: "codex" });
 });
 
 it("discards superseded lookup responses and never opens a stale result while typing", async () => {
@@ -73,12 +62,14 @@ it("discards superseded lookup responses and never opens a stale result while ty
 });
 
 it("supports keyboard selection without treating IME confirmation as navigation", async () => {
+  const unknown = item({ kind: "unknown" as NavigationItem["kind"], title: "未知类型" });
   const project = cases[1].entry;
-  vi.mocked(api.lookupNavigation).mockResolvedValue({ items: [item(), project], has_more: false });
+  vi.mocked(api.lookupNavigation).mockResolvedValue({ items: [unknown, item(), project], has_more: false });
   const navigate = vi.fn();
   const onClose = vi.fn();
   render(<CommandPalette navigate={navigate} onClose={onClose} />);
   await screen.findByRole("option", { name: /Project/ });
+  expect(screen.queryByText("未知类型")).toBeNull();
   const input = screen.getByRole("combobox");
   fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
   expect(navigate).not.toHaveBeenCalled();

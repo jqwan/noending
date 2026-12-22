@@ -1,6 +1,7 @@
 //! Persistent inboxes are separate from ingested conversation history.
 use super::{new_id, now, Db};
 use crate::error::{other, Result};
+use crate::mailbox::ReplyKind;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +15,7 @@ pub struct MailboxSender {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxMessage {
+    pub kind: String,
     pub id: String,
     pub recipient_session_id: String,
     /// None is the desktop user; CLI/MCP must always provide a valid Session.
@@ -49,6 +51,7 @@ pub struct MailboxPage<T = MailboxMessage> {
 }
 #[derive(Serialize)]
 pub(crate) struct MailboxHeader {
+    kind: String,
     id: String,
     sender_session_id: Option<String>,
     created_at: String,
@@ -58,7 +61,7 @@ pub(crate) struct MailboxHeader {
 }
 
 const MESSAGE_COLUMNS: &str =
-    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id,dispatch_answered";
+    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,origin,peer_id,remote_id,dispatch_answered,kind";
 
 // Only suppress the original. Its replies carry the same dispatch_id but
 // remain normal incoming mail for the sender. A committed reply still counts
@@ -72,7 +75,7 @@ const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
 )) AS dispatch_answered FROM visible_mailbox_messages m) AS inbox";
 // Reopening a session and processing new arrivals must use the same filter.
 // Replies are normal arrivals even though they have a dispatch_id.
-const REMINDABLE: &str = "NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
+const REMINDABLE: &str = "m.kind!='instruction'
     AND m.wake_seen=0";
 const UNREAD: &str = "read_at IS NULL AND NOT dispatch_answered";
 
@@ -89,7 +92,7 @@ const MESSAGES: Projection<MailboxMessage> = Projection {
 };
 
 const HEADERS: Projection<MailboxHeader> = Projection {
-    columns: "id,sender_session_id,created_at,read_at,revision,dispatch_answered",
+    columns: "id,sender_session_id,created_at,read_at,revision,dispatch_answered,kind",
     decode: |r| {
         Ok(MailboxHeader {
             id: r.get(1)?,
@@ -98,6 +101,7 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             read_at: r.get(4)?,
             revision: r.get(5)?,
             dispatch_answered: r.get(6)?,
+            kind: r.get(7)?,
         })
     },
     enrich: |_, _| Ok(()),
@@ -118,6 +122,7 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         revision: r.get(offset + 6)?,
         dispatch_id: r.get(offset + 7)?,
         dispatch_answered: r.get(offset + 12)?,
+        kind: r.get(offset + 13)?,
         reply_to: r.get(offset + 8)?,
     })
 }
@@ -153,7 +158,7 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     }
     Ok(c.query_row(
         "SELECT m.id,m.recipient_session_id,m.sender_session_id,m.body,m.created_at,m.read_at,m.revision,d.id,
-                m.reply_to,m.origin,m.peer_id,m.remote_id,0
+                m.reply_to,m.origin,m.peer_id,m.remote_id,0,m.kind
          FROM mailbox_messages m JOIN dispatches d ON d.message_id=m.id
          WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
         params![session,id],row)?)
@@ -225,6 +230,7 @@ struct Incoming<'a> {
     remote: Option<&'a str>,
     seq: Option<u64>,
     reply: Option<&'a str>,
+    kind: ReplyKind,
 }
 impl<'a> Incoming<'a> {
     fn event(
@@ -244,6 +250,7 @@ impl<'a> Incoming<'a> {
             remote: None,
             seq: None,
             reply: None,
+            kind: ReplyKind::Normal,
         }
     }
     fn save(&self, c: &Connection, id: &str, keys: &[String]) -> Result<(String, String, bool)> {
@@ -265,6 +272,7 @@ impl<'a> Incoming<'a> {
             self.remote,
             self.seq,
             self.reply,
+            self.kind,
         ))?;
         let digest = format!("{:x}", Sha256::digest(payload));
         let mut prior = None;
@@ -293,8 +301,8 @@ impl<'a> Incoming<'a> {
             return Ok((mid, stamp, false));
         }
         let stamp = now();
-        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,event_key,peer_id,remote_id,remote_seq,reply_to)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.origin,self.event,self.peer,self.remote,self.seq,self.reply])?;
+        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,event_key,peer_id,remote_id,remote_seq,reply_to,kind)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.origin,self.event,self.peer,self.remote,self.seq,self.reply,self.kind.as_str()])?;
         for k in keys {
             c.execute("INSERT INTO mailbox_delivery_receipts(k,message_id,digest,created_at,recipient_session_id) VALUES(?,?,?,?,?)",params![k,id,digest,stamp,self.session])?;
         }
@@ -345,7 +353,7 @@ fn active_recipient(c: &Connection, session: &str) -> Result<bool> {
 
 pub(crate) enum LocalTarget<'a> {
     Session(&'a str),
-    Reply(&'a str),
+    Reply(&'a str, ReplyKind),
 }
 
 fn cli_key(sender: &str, event: &str) -> Result<String> {
@@ -383,7 +391,7 @@ impl Db {
         let mut writer = self.write();
         let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         require_session(&tx, current)?;
-        let (to, reply) = match target {
+        let (to, reply, kind) = match target {
             LocalTarget::Session(session) => {
                 if session == current {
                     return Err(other("不能给自己发送信箱消息"));
@@ -392,15 +400,22 @@ impl Db {
                     return Err(other("互联地址不能用于本地投递"));
                 }
                 require_session(&tx, session)?;
-                (session.to_owned(), None)
+                (session.to_owned(), None, ReplyKind::Normal)
             }
-            LocalTarget::Reply(original) => {
+            LocalTarget::Reply(original, kind) => {
+                if kind != ReplyKind::Normal
+                    && !crate::workspace::dispatch::can_report(&tx, current, original)?
+                {
+                    return Err(other(
+                        "invalid_state: 送验或受阻必须回复本人当前有效的工作指令",
+                    ));
+                }
                 require_id(original)?;
                 // A model can reply with the exact ID before ingestion observes its
                 // native turn. Never make an unattempted instruction addressable.
                 let to=tx.query_row("SELECT m.sender_session_id FROM mailbox_messages m
          LEFT JOIN dispatches d ON d.message_id=m.id
-         WHERE m.id=?1 AND m.recipient_session_id=?2 AND m.origin='local' AND (NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id) OR
+         WHERE m.id=?1 AND m.recipient_session_id=?2 AND m.origin='local' AND (m.kind!='instruction' OR
            (d.attempted_at IS NOT NULL AND d.delivery IN ('sending','queued','delivered','uncertain')
             AND d.target_session_id=?2 AND d.sender_session_id=m.sender_session_id
             AND d.workspace_id=(SELECT value FROM settings WHERE key='dispatch.workspace_id')))",
@@ -410,27 +425,19 @@ impl Db {
                 if !active_recipient(&tx, &to)? {
                     return Err(other("原发件会话已不可用"));
                 }
-                (to, Some(original))
+                (to, Some(original), kind)
             }
         };
         let id = new_id();
         let (id, stamp, fresh) = if let Some(key) = event {
             let mut incoming = Incoming::event(&to, Some(current), body, "local", key);
             incoming.reply = reply;
+            incoming.kind = kind;
             incoming.save(&tx, &id, &[cli_key(current, key)?])?
         } else {
-            insert_message(&tx, &id, &to, Some(current), body)?;
-            if let Some(original) = reply {
-                tx.execute(
-                    "UPDATE mailbox_messages SET reply_to=? WHERE id=?",
-                    params![original, id],
-                )?;
-            }
-            let stamp = tx.query_row(
-                "SELECT created_at FROM mailbox_messages WHERE id=?",
-                [&id],
-                |r| r.get(0),
-            )?;
+            let stamp = now();
+            tx.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,reply_to,kind)
+             VALUES(?,?,?,?,?,?,?)",params![id,to,current,body,stamp,reply,kind.as_str()])?;
             (id, stamp, true)
         };
         if let Some(original) = reply.filter(|_| fresh) {
@@ -447,7 +454,18 @@ impl Db {
         original: &str,
         body: &str,
     ) -> Result<MailboxMessage> {
-        let (receipt, _) = self.mailbox_local(current, LocalTarget::Reply(original), body, None)?;
+        self.reply_kind(current, original, body, ReplyKind::Normal)
+    }
+    #[cfg(test)]
+    pub(crate) fn reply_kind(
+        &self,
+        current: &str,
+        original: &str,
+        body: &str,
+        kind: ReplyKind,
+    ) -> Result<MailboxMessage> {
+        let (receipt, _) =
+            self.mailbox_local(current, LocalTarget::Reply(original, kind), body, None)?;
         self.mailbox_read(
             receipt["session"].as_str().unwrap(),
             receipt["message_id"].as_str().unwrap(),
@@ -465,6 +483,7 @@ impl Db {
         body: &str,
         user: bool,
         reply_to: Option<&str>,
+        kind: ReplyKind,
     ) -> Result<Option<(String, bool)>> {
         require_id(peer_id)?;
         require_id(remote_id)?;
@@ -484,7 +503,20 @@ impl Db {
         if !active_recipient(&tx, session)? {
             return Ok(None);
         }
+        if kind != ReplyKind::Normal
+            && (user
+                || !crate::workspace::linked_tasks::feedback_allowed(
+                    &tx,
+                    peer_id,
+                    reply_to.unwrap_or_default(),
+                    sender,
+                    session,
+                )?)
+        {
+            return Ok(None);
+        }
         let incoming = Incoming {
+            kind,
             session,
             sender: Some(sender),
             body,
@@ -577,6 +609,7 @@ impl Db {
             )? {
             // A replay is a receipt, not a request to restore deleted content.
             MailboxMessage {
+                kind: "normal".into(),
                 id,
                 recipient_session_id: session.into(),
                 sender_session_id: None,
@@ -977,6 +1010,7 @@ mod tests {
                 body,
                 true,
                 Some(&original),
+                ReplyKind::Normal,
             )
         };
         let (id, fresh) = send(&db, &peer, &remote, 7, "a", "same").unwrap().unwrap();

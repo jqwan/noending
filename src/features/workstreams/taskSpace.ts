@@ -14,16 +14,13 @@ export type Priority = keyof typeof priorityLabels;
 export const options = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
 
 export interface Activity {
-  id: number; item_id?: string; kind: string; actor: string | null; created_at: string;
-  data: {
-    dispatch_id?: string; delivery?: Dispatch["delivery"]; feedback?: Dispatch["feedback"];
-    text?: string; approved?: boolean; title?: string};
+  id: number; kind: string; actor: string | null; created_at: string; lead_session_id?: string | null;
 }
 export interface Dispatch extends DispatchState {
   id:string; item_id:string; round:number; sender_session_id:string;
-  project_id?:string; instruction?:string; message_id?:string;
+  project_id?:string|null; instruction?:string; message_id?:string;
   reason?:string; proof?:string; confirmed_at?:string; created_at:string;
-  replies?: {message_id:string; late:boolean; created_at:string; body?:string}[];
+  replies?: {kind?:import("../sessions/mailboxOrigin").MailKind; message_id:string; late:boolean; created_at:string; body?:string}[];
 }
 export function unresolved(d: Dispatch) {
   return d.active || (["uncertain","delivered"].includes(d.delivery) && !stopVerified(d));
@@ -36,22 +33,11 @@ export interface FlowItem extends TaskItem {
 }
 export interface Overview extends WorkstreamCardData {
   version:number; status:TaskStatus; priority:Priority;
-  can_manage:boolean; can_edit_documents:boolean; transfer_agent_id?:string;
+  can_manage:boolean;
   reconcile_pending?: { dispatch_id: string; message_id: string; created_at: string }[];
   next_cursor?:number; activities:Activity[]; dispatches:Dispatch[];
   items: FlowItem[];
 }
-export interface Doc {
-  id: string; title: string; version: number; item_ids: string[]; author: string | null;
-  updated_at: string; summary: string; can_edit: boolean;
-}
-export interface DocumentView extends Doc {
-  body: string; current_version: number;
-  versions: { version: number; author: string | null; summary: string; created_at: string }[];
-}
-export type DocumentPage = {items: Doc[]; more: boolean; snapshot: number};
-
-
 export const taskOverview = createReadResource(id => api.taskRead<Overview>("task_get", {task_id:id}));
 
 export function useOverview(id: string) {
@@ -83,7 +69,7 @@ export function useTaskWrite(taskId: string) {
   };
 }
 
-export function useSpaceQuery<T>(taskId: string, query: {kind:"task_get"|"document_get"|"document_list"} & Record<string, unknown>, refreshKey?: string | number, enabled=true) {
+export function useSpaceQuery<T>(taskId: string, query: {kind:"task_get"|"task_leads"} & Record<string, unknown>, refreshKey?: string | number, enabled=true) {
   const [retry, setRetry] = useState(0);
   const key = JSON.stringify([taskId, query]);
   const [state, setState] = useState<{key: string; value?: T; error?: string}>();

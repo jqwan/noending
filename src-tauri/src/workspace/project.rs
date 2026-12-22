@@ -429,64 +429,7 @@ pub fn rename_project(
     name: &str,
 ) -> Result<Project> {
     let _profile_lock = crate::agent::lock(home)?;
-    rename_project_locked(db, home, id, name)
-}
-
-/// The caller holds the profile lock across identity lookup and rename.
-pub(crate) fn rename_project_locked(
-    db: &Db,
-    home: &super::home::NoEndingHome,
-    id: &str,
-    name: &str,
-) -> Result<Project> {
-    rename_project_checked_locked(db, home, id, name, None, |_| Ok(()))
-}
-
-/// Check session/target preconditions in the same transaction as the rename.
-/// The caller holds the profile lock for the duration of the rename.
-pub(crate) fn rename_project_checked_locked(
-    db: &Db,
-    home: &super::home::NoEndingHome,
-    id: &str,
-    name: &str,
-    expected: Option<(uuid::Uuid, &str)>,
-    check: impl FnOnce(&Connection) -> Result<()>,
-) -> Result<Project> {
-    let mut write = crate::agent::IdentityWrite {
-        expected,
-        ..Default::default()
-    };
-    let renamed = db.tx(|tx| {
-        check(tx)?;
-        let project = crate::storage::workspace::rename_project_conn(tx, id, name)?;
-        crate::agent::sync_project_identity(tx, home, &project, &mut write)?;
-        Ok(project)
-    });
-    match renamed {
-        // If recovery or SQLite failed after the file write, restore the projection
-        // from the committed Project name while still holding the archive lock.
-        Err(error) if write.published => {
-            let conn = db.read();
-            let restore = get_project_conn(&conn, id).and_then(|project| {
-                if let Some(project) = project {
-                    crate::agent::sync_project_identity(
-                        &conn,
-                        home,
-                        &project,
-                        &mut Default::default(),
-                    )?;
-                }
-                Ok(())
-            });
-            match restore {
-                Ok(()) => Err(error),
-                Err(restore_error) => Err(other(format!(
-                    "{error}；恢复智能体身份文件失败：{restore_error}"
-                ))),
-            }
-        }
-        result => result,
-    }
+    db.tx(|tx| crate::storage::workspace::rename_project_conn(tx, id, name))
 }
 
 // The target identity frozen at dispatch time must not follow a path to
@@ -503,55 +446,29 @@ fn revoke_project_queue(conn: &Connection, project: &str) -> Result<()> {
          WHERE active=1 AND (project_id=?1 OR EXISTS(
             SELECT 1 FROM project_session_membership m
             WHERE m.project_id=?1 AND m.session_id=dispatches.sender_session_id))
-         RETURNING id,task_id,item_id,delivery",
+         RETURNING task_id,item_id",
     )?;
     let pending = query
         .query_map(rusqlite::params![project, reason, stamp], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, task, item, delivery) in pending {
+    for (task, item) in pending {
         conn.execute(
             "UPDATE task_items SET revision=revision+1,updated_at=?2 WHERE id=?1",
             rusqlite::params![item, stamp],
         )?;
-        super::task_flow::record(
-            conn,
-            &task,
-            Some(&item),
-            None,
-            "dispatch_cancel",
-            &serde_json::json!({"dispatch_id":id,"delivery":delivery,"reason":reason}),
-        )?;
+        super::task_flow::touch(conn, &task)?;
     }
     Ok(())
 }
 
-fn project_link_changed(
-    conn: &Connection,
-    task: &str,
-    previous: &str,
-    replacement: Option<&str>,
-) -> Result<()> {
+fn project_link_changed(conn: &Connection, task: &str) -> Result<()> {
     conn.execute(
         "UPDATE workstreams SET version=version+1 WHERE id=?1",
         [task],
     )?;
-    super::task_flow::record(
-        conn,
-        task,
-        None,
-        None,
-        "task_update",
-        &serde_json::json!({
-            "removed_project_id":previous,"replacement_project_id":replacement
-        }),
-    )?;
+    super::task_flow::touch(conn, task)?;
     Ok(())
 }
 
@@ -679,20 +596,11 @@ pub fn delete_project_permanently(
         revoke_project_queue(tx, id)?;
         tx.execute("DELETE FROM workstream_projects WHERE project_id=?1", [id])?;
         for task in tasks {
-            project_link_changed(tx, &task, id, None)?;
+            project_link_changed(tx, &task)?;
         }
-        if let Some((agent_id, path_id)) =
+        if let Some((_, path_id)) =
             crate::storage::agent_profiles::registration_for_project(tx, id)?
         {
-            let unresolved: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workstreams WHERE owner_agent_id=?1
-                    AND status NOT IN ('paused','completed','cancelled'))",
-                [agent_id.to_string()],
-                |r| r.get(0),
-            )?;
-            if unresolved {
-                return Err(other("智能体仍有未结束的任务，请先移交或暂停任务"));
-            }
             let home = home.ok_or_else(|| other("NoEnding Home 未初始化"))?;
             let path = paths
                 .iter()
@@ -1153,7 +1061,7 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     for task in &affected_tasks {
-        project_link_changed(conn, task, &loser.id, Some(&survivor.id))?;
+        project_link_changed(conn, task)?;
     }
     conn.execute("INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) SELECT workstream_id,?1 FROM workstream_projects WHERE project_id=?2",rusqlite::params![survivor.id,loser.id])?;
     // Preserve the canonical Git owner's lifecycle during identity merges.
@@ -1367,8 +1275,6 @@ pub struct ProjectDetail {
     /// Missing, physically absent paths with neither Session nor Agent references.
     pub cleanable_missing_path_ids: Vec<String>,
     pub workstreams: Vec<ProjectWorkstream>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub agent_workstreams: Vec<ProjectWorkstream>,
     pub sessions: Vec<SessionListItem>,
     /// The linked repository's remote URL (origin preferred), read from the
     /// git identity the Project anchors on. `None` for a directory project or
@@ -1407,19 +1313,6 @@ pub fn project_detail(
     let workstreams = project_tasks(
         crate::storage::workstream_projects::workstreams_for_project(&db.read(), project_id)?,
     );
-    let agent_workstreams = match &agent {
-        Some(agent) => {
-            let conn = db.read();
-            let mut st = conn.prepare(
-                "SELECT * FROM workstreams WHERE owner_agent_id=?1 ORDER BY updated_at DESC,id",
-            )?;
-            let tasks = st
-                .query_map([agent.id.to_string()], crate::storage::row_workstream)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            project_tasks(tasks)
-        }
-        None => Vec::new(),
-    };
     let sessions = db.project_session_items(project_id)?;
     let remote_url = match project.git_id.as_deref() {
         Some(git_id) => {
@@ -1441,7 +1334,6 @@ pub fn project_detail(
         .collect();
     Ok(Some(ProjectDetail {
         cleanable_missing_path_ids,
-        agent_workstreams,
         purpose,
         agent,
         project,

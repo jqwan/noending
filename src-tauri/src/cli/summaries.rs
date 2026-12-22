@@ -44,7 +44,6 @@ pub(super) fn page(
     }
     use super::service::Kind;
     let allowed = serde_json::to_string(&json!({
-        "task": access.scoped_ids(Kind::Task),
         "session": access.scoped_ids(Kind::Session)
     }))?;
     let fingerprint = items::fingerprint(&tx, &filter, &allowed)?;

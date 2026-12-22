@@ -560,16 +560,9 @@ mod tests {
         let base = temp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(base.join("work").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        let roots = crate::skills::Roots {
-            home: base.join("user"),
-            codex: base.join("user/.codex"),
-            claude: base.join("user/.claude"),
-            pi: base.join("user/.pi/agent"),
-            dsh: base.join("user/.dsh"),
-        };
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
-        agent::prepare_preset_profiles(&db, &home, &layer, &roots).unwrap();
+        agent::prepare_preset_profiles(&db, &home, &layer).unwrap();
         let id =
             crate::storage::agent_profiles::registered_agents(&db.read(), false).unwrap()[0].id;
         let paths_before = db.list_workspace_paths().unwrap().len();
@@ -594,7 +587,7 @@ mod tests {
         mac::migrate(&home).unwrap();
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
-        agent::prepare_preset_profiles(&db, &home, &layer, &roots).unwrap();
+        agent::prepare_preset_profiles(&db, &home, &layer).unwrap();
         assert_eq!(
             crate::storage::isolated_ingest_root(&db.read()).unwrap(),
             home.root.join("terminal-state")
@@ -612,16 +605,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(same.path.id, path_id);
-        let second = agent::create_profile_with_roots(
+        let second = agent::create_profile(
             &db,
             &home,
             &layer,
             agent::AgentCreate {
                 name: "New".into(),
-                soul_md: None,
                 template: None,
             },
-            &roots,
         )
         .unwrap();
         assert_ne!(second.id, project);

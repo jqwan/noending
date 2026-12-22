@@ -10,24 +10,12 @@ pub(super) struct Member {
     pub key: &'static str,
     pub name: &'static str,
     pub template_id: Uuid,
-    pub focus: &'static str,
-}
-
-impl Member {
-    pub fn heartbeat(&self) -> String {
-        format!("{}\n{}\n", super::files::STANDARD_HEARTBEAT, self.focus)
-    }
-
-    pub fn setting(&self) -> String {
-        format!("agent.preset.{}.id", self.key)
-    }
 }
 
 pub(super) const MORA: Member = Member {
     key: "mora",
     name: "Mora",
     template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
-    focus: "看一眼手上几件事的交接处。有没有人等着一个决定，或者两边都以为对方会接手？有的话，找当事人把下一步说清。",
 };
 pub(super) const MEMBERS: &[Member] = &[MORA];
 
@@ -47,78 +35,52 @@ pub(super) fn matches(current: &str, revisions: &str) -> bool {
     revisions.split_whitespace().any(|value| value == current)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Field {
-    Guide,
-    Heartbeat,
+pub(super) const GUIDE_NAME: &str = "AGENTS.md";
+
+pub(super) fn guide_key(id: Uuid) -> String {
+    format!("agent.preset.defaults.{id}.{GUIDE_NAME}")
 }
-pub(super) use Field::*;
 
-impl Field {
-    pub fn name(self) -> &'static str {
-        match self {
-            Guide => "AGENTS.md",
-            Heartbeat => "HEARTBEAT.md",
-        }
+pub(super) fn follows(current: &str, installed: Option<&str>) -> bool {
+    match installed {
+        Some(revisions) => matches(current, revisions),
+        None => PREVIOUS_ENTRY_REVISIONS.contains(&current),
     }
+}
 
-    pub fn key(self, id: Uuid) -> String {
-        let key = self.name();
-        format!("agent.preset.defaults.{id}.{key}")
-    }
-
-    fn legacy(self) -> &'static [&'static str] {
-        match self {
-            Guide => PREVIOUS_ENTRY_REVISIONS,
-            Heartbeat => PREVIOUS_HEARTBEATS,
-        }
-    }
-
-    pub fn follows(self, current: &str, installed: Option<&str>) -> bool {
-        match installed {
-            Some(revisions) => matches(current, revisions),
-            None => self.legacy().contains(&current),
-        }
-    }
-
-    pub fn refresh(
-        self,
-        db: &Db,
-        id: Uuid,
-        text: &str,
-        desired: &str,
-        write: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        let key = self.key(id);
-        let installed = db.get_setting(&key)?;
-        let current = fingerprint(text);
-        let desired = fingerprint(desired);
-        if current != desired {
-            if !self.follows(&current, installed.as_deref()) {
-                if installed.is_none() {
-                    // The legacy field was already customized when first seen.
-                    db.set_setting(&key, "")?;
-                }
-                return Ok(());
+pub(super) fn refresh(
+    db: &Db,
+    id: Uuid,
+    text: &str,
+    desired: &str,
+    write: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let key = guide_key(id);
+    let installed = db.get_setting(&key)?;
+    let current = fingerprint(text);
+    let desired = fingerprint(desired);
+    if current != desired {
+        if !follows(&current, installed.as_deref()) {
+            if installed.is_none() {
+                // The legacy field was already customized when first seen.
+                db.set_setting(&key, "")?;
             }
-            // A crash between publishing the document and finalizing its
-            // receipt can leave either revision on disk.
-            db.set_setting(&key, &format!("{current} {desired}"))?;
-            write()?;
+            return Ok(());
         }
-        if installed.as_deref() != Some(desired.as_str()) {
-            db.set_setting(&key, &desired)?;
-        }
-        Ok(())
+        // A crash between publishing the document and finalizing its
+        // receipt can leave either revision on disk.
+        db.set_setting(&key, &format!("{current} {desired}"))?;
+        write()?;
     }
+    if installed.as_deref() != Some(desired.as_str()) {
+        db.set_setting(&key, &desired)?;
+    }
+    Ok(())
 }
 
-const PREVIOUS_HEARTBEATS: &[&str] = &[
-    "a5f1634886914357e91c777ee29aa7d8f3682e1f6371b3018cb8274d26c3e8ff",
-    "f48426108d5eecd00ed79342de22dd540c6ac87a7955ada5c1e5782e200d06bb",
-    "91913e4286acc7b1ffa72971098e0cb5697211e0550ab8f58d15c0ec1d595de5",
-];
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
+    "35059c651ef572bee05285f3b4da9ca6af9204e1cb2cf2d693a73b5225e59b8e",
+    "159233959658706e37ddf7eb3cfa30460f1c9aa1083f6d90cb161717aecf00f6",
     "998a89fd35bd6c295c18c24551c713c1c9eb3e4f5a7bdd6fb4292497ddcab663",
     "64ed4bf273a27751e0112aa34033e140a609136dc99d56051101481b19ccaa76",
     "c51c7e9c6e6ca57b4efbf1f651f52542e174cdaefc94e6fb93dfa61cfbfbc62a",
@@ -138,32 +100,8 @@ const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{files, AgentTemplateDocuments};
+    use crate::agent::files;
     use std::fs;
-
-    #[test]
-    fn free_form_soul_is_optional_and_never_reseeded() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let db = Db::open(&root.join("test.db")).unwrap();
-        let id = Uuid::new_v4();
-        files::initialize_profile(root, &AgentTemplateDocuments::default()).unwrap();
-        let path = root.join("SOUL.md");
-        assert!(!path.exists());
-        let key = format!("agent.preset.defaults.{id}.SOUL.md");
-        let original = "原来的预置内容";
-        fs::write(&path, original).unwrap();
-        db.set_setting(&key, &fingerprint(original)).unwrap();
-        files::retire_soul(&db, id, root, true).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "");
-        fs::write(&path, "想留给自己的一句话。").unwrap();
-        files::retire_soul(&db, id, root, true).unwrap();
-        files::refresh_defaults(&db, id, root, Some(&MORA)).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "想留给自己的一句话。");
-        fs::remove_file(&path).unwrap();
-        files::refresh_defaults(&db, id, root, Some(&MORA)).unwrap();
-        assert!(!path.exists());
-    }
 
     #[test]
     fn interrupted_default_write_only_accepts_the_old_or_new_revision() {
@@ -171,25 +109,23 @@ mod tests {
         let db = Db::open(&dir.path().join("test.db")).unwrap();
         for current in ["before\r\n", "after", "edited"] {
             let id = Uuid::new_v4();
-            Guide
-                .refresh(&db, id, "before\n", "before\n", || panic!("no change"))
-                .unwrap();
-            assert!(Guide
-                .refresh(&db, id, "before\n", "after", || Err(crate::error::other(
+            refresh(&db, id, "before\n", "before\n", || panic!("no change")).unwrap();
+            assert!(
+                refresh(&db, id, "before\n", "after", || Err(crate::error::other(
                     "interrupted"
                 )))
-                .is_err());
+                .is_err()
+            );
             let mut updated = false;
-            Guide
-                .refresh(&db, id, current, "next", || {
-                    updated = true;
-                    Ok(())
-                })
-                .unwrap();
+            refresh(&db, id, current, "next", || {
+                updated = true;
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(updated, current != "edited");
             if updated {
                 assert_eq!(
-                    db.get_setting(&Guide.key(id)).unwrap(),
+                    db.get_setting(&guide_key(id)).unwrap(),
                     Some(fingerprint("next"))
                 );
             }
@@ -202,25 +138,15 @@ mod tests {
         let root = dir.path();
         let db = Db::open(&root.join("test.db")).unwrap();
         let id = Uuid::new_v4();
-        for field in [Guide, Heartbeat] {
-            let old = format!("{}\n", field.name());
-            db.set_setting(&field.key(id), &fingerprint(&old)).unwrap();
-            fs::write(root.join(field.name()), old.replace('\n', "\r\n")).unwrap();
-        }
-        files::refresh_defaults(&db, id, root, None).unwrap();
-        for (field, default) in [
-            (Guide, files::STANDARD_ENTRY),
-            (Heartbeat, files::STANDARD_HEARTBEAT),
-        ] {
-            assert_eq!(
-                fs::read_to_string(root.join(field.name())).unwrap(),
-                default
-            );
-            fs::remove_file(root.join(field.name())).unwrap();
-        }
-        files::refresh_defaults(&db, id, root, None).unwrap();
-        assert!(root.join("AGENTS.md").is_file());
-        assert!(root.join("HEARTBEAT.md").is_file());
+        let path = root.join(GUIDE_NAME);
+        db.set_setting(&guide_key(id), &fingerprint("old\n"))
+            .unwrap();
+        fs::write(&path, "old\r\n").unwrap();
+        files::refresh_defaults(&db, id, root).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), files::STANDARD_ENTRY);
+        fs::remove_file(&path).unwrap();
+        files::refresh_defaults(&db, id, root).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), files::STANDARD_ENTRY);
         assert!(!root.join("SOUL.md").exists());
     }
 }

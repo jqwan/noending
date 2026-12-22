@@ -274,7 +274,7 @@ fn confirm_exit(app: &AppHandle, restart: bool) {
                 live.len()
             );
         }
-        message.push_str("会话记录会保留。来信唤醒、定时指令、心跳和远程联机会短暂停顿。");
+        message.push_str("会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。");
         ("重启后台？", "确认重启", message, Some(live))
     } else {
         (

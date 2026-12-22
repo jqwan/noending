@@ -82,7 +82,7 @@ export default function OfficialPlugin({ entry, onChange, onOpen, detail }: Prop
       {latest?.entry.error && <Notice role="alert">{latest.entry.error}</Notice>}
       {!latest && !error && <DetailLoading>正在检查组件…</DetailLoading>}
       {status && <DetailFields>
-        <Field label="Skill">{status.skill ? enabled ? "协作指南 · 按需读取" : "协作指南 · 已暂停" : "缺失或版本不符"}</Field>
+        <Field label="Skill">{status.skill ? enabled ? "包内技能 · 按需读取" : "包内技能 · 已暂停" : "缺失或版本不符"}</Field>
         <Field label="MCP">{!status.mcp ? "需要修复" : !enabled ? "已暂停" : status.connected ? "桌面已连接" : status.desktop ? "等待宿主连接" : status.hook ? "内嵌会话接口" : "等待宿主支持"}</Field>
         <Field label="Hook">{!status.hook ? "此工具不使用终端钩子" : enabled ? status.hook + " · 启动时加载" : "仅保留身份与状态核验"}</Field>
         <Field label="CLI">{status.cli ? "ne · 已绑定当前工作区" : "入口需要修复"}</Field>
@@ -92,7 +92,7 @@ export default function OfficialPlugin({ entry, onChange, onOpen, detail }: Prop
         <button className="btn small" disabled={!!busy} onClick={() => void run("repair")}>{busy==="repair" ? "修复中…" : "修复"}</button>
         <button className={"btn small"+(enabled ? "" : " primary")} disabled={!!busy} onClick={() => void run("toggle")}>{enabled ? "停用" : "启用"}</button>
       </div>
-      <p className="small muted" role="status">{checked && status?.current ? "已与当前应用版本一致。" : ""}插件随 NoEnding 更新。仅影响此工作区的当前工具，停用保留已有授权、独立 CLI 和单独配置的技能。</p>
+      <p className="small muted" role="status">{checked && status?.current ? "已与当前应用版本一致。" : ""}插件随 NoEnding 更新。开关仅影响当前工作区的此运行工具，停用后保留已有授权和独立 CLI。</p>
     </div>
   </DetailSection>;
 }

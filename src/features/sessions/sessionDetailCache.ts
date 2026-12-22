@@ -10,10 +10,7 @@ import type { SessionContextView, SessionDetail } from "../../types";
 export const sessionDetailCache = new Map<string, SessionDetail>();
 export const sessionContextCache = new Map<string, SessionContextView>();
 
-export const summaryReceipts = {
-  session: createReadResource(id => api.latestSummaryDelegation("session", id)),
-  task: createReadResource(id => api.latestSummaryDelegation("task", id)),
-};
+export const summaryReceipts = createReadResource(id => api.latestSummaryDelegation(id));
 
 export const sessionPermissionsResource = createReadResource(id => api.getSessionPermissions(id));
 

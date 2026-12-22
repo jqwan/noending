@@ -136,16 +136,12 @@ impl Service {
             _ => {}
         }
         let access = self.access()?;
-        access.check_read(&self.db, &self.home, command)?;
+        access.check_read(&self.home, command)?;
         match command {
             AgentHealth { id } => {
                 require(access.active_agent && uuid::Uuid::parse_str(id).ok() == access.agent_id)
             }
-            // The task service rechecks precise rights (including takeover and
-            // document edits) against current links in the write transaction.
-            TaskSpaceRead { .. } | TaskSpaceWrite { .. } => {
-                require(access.active_session && access.own_project.is_some())
-            }
+            TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
             WakePull {}
             | SessionControl {
                 command: ControlCommand::Schedule { .. },
@@ -202,13 +198,54 @@ pub(crate) struct Permissions {
     pub project: Option<String>,
 }
 
-pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<serde_json::Value> {
+/// Shared by the GUI and the authenticated caller. Route support is not a
+/// reservation: actual delivery rechecks trust, installation, locks and activity.
+pub(crate) fn collaboration_capabilities(
+    db: &Db,
+    a: &Access,
+) -> crate::error::Result<serde_json::Value> {
+    use crate::{adapters, packages::official, workspace::dispatch};
+    let conn = db.read();
+    let row = Db::get_session_conn(&conn, &a.session)?
+        .ok_or_else(|| crate::error::other("会话不存在"))?;
+    let plugin_enabled = official::enabled_conn(&conn, row.agent)?;
+    let enabled = a.active_session && plugin_enabled;
+    let tool = adapters::adapter_for(row.agent);
+    let terminal = enabled && tool.has_terminal_cli();
+    let supports_instruction = enabled && dispatch::supports_instruction(&conn, &a.session)?;
+    let managed = supports_instruction && !dispatch::unmanaged(&conn, &a.session)?;
+    drop(conn);
+    let auto_resume = managed
+        && uuid::Uuid::parse_str(&row.root_native_session_id).is_ok()
+        && (row.agent != crate::domain::AgentTool::Codex
+            || crate::terminal::codex_work_source(
+                std::path::Path::new(&row.source_path),
+                &row.root_native_session_id,
+            ))
+        && crate::schedules::require_terminal(db, &row.id).is_ok();
+    Ok(serde_json::json!({
+        "can_lead": enabled && a.can_lead(),
+        "can_dispatch": enabled && a.can_dispatch,
+        "plugin_enabled": plugin_enabled,
+        "supports_instruction": supports_instruction,
+        "supports_auto_assign": supports_instruction && a.own_project.as_ref().is_some_and(|p|a.ordinary_projects().contains(p)),
+        "supports_mail_wake": terminal && !row.root_native_session_id.trim().is_empty()
+            && matches!(tool.continue_route(&row),adapters::ResumeRoute::Terminal),
+        "supports_auto_start": terminal && official::hook(row.agent).is_some(),
+        "supports_auto_resume": auto_resume,
+    }))
+}
+
+pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serde_json::Value> {
     use serde_json::json;
-    let mut info = json!({"session_id":a.session,"agent_id":a.agent_id,
-        "own_schedules":a.active_session,"agent_session_start":a.active_agent,
-        "own_session_resume":a.active_agent,
-        "can_dispatch":a.can_lead(),"mailbox_scope":"self",
-        "requires_user_authorization":["schedule_changes"]});
+    let mut info = collaboration_capabilities(db, a)?;
+    info["session_id"] = json!(a.session);
+    info["agent_id"] = json!(a.agent_id);
+    info["own_schedules"] = json!(a.active_session);
+    info["agent_session_start"] = json!(a.active_agent);
+    info["own_session_resume"] = json!(a.active_agent);
+    info["mailbox_scope"] = json!("self");
+    info["requires_user_authorization"] = json!(["schedule_changes"]);
     match (p.task, p.project) {
         (Some(_), Some(_)) => {
             return Err(CliError::new(
@@ -218,7 +255,7 @@ pub(super) fn permissions(_db: &Db, a: &Access, p: Permissions) -> CliResult<ser
         }
         (Some(task), None) => {
             info["task"] = json!({"id":task,"read":a.task_details(&task),
-              "can_edit_documents":a.can_edit_documents(&task),"manage":a.manages_task(&task)});
+              "manage":a.manages_task(&task)});
         }
         (None, Some(project)) => {
             info["project"] = json!({"id":project,"read":a.ordinary_projects().contains(&project)||a.project_read(&project),

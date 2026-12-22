@@ -7,7 +7,7 @@ import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import type { CreateAgentInput } from "../../types";
-import { agentDocuments, agentTemplateCatalog } from "./agentTemplates";
+import { agentTemplateCatalog } from "./agentTemplates";
 
 export default function CreateAgentModal({
   open,
@@ -26,8 +26,6 @@ export default function CreateAgentModal({
   const { value, error: templatesError, retry } = useResourceRead(agentTemplateCatalog, "catalog", open);
   const templates = value?.templates ?? [];
   const template = templates.find(item => item.id === templateId);
-  const documentNames = agentDocuments.filter(({ file }) => template?.documents[file] != null)
-    .map(({ filename }) => filename);
 
   if (!open) return null;
 
@@ -77,9 +75,9 @@ export default function CreateAgentModal({
           {templatesError && <ReadFailure message={templatesError} retry={retry} />}
           {!value && !templatesError && <span className="muted small">正在读取智能体模板…</span>}
           {value && !templates.length && <span className="muted small">可在「智能体 → 智能体模板」中新建模板。</span>}
-          {!!documentNames.length && <span className="muted small">写入 {documentNames.join("、")}</span>}
-          {template && !documentNames.length &&
-            <span className="muted small">此模板还没有填写内容。</span>}
+          {template && <span className="muted small">
+            {template.documents.agents ? "写入 AGENTS.md" : "使用默认运行指南"}
+          </span>}
           {templateId && !template && <span className="muted small">此模板已移除，请重新选择。</span>}
         </div>
 

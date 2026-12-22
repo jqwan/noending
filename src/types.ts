@@ -224,8 +224,6 @@ export interface ProjectDetailData {
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
-  /** Tasks owned by this agent. */
-  agent_workstreams?: ProjectWorkstreamRow[];
   sessions: SessionListItem[];
   /** 链接仓库的远程 URL（origin 优先），随 git 身份的最近一次观察刷新；
    *  目录项目或无 remote 的仓库为 `null`。URL 已剥除内嵌凭据。 */
@@ -253,7 +251,6 @@ export interface TaskProjectOption extends WorkstreamProject {
 
 export interface Workstream {
   version?: number;
-  owner_agent_id?: string | null;
   owner_name?: string | null;
   lead_session_id?: string | null;
   priority?: import("./features/workstreams/taskSpace").Priority;
@@ -401,12 +398,6 @@ export interface IngestSource {
 }
 
 
-// Explicit Context update (read + one-click update)
-//
-// 两个显式 AI 更新入口：Session 摘要与 Workstream 状态。读命令纯读取
-// （不摄入、不调用模型）；更新命令每次用户动作最多启动一次 AgentTool。
-
-
 export interface SummaryItem {
   id: string;
   title: string;
@@ -423,7 +414,6 @@ interface SummaryFreshness {
   pending_messages: number | null;
   history_rewritten_sessions: number;
   unknown_coverage_sessions: number;
-  scope_changed: boolean;
   pending: boolean;
 }
 
@@ -447,34 +437,6 @@ export interface SessionContextView {
   pending: boolean;
 }
 
-export interface WorkstreamContextView {
-  workstream_id: string;
-  summary: SummaryDocument | null;
-  context_revision: number;
-  updated_at: string | null;
-  pending: boolean;
-  pending_messages: number;
-  processed_through_seq: number;
-  freshness: SummaryFreshness;
-}
-
-/** 显式更新的结果词汇（后端 `ContextUpdateStatus`）。全部是成功。 */
-type ContextUpdateStatus = "updated" | "no_change" | "skipped";
-
-export interface SessionUpdateOutcome {
-  session_id: string;
-  status: ContextUpdateStatus;
-  revision: number;
-}
-
-export interface WorkstreamUpdateOutcome {
-  workstream_id: string;
-  status: ContextUpdateStatus;
-  context_revision: number;
-  processed_through_seq: number;
-  /** 尚未纳入任务摘要的动态数。 */
-  remaining_pending: number;
-}
 
 /** `get_ingestion_status`：最近一次后台摄入任务；两个时间都为空表示已排队。 */
 export interface IngestTaskStatus {
@@ -506,8 +468,17 @@ export interface TerminalResumeState {
   reason: string | null;
 }
 
+export interface SessionTask {
+  id: string;
+  title: string;
+  status: keyof typeof import("./taskLabels").taskStatus;
+  completed: number;
+  total: number;
+}
+
 export interface SessionDetail {
   session: Session;
+  managed_tasks?: SessionTask[];
   /** 会话消息统计：用户消息与 模型回复总数。 */
   message_stats?: SessionMessageStats;
   workspace_path: SessionWorkspacePath | null;
@@ -521,15 +492,19 @@ export interface SessionDetail {
 }
 
 export interface SessionPermissions {
+  plugin_enabled: boolean;
   session_id: string;
   agent_id: string | null;
   project_id: string | null;
   project_name: string | null;
-  file_scope: "self" | "none" | "project" | "ordinary_projects";
-  task_scope: "none" | "project" | "workspace";
+  task_scope: "none" | "self" | "project" | "workspace";
+  can_lead: boolean;
+  supports_instruction: boolean;
+  supports_auto_assign: boolean;
+  supports_mail_wake: boolean;
+  supports_auto_start: boolean;
+  supports_auto_resume: boolean;
   can_dispatch: boolean;
-  can_edit_documents: boolean;
-  managed_task_ids: string[];
   mailbox_scope: "self";
   history_scope: "ordinary_projects" | "profile" | "project" | "self";
 }
@@ -675,18 +650,12 @@ export interface AgentRuntimeOverrides {
   effort: string | null;
 }
 
-export type SummaryTargetKind = "session" | "task";
 export interface SummaryDelegation {
   message_id: string;
   recipient: string;
   title: string | null;
   state: "delivered" | "read" | "submitting" | "saved" | "no_change" | "skipped" | "failed" | "interrupted";
   error: string | null;
-}
-
-export interface ExtractionSettings {
-  tool: "codex" | "claude_code" | "pi" | "antigravity" | "none";
-  runtime: AgentRuntimeOverrides;
 }
 
 /** dynamic = 来自 AgentTool CLI；suggested = NoEnding 建议值；unavailable = 获取失败。 */
@@ -788,6 +757,7 @@ export interface WorkspaceQueued {
 
 export interface MailboxMessage {
   dispatch_answered?: boolean;
+  kind: import("./features/sessions/mailboxOrigin").MailKind;
   origin: import("./features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?: string | null;
   reply_to?: string | null;
@@ -821,7 +791,7 @@ export interface TerminalNotifications {
 /** Transient operation presence; never persisted as task/domain state. */
 export interface OperationStatus {
   id: string;
-  kind: "sync" | "summary";
+  kind: "sync";
   state: "queued" | "running";
   targets: { kind: string; id: string }[];
   agent: AgentTool | null;
@@ -837,12 +807,8 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentFileName = "agents" | "soul" | "heartbeat" | "user" | "peers";
-export type AgentPatch = { file: AgentFileName; content: string };
-
-export type AgentTemplateDocuments = Record<Exclude<AgentFileName, "peers">, string | null> & {
-  peers?: string | null;
-};
+export type AgentPatch = { file: "agents"; content: string };
+export type AgentTemplateDocuments = { agents: string | null };
 export type AgentTemplateVersion = { id: string; revision: string };
 export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };
 export type AgentTemplate = AgentTemplateVersion & AgentTemplateInput;
@@ -850,12 +816,6 @@ export type AgentTemplateCatalog = { templates: AgentTemplate[]; unreadable_temp
 
 export interface ProjectAgent {
   agents: AgentFile;
-  soul: AgentFile;
-  heartbeat: AgentFile;
-  user: AgentFile;
-  peers: AgentFile;
-  card: Pick<AgentFile, "revision" | "state">;
-  identity?: string;
 }
 
 export interface AgentBoardProfile {
@@ -876,22 +836,14 @@ export interface ScheduleDefinition {
   frequency: ScheduleFrequency | null;
 }
 export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
-export interface HeartbeatScheduleDefinition {
-  kind: "heartbeat";
-  frequency: ScheduleFrequency;
-}
-export type SessionScheduleDefinition = ScheduleDefinition | HeartbeatScheduleDefinition;
-export interface SessionSchedule<D = ScheduleDefinition> {
+export interface SessionSchedule {
   id: string;
-  definition: D;
+  definition: ScheduleDefinition;
   template_id: string | null;
   next_at: number | null;
   last_at: number | null;
   last_result: string | null;
   finished: boolean;
-}
-export interface AgentHeartbeat extends SessionSchedule<HeartbeatScheduleDefinition> {
-  session_id: string;
 }
 
 export interface CreateAgentInput {

@@ -217,6 +217,13 @@ pub fn detail(inventory: &PackageInventory, id: &str) -> Result<Option<PackageDe
     let Some(entry) = inventory.packages.iter().find(|entry| entry.id == id) else {
         return Ok(None);
     };
+    Ok(Some(detail_for_entry(entry, None)))
+}
+
+pub(crate) fn detail_for_entry(
+    entry: &PackageEntry,
+    official: Option<official::Status>,
+) -> PackageDetail {
     let root = entry
         .install_path
         .as_deref()
@@ -229,10 +236,10 @@ pub fn detail(inventory: &PackageInventory, id: &str) -> Result<Option<PackageDe
             contents::scan(std::path::Path::new(root), &mut scratch)
         })
         .unwrap_or_default();
-    Ok(Some(PackageDetail {
-        official: None,
+    PackageDetail {
+        official,
         entry: entry.clone(),
         contents,
         root: root.map(str::to_string),
-    }))
+    }
 }

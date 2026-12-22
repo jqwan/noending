@@ -4,27 +4,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkstreamDetailView from "./WorkstreamDetailView";
 import { api } from "../../api";
 import { viewState } from "../../hooks/useViewState";
-import type { ProjectCardData, WorkstreamContextView } from "../../types";
+import type { ProjectCardData } from "../../types";
 
 // 只覆盖「页面把编辑入口收敛到弹窗」；命令怎么走由 WorkstreamFormModal.test.tsx 覆盖。
 vi.mock("../../api", () => ({
   api: {
     taskRead:vi.fn(), taskWrite:vi.fn().mockResolvedValue({}),
-    getExtractionSettings: vi.fn(),
-    latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn().mockResolvedValue({}),
     continueSessionDesktop: vi.fn().mockResolvedValue({ uri: "x://y", note: "已打开" }),
-    getWorkstreamContextState: vi.fn().mockResolvedValue(null),
-    regenerateWorkstreamContext: vi.fn(),
-    updateWorkstreamContext: vi.fn().mockResolvedValue({
-      workstream_id: "",
-      status: "updated",
-      context_revision: 1,
-      processed_through_seq: 1,
-      remaining_pending: 0,
-    }),
     getDefaultTool: vi.fn().mockResolvedValue(null),
     probeWorkspacePath: vi.fn().mockResolvedValue(null),
     listRecentWorkspacePaths: vi.fn().mockResolvedValue([]),
@@ -36,11 +25,8 @@ vi.mock("../../api", () => ({
 
 beforeEach(() => {
   clearReadResources();
-  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
-  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   viewState.clear(); localStorage.clear();
   vi.mocked(api.taskRead).mockReset().mockResolvedValue(context());
-  vi.mocked(api.getWorkstreamContextState).mockReset().mockResolvedValue(contextState());
 });
 afterEach(() => {
   cleanup();
@@ -60,37 +46,12 @@ function context() {
   };
 }
 
-function contextState(over: Partial<WorkstreamContextView> = {}): WorkstreamContextView {
-  return {
-    workstream_id: "w1",
-    summary: { items: [{ id: "WorkstreamDetailView.test-item-1", title: "任务状态", description: "**当前进展**：接口设计已确定。", details: [] }] },
-    updated_at: null,
-    context_revision: 1,
-    pending: false,
-    processed_through_seq: 1, pending_messages: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
-    ...over,
-  };
-}
-
 async function renderDetail(navigate = vi.fn()) {
   vi.mocked(api.taskRead).mockResolvedValue(context());
-  // 逐个测试独立：默认「已是最新」，pending 用例自己覆盖。
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
   render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
   await screen.findByText("需求与验收标准");
   return navigate;
 }
-
-it("restores task summary immediately while the refreshed summary is still pending", async () => {
-  const first = render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
-  await screen.findByRole("heading", { name: "任务状态" });
-  first.unmount();
-  vi.mocked(api.getWorkstreamContextState).mockImplementation(() => new Promise(() => {}));
-  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "任务状态" })).toBeTruthy();
-  expect(screen.queryByText("正在读取摘要…")).toBeNull();
-  await act(async () => {});
-});
 
 it("shows the task identity and copies its full ID", async () => {
   const originalClipboard = navigator.clipboard;
@@ -116,8 +77,7 @@ it("shows the task identity and copies its full ID", async () => {
 
 it("prefills the edit form with the current task and its linked project", async () => {
   await renderDetail();
-  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-  await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "编辑任务" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "编辑任务" })); });
 
   const dialog = screen.getByRole("dialog", { name: "编辑任务" });
   screen.getByDisplayValue("接口设计");
@@ -127,89 +87,10 @@ it("prefills the edit form with the current task and its linked project", async 
   screen.getByRole("button", { name: "添加关联项目" });
 });
 
-it("shows 更新摘要 with the pending task message count and calls the explicit update", async () => {
-  vi.mocked(api.taskRead).mockResolvedValue(context());
-  const state: WorkstreamContextView = contextState({
-    context_revision: 2,
-    pending: true,
-    pending_messages: 2, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false },
-  });
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(state);
-  vi.mocked(api.updateWorkstreamContext).mockResolvedValue({
-    workstream_id: "w1",
-    status: "updated",
-    context_revision: 3,
-    processed_through_seq: 3,
-    remaining_pending: 0,
-  });
-  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
-  await screen.findByText("需求与验收标准");
-
-  screen.getByText("有 2 条任务动态待整理");
-  fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
-  await screen.findByText(/使用 Codex/);
-  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-  await waitFor(() => expect(api.updateWorkstreamContext).toHaveBeenCalledWith("w1"));
-});
-
-it("offers a copyable operation id after a structured Context update failure", async () => {
-  vi.mocked(api.taskRead).mockResolvedValue(context());
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState({ pending: true, pending_messages: 1, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false }, }));
-  vi.mocked(api.updateWorkstreamContext).mockRejectedValue({
-    code: "cli_timeout",
-    message: "运行工具 CLI 超时，请重试或检查 CLI 状态。",
-    operation_id: "123e4567-e89b-12d3-a456-426614174001",
-  });
-  const originalClipboard = navigator.clipboard;
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
-  await screen.findByText("需求与验收标准");
-
-  fireEvent.click(screen.getByRole("button", { name: "更新摘要" }));
-  await screen.findByText(/使用 Codex/);
-  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-  await screen.findByText("运行工具 CLI 超时，请重试或检查 CLI 状态。");
-  fireEvent.click(screen.getByRole("button", { name: "复制错误详情" }));
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith(
-    "运行工具 CLI 超时，请重试或检查 CLI 状态。\n错误代码：cli_timeout\n操作 ID：123e4567-e89b-12d3-a456-426614174001",
-  ));
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
-});
-
-it("renders structured topics and regenerates through the separate action even when up to date", async () => {
-  vi.mocked(api.regenerateWorkstreamContext).mockResolvedValue({ workstream_id: "w1", status: "updated", context_revision: 2, processed_through_seq: 1, remaining_pending: 0 });
-  await renderDetail();
-  const summary = within(screen.getByRole("heading", { name: /任务摘要/ }).closest("section")!);
-  expect(summary.getByText("当前进展")).toBeTruthy();
-  expect(summary.getByRole("button", { name: "复制摘要" })).toBeTruthy();
-  expect(summary.queryByRole("button", { name: /编辑事项|新增事项|删除事项|更新摘要/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "新建事项" })).toBeTruthy();
-  fireEvent.click(summary.getByRole("button", { name: "重新生成" }));
-  await screen.findByText(/使用 Codex/);
-  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-  await waitFor(() => expect(api.regenerateWorkstreamContext).toHaveBeenCalledWith("w1"));
-  expect(api.updateWorkstreamContext).not.toHaveBeenCalled();
-});
-
-it("keeps the task summary visible after an extraction failure", async () => {
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState({ pending: true, pending_messages: 1 }));
-  vi.mocked(api.updateWorkstreamContext).mockRejectedValue({code:"invalid_output",message:"无法完整读取消息"});
-  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "更新摘要" }));
-  await screen.findByText(/使用 Codex/);
-  fireEvent.click(screen.getByRole("button", { name: "开始后台提取" }));
-  await screen.findByText(/无法完整读取消息/);
-  expect(screen.getByRole("heading", { name: /任务摘要（1）/ })).toBeTruthy();
-  expect(within(screen.getByRole("heading",{name:/任务摘要/}).closest("section")!).getByText("当前进展")).toBeTruthy();
-  await waitFor(() => expect((screen.getByRole("button", { name: "更新摘要" }) as HTMLButtonElement).disabled).toBe(false));
-});
-
 it("offers unarchive and permanent delete in the archived task menu", async () => {
   const ctx = context();
   ctx.visibility = "archived";
   vi.mocked(api.taskRead).mockResolvedValue(ctx);
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
   render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
   await screen.findByText("需求与验收标准");
 
@@ -260,7 +141,6 @@ function twoItems() {
 
 it("keeps the list and both panel scroll positions while switching items, hiding and refreshing", async () => {
   vi.mocked(api.taskRead).mockResolvedValue(twoItems());
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
   render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
   const list = await screen.findByRole("region", { name: "任务事项列表" });
   list.scrollTop = 39;
@@ -301,7 +181,6 @@ it("opens a narrow deep link as a standalone item and returns without changing t
   try {
     viewState.set("details.task.panel", false);
     vi.mocked(api.taskRead).mockResolvedValue(twoItems());
-    vi.mocked(api.getWorkstreamContextState).mockResolvedValue(contextState());
     render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} itemId="item-1" />);
     const panel = await screen.findByRole("region", { name: "事项详情" });
     expect(within(panel).getByText("复测同步")).toBeTruthy();
@@ -336,4 +215,31 @@ it("keeps a same-name peer project out of local navigation and allows explicit r
   fireEvent.click(dialog.getByRole("button", { name: "确定" }));
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",
     {task_id:"w1", version:3, project_ids:["pr"]}, expect.any(String)));
+});
+
+it("resets the item pane on filter changes without moving keyboard focus into it", async () => {
+  vi.mocked(api.taskRead).mockResolvedValue(twoItems());
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  const panel = (await screen.findByRole("region", { name: "事项详情" })).parentElement!;
+  within(panel).getByText("检查配置");
+  panel.scrollTop = 640;
+  const filter = screen.getByRole("button", { name: /筛选事项/ });
+  fireEvent.click(filter);
+  fireEvent.click(screen.getByRole("option", { name: "待验收 1" }));
+  within(panel).getByText("复测同步");
+  expect(panel.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(filter);
+});
+
+it("keeps task requirements visible beside an item and confirms archival", async () => {
+  vi.mocked(api.taskRead).mockResolvedValue(twoItems());
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  await screen.findByRole("region", { name: "事项详情" });
+  screen.getByRole("region", { name: "任务描述内容" });
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "归档" }));
+  const modal = within(screen.getByRole("dialog", { name: "归档任务？" }));
+  modal.getByText(/撤销待发调度/);
+  fireEvent.click(modal.getByRole("button", { name: "取消" }));
+  expect(api.taskWrite).not.toHaveBeenCalled();
 });

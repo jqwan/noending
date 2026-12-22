@@ -103,13 +103,13 @@ impl Order {
     }
 
     fn scan(&self, c: &Connection, mut skip: impl FnMut(String, String)) -> Result<Vec<String>> {
-        // Local review and peer confirmation both fill verified_stop. Losing
+        // Local review and peer confirmation both establish a verified stop. Losing
         // sight of an order (even a replied one) never proves that it stopped.
         let mut q=c.prepare("SELECT s.id, CASE
  WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
-   AND x.delivery IN ('uncertain','delivered') AND x.verified_stop='') THEN 'unverified_stop'
+   AND x.delivery IN ('uncertain','delivered') AND x.stop_verified=0) THEN 'unverified_stop'
  WHEN EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
    AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch())) THEN 'session_blocked'
  END FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
@@ -176,15 +176,13 @@ impl Order {
         if n != 1 {
             return Err(denied());
         }
-        if self.task.is_none() {
-            c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,peer_id,remote_id)
- VALUES(?1,?2,?3,?4,?5,'remote_session',?6,?1)",params![self.mid,session,self.lead,self.body,now(),self.link])?;
-        } else {
-            insert_message(c, &self.mid, session, Some(&self.lead), &self.body)?;
-        }
-        c.execute(
-            "INSERT INTO dispatch_originals(message_id) VALUES(?)",
-            [&self.mid],
+        insert_instruction(
+            c,
+            &self.mid,
+            session,
+            &self.lead,
+            &self.body,
+            self.task.is_none().then_some(self.link.as_str()),
         )?;
         c.execute("UPDATE dispatch_control SET launch_terminal=NULL,observed_terminal=?2,model=?3,issue='' WHERE dispatch_id=?1",params![self.id,terminal,model])?;
         record(c, &self.id, "dispatch_bound")
@@ -441,7 +439,7 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
     }
     if attempt == 1 {
         if !to.is_empty() {
-            c.execute("DELETE FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND id IN(SELECT message_id FROM dispatch_originals)",params![mid,to])?;
+            c.execute("DELETE FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND kind='instruction'",params![mid,to])?;
         }
         c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
         c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
@@ -656,6 +654,16 @@ mod tests {
             let d = dispatch::next(&db).unwrap().unwrap();
             assert_eq!(d.message_id, mid(o));
             assert_eq!(d.tool, tool);
+            db.write()
+                .execute(
+                    "DELETE FROM workstream_projects WHERE workstream_id='t'",
+                    [],
+                )
+                .unwrap();
+            assert!(dispatch::claim(&db, &d, true).is_err());
+            db.write()
+                .execute("INSERT INTO workstream_projects VALUES('t','p')", [])
+                .unwrap();
             dispatch::claim(&db, &d, true).unwrap();
             dispatch::verify_submission(&db, &d).unwrap();
             assert!(dispatch::claim(&db, &d, true).is_err());

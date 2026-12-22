@@ -1,3 +1,4 @@
+import { deferred } from "../../test/deferred";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
@@ -23,13 +24,6 @@ const project: ProjectFileRoots = {
 
 function text(revision: string, value: string): ProjectFilePreview {
   return { revision, kind: "text", text: value, size: value.length, truncated: false };
-}
-
-function deferred<T>() {
-  let finish!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((resolve, fail) => { finish = resolve; reject = fail; });
-  return { promise, finish, reject };
 }
 
 async function advance(ms: number) {
@@ -114,7 +108,7 @@ it("polls metadata every five seconds and reloads the body by hand at the same r
   expect(api.readProjectFile).toHaveBeenLastCalledWith("project", "root", ["a.txt"]);
   expect(api.readProjectFile).toHaveBeenCalledTimes(2);
   expect(content.textContent).toContain("原预览第100行");
-  await act(async () => { body.finish(text("after", version("新预览第100行"))); });
+  await act(async () => { body.resolve(text("after", version("新预览第100行"))); });
   const updated = screen.getByRole("region", { name: "预览内容" });
   expect(updated.textContent).toContain("新预览第100行");
   expect(updated.textContent).not.toContain("原预览第100行");
@@ -270,7 +264,7 @@ it("drops late metadata and reload responses after switching files", async () =>
 
   await open("b.txt");
   await shown("文件乙正文");
-  await act(async () => { reload.finish(text("after", "迟到的甲正文")); });
+  await act(async () => { reload.resolve(text("after", "迟到的甲正文")); });
   const updated = await shown("文件乙正文");
   expect(updated.textContent).not.toContain("迟到的甲正文");
   expect(screen.queryByRole("button", { name: "重新载入" })).toBeNull();
@@ -293,7 +287,7 @@ it("ignores an older metadata error after manual reload and does not steal focus
   expect(document.activeElement).toBe(reload);
   const find = screen.getByRole("button", { name: "查找" });
   find.focus();
-  await act(async () => { body.finish(text("after", "最新预览")); });
+  await act(async () => { body.resolve(text("after", "最新预览")); });
   expect(document.activeElement).toBe(find);
   await act(async () => { old.reject(Error("旧的读取限制")); });
   expect(screen.queryByText(/旧的读取限制/)).toBeNull();

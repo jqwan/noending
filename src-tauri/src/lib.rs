@@ -26,7 +26,6 @@ pub mod search;
 pub mod session_control;
 pub mod skills;
 pub mod storage;
-pub mod sync;
 pub mod terminal;
 mod wake;
 pub mod workspace;
@@ -173,12 +172,13 @@ pub fn run() {
                 {
                     eprintln!("[noending] NoEnding plugin unavailable: {error}");
                 }
+                if let Err(error) = packages::official::shortcuts::sync(&state.db, &home, None) {
+                    eprintln!("[noending] native shortcuts unavailable: {error}");
+                }
                 if let Err(error) = agent::prepare_preset_agent_templates(&home) {
                     eprintln!("[noending] could not prepare preset agent templates: {error}");
                 }
-                if let Err(error) = skills::Roots::current().and_then(|roots| {
-                    agent::prepare_preset_profiles(&state.db, &home, &layer, &roots)
-                }) {
+                if let Err(error) = agent::prepare_preset_profiles(&state.db, &home, &layer) {
                     eprintln!("[noending] could not prepare preset agents: {error}");
                 }
                 if let Err(error) = agent::refresh_archive_files(&state.db, &home) {
@@ -290,19 +290,11 @@ pub fn run() {
             commands::workstream::list_workstream_cards,
             commands::workstream::delete_workstream_permanently,
             commands::get_default_tool,
-            // Explicit summary reads and user-triggered extraction.
             commands::get_session_context,
             commands::workstream::task_read,
             commands::workstream::task_write,
-            commands::get_workstream_context_state,
-            commands::update_session_context,
-            commands::regenerate_session_context,
-            commands::update_workstream_context,
-            commands::regenerate_workstream_context,
-            commands::open_context_extraction_logs,
             commands::open_remote_url,
             commands::open_path,
-            commands::get_workstream_context,
             commands::session_workspace::list_sessions,
             commands::session_workspace::get_session_counts_by_tool,
             commands::session_workspace::get_tool_latest_activities,
@@ -347,7 +339,6 @@ pub fn run() {
             schedules::save_schedule_template,
             schedules::delete_schedule_template,
             schedules::list_session_schedules,
-            schedules::list_agent_heartbeats,
             schedules::save_session_schedule,
             schedules::set_session_schedule_enabled,
             schedules::trigger_session_schedule,
@@ -378,8 +369,6 @@ pub fn run() {
             commands::redetect_tool,
             commands::get_tool_runtime_settings,
             commands::refresh_tool_runtime_options,
-            commands::get_extraction_settings,
-            commands::set_extraction_settings,
             commands::agent::create_agent_profile,
             commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,

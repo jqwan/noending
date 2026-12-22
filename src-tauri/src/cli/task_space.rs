@@ -61,24 +61,23 @@ struct Assignment {
 }
 
 operations! {
-    "task_list", "List shared tasks visible to this session. Set pending_changes for unreviewed changes or pending reply reconciliation. Continue with next_cursor as after.",false,false,TaskList {
+    "task_list", "List shared tasks visible to this session. Use mine for tasks led by this session. Set pending_changes for unreviewed changes or pending reply reconciliation. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
-    "task_projects","Discover online personal projects. Select the intended workspace and matching_project_ids; include the returned project id in project_ids before dispatch.",false,true,TaskProjects {};
-    "task_targets","For an explicit session choice, list candidate IDs in a linked local or personal project. For random assignment, pass project_id directly to task_assign. Only local projects include launch paths. Active task lead only. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:String,after:Option<u64>,limit:Option<u32>};
-    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. The latest valid reply can yield status review (【送验】) or blocked=true (【受阻】). Check each round's approved and conclusion. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_projects","List online personal workspaces and ordinary projects. Use workspace_id for task_targets, or link a project id for automatic assignment.",false,true,TaskProjects {};
+    "task_targets","List eligible sessions for explicit assignment by the active task lead. Default local, or filter by project_id or a personal workspace_id from task_projects. No project link required. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
+    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. The latest valid reply kind determines review status or the blocked flag. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
-        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,
-        owner_agent_id:Option<String>,lead_session_id:Option<String>
+        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
     "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,reconcile_message_id:Option<String>
     };
-    "task_transfer","Request or accept a handoff, or take over from another session of your own agent. Include context and pending work.",true,true,TaskTransfer {
-        task_id:String,version:i64,action:Transfer,owner_agent_id:Option<String>,lead_session_id:Option<String>,text:String
+    "task_transfer","Hand off immediately to another eligible lead_session_id and send one letter containing text. Include context and pending work. Only the current lead may transfer.",true,true,TaskTransfer {
+        task_id:String,version:i64,lead_session_id:String,text:String
     };
     "task_close","Record a verified delivery conclusion after review and resolution of outstanding dispatches.",true,true,TaskClose {
         task_id:String,version:i64,conclusion:String
@@ -90,23 +89,11 @@ operations! {
         task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,
         status:Option<ItemStatus>,text:Option<String>
     };
-    "document_list","List shared task documents. Continue with the same snapshot and next offset.",false,false,DocumentList {
-        task_id:String,search:Option<String>,item_id:Option<String>,limit:Option<u32>,offset:Option<u32>,snapshot:Option<u64>
-    };
-    "document_get","Read a shared task document, optionally at a specific version or section.",false,false,DocumentGet {
-        task_id:String,id:String,version:Option<i64>,section:Option<String>
-    };
-    "document_save","Create a shared document, or supply id and base_version to edit. Keep the draft and compare on conflict.",true,false,DocumentSave {
-        task_id:String,id:Option<String>,base_version:Option<i64>,title:String,body:String,summary:Option<String>,item_ids:Option<Vec<String>>
-    };
-    "document_restore","Restore a historical document version as a new version using the current base_version.",true,false,DocumentRestore {
-        task_id:String,id:String,base_version:i64,version:i64
-    };
-    "task_assign","As lead, pass item_id with a linked project_id for random assignment (optional tool and exclude_session_ids) or session_id for an exact target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
+    "task_assign","As lead, pass item_id with a linked ordinary project_id for automatic assignment (optional tool and exclude_session_ids) or session_id for any eligible target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_review","After confirming work has stopped, use the latest reply_id to approve or return the round to the original session. For your own work use revision and approved=true without reply_id. Put the public conclusion or rework instructions in text.",true,true,TaskReview {
-        task_id:String,item_id:String,reply_id:Option<String>,revision:Option<i64>,approved:bool,text:String
+    "task_review","After confirming work has stopped, use the latest reply_id to approve or return the round to the original session. For your own work use revision and approved=true without reply_id. Omit text for a delegated approval. For rework, text is the next order. For self-completion, text is the item conclusion.",true,true,TaskReview {
+        task_id:String,item_id:String,reply_id:Option<String>,revision:Option<i64>,approved:bool,text:Option<String>
     };
     "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
@@ -127,14 +114,6 @@ enum Visibility {
     Archived,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum Transfer {
-    Request,
-    Accept,
-    Takeover,
-}
-
 pub(crate) fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
@@ -146,6 +125,28 @@ fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
         .filter(|op| op.write == write && args.is_object())
         .ok_or_else(|| CliError::new("invalid_arguments", "任务操作、参数或读写入口错误"))?;
     (op.validate)(args)?;
+    if name == "task_targets" {
+        let project = args["project_id"].as_str();
+        let workspace = args["workspace_id"].as_str();
+        if project.is_some() && workspace.is_some()
+            || project.or(workspace).is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "project_id 与 workspace_id 最多指定一个，且不能留空",
+            ));
+        }
+    }
+    if name == "task_transfer"
+        && ["lead_session_id", "text"]
+            .iter()
+            .any(|key| args[*key].as_str().is_none_or(|v| v.trim().is_empty()))
+    {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "交接须指定新的 lead_session_id 并填写交接说明 text",
+        ));
+    }
     if name == "task_update" {
         if let Some(letter) = args.get("reconcile_message_id") {
             if args.as_object().is_none_or(|obj| obj.len() != 3) {
@@ -230,7 +231,6 @@ pub(crate) struct Scope {
     pub agent: bool,
     pub can_lead: bool,
     pub tasks: bool,
-    pub documents: bool,
     pub manages: bool,
 }
 
@@ -242,8 +242,7 @@ impl Scope {
             agent: access.active_agent,
             can_lead: access.can_lead(),
             tasks: access.active_agent || !tasks.is_empty(),
-            documents: tasks.iter().any(|id| access.can_edit_documents(id)),
-            manages: tasks.iter().any(|id| access.manages_task(id)),
+            manages: !access.managed.is_empty(),
         })
     }
     pub(crate) fn allows(self, name: &str) -> bool {
@@ -251,14 +250,13 @@ impl Scope {
             if op.manager_only {
                 return match name {
                     "task_create" | "task_projects" => self.can_lead,
-                    "task_transfer" => self.agent || self.manages,
                     _ => self.manages,
                 };
             }
             if name == "task_list" {
                 return self.can_lead;
             }
-            return if op.write { self.documents } else { self.tasks };
+            return !op.write && self.tasks;
         }
         if matches!(name, "session_start" | "session_resume") {
             return self.agent || self.manages;

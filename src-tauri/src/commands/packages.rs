@@ -68,12 +68,7 @@ pub async fn get_package_detail(
         if !status.current && entry.error.is_none() {
             entry.error = Some("组件缺失或与当前应用不一致，请修复。".into())
         }
-        Ok(Some(packages::PackageDetail {
-            root: entry.install_path.clone(),
-            entry,
-            official: Some(status),
-            contents: Default::default(),
-        }))
+        Ok(Some(packages::detail_for_entry(&entry, Some(status))))
     })
     .await?
 }
@@ -167,6 +162,11 @@ async fn change_package(
                 if let Err(e) = app.state::<DesktopHost>().repair_plugin_transport(agent) {
                     result.message = format!("内置组件已更新，桌面连接器未改变。{}", e.message);
                 }
+            }
+            if let Err(e) = official::shortcuts::sync(&db, &home, Some(agent)) {
+                result
+                    .message
+                    .push_str(&format!(" 快捷入口未完全更新。{e}"));
             }
             return Ok(result);
         }

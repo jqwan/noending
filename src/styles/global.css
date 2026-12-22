@@ -287,11 +287,11 @@ label.field span { display: block; font-size: var(--font-size-sm); color: var(--
 .dialog-choice:hover { background: var(--bg-hover); }
 .dialog-choice:has(:checked) { background: var(--accent-wash); border-color: var(--border-subtle); }
 /* These labelled choices put the keyboard indicator around the entire hit target. */
-:is(.dialog-choice, .summary-method, .member-selection-option):has(> input:focus-visible) {
+:is(.dialog-choice, .member-selection-option):has(> input:focus-visible) {
   outline: 2px solid var(--focus-color);
   outline-offset: -2px;
 }
-:is(.dialog-choice, .summary-method, .member-selection-option):has(> input:focus-visible) > input { outline: none; }
+:is(.dialog-choice, .member-selection-option):has(> input:focus-visible) > input { outline: none; }
 .dialog-choice:has(:disabled) { cursor: default; }
 .dialog-choice > .ui-icon { color: var(--text-muted); }
 .dialog-choice > .badge { max-width: 36%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }

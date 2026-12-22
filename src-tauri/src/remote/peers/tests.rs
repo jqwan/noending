@@ -464,7 +464,7 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
             &b.home,
             &b.id,
             crate::mailbox::Send {
-                session: address.clone(),
+                to: address.clone(),
                 message: "request receipt".into(),
             },
             Some(request),
@@ -571,11 +571,7 @@ pub(super) fn attach_profile(db: &Db, home: &NoEndingHome, session: &str) -> Str
     let project = new_id();
     let archive = crate::agent::directory(home).join(&agent_id);
     std::fs::create_dir_all(&archive).unwrap();
-    std::fs::write(
-        archive.join("IDENTITY.md"),
-        format!("# Test\n\n- 智能体 ID：`{agent_id}`\n- 职业专长：故障排查\n"),
-    )
-    .unwrap();
+    std::fs::write(archive.join("AGENTS.md"), "测试指南").unwrap();
     let normalized = crate::workspace::normalize_path(archive.to_str().unwrap()).unwrap();
     let path = normalized.as_str();
     let conn = db.write();
@@ -730,6 +726,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
             received.sender_session_id.as_ref().unwrap(),
             "same reply",
             source,
+            crate::mailbox::ReplyKind::Normal,
         )
         .unwrap()
     };
@@ -751,7 +748,8 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
         &a.id,
         received.sender_session_id.as_ref().unwrap(),
         "bad",
-        &received.id
+        &received.id,
+        crate::mailbox::ReplyKind::Normal
     )
     .is_err());
     a.allow(&pair, false);

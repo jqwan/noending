@@ -30,7 +30,7 @@ pub(crate) fn fresh_mail(db: &Db, session: &str) -> Result<bool> {
     Ok(db.read().query_row(
         "SELECT EXISTS(SELECT 1 FROM mailbox_messages m
         WHERE recipient_session_id=?1 AND read_at IS NULL AND wake_seen=0
-        AND NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
+        AND m.kind!='instruction'
         AND julianday(created_at)>julianday('now','-15 seconds'))",
         [session],
         |r| r.get(0),
@@ -107,9 +107,11 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Value> {
         c.execute("UPDATE mailbox_messages SET wake_seen=1 WHERE id=?", [&id])?;
         events.push(json!({"type":"instruction","message_id":id}));
     }
-    let mut mail=c.prepare("SELECT m.id,m.revision FROM mailbox_messages m WHERE m.recipient_session_id=?
-        AND m.read_at IS NULL AND m.wake_seen=0 AND NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id)
-        ORDER BY m.seq LIMIT ?")?;
+    let mut mail = c.prepare(
+        "SELECT m.id,m.revision FROM mailbox_messages m WHERE m.recipient_session_id=?
+        AND m.read_at IS NULL AND m.wake_seen=0 AND m.kind!='instruction'
+        ORDER BY m.seq LIMIT ?",
+    )?;
     let letters = mail
         .query_map(params![session, PAGE + 1], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -150,7 +152,7 @@ mod tests {
           INSERT INTO session_schedules(id,session_id,definition,next_at,wake_at) VALUES
           ('p','x','{"name":"job","description":"定时内容","frequency":{"kind":"once","at":120}}',120,NULL),
           ('q','x','{"name":"future","description":"future","frequency":{"kind":"once","at":121}}',121,NULL),
-          ('h','s','{"kind":"heartbeat","frequency":{"kind":"interval","minutes":2}}',240,120);
+          ('h','s','{"name":"timer","description":"tick","frequency":{"kind":"interval","minutes":2}}',240,120);
         "#).unwrap();
         assert!(fresh_mail(&db, "x").unwrap());
         assert!(pending(&db, "x").unwrap());
@@ -179,7 +181,7 @@ mod tests {
         assert!(dispatch::automatic::acknowledge(&db, "x", &d.message_id).unwrap());
         assert_eq!(
             pull("s")["events"],
-            json!([{"type":"heartbeat","schedule_id":"h","due_at":120}])
+            json!([{"type":"schedule","text":"tick","schedule_id":"h","due_at":120}])
         );
         assert_eq!(pull("s")["events"], json!([]));
         assert_eq!(pull("y")["events"][0]["message_id"], other.id);
@@ -223,7 +225,7 @@ mod tests {
         let (_dir, db, _) = fixture();
         db.write().execute_batch(r#"INSERT INTO session_schedules(id,session_id,definition,next_at,wake_at) VALUES
         ('p','s','{"name":"job","description":"once","frequency":{"kind":"interval","minutes":1}}',180,120),
-        ('h','s','{"kind":"heartbeat","frequency":{"kind":"interval","minutes":1}}',180,120);"#).unwrap();
+        ('h','s','{"name":"timer","description":"tick","frequency":{"kind":"interval","minutes":1}}',180,120);"#).unwrap();
         let page = pull(&db, "s", "req").unwrap();
         assert_eq!(page["events"].as_array().unwrap().len(), 2);
         assert_eq!(receipt(&db.read(), "s", "req").unwrap(), Some(page.clone()));

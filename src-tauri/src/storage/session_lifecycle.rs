@@ -80,7 +80,7 @@ impl PermanentDeletionCounts {
 
 /// The whole NoEnding LOCAL purge in ONE transaction, in the fixed order.
 /// Callers have already required Archive. Other sessions, physical paths,
-/// task summaries and agent tool-owned sources survive.
+/// and agent tool-owned sources survive.
 pub fn purge_session_data_conn(tx: &Transaction, session_id: &str) -> Result<()> {
     // The Session's current summary.
     tx.execute(

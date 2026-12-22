@@ -1,6 +1,7 @@
+import ArchiveTaskDialog from "./ArchiveTaskDialog";
 import { projectLabel } from "./taskPeers";
-import { attention, taskOwnerKey } from "../../taskLabels";
-import { DeviceMark } from "../workspaces/linked";
+import { taskLeadLabel } from "../../taskLabels";
+import { DeviceMark, linkedKey } from "../workspaces/linked";
 import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
 import BoardLoading from "../../components/BoardLoading";
 import BoardToolbar from "../../components/BoardToolbar";
@@ -8,11 +9,11 @@ import DialogActions from "../../components/DialogActions";
 import { useObjectMatches, ObjectSearchFeedback } from "../search/useObjectMatches";
 import { useViewState, useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
 import { useEffect, useMemo, useState } from "react";
-import "./workstreams.css";
 import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
 import EmptyState from "../../components/EmptyState";
+import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
 import CustomSelect from "../../components/CustomSelect";
 import { Modal } from "../../components/common";
@@ -23,10 +24,15 @@ import WorkstreamFormModal from "./WorkstreamFormModal";
 import { useWorkstreamCards } from "./useWorkstreamCards";
 import { type WorkstreamCardData } from "../../types";
 import type { Route, ViewAction, WorkstreamScope } from "../../app/routes";
+import "./TaskBoard.css";
 
 type SortKey = "recent" | "created" | "name";
 
-/** Workstreams = Organize：浏览、搜索、排序、整理（整体设计）。 */
+function matchesStatus(filter: string, task?: Pick<WorkstreamCardData, "status" | "counts">) {
+  if (filter === "blocked" || filter === "review") return Boolean(task?.counts?.[filter]);
+  return filter === "all" || task?.status === filter;
+}
+
 type BoardProps = {
   navigate: (r: Route) => void;
   action?: ViewAction;
@@ -36,18 +42,20 @@ type BoardProps = {
 
 export default function WorkstreamsView({ navigate, action, scope, actionSeq }: BoardProps) {
   const { cards, refresh, loadError } = useWorkstreamCards();
-  const [onlyAttention, setOnlyAttention] = useViewState("tasks.attention", false);
   const [query, setQuery] = useViewState("workstreams.query", "");
   const [sort, setSort] = useViewPreference<SortKey>("workstreams.sort", "recent", preferenceValues("recent", "created", "name"));
-  const [owner,setOwner] = useViewState("tasks.owner","all");
+  const [owner, setOwner] = useViewState("tasks.leadSession", "all");
   const [status, setStatus] = useViewState("workstreams.status", "all");
   const [projectId, setProjectId] = useViewState("workstreams.projectId", "all");
   const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("workstreams.viewMode", "cards", preferenceValues("cards", "list"));
   const [creatingWs, setCreatingWs] = useState(false);
   const archivedMode = scope === "archived";
+  const scopedCards = useMemo(() => cards?.filter(card =>
+    card.visibility === (archivedMode ? "archived" : "normal")) ?? null, [cards, archivedMode]);
   const [bulkPurgeOpen, setBulkPurgeOpen] = useState(false);
   const [bulkPurgeBusy, setBulkPurgeBusy] = useState(false);
   const [taskActionId, setTaskActionId] = useState<string | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<WorkstreamCardData | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<WorkstreamCardData | null>(null);
 
   // 页面动作随 Route 到达（palette → New Workstream）：actionSeq 让「已在 Workstreams 页」
@@ -73,25 +81,30 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   const selectedIcon = projectOptions.find(p => p.value === projectId)?.icon;
 
   const directory = useLinkedItems("workstream");
-  const owners = new Map<string,string>();
+  const owners = new Map<string, string>();
   for (const task of cards ?? []) {
-    const key = taskOwnerKey(task);
-    if (key) owners.set(key, task.owner_name || key);
+    const key = task.lead_session_id;
+    if (key) owners.set(key, taskLeadLabel(task));
   }
   for (const item of directory) {
-    const key = taskOwnerKey(item.task);
-    if (key) owners.set(JSON.stringify([item.route.origin,key]), (item.task?.owner_name || key)+" · "+item.name);
+    const key = item.task?.lead_session_id;
+    if (key) owners.set(linkedKey(item.route.origin, key), `${taskLeadLabel(item.task)} · ${item.name}`);
   }
-  const filtersActive = (!archivedMode && onlyAttention) || owner !== "all" ||
+  const filtersActive = owner !== "all" ||
     query.trim() !== "" || status !== "all" || projectId !== "all";
 
-  const candidates = useMemo(() => cards?.filter((c) => archivedMode ? c.visibility === "archived" : c.visibility === "normal")
-      .filter(c => (owner==="all" || owner===(taskOwnerKey(c) || "none")) && (status==="blocked" || status==="review" ? !!c.counts?.[status] : status==="all" || c.status===status))
-      .filter((c) => projectId === "all" || (projectId === "none" ? c.projects.length === 0 : c.projects.some((p) => p.id === projectId))) ?? null, [cards, projectId, archivedMode, status, owner]);
-  const linked = archivedMode ? [] : directory.filter(item =>
-    (projectId === "all" || (projectId === "none" ? item.projects?.length === 0 : item.projects?.includes(projectId))) &&
-    (owner==="all" || owner===(taskOwnerKey(item.task) ? JSON.stringify([item.route.origin,taskOwnerKey(item.task)]) : "none")) &&
-    (status==="blocked" || status==="review" ? !!item.task?.counts?.[status] : status === "all" || item.status === status) && matchesLinked(item, query));
+  const candidates = useMemo(() => scopedCards?.filter(card =>
+    matchesStatus(status, card) &&
+    (owner === "all" || owner === (card.lead_session_id || "none")) &&
+    (projectId === "all" || (projectId === "none" ? !card.projects.length : card.projects.some(p => p.id === projectId)))
+  ) ?? null, [scopedCards, projectId, status, owner]);
+  const linked = archivedMode ? [] : directory.filter(item => {
+    const lead = item.task?.lead_session_id;
+    return matchesStatus(status, item.task) &&
+      (owner === "all" || owner === (lead ? linkedKey(item.route.origin, lead) : "none")) &&
+      (projectId === "all" || (projectId === "none" ? !item.projects?.length : item.projects?.includes(projectId))) &&
+      matchesLinked(item, query);
+  });
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("workstream", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -99,22 +112,10 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
     return candidates
       .filter((c) => !search.ids || search.ids.has(c.id));
   }, [candidates, search]);
-  const allRows = boardRows(list, linked, sort);
-  const focused = allRows.filter(row => attention("route" in row ? row.task?.counts : row.counts).length > 0);
-  const rows = onlyAttention && !archivedMode ? focused : allRows;
+  const rows = boardRows(list, linked, sort);
 
-  const archivedTasks = cards?.filter((c) => c.visibility === "archived") ?? [];
-
-  const archiveTask = async (task: WorkstreamCardData) => {
-    if (taskActionId) return;
-    setTaskActionId(task.id);
-    try {
-      await api.taskWrite("task_update",{task_id:task.id,version:task.version,visibility:"archived"},crypto.randomUUID());
-      showToast(`已归档「${task.title}」`);
-      refresh();
-    } catch (e) { showToast(`归档失败：${String(e)}`); }
-    finally { setTaskActionId(null); }
-  };
+  const total = (scopedCards?.length ?? 0) + (archivedMode ? 0 : directory.length);
+  const archivedTasks = archivedMode ? scopedCards ?? [] : [];
 
   const bulkPurge = async () => {
     if (!archivedMode || archivedTasks.length === 0 || bulkPurgeBusy) return;
@@ -172,7 +173,6 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
   };
 
   const clearFilters = () => {
-    setOnlyAttention(false);
     setQuery("");
     setProjectId("all");
     setOwner("all");
@@ -217,22 +217,18 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
       />
 
       <div className="board-scroll" ref={scrollRef}>
-          <BoardToolbar searchLabel="搜索任务" placeholder="搜索标题、描述或任务 ID…" query={query} onQueryChange={setQuery}>
+        <BoardToolbar className="task-toolbar" searchLabel="搜索任务" placeholder="搜索标题、描述或任务 ID…"
+          query={query} onQueryChange={setQuery}>
           <div className="toolbar ws-controls">
             <div className="ws-controls-group">
-              {!archivedMode && <div className="settings-seg task-attention" role="group" aria-label="任务关注范围">
-                <button className={!onlyAttention ? "on" : ""} aria-pressed={!onlyAttention} onClick={() => setOnlyAttention(false)}>全部</button>
-                <button className={onlyAttention ? "on" : ""} aria-pressed={onlyAttention} onClick={() => setOnlyAttention(true)}>
-                  需关注{list && " " + focused.length}
-                </button>
-              </div>}
               <div className="ws-control">
                 <span className="muted small">项目</span>
                 <CustomSelect
                   value={projectId}
-                  onChange={(val) => setProjectId(val)}
+                  onChange={setProjectId}
                   prefix={selectedIcon !== "project" && selectedIcon}
                   ariaLabel="全部项目"
+                  placeholder={cards ? "项目不可用" : "读取中…"}
                   options={[
                     { value: "all", label: "全部项目" },
                     ...projectOptions,
@@ -243,12 +239,19 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
               <div className="ws-control">
                 <span className="muted small">状态</span>
                 <CustomSelect value={status} onChange={setStatus} ariaLabel="筛选状态"
-                  options={[{ value: "all", label: "全部状态" }, ...options(taskStatus),{value:"blocked",label:"受阻"},{value:"review",label:"待验收"}]} />
+                  options={[
+                    { value: "all", label: "全部状态" }, ...options(taskStatus),
+                    { value: "blocked", label: "受阻" }, { value: "review", label: "待验收" },
+                  ]} />
               </div>
               <div className="ws-control">
-                <span className="muted small">负责人</span>
-                <CustomSelect value={owner} onChange={setOwner} ariaLabel="筛选负责人"
-                  options={[{value:"all",label:"全部"},{value:"none",label:"无负责人"},...[...owners].map(([value,label])=>({value,label}))]} />
+                <span className="muted small">负责会话</span>
+                <CustomSelect value={owner} onChange={setOwner} ariaLabel="筛选负责会话"
+                  placeholder={cards ? "会话不可用" : "读取中…"}
+                  options={[
+                    { value: "all", label: "全部" }, { value: "none", label: "未指定" },
+                    ...[...owners].map(([value, label]) => ({ value, label })),
+                  ]} />
               </div>
               <div className="ws-control">
                 <span className="muted small">排序</span>
@@ -263,13 +266,13 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
                   ]}
                 />
               </div>
-              {filtersActive && <button className="btn small ghost" onClick={clearFilters}>清除筛选</button>}
             </div>
+            {filtersActive && <button className="btn small ghost" onClick={clearFilters}>清除筛选</button>}
 
             <div className="ws-controls-meta">
               {list && (
                 <span className="muted small">
-                  {filtersActive ? `显示 ${rows.length} / 共 ${(cards?.filter((c) => c.visibility === (archivedMode ? "archived" : "normal")).length ?? 0) + (archivedMode ? 0 : directory.length)} 项` : `共 ${rows.length} 项`}
+                  {filtersActive ? `显示 ${rows.length} / 共 ${total} 项` : `共 ${rows.length} 项`}
                 </span>
               )}
               <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
@@ -294,49 +297,39 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
               </div>
             </div>
           </div>
+        </BoardToolbar>
 
-          </BoardToolbar>
+        {loadError && <Notice>读取任务失败 <button className="btn small" onClick={refresh}>重试</button></Notice>}
+        <ObjectSearchFeedback search={search} />
+        <BoardLoading loading={cards === null && !loadError} viewMode={viewMode} />
+        {list && !loadError && rows.length === 0 && (
+          <EmptyState
+            title={filtersActive ? "没有匹配的任务" : archivedMode ? "还没有已归档的任务" : "还没有任务"}
+            hint={filtersActive ? "换个关键词，或清除筛选条件。" : archivedMode ? "归档的任务会显示在这里。" : "新建任务，安排要完成的工作。"}
+            actions={!filtersActive && !archivedMode && (
+              <button className="btn small" onClick={() => setCreatingWs(true)}><Icon name="plus" />创建任务</button>
+            )}
+          />
+        )}
 
-          {loadError && <div role="alert">读取任务失败 <button className="btn small" onClick={refresh}>重试</button></div>}
-          <ObjectSearchFeedback search={search} />
-          <BoardLoading loading={cards === null && !loadError} viewMode={viewMode} />
-          {list !== null && rows.length === 0 && (
-            <EmptyState
-              title={
-                query
-                  ? "没有匹配的任务。"
-                  : !filtersActive
-                    ? (archivedMode ? "还没有已归档的任务。" : "还没有未归档的任务。")
-                    : "没有符合当前筛选条件的任务。"
-              }
-              hint={
-                filtersActive
-                  ? "调整或清除筛选条件即可看到全部任务。"
-                  : (archivedMode ? "归档的任务会显示在这里，可以取消归档或永久删除。" : "创建任务，开始工作。")
-              }
-              actions={
-                filtersActive ? (
-                  <button className="btn small" onClick={clearFilters}>清除筛选</button>
-                ) : !archivedMode ? (
-                  <button className="btn small" onClick={() => setCreatingWs(true)}>+ 新建任务</button>
-                ) : undefined
-              }
-            />
-          )}
-
+        {rows.length > 0 && (
           <div className={viewMode === "cards" ? "ws-grid board-grid" : "task-list"}>
             {rows.map(c => "route" in c
               ? <LinkedEntry key={c.ref_id} item={c} mode={viewMode} navigate={navigate} />
               : <WorkstreamCard key={c.id} card={c} mode={viewMode === "cards" ? "full" : "list"} navigate={navigate}
-                  onArchive={archiveTask} onRestore={restoreTask} onDelete={setPurgeTarget} busy={Boolean(taskActionId) || bulkPurgeBusy} />)}
+                  onArchive={setArchiveTarget} onRestore={restoreTask} onDelete={setPurgeTarget} busy={Boolean(taskActionId) || bulkPurgeBusy} />)}
           </div>
+        )}
       </div>
+
+      {archiveTarget && <ArchiveTaskDialog task={archiveTarget} onClose={() => setArchiveTarget(null)}
+        onArchived={() => showToast(`已归档「${archiveTarget.title}」`)} />}
 
       {purgeTarget && (
         <Modal title="永久删除这项任务？" onClose={() => { if (!taskActionId) setPurgeTarget(null); }}>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>不可撤销</div>
           <p style={{ margin: "0 0 12px", maxWidth: "72ch" }}>
-            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、事项、活动记录、文档及所有版本、调度记录会被删除，会话及其历史会保留。
+            确定要永久删除 <b>{purgeTarget.title}</b> 吗？任务本身、项目关联、事项、活动记录、调度记录会被删除，会话及其历史会保留。
           </p>
           <DialogActions>
             <button className="btn" onClick={() => setPurgeTarget(null)} disabled={Boolean(taskActionId)}>取消</button>
@@ -356,7 +349,7 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
             确定要永久删除已归档的 <b>{archivedTasks.length} 个任务</b> 吗？
           </p>
           <div className="badge warn" style={{ display: "inline-block", marginBottom: 10 }}>
-            此操作不可撤销，任务、项目关联、事项、活动记录、文档及所有版本、调度记录和摘要将被删除。
+            此操作不可撤销，任务、项目关联、事项、活动记录、调度记录将被删除。
           </div>
           <p className="small" style={{ margin: "0 0 14px", maxWidth: "72ch" }}>
             工作路径、项目、会话及会话事件历史会保留。某个任务删除失败时，其他任务仍会继续处理，失败的任务会留在已归档。

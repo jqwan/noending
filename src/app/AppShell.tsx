@@ -58,7 +58,7 @@ function sameRoute(a: Route, b: Route): boolean {
     return left.projectId === right.projectId && left.entry === right.entry
       && Boolean(left.fromAgents) === Boolean(right.fromAgents);
   }
-  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId && left.entry === right.entry
+  if (left.view === "workstream" && right.view === "workstream") return left.workstreamId === right.workstreamId
     && left.itemId === right.itemId && left.dispatchId === right.dispatchId;
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -347,14 +347,12 @@ function LocalShell({ picker, connection }: {
             <Icon name="arrowRight" />
           </button>
           <button
-            className="history-button history-search"
+            className="history-button"
             aria-label="查找"
             title={isMac ? "查找 (⌘K)" : "查找 (Ctrl+K)"}
             onClick={() => setPaletteOpen(true)}
           >
             <Icon name="search" />
-            <span>查找</span>
-            <kbd>{isMac ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <PanelToggle side="left" open={!sidebarCollapsed} label="侧边栏"
             controls="session-sidebar" onToggle={() => setSidebarCollapsed(value => !value)} />

@@ -14,17 +14,14 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
     vault::mac::migrate(&home).unwrap();
     let db = Db::open(&home.db_path).unwrap();
     let layer = WorkspaceLayer::new(&home);
-    let roots = workspace_launch::fixture_roots(&root);
     let create = |name: &str| {
         agent::create_user_profile(
             &db,
             &home,
             &layer,
-            &roots,
-            agent::AgentProfileInput {
+            agent::AgentCreate {
                 template: None,
                 name: name.into(),
-                soul_md: None,
             },
         )
         .unwrap()
@@ -34,7 +31,7 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
     let own = agent::directory(&home).join(id.to_string());
     let peer = agent::directory(&home)
         .join(create("Peer").to_string())
-        .join("IDENTITY.md");
+        .join("AGENTS.md");
     assert!(peer.is_file() && home.db_path.is_file());
     let scope = FileScope::resolve(&db, &home, &own, None, true).unwrap();
     assert_eq!(scope.agent, Some(id));
@@ -158,11 +155,9 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                     &db,
                     &home,
                     &crate::workspace::wiring::WorkspaceLayer::new(&home),
-                    &workspace_launch::fixture_roots(&root),
-                    crate::agent::AgentProfileInput {
+                    crate::agent::AgentCreate {
                         template: None,
                         name: "Pi".into(),
-                        soul_md: None,
                     },
                 )
                 .unwrap();
@@ -448,7 +443,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             fs::create_dir_all(&staging).unwrap();
             fs::write(staging.join("file"), "private").unwrap();
             format!("printf edited > local.txt || exit 1; for f in {} {} {} {}; do if cat \"$f\" 2>/dev/null; then exit 1; fi; done; printf contained",
-                quote(root.join("noending/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("IDENTITY.md")),quote(staging.join("file")))
+                quote(root.join("noending/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("AGENTS.md")),quote(staging.join("file")))
         } else {
             "printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
         };

@@ -576,7 +576,6 @@ fn navigation_lookup_matches_objects_and_paths_but_excludes_content() {
         noending::storage::workspace::insert_workspace_path_conn(tx,"/work/100%_done",&project.id)?;
         tx.execute("UPDATE sessions SET title='Needle Session',cwd='/work/100%_done',archived_at='now' WHERE id=?1",[&session.id])?;
         tx.execute("UPDATE workstreams SET visibility='archived' WHERE id=?1",[&task.id])?;
-        tx.execute("UPDATE workstream_context_state SET summary='{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"title\":\"contentonly\",\"description\":\"\",\"details\":[]}]}' WHERE workstream_id=?1",[&task.id])?;
         tx.execute("INSERT INTO session_contexts(session_id,summary,updated_at) VALUES(?1,'{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"title\":\"contentonly\",\"description\":\"\",\"details\":[]}]}','now')",[&session.id])?;
 
 
@@ -926,12 +925,6 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     ))
     .unwrap();
 
-    let retired_id = uuid::Uuid::new_v4().to_string();
-    let retired_root = home.root.join("role-templates");
-    std::fs::create_dir_all(&retired_root).unwrap();
-    let retired_file = retired_root.join(format!("{retired_id}.toml"));
-    let source = format!("schema_version = 1\nid = \"{retired_id}\"\ntemplate_name = \"Release Role\"\nname = \"Reviewer\"\n");
-    std::fs::write(&retired_file, &source).unwrap();
     let agent_id = uuid::Uuid::new_v4();
     let project_id = "registered-agent-project";
     db.upsert_project(&support::project(project_id.into(), "Release Agent"))
@@ -966,12 +959,6 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
     )
     .unwrap();
     let lookup = |query| lookup_with_context(&db, query, Some(&roots), Some(&home)).unwrap();
-    assert!(!lookup(&retired_id)
-        .items
-        .iter()
-        .any(|item| item.ref_id == retired_id));
-    assert!(lookup("Release Role").items.is_empty());
-    assert_eq!(std::fs::read_to_string(retired_file).unwrap(), source);
     let task_matches = lookup("Singular Verification Task").items;
     assert!(task_matches.iter().any(|item| item.ref_id == "unique-task"));
     assert!(task_matches
@@ -1053,16 +1040,15 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
     db.write()
         .execute(
             "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
-          target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,
-          conclusion,approved,active,created_at,updated_at)
-         VALUES('d','visible','visible',1,'local','s','x','p',1,'n','codex','p','私有指令','m',
-          '回归通过',1,0,'t','t')",
+          target_session_id,project_id,native_id,tool,path_id,instruction,message_id,
+          approved,active,created_at,updated_at)
+         VALUES('d','visible','visible',1,'local','s','x','p','n','codex','p','私有指令','m',
+          1,0,'t','t')",
             [],
         )
         .unwrap();
     let search =
         |query| matching_ids(&db, ObjectKind::Workstream, query, &["visible".into()]).unwrap();
     assert_eq!(search("跨平台"), ["visible"]);
-    assert_eq!(search("回归通过"), ["visible"]);
     assert!(search("私有指令").is_empty());
 }

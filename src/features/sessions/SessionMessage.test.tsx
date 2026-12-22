@@ -25,7 +25,7 @@ function renderMessage(content: string, role: SessionMessageData["role"] = "assi
   return render(<SessionMessage msg={msg(content, role)} />);
 }
 
-it("列表里截断，点开弹窗才给全文", () => {
+it("普通长消息在列表截断，在弹窗显示全文且不提供 Markdown 预览", () => {
   render(<SessionMessage msg={msg(LONG)} ordinal={3} />);
 
   // 列表只显示截断内容，点击气泡后才展示全文。
@@ -37,6 +37,7 @@ it("列表里截断，点开弹窗才给全文", () => {
   fireEvent.click(screen.getByText(/^第一段说明/));
 
   const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("button", { name: "预览" })).toBeNull();
   expect(within(dialog).getByRole("heading", { name: "Codex · #3" })).toBeTruthy();
   expect(within(dialog).getByText(/结尾标记/)).toBeTruthy();
 });
@@ -66,13 +67,6 @@ it("气泡和弹窗都显示 Markdown，且不注入原始 HTML", () => {
   expect(dialog.querySelector("a")).toBeNull();
   expect(dialog.querySelector("img")).toBeNull();
   expect(within(dialog).getByText("链接")).toBeTruthy();
-});
-
-it("只有看起来像 Markdown 才给预览页签", () => {
-  renderMessage("就是一段普通的话，没有别的。");
-  fireEvent.click(screen.getByText("就是一段普通的话，没有别的。"));
-
-  expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "预览" })).toBeNull();
 });
 
 it("looksLikeMarkdown 认代码块 / 标题 / 列表，不认普通句子", () => {

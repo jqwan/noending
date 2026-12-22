@@ -7,12 +7,10 @@ import ProjectDetail from "./ProjectDetail";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
-import type { AgentHeartbeat, SkillInventory, ProjectDetailData } from "../../types";
+import type { SkillInventory, ProjectDetailData } from "../../types";
 
 vi.mock("../../api", () => ({
   api: {
-    getExtractionSettings: vi.fn(),
-    latestSummaryDelegation: vi.fn(),
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
@@ -30,7 +28,6 @@ vi.mock("../../api", () => ({
     listSessions: vi.fn(),
     sendSummaryDelegation: vi.fn(),
     taskWrite: vi.fn(),
-    taskRead: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
     getToolStatus: vi.fn(),
@@ -38,7 +35,6 @@ vi.mock("../../api", () => ({
     updateAgentProfile: vi.fn(),
     listAgentTemplates: vi.fn(),
     prepareAgentFiles: vi.fn(),
-    listAgentHeartbeats: vi.fn(),
     saveSessionSchedule: vi.fn(),
     setSessionScheduleEnabled: vi.fn(),
     archiveProject: vi.fn(),
@@ -70,8 +66,6 @@ beforeEach(() => {
   localStorage.clear();
   viewState.clear();
   clearReadResources();
-  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
-  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "codex", runtime: { model: null, effort: null, provider: null } });
   clearProjectDetailCache();
   navigate.mockReset();
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
@@ -87,7 +81,6 @@ beforeEach(() => {
   vi.mocked(api.updateAgentProfile).mockReset();
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.prepareAgentFiles).mockReset();
-  vi.mocked(api.listAgentHeartbeats).mockReset().mockResolvedValue([]);
   vi.mocked(api.saveSessionSchedule).mockReset();
   vi.mocked(api.setSessionScheduleEnabled).mockReset();
   vi.mocked(api.archiveProject).mockReset();
@@ -114,7 +107,6 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
-
 
 function mockDetail(): ProjectDetailData {
   return {
@@ -175,48 +167,11 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
   }], agent: {
     id: "archive-id",
     agents: { content: "默认运行指南", revision: "agents-hash", state: "current" },
-    soul: { content: "价值观", revision: "soul-hash", state: "current" },
-    heartbeat: { content: "- 复查跟进任务。", revision: "heartbeat-hash", state: "current" },
-    user: { content: "", revision: null, state: "missing" },
-    peers: { content: "", revision: null, state: "missing" },
-    card: { revision: null, state: "missing" },
     workspace_path_id: "wp-linked",
   } };
 }
 
 describe("ProjectDetail", () => {
-  it("shows the agent's assigned tasks separately from the archive project's linked tasks", async () => {
-    const detail = agentProject();
-    const assigned = { id: "assigned", title: "按分工负责的任务", description: "", visibility: "normal" as const, created_at: "", updated_at: "" };
-    detail.workstreams = [{ workstream: { ...assigned, id: "archive-linked", title: "仅关联档案项目的任务" } }];
-    detail.agent_workstreams = [{ workstream: assigned }];
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    render(<ProjectDetail projectId="p1" entry="agent" navigate={navigate} />);
-
-    const list = within(await screen.findByRole("region", { name: "负责的任务列表" }));
-    vi.mocked(api.taskRead).mockResolvedValueOnce({
-      ...assigned, owner_agent_id: detail.agent.id, items: [{ id: "i", title: "待复核成果" }],
-      dispatches: [
-        { id: "old", item_id: "i", round: 1, feedback: "replied", active: false },
-        { id: "current", item_id: "i", round: 2, feedback: "replied", active: true, target_session_id: "session" },
-      ],
-    });
-    fireEvent.click(list.getByRole("button", { name: "待处理回信" }));
-    const pending = within(await screen.findByRole("region", { name: "待处理轮次" }));
-    expect(pending.getAllByRole("button")).toHaveLength(1);
-    fireEvent.click(pending.getByRole("button", { name: /待复核成果.*第 2 轮/ }));
-    expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: assigned.id, itemId: "i" });
-    fireEvent.keyDown(document, { key: "Escape" });
-    fireEvent.click(list.getByRole("button", { name: assigned.title }));
-    expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: assigned.id, initialTitle: assigned.title });
-    expect(screen.queryByText("仅关联档案项目的任务")).toBeNull();
-    expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
-
-    vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent_workstreams: [] });
-    act(() => notifyDataChanged([]));
-    expect(await screen.findByText("暂无负责的任务。")).toBeTruthy();
-  });
-
   it.each(["Macintosh", "Windows NT"])("resets embedded trust only for the selected directory on %s", async platform => {
     const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
     vi.mocked(api.resetDirectoryConfirmation).mockClear();
@@ -270,9 +225,7 @@ describe("ProjectDetail", () => {
     const newSessionBtn = screen.getByRole("button", { name: "新建会话" });
     const skills = within(screen.getByRole("complementary", { name: "详情栏" })).getByRole("region", { name: "技能" });
     expect(screen.getByText("Git 项目")).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
     expect(screen.getByRole("region", { name: "关联任务" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "职位" })).toBeNull();
     const workingDirectories = screen.getByRole("region", { name: "工作目录" });
     expect(within(workingDirectories).getByTitle("/z/main/worktree")).toBeTruthy();
     const tabs = within(screen.getByRole("group", { name: "项目子页" }));
@@ -283,13 +236,15 @@ describe("ProjectDetail", () => {
 
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
     expect(tabs.getByRole("button", { name: "智能体详情", pressed: true })).toBe(agentTab);
-    expect(screen.queryByRole("region", { name: "项目摘要" })).toBeNull();
-    expect(screen.getByRole("region", { name: "负责的任务" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /任务/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
     const archive = within(screen.getByRole("region", { name: "档案" }));
     expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
     const card = within(screen.getByRole("region", { name: "公开名片" }));
     expect(card.getByTitle("智能体 ID · " + detail.agent.id)).toBeTruthy();
-    expect(card.getByRole("button", { name: "复制智能体 ID" })).toBeTruthy();
+    expect(card.getByRole("button", { name: "复制智能体 ID" }).title).toContain(detail.agent.id);
+    expect(card.queryByRole("button", { name: "编辑名片" })).toBeNull();
+    expect(card.queryByRole("button", { name: /查看.*md/ })).toBeNull();
     expect(card.getByText("Test Project")).toBeTruthy();
     expect(archive.getByText("创建时间").closest("dt")?.nextElementSibling?.querySelector("time")?.dateTime)
       .toBe("2026-10-01T00:00:00Z");
@@ -305,8 +260,6 @@ describe("ProjectDetail", () => {
     const sessions = screen.getByRole("region", { name: "会话" });
     expect(within(sessions).getByRole("button", { name: "档案会话" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Session 1" })).toBeNull();
-    expect(screen.getByRole("region", { name: "SOUL.md" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "职位" })).toBeNull();
     expect(screen.getByRole("region", { name: "AGENTS.md" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "所属项目" })).toBeNull();
     const restored = agentProject();
@@ -324,18 +277,6 @@ describe("ProjectDetail", () => {
     expect(screen.getByRole("button", { name: "新建会话" })).toBe(newSessionBtn);
     fireEvent.click(newSessionBtn);
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1" });
-  });
-
-  it("shows a read-only identity with no session data", async () => {
-    const detail = agentProject();
-    detail.agent.identity = "# Test Project";
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
-    const card = within(await screen.findByRole("region", { name: "公开名片" }));
-    expect(card.queryByRole("button", { name: "编辑名片" })).toBeNull();
-    expect(card.queryByText("档案会话")).toBeNull();
-    fireEvent.click(card.getByRole("button", { name: "查看 IDENTITY.md" }));
-    expect(card.getByText("# Test Project")).toBeTruthy();
   });
 
   it("lets users write to eligible agent sessions, checks the ID on refresh, and keeps drafts if a session moves", async () => {
@@ -373,116 +314,50 @@ describe("ProjectDetail", () => {
     expect(api.mailboxSend).toHaveBeenCalledTimes(1);
   });
 
-  it("creates an absent USER.md from the archive editor and renders the saved Markdown", async () => {
+  it("allows creating a missing guide and clears its repair prompt after saving", async () => {
     const detail = agentProject();
-    const user = { content: "### 沟通偏好\n\n- 用户多次先问交付结论，再追问风险。", revision: "user-hash", state: "current" } as const;
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    const content = "### 复核流程\n\n- 验证交付物";
+    vi.mocked(api.getProjectDetail).mockResolvedValue({
+      ...detail, agent: { ...detail.agent, agents: { content: "", revision: null, state: "missing" } },
+    });
     vi.mocked(api.updateAgentProfile).mockImplementation(async () => {
-      const saved = { ...detail.agent, user };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
+      const saved = { agents: { ...detail.agent.agents, content } };
+      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, ...saved } });
       return saved;
     });
     render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
 
-    const section = within(await screen.findByRole("region", { name: "USER.md" }));
-    const edit = section.getByRole("button", { name: "编辑 USER.md" });
-    expect(section.getByRole("button", { name: "USER.md", expanded: false })).toBeTruthy();
-    expect(section.queryByRole("button", { name: "刷新用户印象" })).toBeNull();
+    const section = within(await screen.findByRole("region", { name: "AGENTS.md" }));
+    expect(screen.getByRole("button", { name: "修复档案" })).toBeTruthy();
+    const edit = section.getByRole("button", { name: "编辑 AGENTS.md" });
     fireEvent.click(edit);
-    const editor = section.getByRole("textbox", { name: "USER.md" });
+    const editor = section.getByRole("textbox", { name: "AGENTS.md" });
     expect(editor).toHaveProperty("value", "");
-    fireEvent.change(editor, { target: { value: user.content } });
+    fireEvent.change(editor, { target: { value: content } });
     fireEvent.click(section.getByRole("button", { name: "保存修改" }));
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "user", content: user.content });
-    expect(await section.findByRole("heading", { name: "沟通偏好" })).toBeTruthy();
-    expect(section.getByRole("listitem").textContent).toBe("用户多次先问交付结论，再追问风险。");
+    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "agents", content });
+    expect(await section.findByRole("heading", { name: "复核流程" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "修复档案" })).toBeNull();
     expect(document.activeElement).toBe(edit);
-    fireEvent.click(edit);
-    expect(section.getByRole("textbox", { name: "USER.md" })).toHaveProperty("value", user.content);
   });
 
-  it("keeps PEERS.md edits and template restores separate from USER.md and the public card", async () => {
-    const detail = agentProject();
-    detail.agent.user = { content: "用户偏好短答", revision: "user-hash", state: "current" };
-    const peersText = "Ned · 1234：关注并发一致性";
-    const templateText = "按名称与 ID 记录印象";
-    const documents = { agents: null, soul: null, heartbeat: null, user: "模板中的用户印象" };
-    vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [
-        { id: "legacy", revision: "v1", name: "仅用户印象", documents },
-        { id: "review", revision: "v1", name: "协作模板", documents: { ...documents, peers: templateText } },
-      ],
-      unreadable_templates: [],
-    });
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    vi.mocked(api.updateAgentProfile).mockImplementation(async (_id, revision, patch) => {
-      if (patch.file !== "peers") throw new Error("Expected peers patch");
-      const peers = { content: patch.content, revision: revision ? "restored" : "peers-hash", state: "current" } as const;
-      const saved = { ...detail.agent, peers };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
-      return saved;
-    });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
-
-    const section = within(await screen.findByRole("region", { name: "PEERS.md" }));
-    fireEvent.click(section.getByRole("button", { name: "PEERS.md" }));
-    expect(section.getByText("合作后可按名称和智能体 ID 记录对其他智能体的印象。")).toBeTruthy();
-    fireEvent.click(section.getByRole("button", { name: "编辑 PEERS.md" }));
-    const editor = section.getByRole("textbox", { name: "PEERS.md" });
-    expect(editor).toHaveProperty("value", "");
-    fireEvent.change(editor, { target: { value: peersText } });
-    fireEvent.click(section.getByRole("button", { name: "保存修改" }));
-    await section.findByText(peersText);
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "peers", content: peersText });
-    const publicCard = screen.getByRole("region", { name: "公开名片" });
-    expect(publicCard.textContent).not.toContain(peersText);
-    expect(publicCard.textContent).not.toContain(detail.agent.user.content);
-    fireEvent.click(section.getByRole("button", { name: "从模板恢复 PEERS.md" }));
-    const restore = within(screen.getByRole("dialog", { name: "从模板恢复 PEERS.md" }));
-    fireEvent.click(await restore.findByRole("button", { name: "智能体模板：选择模板" }));
-    expect(screen.queryByRole("option", { name: "仅用户印象" })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "协作模板" }));
-    expect(restore.getByText(templateText)).toBeTruthy();
-    fireEvent.click(restore.getByRole("button", { name: "确认恢复" }));
-    await section.findByText(templateText);
-    expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "peers-hash", { file: "peers", content: templateText });
-    const user = within(screen.getByRole("region", { name: "USER.md" }));
-    fireEvent.click(user.getByRole("button", { name: "USER.md" }));
-    expect(user.getByText(detail.agent.user.content)).toBeTruthy();
-  });
-
-  it("shows individual file-named archive cards only on the agent subpage", async () => {
+  it("shows only AGENTS.md on the agent subpage and preserves its draft when collapsed", async () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
     const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
     await screen.findByRole("button", { name: "智能体详情" });
-    const filenames = ["SOUL.md", "HEARTBEAT.md", "USER.md", "PEERS.md", "AGENTS.md"];
-    for (const filename of filenames) {
-      expect(screen.queryByRole("region", { name: filename })).toBeNull();
-    }
+    expect(screen.queryByRole("region", { name: /\.md$/ })).toBeNull();
 
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
-    const archiveCards = screen.getAllByRole("region").map(region => region.getAttribute("aria-label") ?? "")
-      .filter(label => filenames.includes(label));
-    expect(archiveCards).toEqual(filenames);
-    for (const filename of filenames) {
-      const card = within(screen.getByRole("region", { name: filename }));
-      expect(card.getByRole("button", { name: filename, expanded: false })).toBeTruthy();
-      expect(card.getByRole("button", { name: `编辑 ${filename}` })).toBeTruthy();
-    }
-    expect(screen.queryByRole("region", { name: "档案文档" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "运行指南" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "重置运行指南" })).toBeNull();
-
-    const soul = within(screen.getByRole("region", { name: "SOUL.md" }));
-    const heartbeat = within(screen.getByRole("region", { name: "HEARTBEAT.md" }));
-    fireEvent.click(heartbeat.getByRole("button", { name: "HEARTBEAT.md" }));
-    fireEvent.click(soul.getByRole("button", { name: "编辑 SOUL.md" }));
-    fireEvent.change(soul.getByRole("textbox", { name: "SOUL.md" }), { target: { value: "一份草稿" } });
-    fireEvent.click(soul.getByRole("button", { name: "SOUL.md" }));
-    expect(soul.queryByRole("textbox")).toBeNull();
-    expect(heartbeat.getByText("复查跟进任务。")).toBeTruthy();
-    fireEvent.click(soul.getByRole("button", { name: "SOUL.md" }));
-    expect(soul.getByRole("textbox", { name: "SOUL.md" })).toHaveProperty("value", "一份草稿");
+    const archives = screen.getAllByRole("region", { name: /\.md$/ });
+    expect(archives).toHaveLength(1);
+    const guide = within(archives[0]);
+    const toggle = guide.getByRole("button", { name: "AGENTS.md", expanded: false });
+    fireEvent.click(guide.getByRole("button", { name: "编辑 AGENTS.md" }));
+    fireEvent.change(guide.getByRole("textbox", { name: "AGENTS.md" }), { target: { value: "一份草稿" } });
+    fireEvent.click(toggle);
+    expect(guide.queryByRole("textbox")).toBeNull();
+    fireEvent.click(toggle);
+    expect(guide.getByRole("textbox", { name: "AGENTS.md" })).toHaveProperty("value", "一份草稿");
   });
 
   it("saves a user edit to AGENTS.md and restores it from an archive template after preview", async () => {
@@ -490,7 +365,10 @@ describe("ProjectDetail", () => {
     const guide = "### 按验收清单工作";
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: guide, soul: null, heartbeat: null, user: null } }],
+      templates: [
+        { id: "default", revision: "v1", name: "未填写模板", documents: { agents: null } },
+        { id: "review", revision: "v1", name: "验收模板", documents: { agents: guide } },
+      ],
       unreadable_templates: [],
     });
     vi.mocked(api.updateAgentProfile).mockImplementation(async (_id, revision, patch) => {
@@ -511,6 +389,7 @@ describe("ProjectDetail", () => {
     fireEvent.click(card.getByRole("button", { name: "从模板恢复 AGENTS.md" }));
     const restore = within(screen.getByRole("dialog", { name: "从模板恢复 AGENTS.md" }));
     fireEvent.click(await restore.findByRole("button", { name: "智能体模板：选择模板" }));
+    expect(screen.queryByRole("option", { name: "未填写模板" })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
     expect(restore.getByRole("heading", { name: "按验收清单工作" })).toBeTruthy();
     expect(card.getByText("本地运行指南")).toBeTruthy();
@@ -519,100 +398,12 @@ describe("ProjectDetail", () => {
     expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "agents-hash-next", { file: "agents", content: guide });
   });
 
-  it("shows and edits heartbeat instructions in the agent archive", async () => {
-    const detail = agentProject();
-    const content = "- 查收发布验收回执。";
-    const heartbeat = { ...detail.agent.heartbeat, content, revision: "edited-heartbeat" };
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    vi.mocked(api.updateAgentProfile).mockImplementation(async () => {
-      const saved = { ...detail.agent, heartbeat };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
-      return saved;
-    });
-    const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByRole("button", { name: "智能体详情" });
-    expect(screen.queryByRole("region", { name: "HEARTBEAT.md" })).toBeNull();
-    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
-
-    const section = screen.getByRole("region", { name: "HEARTBEAT.md" });
-    fireEvent.click(within(section).getByRole("button", { name: "HEARTBEAT.md", expanded: false }));
-    expect(within(section).getByRole("listitem").textContent).toBe("复查跟进任务。");
-    const edit = within(section).getByRole("button", { name: "编辑 HEARTBEAT.md" });
-    fireEvent.click(edit);
-    const editor = within(section).getByRole("textbox", { name: "HEARTBEAT.md" });
-    expect(editor).toHaveProperty("value", detail.agent.heartbeat.content);
-    fireEvent.change(editor, { target: { value: content } });
-    fireEvent.click(within(section).getByRole("button", { name: "保存修改" }));
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "heartbeat-hash", { file: "heartbeat", content });
-    expect(await within(section).findByText("查收发布验收回执。")).toBeTruthy();
-    expect(document.activeElement).toBe(edit);
-  });
-
-  it("manages heartbeats in the sidebar and only offers eligible archive sessions", async () => {
-    const detail = agentProject();
-    const archiveSession = detail.sessions[1];
-    vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, sessions: [
-      ...detail.sessions,
-      { ...archiveSession, id: "archived", title: "已归档会话", archived_at: "2026-10-01T02:00:00Z" },
-      { ...archiveSession, id: "not-resumable", title: "不可续接的档案会话" },
-    ] });
-    vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(
-      ids.map(id => [id, { available: id !== "not-resumable", reason: null }]),
-    ));
-    const heartbeat: AgentHeartbeat = {
-      id: "heartbeat", session_id: archiveSession.id, template_id: null,
-      definition: { kind: "heartbeat", frequency: { kind: "interval", minutes: 45 } },
-      next_at: 2_000_000_000, last_at: null, last_result: null, finished: false,
-    };
-    vi.mocked(api.saveSessionSchedule).mockImplementation(async () => {
-      vi.mocked(api.listAgentHeartbeats).mockResolvedValue([heartbeat]);
-    });
-    vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async (_session, _id, enabled) => {
-      vi.mocked(api.listAgentHeartbeats).mockResolvedValue([{ ...heartbeat, next_at: enabled ? heartbeat.next_at : null }]);
-    });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
-
-    const sidebar = await screen.findByRole("complementary", { name: "详情栏" });
-    const section = within(sidebar).getByRole("region", { name: "心跳设置" });
-    const guidance = screen.getByRole("region", { name: "HEARTBEAT.md" });
-    expect(within(guidance).getByRole("button", { name: "编辑 HEARTBEAT.md" })).toBeTruthy();
-    expect(within(guidance).queryByRole("button", { name: "新建心跳" })).toBeNull();
-    expect(within(sidebar).queryByRole("region", { name: "HEARTBEAT.md" })).toBeNull();
-    const add = within(section).getByRole("button", { name: "新建心跳" });
-    await waitFor(() => expect(add).toHaveProperty("disabled", false));
-    fireEvent.click(add);
-    const form = within(screen.getByRole("dialog", { name: "新建心跳" }));
-    const save = form.getByRole("button", { name: "保存" });
-    expect(save).toHaveProperty("disabled", true);
-    expect(form.queryByLabelText("提示词")).toBeNull();
-    fireEvent.click(form.getByRole("button", { name: /^接收会话/ }));
-    const choices = within(screen.getByRole("listbox", { name: "接收会话" }));
-    expect(choices.getAllByRole("option").map(option => option.textContent)).toEqual(["档案会话"]);
-    fireEvent.click(choices.getByRole("option", { name: "档案会话" }));
-    fireEvent.change(form.getByLabelText("间隔（分钟）"), { target: { value: "45" } });
-    fireEvent.click(save);
-    expect(api.saveSessionSchedule).toHaveBeenCalledWith(archiveSession.id, null, heartbeat.definition, null);
-    const pause = await within(section).findByRole("button", { name: "暂停档案会话的心跳" });
-    expect(within(section).queryByRole("button", { name: /删除.*心跳/ })).toBeNull();
-    fireEvent.click(within(section).getByRole("button", { name: "编辑档案会话的心跳" }));
-    const edit = within(screen.getByRole("dialog", { name: "编辑心跳" }));
-    expect(edit.getByLabelText("间隔（分钟）")).toHaveProperty("value", "45");
-    fireEvent.click(edit.getByRole("button", { name: "取消" }));
-    fireEvent.click(pause);
-    expect(api.setSessionScheduleEnabled).toHaveBeenCalledWith(archiveSession.id, heartbeat.id, false);
-    fireEvent.click(await within(section).findByRole("button", { name: "启用档案会话的心跳" }));
-    expect(api.setSessionScheduleEnabled).toHaveBeenCalledWith(archiveSession.id, heartbeat.id, true);
-    expect(await within(section).findByRole("button", { name: "暂停档案会话的心跳" })).toBeTruthy();
-  });
-
   it("repairs a missing archive through its properties card", async () => {
     const detail = agentProject();
-    detail.agent.card = { state: "current", revision: "fresh-card" };
     vi.mocked(api.getProjectDetail).mockResolvedValue({
       ...detail,
       workspace_paths: detail.workspace_paths.map(path =>
         path.id === detail.agent.workspace_path_id ? { ...path, exists: false } : path),
-      agent: { ...detail.agent, soul: { content: "", revision: null, state: "missing" } },
     });
     vi.mocked(api.prepareAgentFiles).mockImplementation(async () => {
       vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
@@ -627,7 +418,7 @@ describe("ProjectDetail", () => {
     expect(api.prepareAgentFiles).toHaveBeenCalledWith("p1");
     expect(await archive.findByRole("button", { name: "打开档案目录" })).toBeTruthy();
     expect(archive.queryByRole("button", { name: "修复档案" })).toBeNull();
-    expect(screen.getByRole("button", { name: "编辑 SOUL.md" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "编辑 AGENTS.md" })).toBeTruthy();
   });
 
   it("uses project deletion and returns to the originating archive filter", async () => {
@@ -765,14 +556,6 @@ describe("ProjectDetail", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("opens project details without requesting a summary delegation", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByRole("heading", {name:"属性"});
-    expect(screen.queryByText("项目摘要")).toBeNull();
-    expect(api.latestSummaryDelegation).not.toHaveBeenCalled();
-  });
-
   it("adds skills to this project from the card", async () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
     const inventory: SkillInventory = {
@@ -795,37 +578,31 @@ describe("ProjectDetail", () => {
     await waitFor(() => expect(api.enableSkillProjects).toHaveBeenCalledWith(["p1"], "lint"));
   });
 
-  it("opens an skill detail from the project card", async () => {
+  function showReviewSkill(scope: "project" | "user", directory: string, source: string, registered = true) {
     vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+    const entry = directory + "/review/SKILL.md";
     const inventory: SkillInventory = {
-      locations: [{ id: "shared", agent: null, scope: "project" as const, path: "/z/main/worktree/.agents/skills", label: "共享 Skills" }],
-      resources: [{ id: "review", name: "review", description: "Review", path: "/home/test/.agents/skills/review/SKILL.md", locations: ["shared"], entry_paths: ["/z/main/worktree/.agents/skills/review/SKILL.md"], entry_links: [true], revision: "r", registered: true, error: null }],
+      locations: [{ id: "shared", agent: null, scope, path: directory, label: "共享 Skills" }],
+      resources: [{
+        id: "review", name: "review", description: "Review", path: source, locations: ["shared"],
+        entry_paths: [entry], entry_links: [entry !== source], revision: "r", registered, error: null,
+      }],
       warnings: [],
     };
-    vi.mocked(api.listSkills).mockImplementation(async scope => scope.project_id
-      ? inventory
-      : { locations: [], resources: [], warnings: [] });
+    vi.mocked(api.listSkills).mockImplementation(async query =>
+      Boolean(query.project_id) === (scope === "project") ? inventory : { locations: [], resources: [], warnings: [] });
     vi.mocked(api.listSkillCatalog).mockResolvedValue(inventory);
     render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const section = await screen.findByLabelText("技能");
-    fireEvent.click(within(section).getByRole("button", { name: /review/ }));
-    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ view: "skill", resourceId: "review" }));
-  });
+    return screen.findByLabelText("技能");
+  }
+
+  const projectSkills = "/z/main/worktree/.agents/skills";
+  const userSkills = "/home/test/.agents/skills";
+  const reviewSource = userSkills + "/review/SKILL.md";
 
   it("removes a project skill by unchecking it in the dialog", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    const inventory: SkillInventory = {
-      locations: [{ id: "shared", agent: null, scope: "project" as const, path: "/z/main/worktree/.agents/skills", label: "共享 Skills" }],
-      resources: [{ id: "review", name: "review", description: "Review", path: "/home/test/.agents/skills/review/SKILL.md", locations: ["shared"], entry_paths: ["/z/main/worktree/.agents/skills/review/SKILL.md"], entry_links: [true], revision: "r", registered: true, error: null }],
-      warnings: [],
-    };
-    vi.mocked(api.listSkills).mockImplementation(async scope => scope.project_id
-      ? inventory
-      : { locations: [], resources: [], warnings: [] });
-    vi.mocked(api.listSkillCatalog).mockResolvedValue(inventory);
     vi.mocked(api.disableSkillProjects).mockClear().mockResolvedValue({ message: "Disabled" });
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const section = await screen.findByLabelText("技能");
+    const section = await showReviewSkill("project", projectSkills, reviewSource);
     fireEvent.click(await within(section).findByRole("button", { name: "配置技能" }));
     const checkbox = await screen.findByRole("checkbox", { name: /review/ }) as HTMLInputElement;
     expect(checkbox.checked).toBe(true);
@@ -869,19 +646,11 @@ describe("ProjectDetail", () => {
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "skill", resourceId: "review" }));
   });
 
-  it("keeps a user-level project Skill read-only", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    const userInventory: SkillInventory = {
-      locations: [{ id: "u", agent: null, scope: "user" as const, path: "/home/test/.agents/skills", label: "共享 Skills" }],
-      resources: [{ id: "review", name: "review", description: "Review", path: "/home/test/.agents/skills/review/SKILL.md", locations: ["u"], entry_paths: ["/home/test/.agents/skills/review/SKILL.md"], entry_links: [true], revision: "r", registered: true, error: null }],
-      warnings: [],
-    };
-    vi.mocked(api.listSkills).mockImplementation(async scope => scope.project_id
-      ? { locations: [], resources: [], warnings: [] }
-      : userInventory);
-    vi.mocked(api.listSkillCatalog).mockResolvedValue(userInventory);
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const section = await screen.findByLabelText("技能");
+  it.each([
+    ["user", userSkills, reviewSource],
+    ["project", "/z/main/worktree/.claude/skills", "/z/main/worktree/.claude/skills/review/SKILL.md"],
+  ] as const)("keeps a %s source enabled and read-only", async (scope, directory, source) => {
+    const section = await showReviewSkill(scope, directory, source);
     const row = await within(section).findByRole("button", { name: /review/ });
     expect(within(row).queryByRole("button", { name: /^(补齐|停用)$/ })).toBeNull();
     fireEvent.click(within(section).getByRole("button", { name: "配置技能" }));
@@ -890,45 +659,11 @@ describe("ProjectDetail", () => {
     expect(fixed.disabled).toBe(true);
   });
 
-  it("keeps a referenced project source enabled and unavailable for direct disable", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    const userInventory: SkillInventory = {
-      locations: [{ id: "u", agent: null, scope: "project" as const, path: "/z/main/worktree/.claude/skills", label: "共享 Skills" }],
-      resources: [{ id: "review", name: "review", description: "Review", path: "/z/main/worktree/.claude/skills/review/SKILL.md", locations: ["u"], entry_paths: ["/z/main/worktree/.claude/skills/review/SKILL.md"], entry_links: [false], revision: "r", registered: true, error: null }],
-      warnings: [],
-    };
-    vi.mocked(api.listSkills).mockImplementation(async scope => scope.project_id
-      ? userInventory
-      : { locations: [], resources: [], warnings: [] });
-    vi.mocked(api.listSkillCatalog).mockResolvedValue(userInventory);
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const section = await screen.findByLabelText("技能");
-    const row = await within(section).findByRole("button", { name: /review/ });
-    expect(within(row).queryByRole("button", { name: "停用" })).toBeNull();
-    fireEvent.click(within(section).getByRole("button", { name: "配置技能" }));
-    const fixed = await screen.findByRole("checkbox", { name: /review/ }) as HTMLInputElement;
-    expect(fixed.checked).toBe(true);
-    expect(fixed.disabled).toBe(true);
-  });
-
   it("keeps an unregistered project Skill read-only", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
-    const inventory: SkillInventory = {
-      locations: [{ id: "shared", agent: null, scope: "project" as const, path: "/z/main/worktree/.agents/skills", label: "共享 Skills" }],
-      resources: [{ id: "review", name: "review", description: "Review", path: "/home/test/external/review/SKILL.md", locations: ["shared"], entry_paths: ["/z/main/worktree/.agents/skills/review/SKILL.md"], entry_links: [true], revision: "r", registered: false, error: null }],
-      warnings: [],
-    };
-    vi.mocked(api.listSkills).mockImplementation(async scope => scope.project_id
-      ? inventory
-      : { locations: [], resources: [], warnings: [] });
-    vi.mocked(api.listSkillCatalog).mockResolvedValue(inventory);
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    const section = await screen.findByLabelText("技能");
+    const section = await showReviewSkill("project", projectSkills, "/home/test/external/review/SKILL.md", false);
     expect(await within(section).findByText("未托管")).toBeTruthy();
     expect(within(section).queryByRole("button", { name: /^(补齐|停用)$/ })).toBeNull();
   });
-
-
 
 });
 

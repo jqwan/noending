@@ -20,8 +20,9 @@ pub(crate) struct Access {
     projects: Ids,
     readable_sessions: Ids,
     tasks: Ids,
-    editable: Ids,
     pub(crate) managed: Ids,
+    pub(crate) can_dispatch: bool,
+    can_lead: bool,
     pub(crate) active_session: bool,
 }
 
@@ -67,8 +68,12 @@ impl Access {
         )?;
         let bound =
             own_project.as_ref().is_some_and(|p| ordinary.contains(p)) && agent_id.is_none();
-        let active_session = !actor.is_archived()
-            && (active_agent || bound || (own_project.is_none() && agent_id.is_none()));
+        let unbound = own_project.is_none()
+            && agent_id.is_none()
+            && crate::workspace::task_space::unbound_session(tx, session)?;
+        let active_session = !actor.is_archived() && (active_agent || bound || unbound);
+        let can_lead =
+            active_session && crate::workspace::task_space::session_enabled(tx, session)?;
         let mut projects = Ids::new();
         if active_agent {
             projects.clone_from(&ordinary);
@@ -84,28 +89,25 @@ impl Access {
         )?;
         readable_sessions.insert(session.to_owned());
         let mut tasks = Ids::new();
-        let mut editable = Ids::new();
         let mut managed = Ids::new();
-        if !projects.is_empty() {
+        let mut can_dispatch = false;
+        if can_lead {
             let mut stmt = tx.prepare(
-                "SELECT w.id,w.visibility='normal',
-                coalesce(w.owner_agent_id IS ?3 AND w.lead_session_id=?4,0)
-                FROM workstreams w WHERE ?1 OR EXISTS(SELECT 1 FROM workstream_projects p
-                    WHERE p.workstream_id=w.id AND p.project_id=?2)",
+                "SELECT w.id,w.visibility='normal',w.lead_session_id IS ?3,w.status='active'
+                 FROM workstreams w WHERE ?1 OR EXISTS(
+                    SELECT 1 FROM workstream_projects p
+                    WHERE p.workstream_id=w.id AND p.project_id=?2)
+                 OR (?4 AND w.lead_session_id=?3)",
             )?;
-            let mut rows = stmt.query(params![
-                active_agent,
-                own_project,
-                agent_id.map(|a| a.to_string()),
-                session
-            ])?;
+            let mut rows = stmt.query(params![active_agent, own_project, session, unbound])?;
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
                 if r.get::<_, bool>(1)? {
-                    if r.get::<_, bool>(2)? {
+                    let lead = r.get::<_, bool>(2)?;
+                    if lead {
+                        can_dispatch |= r.get::<_, bool>(3)?;
                         managed.insert(id.clone());
                     }
-                    editable.insert(id.clone());
                 }
                 tasks.insert(id);
             }
@@ -127,16 +129,13 @@ impl Access {
             active_agent,
             own_project,
             active_session,
-            ordinary: if active_session && (bound || active_agent) {
-                ordinary
-            } else {
-                Ids::new()
-            },
+            ordinary: if active_session { ordinary } else { Ids::new() },
             projects,
             readable_sessions,
             tasks,
-            editable,
             managed,
+            can_dispatch,
+            can_lead,
         })
     }
 
@@ -148,20 +147,13 @@ impl Access {
         self.projects.contains(id)
     }
     pub(crate) fn can_lead(&self) -> bool {
-        self.active_agent
-            || self
-                .own_project
-                .as_ref()
-                .is_some_and(|id| self.ordinary.contains(id))
+        self.can_lead
     }
     pub(crate) fn can_launch_in(&self, project: &str) -> bool {
         self.launch_projects.contains(project)
     }
     pub(crate) fn manages_task(&self, id: &str) -> bool {
         self.managed.contains(id)
-    }
-    pub(crate) fn can_edit_documents(&self, id: &str) -> bool {
-        self.editable.contains(id)
     }
     pub(crate) fn task_details(&self, id: &str) -> bool {
         self.tasks.contains(id)
@@ -173,7 +165,7 @@ impl Access {
         self.session_read(id)
     }
     pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
-        kind != Kind::Project && self.scoped_ids(kind).contains(id)
+        kind == Kind::Session && self.session_read(id)
     }
     pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
         match kind {
@@ -192,12 +184,7 @@ impl Access {
             Err(denied())
         }
     }
-    pub(crate) fn check_read(
-        &self,
-        db: &Db,
-        home: &NoEndingHome,
-        command: &Command,
-    ) -> CliResult<()> {
+    pub(crate) fn check_read(&self, home: &NoEndingHome, command: &Command) -> CliResult<()> {
         let allowed = match command {
             Command::Show { kind, id } => self.scoped_ids(*kind).contains(id),
             Command::Summary { kind, id, .. } => self.summary_read(*kind, id),
@@ -213,13 +200,7 @@ impl Access {
             Command::ExtractionContext { kind, id, .. } => self.can_extract(*kind, id),
             Command::ReadExtraction { context_id, .. }
             | Command::SubmitExtraction { context_id, .. } => {
-                return crate::context::interactive::check_access(
-                    db,
-                    home,
-                    context_id,
-                    self,
-                    matches!(command, Command::SubmitExtraction { .. }),
-                )
+                return crate::context::interactive::check_access(home, context_id, self);
             }
             _ => true, // Other command families are checked by the service's mutation policy.
         };
@@ -230,10 +211,7 @@ impl Access {
             && match kind {
                 Kind::Project => false,
                 Kind::Session => self.session_read(id) && (self.active_agent || id == self.session),
-                Kind::Task => self.manages_task(id),
+                Kind::Task => false,
             }
-    }
-    pub(crate) fn can_save_summary(&self, _db: &Db, kind: Kind, id: &str) -> CliResult<bool> {
-        Ok(self.can_extract(kind, id))
     }
 }

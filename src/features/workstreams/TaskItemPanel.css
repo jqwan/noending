@@ -1,14 +1,20 @@
-.task-inspector.flow-fields {
-  gap: var(--space-lg);
-}
-
 .task-inspector > header h3 {
-  margin-bottom: var(--space-sm);
+  margin-bottom: var(--space-xs);
   line-height: var(--line-height-ui);
 }
 
-.task-inspector .task-latest {
-  border: 1px solid var(--border-subtle);
+.task-inspector > header .flow-buttons,
+.task-inspector > header .flow-meta > button {
+  margin-inline-start: auto;
+  gap: var(--space-xs);
+}
+
+.task-inspector .detail-section-row + .detail-section-row {
+  padding-top: var(--space-md);
+}
+
+.task-inspector .detail-section-body {
+  gap: var(--space-sm);
 }
 
 .task-inspector .task-reply-preview {
@@ -18,9 +24,8 @@
   overflow: hidden;
 }
 
-.task-inspector .task-latest > .link {
-  display: block;
-  margin-top: var(--space-sm);
+.task-inspector .detail-section-body > .link {
+  align-self: flex-start;
 }
 
 .task-inspector .detail-fields {
@@ -32,25 +37,21 @@
 }
 
 .task-inspector .task-rounds h4 {
-  margin: 0 0 var(--space-xs);
-  font-size: var(--font-size-title);
+  margin: 0;
+  font-size: var(--font-size-base);
   font-weight: var(--weight-semibold);
 }
 
 .task-inspector .flow-log > li {
   gap: var(--space-icon);
-  padding-block: var(--space-lg);
 }
 
-.task-inspector .task-latest b,
-.task-inspector .flow-log b {
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-semibold);
+.task-inspector .detail-list-row {
+  padding-block: 0;
 }
 
 .task-inspector .task-round-status {
   color: var(--text-secondary);
-  font-size: var(--font-size-base);
 }
 
 .task-inspector summary {
@@ -63,10 +64,11 @@
   color: var(--text-primary);
 }
 
-.task-inspector details > time {
-  display: block;
+.task-inspector .task-round-times {
+  display: grid;
+  gap: var(--space-xs);
 }
 
 .task-inspector details > :not(summary) {
-  margin-top: var(--space-xs);
+  margin-top: var(--space-sm);
 }

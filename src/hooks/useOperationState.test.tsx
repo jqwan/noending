@@ -6,8 +6,8 @@ import { useOperationState } from "./useOperationState";
 import { clearReadResources } from "./readResource";
 vi.mock("../api", () => ({api:{getOperationStatus:vi.fn()}}));
 afterEach(() => { cleanup(); clearReadResources(); vi.useRealTimers(); vi.clearAllMocks(); });
-function Control({kind,id}:{kind:"session"|"task"|"project";id:string}) {
-  const state=useOperationState("summary",kind,id);
+function Control({kind,id}:{kind:"session";id:string}) {
+  const state=useOperationState("sync",kind,id);
   return <button disabled={state.checking || state.busy}>{kind}:{id}</button>;
 }
 it("keeps a known idle button available while a new page checks the backend", async () => {
@@ -19,12 +19,12 @@ it("keeps a known idle button available while a new page checks the backend", as
   vi.mocked(api.getOperationStatus).mockReturnValue(new Promise(resolve => { finish = resolve; }));
   render(<Control kind="session" id="idle" />);
   expect(screen.getByRole("button")).toHaveProperty("disabled", false);
-  await act(async () => { finish([{ id: "running", kind: "summary", state: "running", targets: [{ kind: "session", id: "idle" }], agent: null }]); });
+  await act(async () => { finish([{ id: "running", kind: "sync", state: "running", targets: [{ kind: "session", id: "idle" }], agent: null }]); });
   expect(screen.getByRole("button")).toHaveProperty("disabled", true);
 });
-it("restores a summary operation from the backend after navigation and isolates unrelated targets",async () => {
+it("restores a sync operation from the backend after navigation and isolates unrelated targets",async () => {
   const kind = "session" as const;
-  let operations:OperationStatus[]=[{id:"cli",kind:"summary",state:"running",targets:[{kind,id:"one"}],agent:null}];
+  let operations:OperationStatus[]=[{id:"cli",kind:"sync",state:"running",targets:[{kind,id:"one"}],agent:null}];
   vi.mocked(api.getOperationStatus).mockImplementation(async()=>operations);
   const first=render(<><Control kind={kind} id="one"/><Control kind={kind} id="other"/></>);
   await waitFor(()=>expect(screen.getByRole("button",{name:`${kind}:other`})).toHaveProperty("disabled",false));
@@ -43,7 +43,7 @@ it("observes an externally started batch and its affected sessions through polli
   render(<><Control kind="session" id="affected"/><Control kind="session" id="other"/></>);
   await act(async()=>{});
   expect(screen.getByRole("button",{name:"session:affected"})).toHaveProperty("disabled",false);
-  operations=[{id:"mcp",kind:"summary",state:"running",targets:[{kind:"task",id:"task"},{kind:"session",id:"affected"}],agent:null}];
+  operations=[{id:"mcp",kind:"sync",state:"running",targets:[{kind:"session",id:"affected"}],agent:null}];
   await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
   expect(screen.getByRole("button",{name:"session:affected"})).toHaveProperty("disabled",true);
   expect(screen.getByRole("button",{name:"session:other"})).toHaveProperty("disabled",false);

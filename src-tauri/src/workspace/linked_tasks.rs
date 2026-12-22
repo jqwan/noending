@@ -1,5 +1,5 @@
 //! Personal devices advertise only ordinary projects and opaque session bindings.
-//! A Git match is a discovery hint. Only an explicit task link permits dispatch.
+//! Project links constrain automatic dispatch. Explicit orders bind one exact session.
 mod progress;
 mod sync;
 use crate::{
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use sync::{accept, export, invalidate, stop_checks, Update};
 
 fn denied() -> crate::error::AppError {
-    other("permission_denied: 请核对个人互联、关联项目、在线状态和目标会话")
+    other("permission_denied: 请核对个人互联、在线状态与派工目标")
 }
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
@@ -69,6 +69,8 @@ struct Project {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Candidate {
+    // Only ordinary projects have a public ID. A private directory or no
+    // directory is indistinguishable here, but is covered by the binding.
     project: String,
     tool: String,
     binding: String,
@@ -101,30 +103,31 @@ fn directory(c: &Connection) -> Result<Directory> {
     let mut projects = local_projects(c)?;
     projects.retain(|id, _| uuid(id));
     let mut sessions = BTreeMap::new();
-    let mut stmt=c.prepare("SELECT s.id,w.project_id,s.agent_tool,s.root_native_session_id,w.id FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
- WHERE s.archived_at IS NULL AND s.agent_tool IN ('codex','pi','claude_code','antigravity') AND trim(s.root_native_session_id)!=''
- AND NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)
- AND coalesce((SELECT value FROM settings WHERE key='plugins.noending.'||s.agent_tool),'enabled')='enabled'")?;
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        let (id, project, tool): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        if uuid(&id) && projects.contains_key(&project) {
+    super::dispatch::visit_targets(c, super::dispatch::TargetScope::Peer, |row| {
+        if uuid(&row.id) {
+            let project = row.project_id.unwrap_or_default();
+            let tool = row.agent.as_str();
             let binding = binding(
                 &project,
-                &tool,
-                &r.get::<_, String>(3)?,
-                &r.get::<_, String>(4)?,
+                tool,
+                &row.root_native_session_id,
+                row.workspace_path_id.as_deref().unwrap_or_default(),
             );
             sessions.insert(
-                id,
+                row.id,
                 Candidate {
-                    project,
-                    tool,
+                    project: if projects.contains_key(&project) {
+                        project
+                    } else {
+                        String::new()
+                    },
+                    tool: tool.to_owned(),
                     binding,
                 },
             );
         }
-    }
+        true
+    })?;
     Ok(Directory {
         projects,
         sessions,
@@ -135,6 +138,13 @@ fn directory(c: &Connection) -> Result<Directory> {
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
     let (name,dir):(String,String)=c.query_row("SELECT name,directory FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15",[link],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(denied)?;
     Ok((name, serde_json::from_str(&dir)?))
+}
+pub(crate) fn workspaces(c: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = c.prepare("SELECT link,name FROM task_peer_cache WHERE unixepoch()-seen BETWEEN 0 AND 15 ORDER BY name,link")?;
+    let values = stmt.query_map([], |r| {
+        Ok(json!({"workspace_id":r.get::<_, String>(0)?,"workspace":r.get::<_, String>(1)?}))
+    })?;
+    Ok(values.collect::<rusqlite::Result<_>>()?)
 }
 pub(crate) fn projects(c: &Connection) -> Result<Vec<Value>> {
     let local = local_projects(c)?;
@@ -149,7 +159,7 @@ pub(crate) fn projects(c: &Connection) -> Result<Vec<Value>> {
                 .filter(|(_, l)| p.repo.is_some() && p.repo == l.repo)
                 .map(|(id, _)| id)
                 .collect();
-            out.push(json!({"id":format!("peer:{link}:{id}"),"name":p.name,"workspace":name,"matching_project_ids":matching}));
+            out.push(json!({"id":format!("peer:{link}:{id}"),"name":p.name,"workspace":name,"workspace_id":link,"matching_project_ids":matching}));
         }
     }
     Ok(out)
@@ -171,11 +181,17 @@ fn linked(c: &Connection, task: &str, address: &str) -> Result<()> {
     if !c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_projects l JOIN workstreams t ON t.id=l.workstream_id WHERE t.id=? AND l.project_id=? AND t.status='active' AND t.visibility='normal')",params![task,address],|r|r.get::<_,bool>(0))?{return Err(denied())}
     Ok(())
 }
-pub(crate) fn targets(c: &Connection, task: &str, address: &str, args: &Value) -> Result<Value> {
-    linked(c, task, address)?;
-    let (link, id) = parts(address)?;
+pub(crate) fn targets(c: &Connection, address: &str, args: &Value) -> Result<Value> {
+    let (link, project) = match (address, args["workspace_id"].as_str()) {
+        ("", Some(link)) if uuid(link) => (link, None),
+        (_, None) => {
+            let (link, id) = parts(address)?;
+            (link, Some(id))
+        }
+        _ => return Err(denied()),
+    };
     let (workspace, dir) = online(c, link)?;
-    if !dir.projects.contains_key(id) {
+    if project.is_some_and(|id| !dir.projects.contains_key(id)) {
         return Err(denied());
     }
     let offset = args["after"].as_u64().unwrap_or(0) as usize;
@@ -183,27 +199,26 @@ pub(crate) fn targets(c: &Connection, task: &str, address: &str, args: &Value) -
     let mut items: Vec<_> = dir
         .sessions
         .iter()
-        .filter(|(_, s)| s.project == id)
+        .filter(|(_, s)| project.is_none_or(|p| s.project == p))
         .skip(offset)
         .take(limit + 1)
-        .map(|(s, v)| json!({"session_id":format!("peer:{link}:{s}"),"tool":v.tool}))
+        .map(|(s, v)| {
+            let project_id = (!v.project.is_empty()).then(|| format!("peer:{link}:{}", v.project));
+            json!({"session_id":format!("peer:{link}:{s}"),"tool":v.tool,"project_id":project_id})
+        })
         .collect();
     let cursor = (items.len() > limit).then(|| offset + limit);
     items.truncate(limit);
     Ok(
-        json!({"project_id":address,"workspace":workspace,"items":items,"next_cursor":cursor,"paths":[]}),
+        json!({"project_id":project.map(|_| address),"workspace_id":link,"workspace":workspace,"items":items,"next_cursor":cursor}),
     )
 }
-pub(crate) fn target(
-    c: &Connection,
-    task: &str,
-    to: &str,
-) -> Result<(String, String, String, String)> {
+pub(crate) fn target(c: &Connection, to: &str) -> Result<(String, String, String, String)> {
     let (link, id) = parts(to)?;
     let (_, dir) = online(c, link)?;
     let s = dir.sessions.get(id).ok_or_else(denied)?;
+    // Keep the link prefix for transport, even if there is no public project.
     let address = format!("peer:{link}:{}", s.project);
-    linked(c, task, &address)?;
     Ok((address, s.tool.clone(), s.binding.clone(), String::new()))
 }
 
@@ -218,6 +233,36 @@ pub(crate) fn reply_route(
         return Ok(false);
     }
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE task_id IS NOT NULL AND message_id=? AND target_session_id=? AND sender_session_id=? AND attempted_at IS NOT NULL)",params![id,from,to],|r|r.get(0))?)
+}
+
+// The remote inbox may still have an old order after this owner has
+// ended it. Recheck at receipt, inside the same transaction as insertion.
+pub(crate) fn feedback_allowed(
+    c: &Connection,
+    link: &str,
+    id: &str,
+    from: &str,
+    to: &str,
+) -> Result<bool> {
+    Ok(reply_route(c, link, id, from, to)? && current_round(c, link, id)?)
+}
+
+// Progress, delivery receipts and work feedback must still match an active
+// round. Only project-based selection depends on a current project link.
+fn current_round(c: &Connection, link: &str, id: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dispatches d
+        JOIN workstreams w ON w.id=d.task_id JOIN task_items i ON i.id=d.item_id
+        JOIN dispatch_control k ON k.dispatch_id=d.id
+        WHERE d.message_id=?1 AND d.active=1 AND d.project_id LIKE ?2 AND d.attempted_at IS NOT NULL
+        AND (k.automatic=0 OR EXISTS(SELECT 1 FROM task_peer_projects p
+            WHERE p.workstream_id=w.id AND p.project_id=d.project_id))
+        AND d.proof!='peer_conflict' AND d.delivery IN ('sending','queued','delivered','uncertain')
+        AND w.lead_session_id=d.sender_session_id AND w.status='active' AND w.visibility='normal'
+        AND i.status IN ('pending','active'))",
+        params![id, format!("peer:{link}:%")],
+        |r| r.get(0),
+    )?)
 }
 
 pub(crate) fn automatic_project(

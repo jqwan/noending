@@ -2,7 +2,7 @@ import { viewState } from "../../hooks/useViewState";
 import { clearRuntimeCatalog } from "./useAgentRuntime";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runtimeFixture } from "./runtimeFixtures";
+import { runtimeFixture, toolStatus } from "./runtimeFixtures";
 import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
@@ -34,7 +34,6 @@ vi.mock("../../api", () => ({
     reingestSource: vi.fn(),
     reconcileAll: vi.fn(),
     getIngestionStatus: vi.fn(),
-    setResumeOpenMethod: vi.fn(),
     listWorkstreamCards: vi.fn(),
     listSessions: vi.fn(),
     getSessionCountsByTool: vi.fn(),
@@ -43,46 +42,10 @@ vi.mock("../../api", () => ({
 }));
 
 const mockToolStatus: Record<string, AgentToolStatusEntry> = {
-  codex: {
-    name: "Codex",
-    detected: true,
-    executable: "/usr/local/bin/codex",
-    version: "codex 0.1.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: "ChatGPT",
-    desktop_app_present: true,
-  },
-  claude_code: {
-    name: "Claude Code",
-    detected: true,
-    executable: "/opt/homebrew/bin/claude",
-    version: "claude 1.0.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-  },
-  antigravity: {
-    name: "Antigravity",
-    detected: true,
-    executable: "/usr/local/bin/antigravity",
-    version: "1.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: "Antigravity",
-    desktop_app_present: true,
-  },
-  pi: {
-    name: "Pi",
-    detected: false,
-    executable: null,
-    version: null,
-    terminal_cli: true,
-    launch_enabled: false,
-    desktop_app: null,
-    desktop_app_present: false,
-  },
+  codex: toolStatus("Codex", { executable: "/usr/local/bin/codex", version: "codex 0.1.0", desktop_app: "ChatGPT" }),
+  claude_code: toolStatus("Claude Code", { executable: "/opt/homebrew/bin/claude", version: "claude 1.0.0" }),
+  antigravity: toolStatus("Antigravity", { executable: "/usr/local/bin/antigravity", version: "1.0", desktop_app: "Antigravity" }),
+  pi: toolStatus("Pi", { terminal_cli: true, launch_enabled: false }),
 };
 
 const mockSources: IngestSource[] = [
@@ -146,13 +109,13 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AgentToolsView", () => {
-  it.each(["codex", "dsh", "zcode", "qoder", "antigravity", "workbuddy"] as const)("shows read-only desktop support for the %s detail", async agent => {
+  it.each(["codex", "workbuddy"] as const)("shows read-only desktop support for the %s detail", async agent => {
     vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: false });
     render(<AgentToolsView initialTool={agent} navigate={vi.fn()} />);
     const status = await screen.findByText("桌面会话授权 · 已支持");
     expect(api.desktopLaunchStatus).toHaveBeenCalledWith(agent);
     expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
-    if (agent === "workbuddy") expect(status.title).toContain("信任 noending");
+    expect(status.title).toContain(agent === "workbuddy" ? "信任 noending" : "在桌面应用中继续");
     vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: true });
     fireEvent.focus(window);
     await screen.findByText("桌面会话授权 · 已连接");
@@ -183,7 +146,6 @@ describe("AgentToolsView", () => {
     expect(screen.getByRole("button", { name: "查看 Antigravity 运行工具详情" })).toBeTruthy();
     expect(screen.queryByText("~/.gemini/antigravity-cli")).toBeNull();
   });
-
 
   it("opens modal on re-ingest explaining safe rescan", async () => {
     render(<AgentToolsView navigate={vi.fn()} initialTool="claude_code" />);
@@ -320,7 +282,13 @@ describe("AgentToolsView", () => {
     render(<AgentToolsView navigate={navigate} initialTool="antigravity" />);
     expect(await screen.findByText("Desktop 格式")).toBeTruthy();
     expect(screen.getByText("CLI 格式")).toBeTruthy();
-    expect(screen.getByText("~/.gemini/antigravity-cli")).toBeTruthy();
+    await screen.findByText("~/.gemini/antigravity-cli");
+    vi.mocked(api.reconcileSource).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "增量同步全部" }));
+    await waitFor(() => expect(api.reconcileSource).toHaveBeenCalledTimes(2));
+    expect(api.reconcileSource).toHaveBeenCalledWith("src-2");
+    expect(api.reconcileSource).toHaveBeenCalledWith("src-3");
+    expect(api.reconcileAll).not.toHaveBeenCalled();
   });
 
   it("restores the catalog after restart, replaces successful results and keeps them on failure", async () => {
@@ -473,18 +441,6 @@ it("syncs all registered sources and keeps the button busy while queued", async 
   expect(screen.queryByText("后台处理中…")).toBeNull();
   expect((button as HTMLButtonElement).disabled).toBe(true);
   expect(api.reconcileSource).not.toHaveBeenCalled();
-});
-
-it("keeps the AgentTool detail's sync scoped to its own sources", async () => {
-  vi.mocked(api.listIngestSources).mockResolvedValue(mockSources);
-  render(<AgentToolsView navigate={vi.fn()} initialTool="antigravity" />);
-  const button = await screen.findByRole("button", { name: "增量同步全部" });
-  await screen.findByText("~/.gemini/antigravity-cli");
-  fireEvent.click(button);
-  await waitFor(() => expect(api.reconcileSource).toHaveBeenCalledTimes(2));
-  expect(api.reconcileSource).toHaveBeenCalledWith("src-2");
-  expect(api.reconcileSource).toHaveBeenCalledWith("src-3");
-  expect(api.reconcileAll).not.toHaveBeenCalled();
 });
 
 it("renders immediately without flash when cached data is available", async () => {

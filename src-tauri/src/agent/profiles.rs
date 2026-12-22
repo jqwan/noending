@@ -114,9 +114,8 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
             };
             match validated_archive_root(home, Path::new(&row.path)) {
                 Ok(root) => {
-                    let status = card::inspect(&root);
-                    if status.state == "unavailable" {
-                        profile.warning = Some("无法读取名片".into());
+                    if files::inspect(&root).agents.state != "current" {
+                        profile.warning = Some("运行指南缺失或不可用".into());
                     }
                 }
                 Err(_) => profile.warning = Some("档案目录不可用".into()),
@@ -126,7 +125,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
         .collect())
 }
 
-/// Only operational hints for an the caller. No paths, personal
+/// Only operational hints for the caller. No paths, personal
 /// content, hidden session identifiers or schedule details leave the host.
 pub(crate) fn health(
     db: &Db,
@@ -146,29 +145,12 @@ pub(crate) fn health(
     let Ok(root) = validate_directory(home, &path) else {
         return Ok(json!({"id":id,"archive":"unavailable"}));
     };
-    let missing = ["AGENTS.md", "IDENTITY.md", "CLAUDE.md", "HEARTBEAT.md"]
+    let missing = (files::inspect(&root).agents.state != "current")
+        .then_some(preset::GUIDE_NAME)
         .into_iter()
-        .filter(|name| {
-            !root
-                .join(name)
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-        })
         .collect::<Vec<_>>();
-    let skill = root.join(".agents/skills/noending/SKILL.md");
-    let skill_ready = skill.canonicalize().ok().is_some_and(|file| {
-        file.is_file()
-            && crate::skills::load_skill_registry(db).is_ok_and(|r| {
-                r.sources
-                    .iter()
-                    .any(|s| s.name == "noending" && Path::new(&s.path) == file)
-            })
-    });
     let sessions = super::contacts::sessions(&db.read(), &path, &root)?;
-    Ok(
-        json!({"id":id,"archive":"registered","missing":missing,"skill_ready":skill_ready,"contact_count":sessions.len(),
-              "heartbeat":crate::schedules::heartbeat_status(db,id).unwrap_or("unavailable")}),
-    )
+    Ok(json!({"id":id,"archive":"registered","missing":missing,"contact_count":sessions.len()}))
 }
 
 pub(super) fn project_archive_by_id(
@@ -299,73 +281,28 @@ pub(crate) fn stage_profile_directory(
     Ok(Some(StagedProfileDirectory { original, staged }))
 }
 
-fn prepare_default_skill(
-    db: &Db,
-    home: &NoEndingHome,
-    roots: &crate::skills::Roots,
-    cwd: &Path,
-) -> Result<()> {
-    crate::skills::prepare_noending_skill(db, home, &crate::cli::executable()?)?;
-    let registry = crate::skills::load_skill_registry(db)?;
-    let source = registry
-        .sources
-        .iter()
-        .find(|s| s.name == "noending")
-        .ok_or_else(|| other("NoEnding 技能未安装，请在技能管理中恢复"))?;
-    crate::skills::prepare_project_skill_entries(
-        roots,
-        &[cwd.to_path_buf()],
-        &source.id,
-        Some(&source.path),
-    )?;
-    crate::skills::invalidate_catalog();
-    Ok(())
-}
 pub fn create_profile(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
     input: AgentCreate,
 ) -> Result<Project> {
-    create_profile_with_roots(db, home, layer, input, &crate::skills::Roots::current()?)
-}
-/// Explicit roots keep native loading locations isolated in tests and local QA.
-pub fn create_profile_with_roots(
-    db: &Db,
-    home: &NoEndingHome,
-    layer: &WorkspaceLayer,
-    input: AgentCreate,
-    roots: &crate::skills::Roots,
-) -> Result<Project> {
-    let _access = home.acquire_access()?;
-    let _lock = lock(home)?;
-    let mut documents = match input.template {
-        Some(version) => templates::load_current(home, &version)?.input.documents,
-        None => AgentTemplateDocuments::default(),
-    };
-    if input.soul_md.is_some() {
-        documents.soul = input.soul_md;
-    }
-    create_profile_locked(db, home, layer, roots, &input.name, documents, None)
-        .map(|(_, project)| project)
+    create_user_profile(db, home, layer, input).map(|(_, project)| project)
 }
 
-#[cfg(test)]
 pub(crate) fn create_user_profile(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
-    roots: &crate::skills::Roots,
-    input: AgentProfileInput,
+    input: AgentCreate,
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
-    let _guard = lock(home)?;
-    let mut docs = match input.template {
+    let _lock = lock(home)?;
+    let documents = match input.template {
         Some(version) => templates::load_current(home, &version)?.input.documents,
         None => AgentTemplateDocuments::default(),
     };
-    docs.soul = input.soul_md.or(docs.soul);
-    create_profile_locked(db, home, layer, roots, &input.name, docs, None)
+    create_profile_locked(db, home, layer, &input.name, documents, None)
 }
 
 pub(crate) fn own_launch_target(
@@ -423,12 +360,7 @@ pub(crate) fn active_agent(conn: &rusqlite::Connection, agent_id: uuid::Uuid) ->
 
 /// One receipt covers both a new installation and a workspace that
 /// already had profiles. An empty receipt means deliberately skipped.
-pub fn prepare_preset_profiles(
-    db: &Db,
-    home: &NoEndingHome,
-    layer: &WorkspaceLayer,
-    roots: &crate::skills::Roots,
-) -> Result<()> {
+pub fn prepare_preset_profiles(db: &Db, home: &NoEndingHome, layer: &WorkspaceLayer) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
     let member = &preset::MORA;
@@ -443,12 +375,8 @@ pub fn prepare_preset_profiles(
                 db,
                 home,
                 layer,
-                roots,
                 member.name,
-                AgentTemplateDocuments {
-                    heartbeat: Some(member.heartbeat()),
-                    ..Default::default()
-                },
+                AgentTemplateDocuments::default(),
                 Some(MORA_PRESET_ID),
             )?;
         }
@@ -460,7 +388,6 @@ fn create_profile_locked(
     db: &Db,
     home: &NoEndingHome,
     layer: &WorkspaceLayer,
-    roots: &crate::skills::Roots,
     name: &str,
     documents: AgentTemplateDocuments,
     preset_key: Option<&str>,
@@ -472,12 +399,7 @@ fn create_profile_locked(
     let root = directory(home).join(&id);
     let staging = home.runtime_dir.join(format!("agent-create-{id}"));
     fs::create_dir(&staging)?;
-    let preparation = (|| {
-        files::initialize_profile(&staging, &documents)?;
-        card::initialize(&staging, agent_id, name.trim())?;
-        prepare_default_skill(db, home, roots, &staging)
-    })();
-    if let Err(error) = preparation {
+    if let Err(error) = files::initialize(&staging, documents.agents.as_deref()) {
         // This unpublished staging directory was allocated by this call in the
         // application's runtime area and contains only its generated entries.
         let _ = fs::remove_dir_all(&staging);
@@ -499,7 +421,7 @@ fn create_profile_locked(
         let path = project::create_profile_directory_conn(tx, &observation)?;
         let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
         repo::register(tx, agent_id, &path)?;
-        files::record_created_defaults(tx, agent_id, &documents, preset_key.is_some())?;
+        files::record_created_defaults(tx, agent_id, &documents)?;
         if let Some(key) = preset_key {
             tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
         }
@@ -507,11 +429,6 @@ fn create_profile_locked(
     });
     if registered.is_err() {
         let _ = fs::remove_dir_all(&root);
-    }
-    if registered.is_ok() {
-        if let Err(error) = card::remember(home, &root, agent_id) {
-            eprintln!("[noending] could not save recovery copy for {agent_id}: {error}");
-        }
     }
     registered.map(|project| (agent_id, project))
 }
@@ -532,7 +449,7 @@ pub(crate) fn project_agent(
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
             let root = Path::new(&path.canonical_path);
             Ok(ProjectAgentDetail {
-                files: card::inspect_project(root, agent_id, &project.name)?,
+                files: files::inspect(root),
                 id: agent_id,
                 workspace_path_id: id,
             })
@@ -548,13 +465,10 @@ pub fn update_profile(
     patch: AgentPatch,
 ) -> Result<ProjectAgent> {
     let _lock = lock(home)?;
-    let (id, path) = registered_path(db, project_id)?;
+    let (_, path) = registered_path(db, project_id)?;
     let root = validate_directory(home, &path)?;
-    let project = db
-        .get_project(project_id)?
-        .ok_or_else(|| other("智能体项目不存在"))?;
     files::save(&root, revision, patch)?;
-    card::inspect_project(&root, id, &project.name)
+    Ok(files::inspect(&root))
 }
 
 pub fn prepare_profile_files(
@@ -563,7 +477,7 @@ pub fn prepare_profile_files(
     project_id: &str,
 ) -> Result<ProjectAgent> {
     let _lock = lock(home)?;
-    let (id, path) = registered_path(db, project_id)?;
+    let (_, path) = registered_path(db, project_id)?;
     let expected = expected_directory(home, &path)?;
     if let Err(error) = fs::symlink_metadata(&expected) {
         if error.kind() != std::io::ErrorKind::NotFound {
@@ -573,20 +487,7 @@ pub fn prepare_profile_files(
         fs::create_dir(&expected)?;
     }
     let root = validate_directory(home, &path)?;
-    let project = db
-        .get_project(project_id)?
-        .ok_or_else(|| other("智能体项目不存在"))?;
-    card::sync(
-        home,
-        &root,
-        id,
-        &project.name,
-        &mut IdentityWrite::default(),
-    )?;
-    let members = preset_members(db)?;
-    let member = members.get(&id).copied();
-    let heartbeat = member.map(preset::Member::heartbeat);
-    files::initialize(&root, None, None, heartbeat.as_deref())?;
+    files::initialize(&root, None)?;
     if !path.exists {
         crate::storage::workspace::update_workspace_path_observation_conn(
             &db.write(),
@@ -596,30 +497,7 @@ pub fn prepare_profile_files(
             path.git_kind.as_deref(),
         )?;
     }
-    card::inspect_project(&root, id, &project.name)
-}
-
-/// Track publication separately from the recovery copy and SQLite commit.
-#[derive(Default)]
-pub(crate) struct IdentityWrite<'a> {
-    pub expected: Option<(uuid::Uuid, &'a str)>,
-    pub published: bool,
-}
-
-/// Synchronize a generated identity while the caller holds the archive lock.
-pub(crate) fn sync_project_identity(
-    conn: &rusqlite::Connection,
-    home: &NoEndingHome,
-    project: &Project,
-    write: &mut IdentityWrite<'_>,
-) -> Result<()> {
-    let Some((id, root)) = registered_archive(conn, home, &project.id)? else {
-        if write.expected.is_some() {
-            return Err(other("智能体档案目录不可用"));
-        }
-        return Ok(());
-    };
-    card::sync(home, &root, id, &project.name, write)
+    Ok(files::inspect(&root))
 }
 
 fn registered_archive(
@@ -637,53 +515,24 @@ fn registered_archive(
     }
 }
 
-fn preset_members(
-    db: &Db,
-) -> Result<std::collections::HashMap<uuid::Uuid, &'static preset::Member>> {
-    let mut presets = std::collections::HashMap::new();
-    for member in preset::MEMBERS {
-        if let Some(value) = db.get_setting(&member.setting())? {
-            if let Ok(id) = uuid::Uuid::parse_str(&value) {
-                presets.insert(id, member);
-            }
-        }
-    }
-    Ok(presets)
-}
-
-/// Refresh generated identities and default instructions in registered archives.
+/// Refresh the guide without overwriting custom instructions.
 pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
-    let presets = preset_members(db)?;
-    let project_ids = {
-        let conn = db.read();
-        let mut stmt = conn.prepare("SELECT project_id FROM project_agents")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for project_id in project_ids {
-        if let Some(project) = db.get_project(&project_id)? {
-            let result = (|| {
-                let archive = registered_archive(&db.read(), home, &project_id)?;
-                if let Some((id, root)) = archive {
-                    card::sync(
-                        home,
-                        &root,
-                        id,
-                        &project.name,
-                        &mut IdentityWrite::default(),
-                    )?;
-                    files::refresh_defaults(db, id, &root, presets.get(&id).copied())?;
-                    if !presets.contains_key(&id) {
-                        files::retire_soul(db, id, &root, false)?;
-                    }
-                    files::seed_personal_space(&root)?;
-                }
-                Ok::<(), AppError>(())
-            })();
-            if let Err(error) = result {
-                eprintln!("[noending] could not prepare agent archive for {project_id}: {error}");
+    let agents = repo::registered_agents(&db.read(), true)?;
+    for agent in agents {
+        let result = (|| {
+            let archive = registered_archive(&db.read(), home, &agent.project_id)?;
+            if let Some((id, root)) = archive {
+                files::refresh_defaults(db, id, &root)?;
+                files::retire_generated_files(&root, id, &agent.name)?;
             }
+            Ok::<(), AppError>(())
+        })();
+        if let Err(error) = result {
+            eprintln!(
+                "[noending] could not prepare agent archive for {}: {error}",
+                agent.project_id
+            );
         }
     }
     Ok(())
@@ -732,7 +581,7 @@ mod tests {
     #[test]
     fn startup_updates_default_instructions_and_preserves_custom_instructions() {
         let temp = TestDirectory(
-            std::env::temp_dir().join(format!("noending-heartbeat-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir().join(format!("noending-guide-{}", uuid::Uuid::new_v4())),
         );
         let home = NoEndingHome::new(temp.0.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
@@ -749,230 +598,32 @@ mod tests {
         })
         .unwrap();
         let guide = archive.join("AGENTS.md");
-        let heartbeat = archive.join("HEARTBEAT.md");
         let default_guide = include_str!("templates/AGENTS.md");
-        let previous_without_personal_space = r#"# 智能体运行指南
-
-## 档案
-
-- `IDENTITY.md` 记录名称和智能体 ID。
-- `SOUL.md` 定义性格、价值观和交流方式。
-- `USER.md` 记录合作中了解到的用户偏好和关注点。
-- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
-- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
-- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
-
-## 档案维护
-
-你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
-
-## 团队职责
-
-处理团队工作时，按本次工作相关的团队职位和团队约定协作。有多个任命时，按当前任务选择相关职责。任命可通过 NoEnding Skill 查询，职责范围和操作授权分别核对。
-
-## 接续工作与任务记录
-
-接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理或由你跟进的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
-"#;
-        let previous_without_team_guidance = r#"# 智能体运行指南
-
-## 档案
-
-- `IDENTITY.md` 记录名称和智能体 ID。
-- `SOUL.md` 定义性格、价值观和交流方式。
-- `USER.md` 记录合作中了解到的用户偏好和关注点。
-- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
-- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
-- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
-
-## 档案维护
-
-你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
-
-## 接续工作与任务记录
-
-接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理或由你跟进的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
-"#;
-        let previous_compact_guide = r#"# 智能体运行指南
-
-## 档案
-
-- `IDENTITY.md` 记录名称和智能体 ID。
-- `SOUL.md` 定义性格、价值观和交流方式。
-- `USER.md` 记录合作中了解到的用户偏好和关注点。
-- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 100 字。
-- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
-- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
-
-## 档案维护
-
-你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。
-
-## 接续工作与任务记录
-
-接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理的任务、你跟进的任务，或当前会话所属项目关联的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
-"#;
-        let previous_default = r#"# 智能体运行指南
-
-## 档案目录
-
-- `AGENTS.md` 是运行指南，说明如何读档案和使用 NoEnding。NoEnding 提供默认模板。
-- `IDENTITY.md` 是 NoEnding 生成的身份证，记录你的名称和稳定的智能体 ID。
-- `SOUL.md` 定义你是谁、你重视什么，以及你如何与用户合作。
-- `USER.md` 是你自行维护的用户印象，记录你在合作中逐渐了解到的沟通习惯、偏好和关注点。
-- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 约定的事项检查。修改该文件需要用户授权。
-- `INTRO.md` 是你自行维护的公开自我展示，最多 100 字。用户和其他智能体都可以阅读。
-- `CLAUDE.md` 是 Claude Code 的入口，它会加载这份指南。
-
-## 确认自己是谁
-
-档案身份见 `IDENTITY.md`，协作方式见 `SOUL.md` 和已有的 `USER.md`。NoEnding Skill 说明如何核对 Home、会话身份和团队任命。
-
-## 维护档案
-
-当你对用户有了能改善后续合作的新认识，可以自行新建或更新 `USER.md`。更新前先读现有记录。区分已确认的偏好和暂时的判断，收到用户纠正时修订相关内容。把印象作为背景，按当前用户的指示和授权行动。
-
-得到用户对相应修改的授权后，再更新 `AGENTS.md` 或 `SOUL.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体的名称、技能配置和权限由用户决定。
-
-## 接上手里的工作
-
-需要跨会话跟进的工作，在 NoEnding 的任务记录里保留进度、交接和复查条件。用户要你接着做时，按 NoEnding Skill 找回上次的工作。
-
-操作遵循本次用户授权。需要修改 NoEnding 记录、发信、派工或加入协作时，按 NoEnding Skill 核对当前身份、对象和权限。
-"#;
-        let previous_required_read = previous_default
-            .replace(
-                "收到 `【心跳】` 时，按 `HEARTBEAT.md` 约定的事项检查。修改该文件需要用户授权。",
-                "`HEARTBEAT.md` 记录定期检查或需要跟进的事项。",
-            )
-            .replace(
-                "档案身份见 `IDENTITY.md`，协作方式见 `SOUL.md` 和已有的 `USER.md`。NoEnding Skill 说明如何核对 Home、会话身份和团队任命。",
-                "先读 `IDENTITY.md` 确认身份，再读 `SOUL.md` 和已有的 `USER.md`，了解你的协作方式。需要核对 NoEnding Home、会话身份或团队任命时，查看 NoEnding Skill。",
-            )
-            .replace(
-                "## 接上手里的工作\n\n",
-                "## 接上手里的工作\n\n收到应用单独发送的一行 `【心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md` 并处理其中已授权的事项。定时指令按当次提示词处理。\n\n",
-            );
-        let previous_labels = previous_required_read.replace("【心跳】", "【NoEnding · 心跳】");
-        let previous_guide = previous_labels
-            .replace(
-                "`HEARTBEAT.md` 记录定期检查或需要跟进的事项。",
-                "`HEARTBEAT.md` 写你收到心跳时要检查或处理的事项。",
-            )
-            .replace(
-                "收到应用单独发送的一行 `【NoEnding · 心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md` 并处理其中已授权的事项。定时指令按当次提示词处理。",
-                "收到 `【NoEnding · 心跳】` 时，按 NoEnding Skill 读取 `HEARTBEAT.md`。收到其他定时指令时，按当次提示词处理。",
-            );
-        let previous_separate_intro = r#"# 智能体运行指南
-
-## 档案
-
-- `IDENTITY.md` 记录名称和智能体 ID。
-- `SOUL.md` 定义性格、价值观和交流方式。
-- `USER.md` 记录合作中了解到的用户偏好和关注点。
-- `INTRO.md` 是给用户和其他智能体看的公开介绍，最多 200 字。
-- `personal/` 是你的个人空间。你可以自由添加、整理或删除里面的内容，也可以自行维护 `personal/README.md`，让你和用户一眼看到里面有什么。
-- 收到 `【心跳】` 时，按 `HEARTBEAT.md` 检查。
-- `CLAUDE.md` 是 Claude Code 加载本指南的入口。
-
-## 档案维护
-
-你可以维护 `USER.md` 和 `INTRO.md`。用户印象应区分已确认的偏好与暂时判断，并随用户纠正而更新。修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。
-
-## 团队职责
-
-处理团队工作时，按本次工作相关的团队职位和团队约定协作。有多个任命时，按当前任务选择相关职责。任命可通过 NoEnding Skill 查询，职责范围和操作授权分别核对。
-
-## 接续工作与任务记录
-
-接续工作时，用 NoEnding Skill 中的任务和历史检索方法找回进展。对于本会话受托处理或由你跟进的任务，可以按实际工作范围记录事项、进展、验证结果和交接信息。用户明确给出的限制优先。
-"#;
-        for previous in [
-            previous_separate_intro.to_owned(),
-            previous_guide.replace("，最多 100 字", ""),
-            previous_guide,
-            previous_labels,
-            previous_required_read,
-            previous_default.to_owned(),
-            previous_compact_guide.to_owned(),
-            previous_without_team_guidance.to_owned(),
-            previous_without_personal_space.to_owned(),
-            previous_separate_intro.replace(
-                "修改 `SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。",
-                "修改 `AGENTS.md`、`SOUL.md` 和 `HEARTBEAT.md` 需要用户授权。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。",
-            ),
-            previous_separate_intro.replace(
-                "用户可以在 NoEnding 中编辑 `AGENTS.md`。`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护。智能体不得修改这三份文档。",
-                "`AGENTS.md`、`IDENTITY.md` 和 `CLAUDE.md` 由 NoEnding 维护，智能体不得修改。",
-            ),
-        ] {
-            // Each fixture represents an independent upgrade without a receipt.
-            db.delete_setting(&preset::Guide.key(id)).unwrap();
-            fs::write(&guide, previous).unwrap();
-            refresh_archive_files(&db, &home).unwrap();
-            assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
-        }
-
-        let default_heartbeat = files::STANDARD_HEARTBEAT;
-        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
-        let previous_heartbeat = "# 心跳\n\n- 查收本次会话的未读来信。核对发件人和用户授权，处理范围内的请求。\n- 复查自己跟进的未归档任务。先看任务事项和最近进展，继续已经授权且条件已满足的下一步。\n- 有新进展或需要用户决定时简要报告。没有需要处理的事项时结束本轮。\n";
-        for previous in [
-            previous_heartbeat.to_owned(),
-            previous_heartbeat
-                .replace("查收本次会话的未读来信。", "查看智能体信箱中待接手的来信。"),
-        ] {
-            db.delete_setting(&preset::Heartbeat.key(id)).unwrap();
-            fs::write(&heartbeat, previous).unwrap();
-            refresh_archive_files(&db, &home).unwrap();
-            assert_eq!(fs::read_to_string(&heartbeat).unwrap(), default_heartbeat);
-        }
-        // A receipt links this particular archive to a starter, even under
-        // another name. An unchanged common heartbeat follows the new focus.
-        db.set_setting(&preset::MORA.setting(), &id.to_string())
+        let old = "Old default guide";
+        fs::write(&guide, old).unwrap();
+        db.set_setting(&preset::guide_key(id), &preset::fingerprint(old))
             .unwrap();
+        let name = repo::registered_agents(&db.read(), true).unwrap()[0]
+            .name
+            .clone();
+        let identity = archive.join("IDENTITY.md");
+        fs::write(&identity, format!("# {name}\n\n- 智能体 ID：`{id}`\n")).unwrap();
+        let marker = archive.join(".personal-space-initialized");
+        fs::write(&marker, "").unwrap();
         refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(&guide).unwrap(), default_guide);
+        assert!(!identity.exists() && !marker.exists() && !archive.join("personal").exists());
         assert_eq!(
-            fs::read_to_string(&heartbeat).unwrap(),
-            preset::MORA.heartbeat()
+            fs::read_to_string(archive.join("CLAUDE.md")).unwrap(),
+            "@AGENTS.md\n"
         );
-        assert_eq!(
-            db.get_setting(&preset::Heartbeat.key(id)).unwrap().unwrap(),
-            preset::fingerprint(&preset::MORA.heartbeat())
-        );
-        // Choosing a historical value after the upgrade is now a user edit.
-        fs::write(&heartbeat, previous_heartbeat).unwrap();
         refresh_archive_files(&db, &home).unwrap();
-        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), previous_heartbeat);
-        let personal = archive.join("personal");
-        let personal_index = personal.join("README.md");
-        assert_eq!(
-            fs::read_to_string(&personal_index).unwrap(),
-            include_str!("templates/personal/README.md")
-        );
-        let notes = personal.join("随手记.md");
-        fs::write(&notes, "我想保留的记录").unwrap();
-        fs::write(&personal_index, "这是我整理的索引。\n").unwrap();
-        let custom_guide = "按用户确认的验收范围检查结果。";
-        fs::write(&guide, custom_guide).unwrap();
-        let custom_heartbeat = "只检查等待验收的发布事项。";
-        fs::write(&heartbeat, custom_heartbeat).unwrap();
+        assert!(!identity.exists());
 
+        fs::write(&guide, "我的指南").unwrap();
+        fs::write(&identity, "私人文件").unwrap();
         refresh_archive_files(&db, &home).unwrap();
-        assert_eq!(fs::read_to_string(&guide).unwrap(), custom_guide);
-        assert_eq!(fs::read_to_string(&heartbeat).unwrap(), custom_heartbeat);
-        assert_eq!(
-            fs::read_to_string(&personal_index).unwrap(),
-            "这是我整理的索引。\n"
-        );
-        assert_eq!(fs::read_to_string(&notes).unwrap(), "我想保留的记录");
-
-        fs::remove_file(&personal_index).unwrap();
-        refresh_archive_files(&db, &home).unwrap();
-        assert!(!personal_index.exists());
-        assert!(notes.is_file());
-
-        fs::remove_dir_all(&personal).unwrap();
-        refresh_archive_files(&db, &home).unwrap();
-        assert!(!personal.exists());
+        assert_eq!(fs::read_to_string(&guide).unwrap(), "我的指南");
+        assert_eq!(fs::read_to_string(&identity).unwrap(), "私人文件");
     }
 }

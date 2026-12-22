@@ -10,51 +10,46 @@ fn validate_projects(c: &Connection, id: &str, a: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn check_pair(c: &Connection, task: &str, owner: Option<&str>, lead: Option<&str>) -> Result<()> {
-    let Some(lead) = lead else {
-        return Err(denied());
-    };
-    if !valid_lead(c, task, owner, lead)? {
+fn check_lead(c: &Connection, task: &str, lead: Option<&str>) -> Result<()> {
+    if !valid_lead(c, task, lead.ok_or_else(denied)?)? {
         return Err(denied());
     }
     Ok(())
 }
 fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value> {
-    let own = match s {
-        Some(who) => local_agent(c, who)?,
-        None => None,
-    };
-    let owner = a["owner_agent_id"].as_str().or(own.as_deref());
-    let lead = a["lead_session_id"].as_str().or(s);
-    if s.is_some() && (lead != s || owner != own.as_deref()) {
+    if s.is_some() && a.get("lead_session_id").is_some() {
         return Err(denied());
     }
+    let lead = s.or(a["lead_session_id"].as_str());
     let status = if lead.is_some() { "active" } else { "draft" };
     let title = field(a, "title")?.trim();
     let description = a["description"].as_str().unwrap_or("");
-    c.execute("INSERT INTO workstreams(id,title,description,owner_agent_id,lead_session_id,status,created_at,updated_at)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![id,title,description,owner,lead,status,now()])?;
-    crate::storage::context_repo::ensure_workstream_state_conn(c, id)?;
+    c.execute(
+        "INSERT INTO workstreams(id,title,description,lead_session_id,status,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,?6)",
+        params![id, title, description, lead, status, now()],
+    )?;
     validate_projects(c, id, a)?;
-    if let (Some(session), None) = (s, owner) {
-        let project = ordinary_project(c, session)?.ok_or_else(denied)?;
+    if let Some(project) = lead
+        .map(|who| ordinary_project(c, who))
+        .transpose()?
+        .flatten()
+    {
         c.execute(
             "INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) VALUES(?,?)",
             params![id, project],
         )?;
     }
-    if lead.is_some() || owner.is_some() {
-        check_pair(c, id, owner, lead)?;
+    if lead.is_some() {
+        check_lead(c, id, lead)?;
     }
+    task_flow::record(c, id, s, "task_create")?;
     let mut result = json!({"id":id,"version":1,"status":status});
     if let Some(items) = a["items"].as_array() {
         if items.len() > 100 {
             return Err(other("invalid_arguments: 不能一次创建超过 100 个事项"));
         }
         let mut created = Vec::new();
-        let mut event = a.clone();
-        event.as_object_mut().ok_or_else(invalid)?.remove("items");
-        result["activity_id"] = task_flow::record(c, id, None, s, "task_create", &event)?.into();
         for entry in items {
             created.push(apply(c, id, s, "item_create", entry)?);
         }
@@ -70,61 +65,64 @@ fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 struct Task {
-    owner: Option<String>,
     lead: Option<String>,
-    transfer: Option<String>,
     version: i64,
     status: String,
     visibility: String,
 }
 impl Task {
     fn load(c: &Connection, id: &str) -> Result<Self> {
-        c.query_row("SELECT owner_agent_id,lead_session_id,transfer_agent_id,version,status,visibility FROM workstreams WHERE id=?",[id],|r|Ok(Self{owner:r.get(0)?,lead:r.get(1)?,transfer:r.get(2)?,version:r.get(3)?,status:r.get(4)?,visibility:r.get(5)?})).optional()?.ok_or_else(denied)
+        c.query_row(
+            "SELECT lead_session_id,version,status,visibility FROM workstreams WHERE id=?",
+            [id],
+            |r| {
+                Ok(Self {
+                    lead: r.get(0)?,
+                    version: r.get(1)?,
+                    status: r.get(2)?,
+                    visibility: r.get(3)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(denied)
     }
-    fn transfer(
-        &self,
-        c: &Connection,
-        id: &str,
-        s: Option<&str>,
-        a: &Value,
-        manage: bool,
-    ) -> Result<()> {
-        field(a, "text")?;
-        let action = field(a, "action")?;
-        let owner = a["owner_agent_id"].as_str();
-        let (target, lead) = match action {
-            "force" if s.is_none() => (owner, a["lead_session_id"].as_str()),
-            "request" if manage => {
-                let to = field(a, "owner_agent_id")?;
-                if Some(to) == self.owner.as_deref()
-                    || !agent::active_agent(c, uuid::Uuid::parse_str(to).map_err(|_| denied())?)?
-                {
-                    return Err(denied());
-                }
-                c.execute(
-                    "UPDATE workstreams SET transfer_agent_id=? WHERE id=?",
-                    params![to, id],
-                )?;
-                return Ok(());
-            }
-            "accept" if s.is_some() && self.transfer.is_some() => (self.transfer.as_deref(), s),
-            "takeover" if self.owner.is_some() && s.is_some() && s != self.lead.as_deref() => {
-                check_pair(c, id, self.owner.as_deref(), self.lead.as_deref())?;
-                (self.owner.as_deref(), s)
-            }
-            _ => return Err(denied()),
-        };
-        if owner.is_some() && owner != target
-            || a["lead_session_id"]
-                .as_str()
-                .is_some_and(|v| Some(v) != lead)
+    fn transfer(&self, c: &Connection, id: &str, sender: Option<&str>, a: &Value) -> Result<()> {
+        let next = field(a, "lead_session_id")?;
+        let text = field(a, "text")?.trim();
+        if self.lead.as_deref() == Some(next)
+            || (sender.is_some() && matches!(self.status.as_str(), "completed" | "cancelled"))
         {
-            return Err(denied());
+            return Err(invalid());
         }
-        check_pair(c, id, target, lead)?;
-        revoke(c, id, "负责人变更，请核实原会话")?;
-        c.execute("UPDATE workstreams SET owner_agent_id=?,lead_session_id=?,transfer_agent_id=NULL WHERE id=?",params![target,lead,id])?;
-        Ok(())
+        check_lead(c, id, Some(next))?;
+        let title: String = c.query_row("SELECT title FROM workstreams WHERE id=?", [id], |r| {
+            r.get(0)
+        })?;
+        let status = match self.status.as_str() {
+            "active" => "进行中",
+            "paused" => "已暂停",
+            "draft" => "草稿",
+            "cancelled" => "已取消",
+            "completed" => "已完成",
+            _ => return Err(invalid()),
+        };
+        let notice=format!("【任务交接】{title}（{status}）\n任务 ID：{id}\n\n{text}\n\n请用 task_get 核对当前负责会话和任务状态。仅在本会话仍负责且任务进行中时接续。先核实在途工作，避免重复派工。");
+        if notice.len() > 65536
+            || notice
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(other("invalid_arguments: 交接信含控制字符或超过 64 KiB"));
+        }
+        // Revocation, reassignment, notification, activity and receipt all
+        // share the same transaction. No recipient confirmation is needed.
+        revoke(c, id, "负责会话变更，请核实原会话")?;
+        c.execute(
+            "UPDATE workstreams SET lead_session_id=?,reviewed_through=0 WHERE id=?",
+            params![next, id],
+        )?;
+        crate::storage::mailbox::insert_message(c, &new_id(), next, sender, &notice)
     }
     fn update(&self, c: &Connection, id: &str, name: &str, a: &Value) -> Result<()> {
         let status = a["status"].as_str().unwrap_or(&self.status);
@@ -138,7 +136,7 @@ impl Task {
     EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status='completed') AND
     NOT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status NOT IN ('completed','cancelled')) AND
     NOT EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=?1) AND
-    NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
+    NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0)))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
             c.execute(
                 "UPDATE workstreams SET status='completed',conclusion=? WHERE id=?",
                 params![conclusion, id],
@@ -156,7 +154,7 @@ impl Task {
             return Err(invalid());
         }
         if status == "active" && visibility == "normal" {
-            check_pair(c, id, self.owner.as_deref(), self.lead.as_deref())?
+            check_lead(c, id, self.lead.as_deref())?
         }
         if matches!(self.status.as_str(), "completed" | "cancelled")
             && status == self.status
@@ -184,8 +182,8 @@ impl Task {
             let before = projects()?;
             validate_projects(c, id, a)?;
             let after = projects()?;
-            if self.owner.is_none() && self.lead.is_some() {
-                check_pair(c, id, None, self.lead.as_deref())
+            if self.lead.is_some() {
+                check_lead(c, id, self.lead.as_deref())
                     .map_err(|_| other("请保留负责会话所属项目，或先变更负责会话。"))?;
             }
             projects_changed = before != after;
@@ -266,7 +264,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
 pub(super) fn ensure_resolved(c: &Connection, task: &str, item: &str) -> Result<()> {
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=? AND d.item_id=? AND
-          (d.active=1 OR (d.delivery IN ('uncertain','delivered') AND d.verified_stop='')
+          (d.active=1 OR (d.delivery IN ('uncertain','delivered') AND d.stop_verified=0)
            OR EXISTS(SELECT 1 FROM dispatch_reconcile r WHERE r.original_id=d.message_id)))",
         params![task, item],
         |r| r.get::<_, bool>(0),
@@ -285,6 +283,28 @@ pub(super) fn apply(
 ) -> Result<Value> {
     // The desktop sends untyped JSON. Reject obsolete keys before recording activity.
     let allowed: &[&str] = match name {
+        "task_create" => &[
+            "title",
+            "description",
+            "project_ids",
+            "items",
+            "lead_session_id",
+        ],
+        "task_transfer" => &["task_id", "lead_session_id", "text", "version"],
+        "task_update" => &[
+            "task_id",
+            "version",
+            "title",
+            "description",
+            "project_ids",
+            "priority",
+            "status",
+            "visibility",
+            "due_at",
+            "text",
+            "reviewed_through",
+            "reconcile_message_id",
+        ],
         "item_create" => &["task_id", "title", "description"],
         "item_update" => &[
             "task_id",
@@ -310,21 +330,11 @@ pub(super) fn apply(
             return Err(invalid());
         }
     }
-    if matches!(name, "task_create" | "task_update")
-        && ["goal", "scope", "criteria"]
-            .iter()
-            .any(|key| a.get(key).is_some())
-    {
-        return Err(invalid());
+    if name == "task_create" {
+        return create(c, id, s, a);
     }
-    let mut data = a.clone();
-    let mut out = if name == "task_create" {
-        let created = create(c, id, s, a)?;
-        if created["items"].is_array() {
-            return Ok(created);
-        }
-        created
-    } else {
+    let mut event = name;
+    let mut out = {
         if let Some(who) = s {
             if !can_read_task_conn(c, who, id)? {
                 return Err(denied());
@@ -343,18 +353,7 @@ pub(super) fn apply(
         {
             return Err(invalid());
         }
-        if matches!(name, "document_save" | "document_restore") {
-            let args = doc_args(
-                a,
-                if name == "document_save" {
-                    "save_document"
-                } else {
-                    "restore_document"
-                },
-            )?;
-            return documents::write(c, id, &args, s, true);
-        }
-        if !manage && name != "task_transfer" {
+        if !manage {
             return Err(denied());
         }
         if name == "task_stop" {
@@ -391,7 +390,7 @@ pub(super) fn apply(
                     json!({"reconciled":true,"dispatch_id":dispatch_id,"version":t.version}),
                 );
             }
-            // A heartbeat acknowledges only the exact snapshot the current lead inspected.
+            // The lead acknowledges only the exact snapshot the current lead inspected.
             // The acknowledgement itself must not become the next pending change.
             if name == "task_update" && a.get("reviewed_through").is_some() {
                 let who = s.ok_or_else(denied)?;
@@ -399,29 +398,30 @@ pub(super) fn apply(
                     return Err(invalid());
                 }
                 let cursor = a["reviewed_through"].as_i64().ok_or_else(invalid)?;
-                let current = c.query_row(
-                    "SELECT max(id) FROM task_activities WHERE task_id=? AND kind!='task_reviewed'",
-                    [id],
-                    |r| r.get::<_, Option<i64>>(0),
-                )?;
-                if current != Some(cursor) {
+                let changed=c.execute("UPDATE workstreams SET reviewed_through=?3 WHERE id=?1 AND lead_session_id=?2 AND change_seq=?3",params![id,who,cursor])?;
+                if changed != 1 {
                     return Err(stale());
                 }
-                let previous=c.query_row("SELECT id FROM task_activities WHERE task_id=? AND kind='task_reviewed' AND session_id=? AND json_extract(data,'$.reviewed_through')=?",params![id,who,cursor],|r|r.get::<_,i64>(0)).optional()?;
-                let activity = match previous {
-                    Some(id) => id,
-                    None => {
-                        c.execute("INSERT INTO task_activities(task_id,session_id,kind,data,created_at) VALUES(?,?,'task_reviewed',?,?)",params![id,who,json!({"reviewed_through":cursor}).to_string(),now()])?;
-                        c.last_insert_rowid()
-                    }
-                };
-                return Ok(
-                    json!({"activity_id":activity,"reviewed_through":cursor,"version":t.version}),
-                );
+                return Ok(json!({"reviewed_through":cursor,"version":t.version}));
             }
             match name {
-                "task_transfer" => t.transfer(c, id, s, a, manage)?,
-                "task_update" | "task_close" => t.update(c, id, name, a)?,
+                "task_transfer" => {
+                    t.transfer(c, id, s, a)?;
+                }
+                "task_close" => t.update(c, id, name, a)?,
+                "task_update" => {
+                    t.update(c, id, name, a)?;
+                    let visibility = a["visibility"].as_str().filter(|v| *v != t.visibility);
+                    let status = a["status"].as_str().filter(|v| *v != t.status);
+                    event = match (visibility, status) {
+                        (Some("archived"), _) => "task_archive",
+                        (Some("normal"), _) => "task_restore",
+                        (_, Some("paused")) => "task_pause",
+                        (_, Some("active")) => "task_start",
+                        (_, Some("cancelled")) => "task_cancel",
+                        _ => name,
+                    };
+                }
                 _ => return Err(invalid()),
             }
             c.execute("UPDATE workstreams SET version=version+1 WHERE id=?", [id])?;
@@ -440,7 +440,6 @@ pub(super) fn apply(
                     r.get::<_, i64>(0)
                 })?;
             d["revision"] = revision.into();
-            data = json!({"dispatch_id":d["dispatch_id"],"delivery":d["delivery"]});
             d
         } else if matches!(name, "item_create" | "item_update")
             && (t.status == "active" || (name == "item_create" && t.status == "draft"))
@@ -450,7 +449,10 @@ pub(super) fn apply(
             return Err(invalid());
         }
     };
-    let activity = task_flow::record(c, id, out["item_id"].as_str(), s, name, &data)?;
-    out["activity_id"] = activity.into();
+    task_flow::record(c, id, s, event)?;
+    if name == "task_transfer" {
+        out["handoff_sent"] = true.into();
+        out["lead_session_id"] = a["lead_session_id"].clone();
+    }
     Ok(out)
 }

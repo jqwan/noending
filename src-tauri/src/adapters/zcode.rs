@@ -434,15 +434,6 @@ impl crate::adapters::AgentAdapter for ZCodeAdapter {
         Err(other("ZCode 是桌面应用，没有可启动的 CLI"))
     }
 
-    fn build_exec_command(
-        &self,
-        _install: &AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        Err(other("ZCode 是桌面应用，没有可启动的 CLI"))
-    }
-
     /// The registered scheme only offers `oauth/callback` and
     /// `workspace/open?path=` — no session route — so Continue can only
     /// activate the app. (The bundle's embedded `zcode.cjs` runs `--help`
@@ -634,32 +625,7 @@ mod tests {
     }
 
     fn session_of(db: &Path, id: &str) -> Session {
-        Session {
-            id: "sess-zcode".into(),
-            agent: AgentTool::ZCode,
-            root_native_session_id: id.into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "zcode_store_record".into(),
-            source_path: db.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session("sess-zcode", AgentTool::ZCode, id, "zcode_store_record", db)
     }
 
     #[test]

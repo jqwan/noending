@@ -9,18 +9,12 @@ import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import { useResourceRead } from "../../hooks/useResourceRead";
-import type { AgentFile, AgentFileName, ProjectAgent } from "../../types";
+import type { ProjectAgent } from "../../types";
 import { MD_COMPONENTS } from "../sessions/SessionMessage";
 import { agentTemplateCatalog } from "./agentTemplates";
 import "./agents.css";
 
-const documents = [
-  { file: "soul", filename: "SOUL.md", empty: "可留空。智能体可以随时写下或修改自己的想法。" },
-  { file: "heartbeat", filename: "HEARTBEAT.md", empty: "尚未设定心跳事项。" },
-  { file: "user", filename: "USER.md", empty: "智能体还没有记录对用户的印象。" },
-  { file: "peers", filename: "PEERS.md", empty: "合作后可按名称和智能体 ID 记录对其他智能体的印象。" },
-  { file: "agents", filename: "AGENTS.md", empty: "尚未填写运行指南。" },
-] as const;
+const filename = "AGENTS.md";
 
 export function AgentMarkdown({ content, label }: { content: string; label: string }) {
   return <DetailContent label={label} className="md-body agent-document-body">
@@ -28,28 +22,14 @@ export function AgentMarkdown({ content, label }: { content: string; label: stri
   </DetailContent>;
 }
 
-type ArchiveProps = {
+export default function ProjectAgentSection({ projectId, agent, archived, onSaved, onRefresh }: {
   projectId: string;
+  agent: ProjectAgent;
   archived: boolean;
-  onSaved: (agent: ProjectAgent, file: AgentFileName) => void;
+  onSaved: (agent: ProjectAgent) => void;
   onRefresh: () => void;
-};
-
-export default function ProjectAgentSection({ agent, ...props }: ArchiveProps & { agent: ProjectAgent }) {
-  return <>
-    {documents.map(({ file, filename, empty }) => (
-      <AgentDocument key={file} {...props} file={file} filename={filename} empty={empty} document={agent[file]} />
-    ))}
-  </>;
-}
-
-function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename, empty, document }: ArchiveProps & {
-  file: AgentFileName;
-  filename: string;
-  empty: string;
-  document: AgentFile;
 }) {
-  const { content, revision, state } = document;
+  const { content, revision, state } = agent.agents;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<{ value: string; revision: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -82,7 +62,7 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
     setSaving(true);
     setError("");
     try {
-      onSaved(await api.updateAgentProfile(projectId, expected, { file, content: draft.value }), file);
+      onSaved(await api.updateAgentProfile(projectId, expected, { file: "agents", content: draft.value }));
       closeEditor();
     } catch (error) {
       setError(`保存 ${filename} 失败：${String(error)}`);
@@ -95,9 +75,9 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   const status = state === "missing" ? "文件缺失" : "无法读取";
 
   return (
-    <DetailSection sectionId={`agent-archive-${file}`} label={filename} defaultExpanded={false}
+    <DetailSection sectionId="agent-archive-agents" label={filename} defaultExpanded={false}
       title={<><Icon name="file" /><span>{filename}</span></>}
-      status={state !== "current" && !canCreate && <span className="badge warn">{status}</span>}
+      status={state !== "current" && <span className="badge warn">{status}</span>}
       actions={canEdit ? ({ expand }) => <>
         <button type="button" className="btn ghost icon-button small" disabled={editing}
           title={restoreLabel} aria-label={restoreLabel} onClick={() => { expand(); setRestore({ revision }); }}>
@@ -129,11 +109,11 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
         </div>
       ) : content.trim() ? (
         <AgentMarkdown label={`${filename} 内容`} content={content} />
-      ) : <p className="detail-empty">{state === "current" || canCreate ? empty : status}</p>}
-      {restore && !archived && <RestoreAgentDocument file={file} title={restoreLabel} filename={filename}
+      ) : <p className="detail-empty">{state === "current" ? "尚未填写运行指南。" : status}</p>}
+      {restore && !archived && <RestoreAgentDocument title={restoreLabel}
         onClose={() => setRestore(null)} onRestore={async content => {
           try {
-            onSaved(await api.updateAgentProfile(projectId, restore.revision, { file, content }), file);
+            onSaved(await api.updateAgentProfile(projectId, restore.revision, { file: "agents", content }));
           } catch (error) {
             onRefresh();
             throw error;
@@ -143,17 +123,15 @@ function AgentDocument({ projectId, archived, onSaved, onRefresh, file, filename
   );
 }
 
-export function RestoreAgentDocument({ file, title, filename, onClose, onRestore }: {
-  file: AgentFileName;
+function RestoreAgentDocument({ title, onClose, onRestore }: {
   title: string;
-  filename: string;
   onClose: () => void;
   onRestore: (content: string) => Promise<void>;
 }) {
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
   const [selected, setSelected] = useState("");
-  const templates = value?.templates.filter(template => template.documents[file] != null) ?? [];
-  const content = templates.find(template => template.id === selected)?.documents[file];
+  const templates = value?.templates.filter(template => template.documents.agents != null) ?? [];
+  const content = templates.find(template => template.id === selected)?.documents.agents;
 
   return <ActionDialog title={title} onClose={onClose}>
     {({ busy, onCancel, run }) => <div className="ui-form">

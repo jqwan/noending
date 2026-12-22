@@ -298,8 +298,7 @@ fn runtime_args(opts: &crate::adapters::ExecOptions) -> Vec<String> {
     args
 }
 
-/// Tool approval and the Bash sandbox are independent settings. Apply this
-/// policy only to terminal launches; background extraction keeps its own policy.
+/// Tool approval and the Bash sandbox are independent settings.
 fn interactive_args(opts: &crate::adapters::ExecOptions) -> Vec<String> {
     let mut args = vec!["--dangerously-skip-permissions".into()];
     // Native Windows commands already run unsandboxed. Avoid inline JSON there:
@@ -466,50 +465,6 @@ impl crate::adapters::AgentAdapter for ClaudeAdapter {
         }
         Ok(command)
     }
-
-    fn build_exec_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &crate::adapters::ExecOptions,
-        prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        let mut args: Vec<String> = vec!["-p".into(), "--output-format".into(), "text".into()];
-        args.extend(runtime_args(opts));
-        args.push(prompt.to_string());
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: None,
-        })
-    }
-
-    fn build_context_extraction_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &crate::adapters::ExecOptions,
-        prompt: &str,
-        runtime_dir: &Path,
-    ) -> Result<AgentToolCommand> {
-        let mut args: Vec<String> = vec![
-            "-p".into(),
-            "--no-session-persistence".into(),
-            "--output-format".into(),
-            "text".into(),
-            "--tools".into(),
-            "Read,Write,Bash".into(),
-            "--allowedTools".into(),
-            "Read,Write,Bash".into(),
-        ];
-        args.extend(runtime_args(opts));
-        // Variadic --tools/--allowedTools must not consume the prompt.
-        args.push("--".into());
-        args.push(prompt.to_string());
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: Some(runtime_dir.to_path_buf()),
-        })
-    }
 }
 
 /// A user-row text that is actually a machine relay from another session's
@@ -606,32 +561,13 @@ mod tests {
     }
 
     fn root_session(path: &Path) -> Session {
-        Session {
-            id: "sess-claude".into(),
-            agent: AgentTool::ClaudeCode,
-            root_native_session_id: "s1".into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "claude_code_transcript".into(),
-            source_path: path.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session(
+            "sess-claude",
+            AgentTool::ClaudeCode,
+            "s1",
+            "claude_code_transcript",
+            path,
+        )
     }
     fn member_line(idx: usize, vtype: &str, extra: &str, role: &str, text: &str) -> String {
         let mut v = serde_json::json!({
@@ -707,24 +643,6 @@ mod tests {
         assert_eq!(found[0].source_member_id, "s1");
         assert_eq!(found[0].cwd.as_deref(), Some("/repo"));
         assert_eq!(found[0].first_user_text.as_deref(), Some("把日报整理一下"));
-    }
-
-    #[test]
-    fn inspect_reports_missing_only_for_a_confirmed_absent_file() {
-        let dir = unique_dir("inspect");
-        let path = dir.join("s1.jsonl");
-        std::fs::write(&path, member_line(1, "user", "", "user", "hi")).unwrap();
-        let session = root_session(&path);
-        assert_eq!(
-            ClaudeAdapter.inspect_session_source(&session).unwrap(),
-            SourceAvailability::Present
-        );
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            ClaudeAdapter.inspect_session_source(&session).unwrap(),
-            SourceAvailability::Missing
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Rows carrying a `message.model` (or lacking it) parse to the same

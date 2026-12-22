@@ -459,46 +459,28 @@ pub struct SessionContextRecord {
     pub updated_at: String,
 }
 
-/// Current collaboration summary and the room messages it has consumed.
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct WorkstreamContextState {
-    pub workstream_id: Id,
-    pub context_revision: i64,
-    pub input_revision: i64,
-    pub consumed_input_revision: i64,
-    pub processed_through_seq: i64,
-    pub summary: super::Summary,
-    pub updated_at: Option<String>,
-}
-
-/// The outcome vocabulary of an explicit Context update command. Every value
-/// is a SUCCESS from the caller's point of view; failures are `Err`.
+/// Successful outcomes of a session summary submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextUpdateStatus {
     /// Everything the snapshot covered was written.
     Updated,
-    /// Nothing to do — no new messages. The model was NOT called.
+    /// The snapshot contains no pending changes.
     NoChange,
     /// Materials were inspected and contained no meaningful summary update.
     Skipped,
 }
 
-/// Why an explicit Context update failed, so the UI can offer the right retry.
+/// Session summary failures mapped to CLI and MCP error codes.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "message")]
 pub enum ContextUpdateError {
-    /// The configured extraction tool is `none`, the CLI is missing, or its config is
-    /// invalid.
-    AiUnavailable(String),
-    /// The model call itself failed (timeout, non-zero exit, model error).
+    /// The submitting session explicitly reported a failure.
     ModelCallFailed(String),
-    /// The model answered, but the output did not satisfy the contract.
+    /// The submission did not satisfy the result contract.
     InvalidOutput(String),
-    /// The snapshot changed under the model call.
+    /// The snapshot changed before submission.
     ConcurrencyConflict(String),
-    /// Storage / IO failure.
-    Storage(String),
 }
 
 /// Adapter's strict verdict about one member's source. The semantics

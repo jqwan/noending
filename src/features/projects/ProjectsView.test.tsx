@@ -122,7 +122,7 @@ describe("Projects Board", () => {
   it("creates agents from a selected template or the default empty template and opens their projects", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
-      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单", soul: "复查交付", heartbeat: null, user: null } }],
+      templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单" } }],
       unreadable_templates: [],
     });
     const stamp = "2026-11-19T00:00:00Z";
@@ -135,7 +135,7 @@ describe("Projects Board", () => {
     expect(within(screen.getByRole("dialog")).getAllByRole("textbox")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "智能体模板：空模板" }));
     fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
-    expect(screen.getByText("写入 AGENTS.md、SOUL.md")).toBeTruthy();
+    expect(screen.getByText("写入 AGENTS.md")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
     expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });

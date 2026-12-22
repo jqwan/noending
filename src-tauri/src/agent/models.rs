@@ -24,25 +24,12 @@ pub struct AgentBoardProfile {
 pub(crate) struct AgentCard {
     #[serde(flatten)]
     pub agent: Agent,
-    pub revision: Option<String>,
     pub contacts: Vec<super::contacts::CardContact>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CardStatus {
-    pub revision: Option<String>,
-    pub state: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectAgent {
     pub agents: AgentFile,
-    pub soul: AgentFile,
-    pub heartbeat: AgentFile,
-    pub user: AgentFile,
-    pub peers: AgentFile,
-    pub card: CardStatus,
-    pub identity: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,7 +44,6 @@ pub struct ProjectAgentDetail {
 #[serde(deny_unknown_fields)]
 pub struct AgentCreate {
     pub name: String,
-    pub soul_md: Option<String>,
     pub template: Option<super::AgentTemplateVersion>,
 }
 
@@ -65,15 +51,4 @@ pub struct AgentCreate {
 #[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentPatch {
     Agents { content: String },
-    Soul { content: String },
-    Heartbeat { content: String },
-    User { content: String },
-    Peers { content: String },
-}
-
-#[cfg(test)]
-pub(crate) struct AgentProfileInput {
-    pub template: Option<super::AgentTemplateVersion>,
-    pub name: String,
-    pub soul_md: Option<String>,
 }

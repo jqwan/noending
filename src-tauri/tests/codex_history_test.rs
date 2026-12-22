@@ -407,22 +407,9 @@ fn stored_rollout_aliases_merge_into_the_original_app_id_without_losing_summarie
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(
-        &f.db,
-        "session",
-        &canonical.id,
-        1,
-        Summary::single("原会话的人工摘要"),
-    )
-    .unwrap();
-    support::summary::seed_summary(
-        &f.db,
-        "session",
-        &alias,
-        1,
-        Summary::single("新版本的人工摘要"),
-    )
-    .unwrap();
+    support::summary::seed_summary(&f.db, &canonical.id, 1, Summary::single("原会话的人工摘要"))
+        .unwrap();
+    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("新版本的人工摘要")).unwrap();
     let complete = std::fs::read(&active).unwrap();
     std::fs::OpenOptions::new()
         .append(true)
@@ -498,8 +485,7 @@ fn a_lone_rollout_alias_keeps_its_app_id_and_summary_when_the_native_identity_is
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(&f.db, "session", &alias, 1, Summary::single("保留人工摘要"))
-        .unwrap();
+    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("保留人工摘要")).unwrap();
     f.sync().unwrap();
     assert_eq!(f.session(THREAD).id, alias);
     assert!(f
@@ -556,16 +542,8 @@ fn failed_alias_absorption_rolls_back_app_owned_content_and_succeeds_on_retry() 
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(
-        &f.db,
-        "session",
-        &canonical.id,
-        1,
-        Summary::single("原摘要"),
-    )
-    .unwrap();
-    support::summary::seed_summary(&f.db, "session", &alias, 1, Summary::single("版本摘要"))
-        .unwrap();
+    support::summary::seed_summary(&f.db, &canonical.id, 1, Summary::single("原摘要")).unwrap();
+    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("版本摘要")).unwrap();
     f.db.write().execute_batch("CREATE TRIGGER prevent_alias_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'injected deletion failure'); END;").unwrap();
     assert!(f.sync().is_err());
     assert!(f.db.get_session(&alias).unwrap().is_some());

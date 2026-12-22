@@ -72,7 +72,7 @@ const CHECK_LIMIT: usize = 64;
 pub(crate) fn stop_checks(db: &Db, grant: &str) -> Result<String> {
     let c = db.read();
     let mut q=c.prepare("SELECT d.message_id FROM dispatches d JOIN task_peer_cache h ON d.workspace_id=h.link
- WHERE h.grant_id=?1 AND d.task_id IS NULL AND d.verified_stop='' AND d.delivery IN ('delivered','uncertain')
+ WHERE h.grant_id=?1 AND d.task_id IS NULL AND d.stop_verified=0 AND d.delivery IN ('delivered','uncertain')
  ORDER BY random() LIMIT ?2")?;
     let ids = q
         .query_map(params![grant, CHECK_LIMIT], |r| r.get::<_, String>(0))?
@@ -90,7 +90,7 @@ fn confirmed_stops(c: &Connection, link: &str, checks: &str) -> Result<BTreeSet<
     }
     let mut q = c.prepare(
         "SELECT message_id FROM dispatches WHERE task_id IS NOT NULL
- AND project_id LIKE ?1 AND active=0 AND verified_stop!=''
+ AND project_id LIKE ?1 AND active=0 AND stop_verified=1
  AND message_id IN (SELECT value FROM json_each(?2))",
     )?;
     let rows = q.query_map(
@@ -121,9 +121,10 @@ fn export_conn(
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id,coalesce(k.automatic,0),k.requested_tool FROM dispatches d
- LEFT JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE active=1 AND task_id IS NOT NULL AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')
+    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id,k.automatic,k.requested_tool FROM dispatches d
+ JOIN dispatch_control k ON d.id=k.dispatch_id
+ WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
+ AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')
  AND proof!='peer_conflict' ORDER BY message_id")?;
     let mut rows = stmt.query([format!("peer:{link}:%")])?;
     while let Some(r) = rows.next()? {
@@ -131,22 +132,24 @@ fn export_conn(
         let task: String = r.get(7)?;
         let target: String = r.get(2)?;
         let project: String = r.get(3)?;
+        let automatic: bool = r.get(8)?;
         if !task_space::can_manage_task_conn(c, &from, &task)?
-            || linked(c, &task, &project).is_err()
+            || (automatic && linked(c, &task, &project).is_err())
             || !Db::get_session_conn(c, &from)?.is_some_and(|s| {
                 crate::packages::official::enabled_conn(c, s.agent).unwrap_or(false)
             })
         {
             continue;
         }
-        let automatic: bool = r.get(8)?;
         let (l, to) = if automatic {
             (link, "")
         } else {
             parts(&target)?
         };
-        let (pl, p) = parts(&project)?;
-        if l != link || pl != link || !uuid(&from) {
+        let p = project
+            .strip_prefix(&format!("peer:{link}:"))
+            .ok_or_else(denied)?;
+        if l != link || !uuid(&from) || ((automatic || !p.is_empty()) && !uuid(p)) {
             continue;
         }
         let auto = if automatic {
@@ -223,7 +226,8 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         round,
         body,
     } = order;
-    if ![message, from, project].iter().all(|id| uuid(id))
+    if ![message, from].iter().all(|id| uuid(id))
+        || ((auto.is_some() || !project.is_empty()) && !uuid(project))
         || (auto.is_none() && !uuid(to))
         || *round <= 0
         || body.trim().is_empty()
@@ -251,8 +255,8 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         }
         let id = new_id();
         let valid = local.projects.contains_key(project);
-        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
-        VALUES(?1,?2,?3,?4,'',?5,0,'','','',?6,?7,?8,?9,?10,?10)", params![id,round,link,sender,project,body,message,if valid{"queued"}else{"failed"},valid,now()])?;
+        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?10,?10)", params![id,round,link,sender,project,body,message,if valid{"queued"}else{"failed"},valid,now()])?;
         let selection = Selection {
             tool: auto.tool.clone(),
             exclude_session_ids: auto.exclude_session_ids.clone(),
@@ -264,23 +268,20 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         .sessions
         .get(to)
         .filter(|s| s.project == *project && s.binding == *anchor);
-    let (tool, native, path, accepted) = if let Some(s) = target {
-        let (native, path): (String, String) = c.query_row(
-            "SELECT root_native_session_id,workspace_path_id FROM sessions WHERE id=?",
-            [to],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        (s.tool.as_str(), native, path, true)
+    // Freeze the actual local project and path, including unbound sessions.
+    // These values never leave the worker's device.
+    let accepted = target.is_some();
+    let (project, tool, native, path) = if accepted {
+        dispatch::explicit_target(c, to)?
     } else {
-        ("", String::new(), String::new(), false)
+        Default::default()
     };
     let stamp = now();
     if accepted {
-        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,peer_id,remote_id)
- VALUES(?1,?2,?3,?4,?5,'remote_session',?6,?1)",params![message,to,sender,body,stamp,link])?;
+        dispatch::insert_instruction(c, message, to, &sender, body, Some(link))?;
     }
-    c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
- VALUES(?1,?2,?3,?4,?5,?6,0,?7,?8,?9,?10,?11,?12,?13,?14,?14)",
+    c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?14)",
  params![new_id(),round,link,sender,to,project,native,tool,path,if accepted{body.as_str()}else{""},message,if accepted{"queued"}else{"failed"},accepted,stamp])?;
     Ok(true)
 }
@@ -315,7 +316,7 @@ fn accept_conn(
         .any(|(id, p)| !uuid(id) || p.name.trim().is_empty() || p.name.len() > 4096)
         || dir.sessions.iter().any(|(id, s)| {
             !uuid(id)
-                || !dir.projects.contains_key(&s.project)
+                || (!s.project.is_empty() && !dir.projects.contains_key(&s.project))
                 || s.binding.len() != 64
                 || !matches!(
                     s.tool.as_str(),
@@ -346,7 +347,7 @@ fn accept_conn(
             return Err(denied());
         }
         changed |= c.execute("UPDATE dispatches SET verified_stop='peer_confirmed',updated_at=?3
- WHERE task_id IS NULL AND workspace_id=?1 AND active=0 AND verified_stop='' AND delivery IN ('delivered','uncertain')
+ WHERE task_id IS NULL AND workspace_id=?1 AND active=0 AND stop_verified=0 AND delivery IN ('delivered','uncertain')
  AND message_id IN (SELECT value FROM json_each(?2))",params![link,serde_json::to_string(&data.verified_stops)?,now()])?>0;
     }
     if !data.orders.is_empty() {
@@ -356,7 +357,9 @@ fn accept_conn(
         }
     }
     for (mid, p) in data.progress {
-        changed |= super::progress::apply(c, link, &mid, p, dir)?;
+        if current_round(c, link, &mid)? {
+            changed |= super::progress::apply(c, link, &mid, p, dir)?;
+        }
     }
     for (mid, state) in data.receipts {
         if !uuid(&mid)
@@ -366,6 +369,9 @@ fn accept_conn(
             )
         {
             return Err(denied());
+        }
+        if !current_round(c, link, &mid)? {
+            continue;
         }
         changed|=dispatch::transitions(c,"UPDATE dispatches SET delivery=?2,updated_at=?3,
  reason=CASE ?2 WHEN 'delivered' THEN '' WHEN 'uncertain' THEN '对端需核实，禁止自动重发' ELSE '对端未能投递，请核对会话和项目' END,

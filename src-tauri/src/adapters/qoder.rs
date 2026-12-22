@@ -16,7 +16,7 @@
 //!   conversation — they contribute execution observations only.
 //!
 //! Qoder is an IDE with no headless CLI, so this adapter **ingests history
-//! only**: `detect()` never succeeds, and there is no new/resume/exec command to
+//! only**: `detect()` never succeeds, and there is no new/resume command to
 //! build. The raw transcripts are opened read-only, always.
 //!
 //! **One fact comes from a second store.** The transcript carries no title, so
@@ -498,15 +498,6 @@ impl crate::adapters::AgentAdapter for QoderAdapter {
         Err(other("Qoder 没有可启动的 CLI，无法恢复会话"))
     }
 
-    fn build_exec_command(
-        &self,
-        _install: &crate::platform::exec_resolver::AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        Err(other("Qoder 没有可启动的 CLI，无法一次性执行"))
-    }
-
     /// Use the installed edition matching the native history.
     fn desktop_app_name(&self) -> Option<&'static str> {
         Some(if intl_app_present() {
@@ -642,32 +633,13 @@ mod tests {
     }
 
     fn root_session(path: &Path) -> Session {
-        Session {
-            id: "sess-qoder".into(),
-            agent: AgentTool::Qoder,
-            root_native_session_id: "s-main".into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "qoder_transcript".into(),
-            source_path: path.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session(
+            "sess-qoder",
+            AgentTool::Qoder,
+            "s-main",
+            "qoder_transcript",
+            path,
+        )
     }
 
     /// Prose survives; attachments, tool results and bookkeeping lines

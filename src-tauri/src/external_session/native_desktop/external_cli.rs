@@ -426,16 +426,9 @@ mod tests {
         let base = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(base.join("ne").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        let roots = crate::skills::Roots {
-            home: base.join("user"),
-            codex: base.join("user/.codex"),
-            claude: base.join("user/.claude"),
-            pi: base.join("user/.pi/agent"),
-            dsh: base.join("user/.dsh"),
-        };
         let db = Arc::new(Db::open(&home.db_path).unwrap());
         let layer = WorkspaceLayer::new(&home);
-        agent::prepare_preset_profiles(&db, &home, &layer, &roots).unwrap();
+        agent::prepare_preset_profiles(&db, &home, &layer).unwrap();
         let work = base.join("ordinary");
         fs::create_dir(&work).unwrap();
         let project = layer

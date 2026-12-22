@@ -9,7 +9,7 @@
   margin-inline: auto;
 }
 .settings-pane > .ui-section { padding-inline: min(4%, var(--space-xl)); }
-.settings-pane > .ui-section:has(> .theme-options, > .extraction-controls-row) {
+.settings-pane > .ui-section:has(> .theme-options) {
   container: settings / inline-size;
 }
 .settings-section-header {
@@ -20,7 +20,7 @@
 }
 .settings-section-header > div { min-width: 0; }
 .settings-section-header p { margin: var(--space-xs) 0 0; }
-.settings-section-header p, .settings-row-hint, .extraction-subtool-info .small {
+.settings-section-header p, .settings-row-hint {
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
@@ -83,32 +83,11 @@
   box-shadow: 0 var(--space-sm) color-mix(in srgb, CanvasText 10%, Canvas);
 }
 
-/* 摘要设置 */
-.extraction-controls-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: var(--space-md);
-}
-.extraction-control-label, .workspace-pair-form label {
+.workspace-pair-form label {
   font-size: var(--font-size-base);
   font-weight: var(--weight-medium);
 }
-.extraction-controls-row .new-session-runtime-pill-btn {
-  width: 100%;
-  max-width: none;
-}
-.extraction-controls-row .runtime-pill-chevron { margin-inline-start: auto; }
-.extraction-subtool-card {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: var(--space-md);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm);
-}
-.extraction-subtool-info { display: grid; gap: var(--space-2xs); }
-.extraction-subtool-title, .settings-storage-title {
+.settings-storage-title {
   font-size: var(--font-size-base);
   font-weight: var(--weight-medium);
   display: flex;
@@ -117,7 +96,7 @@
   gap: var(--space-icon);
   overflow-wrap: anywhere;
 }
-.extraction-subtool-title .ui-icon, .settings-storage-title .ui-icon {
+.settings-storage-title .ui-icon {
   width: var(--icon-size-sm);
   height: var(--icon-size-sm);
   color: var(--text-secondary);
@@ -148,7 +127,6 @@
   .theme-options > button { padding: var(--space-xs); font-size: var(--font-size-sm); }
   .theme-preview { height: 48px; }
   .theme-preview > span { border-inline-start-width: var(--space-sm); padding: var(--space-sm) var(--space-xs); }
-  .extraction-controls-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* 远程联机 */

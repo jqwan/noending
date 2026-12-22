@@ -11,7 +11,6 @@ import PageHeader from "../../layout/PageHeader";
 import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, openRemoteUrl } from "../../components/common";
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
-import AgentHeartbeats from "../agents/AgentHeartbeats";
 import ProjectAgentSection from "../agents/ProjectAgentSection";
 import AgentPublicCard from "../agents/AgentPublicCard";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
@@ -22,14 +21,12 @@ import { MailboxComposer } from "../sessions/MailboxMessages";
 import { sessionDisplayTitle } from "../sessions/sessionDisplay";
 import { formatDateTime } from "../sessions/SessionTable";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
-import AgentTaskReplies from "../agents/AgentTaskReplies";
 import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
 import { clearWorkstreamCardsCache } from "../workstreams/useWorkstreamCards";
 import { notifyDataChanged } from "../../app/routes";
 import { httpsRemoteUrl } from "./remoteUrl";
 import { projectKindLabels, projectPurposeLabels, offersNewSession } from "./projectKind";
 import {
-  type AgentFileName,
   type ProjectAgent,
   type ProjectDetailData,
 } from "../../types";
@@ -140,17 +137,15 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   const project = detail?.project ?? null;
   const agent = detail?.agent;
   const agentView = entry === "agent" && Boolean(agent);
-  const relatedTasks = (agentView ? detail?.agent_workstreams : detail?.workstreams) ?? [];
-  const taskSectionTitle = agentView ? "负责的任务" : "关联任务";
+  const relatedTasks = detail?.workstreams ?? [];
   const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
   const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
-  const onAgentSaved = (updated: ProjectAgent, file: AgentFileName) => {
+  const onAgentSaved = (updated: ProjectAgent) => {
     if (removedTargets.projects.has(projectId)) return;
     ++seqRef.current;
     setData(current => {
       if (!current?.agent) return current;
-      const next = { ...current, agent: { ...current.agent, [file]: updated[file],
-      } };
+      const next = { ...current, agent: { ...current.agent, agents: updated.agents } };
       projectDetailCache.set(projectId, next);
       return next;
     });
@@ -172,8 +167,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   }, [detail]);
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
   const canRepairArchive = agentView && project?.visibility !== "archived"
-    && (archivePath?.exists === false || agent?.agents.state === "missing"
-      || agent?.card.state === "missing" || agent?.heartbeat.state === "missing");
+    && (archivePath?.exists === false || agent?.agents.state === "missing");
 
   async function repairArchive() {
     if (!canRepairArchive || repairingArchive) return;
@@ -356,7 +350,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       />
 
       <DetailLayout panel={<>
-        {agent && agentView && <AgentPublicCard key={`card-${agent.id}`} agent={agent} name={project.name} />}
+        {agent && agentView && <AgentPublicCard id={agent.id} name={project.name} />}
         {!agentView && (
           <DetailSection sectionId="properties" label="属性" title={<>
               <Icon name="info" />
@@ -454,8 +448,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
             </DetailList>
           </DetailSection>
         )}
-          {agentView && agent && <AgentHeartbeats key={agent.id} agentId={agent.id}
-            archived={project.visibility === "archived"} sessions={displayedSessions} />}
         {!agentView && <DetailIdentifiers label="标识与统计">
             <Field label="项目统计">
               {detail.workspace_paths.length} 个工作目录 ·{" "}
@@ -468,29 +460,27 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
-          <DetailSection sectionId="tasks" label={taskSectionTitle} title={<>
+          {!agentView && <DetailSection sectionId="tasks" label="关联任务" title={<>
                 <Icon name="tasks" />
-                <span>{taskSectionTitle}（{relatedTasks.length}）</span>
+                <span>关联任务（{relatedTasks.length}）</span>
               </>} actions={!agent && <button type="button" className="btn ghost icon-button small"
                 title="新建任务" aria-label="新建任务" onClick={() => setNewTaskOpen(true)}>
                 <Icon name="plus" />
               </button>}>
             {relatedTasks.length === 0 ? (
-              <div className="detail-empty">{agentView ? "暂无负责的任务。" : "未关联任何任务"}</div>
+              <div className="detail-empty">未关联任何任务</div>
             ) : (
-              <DetailList label={`${taskSectionTitle}列表`}>
+              <DetailList label="关联任务列表">
                 {recentFirst(relatedTasks, row => row.workstream.updated_at).map(({ workstream: w }) => (
                   <DetailListRow key={w.id} icon={<Icon name="tasks" />}
                     title={w.title} titleHint={w.title}
                     onOpen={() => navigate({ view: "workstream", workstreamId: w.id, initialTitle: w.title })}
-                    actions={agentView && agent && w.visibility === "normal" &&
-                      <AgentTaskReplies taskId={w.id} agentId={agent.id} navigate={navigate} />}
                     meta={w.visibility === "archived" && <span className="badge warn">已归档</span>}
                   />
                 ))}
               </DetailList>
             )}
-          </DetailSection>
+          </DetailSection>}
           <DetailSection sectionId="sessions" label="会话" className="project-sessions-section" title={<>
                 <Icon name="chat" />
                 <span>会话（{displayedSessions.length}）</span>

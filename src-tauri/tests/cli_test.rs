@@ -114,17 +114,14 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         assert!(usage
             .iter()
             .any(|entry| entry.as_str().unwrap().starts_with("ne summary context ")));
-        for action in ["update", "regenerate"] {
-            let retired = format!("ne summary {action} ");
-            assert!(!usage
-                .iter()
-                .any(|entry| entry.as_str().unwrap().starts_with(&retired)));
-            let (success, response) = f.run(
-                Path::new(exe),
-                &["summary", action, "session", "session-id"],
-            );
-            assert!(!success, "{response}");
-            assert_eq!(response["error"]["code"], "invalid_arguments");
+        for args in [
+            &["extraction", "--help"][..],
+            &["--connection", "unused", "extraction", "inputs"],
+            &["--connection", "unused", "status"],
+        ] {
+            let (success, error) = f.run(Path::new(exe), args);
+            assert!(!success, "{args:?}: {error}");
+            assert_eq!(error["error"]["code"], "invalid_arguments");
         }
     }
     // Native executable arguments retain multiline content on both platforms.
@@ -424,8 +421,8 @@ fn development_desktop_launchers_ignore_a_stale_sibling_console() {
 }
 
 #[test]
-fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
-    let mut f = Fixture::managed();
+fn workspace_launchers_use_their_explicit_home_and_literal_arguments() {
+    let f = Fixture::managed();
     let directory = f.root.join("assistant's tools with spaces");
     cli::install_workspace_entry(
         &directory,
@@ -433,111 +430,41 @@ fn agent_and_bundled_launchers_use_their_explicit_home_and_literal_arguments() {
         Path::new(env!("CARGO_BIN_EXE_ne")),
     )
     .unwrap();
-    let mut entries = Vec::new();
-    for (name, prepare) in [(
-        "noending",
-        noending::skills::prepare_noending_skill
-            as fn(&Db, &NoEndingHome, &Path) -> noending::error::Result<()>,
-    )] {
-        prepare(
-            f.db.as_ref().unwrap(),
-            &f.home,
-            Path::new(env!("CARGO_BIN_EXE_ne")),
-        )
-        .unwrap();
-        let skill = f.home.root.join("skills").join(name);
-        let access: Value =
-            serde_json::from_slice(&std::fs::read(skill.join("references/access.json")).unwrap())
-                .unwrap();
-        let entry = PathBuf::from(access["cli"].as_str().unwrap());
-        assert!(entry.is_file());
-        let status = Command::new(&entry)
-            .arg("status")
-            .current_dir(&f.root)
+    // Batch files cannot carry CR/LF arguments; the native entries cover those above.
+    let content = "literal $() `text` 中文 ' quotes";
+    for name in ["ne", "noending"] {
+        let mut command = installed_command(&directory, name);
+        support::session_credentials(&mut command, "manager");
+        let output = command
+            .args([
+                "task",
+                "create",
+                "--input",
+                &json!({"title":content,"description":"","project_ids":[]}).to_string(),
+                "--request-id",
+                "assistant-launcher",
+            ])
             .env("NOENDING_HOME", f.root.join("wrong-home"))
             .output()
             .unwrap();
         assert!(
-            status.status.success(),
+            output.status.success(),
             "{}",
-            String::from_utf8_lossy(&status.stderr)
+            String::from_utf8_lossy(&output.stderr)
         );
-        let value: Value = serde_json::from_slice(&status.stdout).unwrap();
-        assert_eq!(value["data"]["home"], access["home"]);
-        entries.push(entry);
-    }
-    // Batch files cannot carry CR/LF arguments; the native entries cover those above.
-    let content = "literal $() `text` 中文 ' quotes";
-    let mut directories = vec![directory.as_path()];
-    directories.extend(entries.iter().map(|entry| entry.parent().unwrap()));
-    for directory in directories {
-        for name in ["ne", "noending"] {
-            let mut command = installed_command(&directory, name);
-            support::session_credentials(&mut command, "manager");
-            let output = command
-                .args([
-                    "task",
-                    "create",
-                    "--input",
-                    &json!({"title":content,"description":"","project_ids":[]}).to_string(),
-                    "--request-id",
-                    "assistant-launcher",
-                ])
-                .env("NOENDING_HOME", f.root.join("wrong-home"))
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(
-                f.db.as_ref()
-                    .unwrap()
-                    .get_workstream(result["data"]["task_id"].as_str().unwrap())
-                    .unwrap()
-                    .unwrap()
-                    .title,
-                content
-            );
-        }
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            f.db.as_ref()
+                .unwrap()
+                .get_workstream(result["data"]["task_id"].as_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .title,
+            content
+        );
     }
     assert_eq!(
         f.db.as_ref().unwrap().list_workstreams(None).unwrap().len(),
-        1
-    );
-    // Relocation preserves source links while rebinding the private command.
-    let relocated =
-        NoEndingHome::new(f.root.join("relocated home").to_str().unwrap(), None).unwrap();
-    relocated.ensure_dirs().unwrap();
-    drop(f.host.take());
-    drop(f.db.take());
-    std::fs::remove_dir(&relocated.data_dir).unwrap();
-    std::fs::rename(&f.home.data_dir, &relocated.data_dir).unwrap();
-    let db = Db::open(&relocated.db_path).unwrap();
-    noending::skills::prepare_noending_skill(&db, &relocated, Path::new(env!("CARGO_BIN_EXE_ne")))
-        .unwrap();
-    for entry in entries {
-        let status = Command::new(entry)
-            .arg("status")
-            .env("NOENDING_HOME", &f.home.root)
-            .output()
-            .unwrap();
-        assert!(
-            status.status.success(),
-            "{}",
-            String::from_utf8_lossy(&status.stderr)
-        );
-        let result: Value = serde_json::from_slice(&status.stdout).unwrap();
-        assert_eq!(result["data"]["home"], relocated.root.to_str().unwrap());
-    }
-    assert_eq!(db.list_workstreams(None).unwrap().len(), 1);
-    assert_eq!(
-        noending::skills::load_skill_registry(&db)
-            .unwrap()
-            .sources
-            .len(),
         1
     );
 }
@@ -757,7 +684,7 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
 
 #[cfg(unix)]
 #[test]
-fn runtime_probe_and_summary_configuration_do_not_start_a_model() {
+fn runtime_probe_reports_cli_availability_without_starting_a_model() {
     use std::os::unix::fs::PermissionsExt;
 
     let f = Fixture::managed();
@@ -795,40 +722,14 @@ exit 1
 
     let (success, availability) = run(&["runtime", "list"]);
     assert!(success, "{availability}");
-    let codex = availability["data"]["items"]
-        .as_array()
-        .unwrap()
+    let items = availability["data"]["items"].as_array().unwrap();
+    assert!(items
         .iter()
-        .find(|item| item["tool"] == "codex")
-        .unwrap();
+        .all(|item| item.get("supports_extraction").is_none()));
+    let codex = items.iter().find(|item| item["tool"] == "codex").unwrap();
     assert_eq!(codex["cli_available"], true);
-    assert_eq!(codex["supports_extraction"], true);
     assert_eq!(codex["executable_path"], agent.to_str().unwrap());
     assert_eq!(codex["version"], "codex-cli protocol-test");
-
-    let (success, configured) = run(&[
-        "summary",
-        "config",
-        "set",
-        "--tool",
-        "codex",
-        "--model",
-        "protocol-model",
-        "--effort",
-        "high",
-    ]);
-    assert!(!success, "{configured}");
-    assert_eq!(configured["error"]["code"], "invalid_arguments");
-    let (success, configuration) = run(&["summary", "config", "show"]);
-    assert!(!success, "{configuration}");
-    assert_eq!(configuration["error"]["code"], "invalid_arguments");
-    assert!(f
-        .db
-        .as_ref()
-        .unwrap()
-        .get_setting("context.extraction")
-        .unwrap()
-        .is_none());
 
     assert!(!model_started.exists());
 }
@@ -1145,7 +1046,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             command.args([
                 "mailbox",
                 "send",
-                "--session",
+                "--to",
                 "target",
                 "--message",
                 "bound sender message",
@@ -1285,7 +1186,7 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     let send = [
         "mailbox",
         "send",
-        "--session",
+        "--to",
         "target",
         "--message",
         "中文 body",
@@ -1305,7 +1206,7 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
         &[
             "mailbox",
             "send",
-            "--session",
+            "--to",
             "sender",
             "--message",
             "self mail",
@@ -1342,7 +1243,7 @@ fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
     let reply = [
         "mailbox",
         "reply",
-        "--message-id",
+        "--reply-to",
         mid,
         "--message",
         "原路回复",
@@ -1554,7 +1455,7 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     let args = [
         "mailbox",
         "send",
-        "--session",
+        "--to",
         "target",
         "--message",
         "通过桌面转交",
@@ -1639,7 +1540,7 @@ fn mailbox_wait_sleeps_until_another_process_delivers_and_prints_only_the_final_
         &[
             "mailbox",
             "send",
-            "--session",
+            "--to",
             "target",
             "--message",
             "跨进程投递",

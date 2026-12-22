@@ -309,8 +309,7 @@ fn is_executable_file(p: &Path) -> bool {
 
 /// Executable names to probe for an agent tool, in order. These may also serve
 /// management commands such as DSH plugins; they do not imply support for
-/// terminal sessions or headless extraction. Check those capabilities at
-/// the adapter or extraction boundary.
+/// terminal sessions. Check the adapter's terminal capability separately.
 pub fn cli_names(agent: AgentTool) -> Vec<&'static str> {
     match agent {
         AgentTool::Codex => vec!["codex"],

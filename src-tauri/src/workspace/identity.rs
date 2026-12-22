@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_path_never_grows_a_trailing_separator() {
+    fn relative_paths_use_the_base_and_collapse_to_one_identity() {
         // `canonical_path` is a UNIQUE identity column, so `/repo/x` and
         // `/repo/x/` must never both be produced — otherwise one directory gets
         // two WorkspacePaths, and (through Project ownership) two homes.
@@ -493,12 +493,19 @@ mod tests {
             base: Some("/repo/x"),
             home: Some("/Users/tester"),
         };
-        assert_eq!(normalize_path_with(".", base).as_deref(), Some("/repo/x"));
-        assert_eq!(normalize_path_with("./", base).as_deref(), Some("/repo/x"));
-        assert_eq!(
-            normalize_path_with("sub/..", base).as_deref(),
-            Some("/repo/x")
-        );
+        for (raw, expected) in [
+            (".", "/repo/x"),
+            ("./", "/repo/x"),
+            ("sub/..", "/repo/x"),
+            ("noending/src", "/repo/x/noending/src"),
+            ("../other", "/repo/x/other"),
+        ] {
+            assert_eq!(
+                normalize_path_with(raw, base).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
+        }
         let collapsed = normalize_path_with(".", base).map(|c| path_identity(&c));
         assert_eq!(collapsed.as_deref(), path_identity_of("/repo/x").as_deref());
         assert_eq!(
@@ -526,23 +533,6 @@ mod tests {
             "only leading ~"
         );
         assert_eq!(unix("~other/x"), None, "~user is unsupported, not expanded");
-    }
-
-    #[test]
-    fn relative_path_needs_an_explicit_base() {
-        let opts = NormalizeOpts {
-            style: Some(PathStyle::Unix),
-            base: Some("/Users/tester/projects"),
-            home: Some("/Users/tester"),
-        };
-        assert_eq!(
-            normalize_path_with("noending/src", opts).as_deref(),
-            Some("/Users/tester/projects/noending/src")
-        );
-        assert_eq!(
-            normalize_path_with("../other", opts).as_deref(),
-            Some("/Users/tester/projects/other")
-        );
     }
 
     #[test]

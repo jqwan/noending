@@ -71,27 +71,20 @@ mod tests {
     }
 
     #[test]
-    fn prefers_the_explicit_display_name_over_the_model_id() {
+    fn alias_uses_the_explicit_name_then_the_mapped_model_only() {
         let e = env(&[
             ("ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", "My Opus"),
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", "qwen-x"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "sonnet-id"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", ""),
+            ("ANTHROPIC_MODEL", "global"),
         ]);
         assert_eq!(alias_display_name(&e, "opus").as_deref(), Some("My Opus"));
-    }
-
-    #[test]
-    fn falls_back_to_the_mapped_model_id() {
-        let e = env(&[("ANTHROPIC_DEFAULT_SONNET_MODEL", "qwen-x")]);
-        assert_eq!(alias_display_name(&e, "sonnet").as_deref(), Some("qwen-x"));
-    }
-
-    #[test]
-    fn ignores_empty_and_unmapped_aliases() {
-        let e = env(&[
-            ("ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", ""),
-            ("ANTHROPIC_MODEL", "qwen-x"),
-        ]);
+        assert_eq!(
+            alias_display_name(&e, "sonnet").as_deref(),
+            Some("sonnet-id")
+        );
         assert_eq!(alias_display_name(&e, "haiku"), None);
-        assert_eq!(alias_display_name(&e, "opus"), None);
+        assert_eq!(alias_display_name(&e, "opus-unmapped"), None);
     }
 }

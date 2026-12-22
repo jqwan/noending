@@ -15,7 +15,8 @@ function fixture() {
   const navigate = vi.fn();
   const call = vi.fn(async (path: string, _body?: unknown, device?: string): Promise<unknown> => {
     if (device !== "grant") throw Error("unbound");
-    if (path === "/tasks/t") return { id: "t", title: "检查", description: "", items: [
+    if (path === "/tasks/t") return { id: "t", title: "检查", description: "", lead_session_id: "s", owner_name: "行舟 · s", created_at: "2026-12-22T15:00:00Z",
+      status: "active", priority: "high", due_at: "2026-12-29", items: [
       { id: "i", title: "验收互联", description: "", status: "active", blocked:true },
       { id: "old", title: "原计划", description: "", status: "cancelled", conclusion:"改用新方案" },
     ] };
@@ -25,7 +26,7 @@ function fixture() {
     origin, name: "desk", api: createMobileApi(<T,>(...args: Parameters<typeof call>) => call(...args) as Promise<T>, origin),
     grant: "grant", memory: createMemory(), state: "online",
     access: { authorized: true, device_id: "grant", device_name: "desk", pairing_state: "approved" },
-    agents: [{ id: "a", name: "行舟", project_id: "p2", task_ids: ["t"] }],
+    agents: [{ id: "a", name: "行舟", project_id: "p2" }],
     projects: [{ id: "p", name: "代码" }, { id: "p2", name: "行舟" }],
     sessions: [{ id: "s", project_id: "p", agent: "codex", activity: null, archived_at: null,
       last_activity_at: null, live: true, title: "检查工作" }],
@@ -52,15 +53,23 @@ it("opens linked projects and tasks without exposing file browsing", async () =>
   expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "task", id: "t", title: "检查" } });
   board.rerender(element({ kind: "task", id: "t" }));
   await screen.findByText("验收互联");
+  screen.getByText("创建时间");
+  screen.getByText("高优先级");
+  screen.getByText("2026-12-29 截止");
+  expect(screen.queryByText("截止日期")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"行舟 · s"}));
+  expect(navigate).toHaveBeenLastCalledWith({view:"linked", origin, target:{kind:"session", id:"s", title:"行舟 · s"}});
   screen.getByText("受阻");
   expect(screen.queryByText("原计划")).toBeNull();
-  fireEvent.click(screen.getByRole("button", {name:"已取消 1"}));
+  fireEvent.click(screen.getByRole("button", {name:/筛选事项/}));
+  fireEvent.click(screen.getByRole("option", {name:"已取消 1"}));
   fireEvent.click(screen.getByRole("button", {name:"原计划"}));
   screen.getByText(/改用新方案/);
   expect(screen.queryByRole("button", {name:"重新打开事项"})).toBeNull();
   board.rerender(element({ kind: "agent", id: "a" }));
   await screen.findByText("智能体 ID");
-  expect(screen.getByText("检查")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: /任务/ })).toBeNull();
+  expect(screen.queryByText("检查")).toBeNull();
   expect(call.mock.calls.some(([path]) => path.includes("p2"))).toBe(false);
 });
 

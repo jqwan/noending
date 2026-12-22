@@ -418,7 +418,7 @@ fn uninstalling_a_registered_physical_source_requires_deleting_it() {
 
 #[cfg(unix)]
 #[test]
-fn enable_all_uses_shared_for_codex_and_pi_and_skips_their_own_dirs() {
+fn user_skill_toggle_uses_shared_entries_and_keeps_the_source() {
     let f = Fixture::new();
     let source = f.source("external", "review");
     let source_file = fs::canonicalize(source.join("SKILL.md")).unwrap();
@@ -452,6 +452,12 @@ fn enable_all_uses_shared_for_codex_and_pi_and_skips_their_own_dirs() {
     assert_eq!(row.entry_paths.len(), 4);
     assert!(row.entry_links.iter().all(|link| *link));
     assert!(source.join("SKILL.md").exists());
+    skills::disable_skill_all(&f.roots, &id).unwrap();
+    assert!(!f.roots.home.join(".agents/skills/review").exists());
+    assert!(!f.roots.claude.join("skills/review").exists());
+    assert!(!f.roots.home.join(".gemini/config/skills/review").exists());
+    assert!(source.join("SKILL.md").exists());
+    assert!(skills::list(&f.roots, None).resources.is_empty());
 }
 
 #[cfg(unix)]
@@ -492,28 +498,6 @@ fn enable_all_does_not_add_a_shared_entry_for_an_agent_that_is_already_covered()
 
 #[cfg(unix)]
 #[test]
-fn disable_all_removes_user_links_and_keeps_the_source() {
-    let f = Fixture::new();
-    let source = f.source("external", "review");
-    let source_file = fs::canonicalize(source.join("SKILL.md")).unwrap();
-    let id = skills::source_id(source_file.to_string_lossy().as_ref());
-    skills::enable_skill_all(
-        &f.roots,
-        &[],
-        &id,
-        Some(source_file.to_string_lossy().as_ref()),
-    )
-    .unwrap();
-    skills::disable_skill_all(&f.roots, &id).unwrap();
-    assert!(!f.roots.home.join(".agents/skills/review").exists());
-    assert!(!f.roots.claude.join("skills/review").exists());
-    assert!(!f.roots.home.join(".gemini/config/skills/review").exists());
-    assert!(source.join("SKILL.md").exists());
-    assert!(skills::list(&f.roots, None).resources.is_empty());
-}
-
-#[cfg(unix)]
-#[test]
 fn a_physical_user_entry_is_skipped_but_other_links_still_toggle() {
     let f = Fixture::new();
     let dir = f.roots.home.join(".agents/skills/review");
@@ -540,7 +524,7 @@ fn a_physical_user_entry_is_skipped_but_other_links_still_toggle() {
 
 #[cfg(unix)]
 #[test]
-fn user_level_enable_removes_same_source_project_links() {
+fn enabling_a_user_skill_replaces_and_prevents_duplicate_project_links() {
     let f = Fixture::new();
     let source = f.source("external", "review");
     let file = fs::canonicalize(source.join("SKILL.md")).unwrap();
@@ -553,34 +537,6 @@ fn user_level_enable_removes_same_source_project_links() {
     assert!(!f.cwd.join(".claude/skills/review").exists());
     assert!(f.roots.claude.join("skills/review").is_symlink());
     assert!(source.join("SKILL.md").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn user_level_enable_keeps_a_physical_project_entry() {
-    let f = Fixture::new();
-    let physical = f.cwd.join(".claude/skills/review");
-    f.write(
-        &physical.join("SKILL.md"),
-        "---\nname: review\ndescription: Review changes\n---\n# Review\n",
-    );
-    let file = fs::canonicalize(physical.join("SKILL.md")).unwrap();
-    let source_id = file.to_string_lossy().into_owned();
-    let id = skills::source_id(&source_id);
-    skills::enable_skill_all(&f.roots, &[f.cwd.clone()], &id, Some(&source_id)).unwrap();
-    assert!(physical.join("SKILL.md").exists());
-    assert!(f.roots.claude.join("skills/review").is_symlink());
-}
-
-#[cfg(unix)]
-#[test]
-fn project_enable_is_rejected_while_user_level_is_active() {
-    let f = Fixture::new();
-    let source = f.source("external", "review");
-    let file = fs::canonicalize(source.join("SKILL.md")).unwrap();
-    let source_id = file.to_string_lossy().into_owned();
-    let id = skills::source_id(&source_id);
-    skills::enable_skill_all(&f.roots, &[], &id, Some(&source_id)).unwrap();
     let error = skills::enable_skill_project(&f.roots, &[f.cwd.clone()], &id, Some(&source_id))
         .err()
         .expect("project enable must be rejected");
@@ -673,7 +629,7 @@ fn a_new_project_directory_inherits_enabled_skills() {
 
 #[cfg(unix)]
 #[test]
-fn a_physical_project_entry_skips_its_directory_but_still_links_elsewhere() {
+fn physical_project_source_survives_project_and_user_scope_changes() {
     let f = Fixture::new();
     let physical = f.cwd.join(".claude/skills/review");
     f.write(
@@ -706,6 +662,10 @@ fn a_physical_project_entry_skips_its_directory_but_still_links_elsewhere() {
             .changed
     );
     assert!(physical.join("SKILL.md").exists());
+
+    skills::enable_skill_all(&f.roots, &[f.cwd.clone(), second], &id, Some(&source)).unwrap();
+    assert!(physical.join("SKILL.md").exists());
+    assert!(f.roots.claude.join("skills/review").is_symlink());
 }
 
 #[cfg(unix)]
@@ -1086,7 +1046,7 @@ fn wrapper_entries_can_be_disabled_and_uninstalled_without_the_source() {
 }
 
 #[test]
-fn registering_an_external_source_adopts_it_into_the_library() {
+fn adoption_is_idempotent_and_managed_skills_cannot_be_migrated_again() {
     let f = Fixture::new();
     let source = f.source("external", "review");
     let managed = f.root.join("managed");
@@ -1099,6 +1059,9 @@ fn registering_an_external_source_adopts_it_into_the_library() {
     let registered_again = skills::adopt_source(&f.roots, &[], &managed, &adopted).unwrap();
     assert_eq!(registered_again.source_path, outcome.source_path);
     assert!(adopted.is_file());
+    let path = adopted.to_string_lossy();
+    let id = skills::source_id(&path);
+    assert!(skills::preview_skill_migration(&f.roots, &[], &managed, &id, Some(&path)).is_err());
 }
 
 #[test]
@@ -1210,7 +1173,7 @@ fn a_library_source_is_registered_without_a_registry_row() {
 }
 
 #[test]
-fn a_location_root_skill_file_is_ignored_while_child_skills_are_listed() {
+fn skill_roots_are_containers_for_both_discovery_and_import() {
     let f = Fixture::new();
     let shared = f.roots.home.join(".agents/skills");
     f.write(
@@ -1224,20 +1187,6 @@ fn a_location_root_skill_file_is_ignored_while_child_skills_are_listed() {
     let rows: Vec<_> = skills::list(&f.roots, None).resources.into_iter().collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "review");
-}
-
-#[test]
-fn an_agent_skills_root_cannot_be_imported_as_a_source() {
-    let f = Fixture::new();
-    let shared = f.roots.home.join(".agents/skills");
-    f.write(
-        &shared.join("SKILL.md"),
-        "---\nname: workspace\ndescription: Root skill\n---\n",
-    );
-    f.write(
-        &shared.join("review/SKILL.md"),
-        "---\nname: review\ndescription: Review changes\n---\n",
-    );
     let error = skills::adopt_source(&f.roots, &[], &f.root.join("managed"), &shared)
         .err()
         .expect("AgentTool roots are containers, not Skill sources");
@@ -1355,27 +1304,6 @@ fn a_registered_external_source_is_managed_without_copying_or_moving() {
     skills::merge_skill_sources(&registry, &mut missing, true, &managed);
     assert!(missing.resources[0].registered);
     assert!(missing.resources[0].error.is_some());
-}
-
-#[test]
-fn migration_rejects_a_source_already_in_the_library() {
-    let f = Fixture::new();
-    let managed = f.root.join("managed");
-    let source = f.source("managed", "review");
-    let file = fs::canonicalize(source.join("SKILL.md")).unwrap();
-    let id = skills::source_id(file.to_string_lossy().as_ref());
-
-    assert!(
-        skills::preview_skill_migration(
-            &f.roots,
-            &[],
-            &managed,
-            &id,
-            Some(file.to_string_lossy().as_ref()),
-        )
-        .is_err(),
-        "library sources must not be migrated"
-    );
 }
 
 #[test]
@@ -1694,109 +1622,4 @@ fn windows_unregister_removes_skill_junctions_but_keeps_source_and_ancestor_junc
     );
     // Remove the ancestor junction explicitly so fixture cleanup cannot follow it.
     fs::remove_dir(ancestor).unwrap();
-}
-
-#[test]
-fn bundled_skill_keeps_project_enablement_and_support_files_across_refresh_and_stays_removed() {
-    let f = Fixture::new();
-    let home = noending_lib::workspace::home::NoEndingHome::new(
-        f.root.join("noending home").to_str().unwrap(),
-        None,
-    )
-    .unwrap();
-    home.ensure_dirs().unwrap();
-    let db = Db::open(&home.db_path).unwrap();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    skills::prepare_noending_skill(&db, &home, exe).unwrap();
-    let registry = skills::load_skill_registry(&db).unwrap();
-    let source = &registry.sources[0];
-    assert_eq!(registry.sources.len(), 1);
-    let directory = Path::new(&source.path).parent().unwrap();
-    for relative in [
-        "SKILL.md",
-        "references/service.md",
-        "references/cli.md",
-        "references/identity.md",
-        "references/product.md",
-        "references/memory.md",
-        "references/workflow.md",
-        "references/task.md",
-        "references/mailbox.md",
-        "references/extraction.md",
-        "references/schedule.md",
-    ] {
-        assert!(!fs::read_to_string(directory.join(relative))
-            .unwrap()
-            .is_empty());
-    }
-    let before = skills::list(&f.roots, Some(&f.cwd));
-    assert!(before.resources.is_empty());
-    let location = before
-        .locations
-        .iter()
-        .find(|l| l.scope == "project" && l.agent.is_none())
-        .unwrap();
-    skills::enable_skill(
-        &f.roots,
-        Some(&f.cwd),
-        &source.id,
-        Some(&source.path),
-        &location.id,
-    )
-    .unwrap();
-    f.write(
-        &directory.join("custom-note.md"),
-        "Keep a user supporting file.",
-    );
-    let previous_agent_reference = directory.join("references/assistant.md");
-    f.write(&previous_agent_reference, "Old bundled reference.");
-    let entry = Path::new(&source.path);
-    let previous_entry = fs::read_to_string(entry)
-        .unwrap()
-        .replace("(references/workflow.md)", "(references/assistant.md)");
-    f.write(entry, &previous_entry);
-    let customized = directory.join("references/agent.md");
-    f.write(&customized, "My own notes.");
-    skills::prepare_noending_skill(&db, &home, exe).unwrap();
-    assert!(!previous_agent_reference.exists());
-    assert_eq!(fs::read_to_string(customized).unwrap(), "My own notes.");
-    let entry = fs::read_to_string(entry).unwrap();
-    let task = fs::read_to_string(directory.join("references/task.md")).unwrap();
-    let mailbox = fs::read_to_string(directory.join("references/mailbox.md")).unwrap();
-    assert!(task.contains("task_assign") && task.contains("task_review"));
-    let sample = mailbox
-        .split_once("```json")
-        .unwrap()
-        .1
-        .split("```")
-        .next()
-        .unwrap();
-    let reply: serde_json::Value = serde_json::from_str(sample).unwrap();
-    assert_eq!(reply["name"], "mailbox_reply");
-    assert!(reply["request_id"].is_string());
-    assert_eq!(reply["arguments"].as_object().unwrap().len(), 2);
-    assert!(reply["arguments"]["message_id"].is_string());
-    assert!(reply["arguments"]["message"]
-        .as_str()
-        .unwrap()
-        .starts_with("【送验】"));
-    for link in entry.split("](").skip(1) {
-        let page = link.split([')', '#']).next().unwrap();
-        assert!(directory.join(page).is_file(), "missing {page}");
-    }
-    let current = skills::list(&f.roots, Some(&f.cwd));
-    let enabled = current
-        .resources
-        .iter()
-        .find(|r| r.id == source.id)
-        .unwrap();
-    assert_eq!(enabled.locations, vec![location.id.clone()]);
-    assert_eq!(
-        fs::read_to_string(directory.join("custom-note.md")).unwrap(),
-        "Keep a user supporting file."
-    );
-    fs::remove_file(&source.path).unwrap();
-    skills::prepare_noending_skill(&db, &home, exe).unwrap();
-    assert!(!Path::new(&source.path).exists());
-    assert!(directory.join("custom-note.md").is_file());
 }

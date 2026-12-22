@@ -8,6 +8,68 @@ use crate::error::{other, Result};
 
 use super::{with_db, AppState};
 
+#[derive(Serialize)]
+pub struct SessionTask {
+    id: String,
+    title: String,
+    status: String,
+    completed: i64,
+    total: i64,
+}
+
+// Ownership is a task relationship, independent of whether the session's
+// plugin is currently available. Use one indexed query for the sidebar.
+fn managed_tasks(db: &crate::storage::Db, session: &str) -> Result<Vec<SessionTask>> {
+    let conn = db.read();
+    let mut stmt = conn.prepare_cached(
+        "SELECT w.id,w.title,w.status,count(i.id) FILTER (WHERE i.status='completed'),count(i.id)
+         FROM workstreams w LEFT JOIN task_items i ON i.task_id=w.id AND i.status!='cancelled'
+         WHERE w.lead_session_id=?1 AND w.visibility='normal'
+         GROUP BY w.id ORDER BY w.updated_at DESC,w.id",
+    )?;
+    let rows = stmt.query_map([session], |row| {
+        Ok(SessionTask {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            status: row.get(2)?,
+            completed: row.get(3)?,
+            total: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn session_tasks_follow_the_lead_and_count_only_non_cancelled_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::storage::Db::open(&dir.path().join("tasks.db")).unwrap();
+    db.write().execute_batch("
+        INSERT INTO workstreams(id,title,lead_session_id,visibility,status,created_at,updated_at) VALUES
+            ('one','First','lead','normal','active','1','2'),
+            ('two','Second','lead','normal','completed','1','1'),
+            ('hidden','Hidden','lead','archived','active','1','3');
+        INSERT INTO task_items(id,task_id,title,status,created_at,updated_at) VALUES
+            ('done','one','Done','completed','1','1'),
+            ('work','one','Work','active','1','1'),
+            ('omit','one','Omit','cancelled','1','1');").unwrap();
+    let list = |id: &str| managed_tasks(&db, id).unwrap();
+    let rows = list("lead");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "one");
+    assert_eq!((rows[0].completed, rows[0].total), (1, 2));
+    assert_eq!(rows[1].status, "completed");
+    assert_eq!(rows[1].total, 0);
+    assert!(list("other").is_empty());
+    db.write()
+        .execute(
+            "UPDATE workstreams SET lead_session_id='other' WHERE id='one'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(list("other")[0].id, "one");
+    assert_eq!(list("lead").len(), 1);
+}
+
 /// Page size for the conversation reader: what one upward scroll asks for.
 const MESSAGE_PAGE_DEFAULT: i64 = 60;
 const MESSAGE_PAGE_MAX: i64 = 200;
@@ -17,6 +79,8 @@ const TURN_INTERMEDIATES_MAX: i64 = 400;
 #[derive(Serialize)]
 pub struct SessionDetail {
     pub session: Session,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub managed_tasks: Vec<SessionTask>,
     /// Message count statistics (user messages vs agent replies).
     pub message_stats: SessionMessageStats,
     /// Session Detail shows the WorkspacePath and the Project behind it,
@@ -157,6 +221,7 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             None => None,
         };
         Ok(SessionDetail {
+            managed_tasks: managed_tasks(db, &session_id)?,
             session,
             message_stats,
             workspace_path: workspace_path.transpose()?,

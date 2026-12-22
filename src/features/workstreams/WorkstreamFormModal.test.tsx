@@ -45,7 +45,7 @@ it("opens project multi-select list and allows toggling projects", async () => {
   fireEvent.click(screen.getByRole("button", { name: "添加关联项目" }));
   const checkbox = await screen.findByRole("checkbox", { name: "后端服务" });
   expect(screen.queryByRole("checkbox",{name:"Mom"})).toBeNull();
-  expect(screen.queryByRole("checkbox",{name:"旧目录"})).toBeTruthy();
+  expect(screen.queryByRole("checkbox",{name:"旧目录"})).toBeNull();
   expect(checkbox).toHaveProperty("checked", false);
   fireEvent.click(checkbox);
   expect(checkbox).toHaveProperty("checked", true);

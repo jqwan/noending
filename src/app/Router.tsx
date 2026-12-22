@@ -120,7 +120,6 @@ function renderRoute(
           key={route.workstreamId}
           initialTitle={route.initialTitle}
           workstreamId={route.workstreamId} itemId={route.itemId} dispatchId={route.dispatchId}
-          entry={route.entry}
           navigate={navigate}
           goBack={goBack}
         />

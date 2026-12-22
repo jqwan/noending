@@ -1,7 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearRuntimeCatalog } from "../agent-tools/useAgentRuntime";
-import { runtimeFixture } from "../agent-tools/runtimeFixtures";
 import { viewState } from "../../hooks/useViewState";
 import { clearReadResources } from "../../hooks/readResource";
 import SettingsView from "./SettingsView";
@@ -25,11 +23,6 @@ vi.mock("../../api", () => ({
     listSkillCatalog: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     enableSkillAll: vi.fn(),
     disableSkillAll: vi.fn(),
-    getExtractionSettings: vi.fn(),
-    setExtractionSettings: vi.fn(),
-    getToolRuntimeSettings: vi.fn(),
-    refreshToolRuntimeOptions: vi.fn(),
-    desktopLaunchStatus: vi.fn(),
   },
 }));
 
@@ -69,53 +62,7 @@ beforeEach(() => {
   vi.mocked(api.backgroundQuit).mockClear();
   vi.mocked(api.backgroundRestart).mockClear();
   clearReadResources();
-  viewState.clear(); localStorage.clear(); clearRuntimeCatalog();
-  vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "codex", runtime: { model: null, provider: null, effort: null } });
-  vi.mocked(api.setExtractionSettings).mockReset();
-  vi.mocked(api.getToolRuntimeSettings).mockReset().mockImplementation(async agent => runtimeFixture(agent));
-  vi.mocked(api.refreshToolRuntimeOptions).mockReset().mockRejectedValue(new Error("catalog unavailable"));
-  vi.mocked(api.desktopLaunchStatus).mockReset().mockResolvedValue({ supported: true, enabled: true, connected: false });
-});
-
-it("keeps desktop session authorization off the global settings page", async () => {
-  render(<SettingsView />);
-  await screen.findByText("/tmp/noending/data/noending.db");
-  expect(screen.queryByRole("checkbox", { name: /桌面会话授权/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: /桌面会话授权/ })).toBeNull();
-  expect(api.desktopLaunchStatus).not.toHaveBeenCalled();
-});
-
-it("saves extraction settings immediately on selection and handles disable extraction", async () => {
-  render(<SettingsView />);
-  const tool = await screen.findByRole("button", { name: "运行工具：Codex" });
-
-  const piExpected = { tool: "pi" as const, runtime: { model: null, provider: null, effort: null } };
-  vi.mocked(api.setExtractionSettings).mockResolvedValueOnce(piExpected);
-  fireEvent.click(tool);
-  fireEvent.click(screen.getByRole("option", { name: "Pi" }));
-  await waitFor(() => expect(api.setExtractionSettings).toHaveBeenCalledWith(piExpected));
-
-  const runtimeBtn = screen.getByRole("button", { name: "模型与推理设置" });
-  fireEvent.click(runtimeBtn);
-  fireEvent.click(screen.getByText("推理等级"));
-  const highEffortExpected = { tool: "pi" as const, runtime: { model: null, provider: null, effort: "high" } };
-  vi.mocked(api.setExtractionSettings).mockResolvedValueOnce(highEffortExpected);
-  fireEvent.click(screen.getByRole("button", { name: "high" }));
-  await waitFor(() => expect(api.setExtractionSettings).toHaveBeenCalledWith(highEffortExpected));
-
-  const antigravityExpected = { tool: "antigravity" as const, runtime: { model: null, provider: null, effort: null } };
-  vi.mocked(api.setExtractionSettings).mockResolvedValueOnce(antigravityExpected);
-  fireEvent.click(screen.getByRole("button", { name: "运行工具：Pi" }));
-  fireEvent.click(screen.getByRole("option", { name: "Antigravity" }));
-  await waitFor(() => expect(api.setExtractionSettings).toHaveBeenCalledWith(antigravityExpected));
-
-  const noneExpected = { tool: "none" as const, runtime: { model: null, provider: null, effort: null } };
-  vi.mocked(api.setExtractionSettings).mockResolvedValueOnce(noneExpected);
-  fireEvent.click(tool);
-  fireEvent.click(screen.getByRole("option", { name: "停用后台提取" }));
-  await waitFor(() => expect(api.setExtractionSettings).toHaveBeenCalledWith(noneExpected));
-  expect(screen.queryByRole("button", { name: "模型与推理设置" })).toBeNull();
-  expect(screen.getByText(/已停用后台提取/)).toBeTruthy();
+  viewState.clear(); localStorage.clear();
 });
 
 it("controls window close and OS login separately, and confirms the full shutdown", async () => {

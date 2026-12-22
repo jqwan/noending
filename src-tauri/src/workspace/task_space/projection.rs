@@ -28,11 +28,11 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
     counts["blocked"] = blocked.into();
     let (pending, checks, replies): (i64, i64, i64) = c.query_row(
         "SELECT count(*),
-                count(*) FILTER (WHERE verified_stop='' AND
+                count(*) FILTER (WHERE stop_verified=0 AND
                     (delivery='uncertain' OR (delivery='delivered' AND active=0))),
                 count(*) FILTER (WHERE active=1 AND feedback='replied')
          FROM dispatches WHERE task_id=? AND
-            (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))",
+            (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0))",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -43,7 +43,7 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
 
 pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
     let (counts, _) = counts(c, id)?;
-    Ok(c.query_row("SELECT status,priority,due_at,(SELECT max(created_at) FROM task_activities WHERE task_id=?1 AND kind!='task_create') FROM workstreams WHERE id=?1",[id],|r|Ok((Card{status:r.get(0)?,priority:r.get(1)?,due_at:r.get(2)?,counts},r.get(3)?)))?)
+    Ok(c.query_row("SELECT status,priority,due_at,CASE WHEN change_seq>1 THEN updated_at END FROM workstreams WHERE id=?1",[id],|r|Ok((Card{status:r.get(0)?,priority:r.get(1)?,due_at:r.get(2)?,counts},r.get(3)?)))?)
 }
 // Only explicit projections may cross this boundary. Never serialize a table wholesale.
 fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
@@ -74,10 +74,9 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
     Ok(out)
 }
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
-    let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.owner_agent_id,w.lead_session_id,w.transfer_agent_id,w.version,p.name AS owner_name,
- (SELECT coalesce(max(id),0) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed') AS activity_cursor,
- (SELECT coalesce(max(json_extract(data,'$.reviewed_through')),0) FROM task_activities WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed') AS reviewed_through
- FROM workstreams w LEFT JOIN project_agents a ON a.agent_id=w.owner_agent_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
+    let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.lead_session_id,w.version,p.name AS owner_name,
+ w.change_seq AS activity_cursor,w.reviewed_through
+ FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
     let projects=rows(c,"SELECT p.id,p.name,NULL AS workspace FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=?1 UNION ALL SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=?1 ORDER BY 1",[id])?;
     t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
     t["projects"] = Value::Array(projects);
@@ -94,12 +93,17 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     t["counts"] = counts;
     let lead = t["lead_session_id"].as_str().map(str::to_owned);
     t["needs_takeover"] = json!(match lead.as_deref() {
-        Some(s) => !valid_lead(c, id, t["owner_agent_id"].as_str(), s)?,
+        Some(s) => !valid_lead(c, id, s)?,
         None => true,
     });
-    if let Some(lead) = lead.filter(|_| t["owner_agent_id"].is_null()) {
-        // Avoid copying a session title or a prompt into a shared task.
-        t["owner_name"] = format!("项目会话 · {}", lead.chars().take(8).collect::<String>()).into();
+    if let Some(lead) = lead {
+        // Keep private prompts and session titles out of shared projections.
+        let label = match t["owner_name"].as_str() {
+            Some(name) => name,
+            None if ordinary_project(c, &lead)?.is_some() => "项目会话",
+            None => "会话",
+        };
+        t["owner_name"] = format!("{label} · {}", lead.chars().take(8).collect::<String>()).into();
     }
     Ok(t)
 }
@@ -113,8 +117,8 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         c,
         &format!(
             "SELECT d.id,d.task_id,d.item_id,d.round,d.sender_session_id,d.target_session_id,
-                    d.project_id,d.task_version,d.delivery,d.feedback,d.active,d.conclusion,d.approved,
-                    d.verified_stop!='' AS stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
+                    CASE WHEN d.project_id='' OR d.project_id LIKE 'peer:%:' THEN NULL ELSE d.project_id END AS project_id,d.delivery,d.feedback,d.active,d.approved,
+                    d.stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
                     coalesce(dc.automatic,0) AS automatic,coalesce(dc.attempt,1) AS attempt,
                     dc.accepted_at,coalesce(dc.issue,'') AS issue{private}
              FROM dispatches d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
@@ -151,7 +155,11 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         ) {
             d["issue"] = json!("派工异常");
         }
-        let fields = if user { ",r.message_id,m.body" } else { "" };
+        let fields = if user {
+            ",r.message_id,m.body,m.kind"
+        } else {
+            ""
+        };
         let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY m.seq");
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);
     }
@@ -174,17 +182,11 @@ pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {
     detail(c, id, false)
 }
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
-    let agent = match session {
-        Some(s) => local_agent(c, s)?,
-        None => None,
-    };
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2) OR EXISTS(SELECT 1 FROM task_peer_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
- AND (?3=0 OR owner_agent_id=?4 OR (?4 IS NULL AND owner_agent_id IS NULL AND lead_session_id=?8)) AND (?5 IS NULL OR visibility=?5)
+ AND (?3=0 OR lead_session_id=?4) AND (?5 IS NULL OR visibility=?5)
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
-  coalesce((SELECT max(id) FROM task_activities WHERE task_id=w.id AND kind!='task_reviewed'),0)
-  > coalesce((SELECT max(json_extract(data,'$.reviewed_through')) FROM task_activities
-    WHERE task_id=w.id AND session_id=w.lead_session_id AND kind='task_reviewed'),0)
+  w.change_seq > w.reviewed_through
   OR EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=w.id))
  ORDER BY w.updated_at DESC,w.id")?;
     let ids = stmt.query_map(
@@ -192,11 +194,10 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             args["status"].as_str(),
             args["project_id"].as_str(),
             args["mine"] == true,
-            agent,
+            session,
             args["visibility"].as_str(),
             args["dispatch_id"].as_str(),
             args["pending_changes"] == true,
-            session
         ],
         |r| r.get::<_, String>(0),
     )?;
@@ -235,7 +236,6 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,
         });
-        t["can_edit_documents"] = json!(t["visibility"] == "normal");
         items.push(t)
     }
     Ok(json!({"items":items,"next_cursor":cursor}))
@@ -245,11 +245,17 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
     let c = &conn.unchecked_transaction()?;
     if name == "task_projects" {
         if let Some(who) = session {
-            if local_agent(c, who)?.is_none() && ordinary_project(c, who)?.is_none() {
+            if !session_enabled(c, who)?
+                || local_agent(c, who)?.is_none()
+                    && ordinary_project(c, who)?.is_none()
+                    && !unbound_session(c, who)?
+            {
                 return Err(denied());
             }
         }
-        return Ok(json!({"items":crate::workspace::linked_tasks::projects(c)?}));
+        return Ok(
+            json!({"items":crate::workspace::linked_tasks::projects(c)?,"workspaces":crate::workspace::linked_tasks::workspaces(c)?}),
+        );
     }
     if name == "task_list" {
         return list(c, session, args);
@@ -261,35 +267,71 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         }
     }
     match name {
+        "task_leads" if session.is_none() => {
+            // Only the desktop user may see titles across projects.
+            task_flow::writable(c, id)?;
+            let mut items = Vec::new();
+            for row in rows(
+                c,
+                "SELECT s.id AS session_id,s.title,s.agent_tool AS tool,p.name AS project_name
+                FROM sessions s LEFT JOIN project_session_membership m ON m.session_id=s.id
+                LEFT JOIN projects p ON p.id=m.project_id
+                WHERE s.archived_at IS NULL
+                ORDER BY coalesce(s.last_activity_at,s.started_at) DESC,s.id",
+                [],
+            )? {
+                if valid_lead(c, id, field(&row, "session_id")?)? {
+                    items.push(row);
+                }
+            }
+            Ok(json!({"items":items}))
+        }
         "task_targets" => {
             let caller = session.ok_or_else(denied)?;
             if !can_manage_task_conn(c, caller, id)? {
                 return Err(denied());
             }
-            let project = field(args, "project_id")?;
-            if project.starts_with("peer:") {
-                return crate::workspace::linked_tasks::targets(c, id, project, args);
+            let project = args["project_id"].as_str();
+            if project.is_some() && args["workspace_id"].is_string() {
+                return Err(invalid());
             }
-            let paths=rows(c,"SELECT w.id AS path_id,w.canonical_path AS cwd FROM workstreams t
-                JOIN workstream_projects l ON l.workstream_id=t.id JOIN projects p ON p.id=l.project_id
-                JOIN workspace_paths w ON w.project_id=p.id
-                WHERE t.id=? AND t.status='active' AND p.id=? AND p.visibility='normal'
-                AND p.id!='noending-system' AND NOT EXISTS(SELECT 1 FROM project_agents WHERE project_id=p.id)
-                ORDER BY w.id", params![id,project])?;
-            if paths.is_empty() {
+            if !c.query_row(
+                "SELECT status='active' FROM workstreams WHERE id=?",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )? {
                 return Err(denied());
             }
+            if project.is_some_and(|p| p.starts_with("peer:")) || args["workspace_id"].is_string() {
+                return crate::workspace::linked_tasks::targets(
+                    c,
+                    project.unwrap_or_default(),
+                    args,
+                );
+            }
             let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
-            let offset = args["after"].as_u64().unwrap_or(0);
+            let mut offset = args["after"].as_u64().unwrap_or(0);
+            let start = offset;
             // A lead may inspect routing metadata, never another project's prompts or titles.
-            let mut items=rows(c,"SELECT s.id AS session_id,s.agent_tool AS tool,s.workspace_path_id AS path_id
-                FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
-                WHERE m.project_id=? AND s.id!=? AND s.archived_at IS NULL
-                AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND trim(s.root_native_session_id)!=''
-                ORDER BY s.id LIMIT ? OFFSET ?",params![project,caller,limit+1,offset])?;
-            let cursor = (items.len() > limit).then(|| offset + limit as u64);
+            let mut items = Vec::new();
+            dispatch::visit_targets(
+                c,
+                dispatch::TargetScope::Local {
+                    lead: caller,
+                    project,
+                },
+                |worker| {
+                    if offset > 0 {
+                        offset -= 1;
+                    } else {
+                        items.push(json!({"session_id":worker.id,"tool":worker.agent,"project_id":worker.project_id}));
+                    }
+                    items.len() <= limit
+                },
+            )?;
+            let cursor = (items.len() > limit).then(|| start + limit as u64);
             items.truncate(limit);
-            Ok(json!({"project_id":project,"paths":paths,"items":items,"next_cursor":cursor}))
+            Ok(json!({"project_id":project,"items":items,"next_cursor":cursor}))
         }
         "task_get" => {
             let mut t = detail(c, id, session.is_none())?;
@@ -302,7 +344,6 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 None => true,
                 Some(s) => can_manage_task_conn(c, s, id)?,
             });
-            t["can_edit_documents"] = json!(t["visibility"] == "normal");
             if t["can_manage"] == true {
                 t["reconcile_pending"] = Value::Array(rows(
                     c,
@@ -313,13 +354,10 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 )?);
             }
             let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100);
-            let mut activities=rows(c,"SELECT id,task_id,item_id,session_id AS actor,kind,created_at,data FROM task_activities WHERE task_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",params![id,args["before"].as_i64(),limit+1])?;
+            let mut activities=rows(c,"SELECT id,actor,kind,lead_session_id,created_at FROM task_events WHERE task_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",params![id,args["before"].as_i64(),limit+1])?;
             if activities.len() > limit as usize {
                 activities.pop();
                 t["next_cursor"] = activities.last().unwrap()["id"].clone();
-            }
-            for activity in &mut activities {
-                activity["data"] = serde_json::from_str(field(activity, "data")?)?;
             }
             t["activities"] = Value::Array(activities);
             Ok(t)
@@ -327,23 +365,6 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         "dispatch_get" => rounds(c, id, Some(field(args, "dispatch_id")?), session.is_none())?
             .pop()
             .ok_or_else(denied),
-        "document_list" | "document_get" => {
-            let edit = task_flow::writable(c, id).is_ok();
-            documents::read(
-                c,
-                id,
-                &doc_args(
-                    args,
-                    if name == "document_list" {
-                        "documents"
-                    } else {
-                        "document"
-                    },
-                )?,
-                session,
-                edit,
-            )
-        }
         _ => Err(invalid()),
     }
 }

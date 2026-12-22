@@ -5,10 +5,7 @@
 //! * **facts** — `sessions.fact_generation` (the fact generation of the current
 //!   conversation) and `session_message_projection` (which messages ARE that
 //!   conversation, in order). Only ingestion writes these.
-//! * **NoEnding-owned Context** — `session_contexts` (the current summary) and
-//!   `workstream_context_state` (summary revisions and the
-//!   task activity cursor). Only an
-//!   explicit user action writes these.
+//! * Session summaries are written only by explicit extraction.
 //!
 //! Every read of the conversation goes through the projection, so a message a
 //! source rewrite retired can never reappear. Conversations and Context are
@@ -16,7 +13,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::domain::{SessionContextFields, SessionContextRecord, WorkstreamContextState};
+use crate::domain::{SessionContextFields, SessionContextRecord};
 use crate::error::{other, Result};
 use crate::storage::{now, Db};
 
@@ -271,77 +268,6 @@ pub fn commit_session_context_conn(
     Ok(revision)
 }
 
-/// Persist the current task summary after the caller validates its snapshot.
-pub fn commit_workstream_summary_conn(
-    conn: &Connection,
-    workstream_id: &str,
-    summary: &crate::domain::Summary,
-    through_seq: i64,
-) -> Result<i64> {
-    ensure_workstream_state_conn(conn, workstream_id)?;
-    conn.execute("UPDATE workstream_context_state SET summary = ?2, updated_at = ?3, refreshed_at = ?3,
-        context_revision = context_revision + 1, consumed_input_revision = input_revision, processed_through_seq = ?4 WHERE workstream_id = ?1",
-        params![workstream_id, summary, now(), through_seq])?;
-
-    Ok(get_workstream_context_state_conn(conn, workstream_id)?.context_revision)
-}
-
-// Task summary revisions
-
-pub fn get_workstream_context_state_conn(
-    conn: &Connection,
-    workstream_id: &str,
-) -> Result<WorkstreamContextState> {
-    Ok(conn
-        .query_row(
-            "SELECT workstream_id, context_revision, input_revision, consumed_input_revision, summary, updated_at, processed_through_seq
-             FROM workstream_context_state WHERE workstream_id = ?1",
-            params![workstream_id],
-            |r| {
-                Ok(WorkstreamContextState {
-                    workstream_id: r.get(0)?,
-                    context_revision: r.get(1)?,
-                    input_revision: r.get(2)?,
-                    consumed_input_revision: r.get(3)?,
-                    summary: r.get(4)?,
-                    updated_at: r.get(5)?,
-                    processed_through_seq: r.get(6)?,
-                })
-            },
-        )
-        .optional()?
-        .unwrap_or(WorkstreamContextState {
-            workstream_id: workstream_id.to_string(),
-            context_revision: 0,
-            input_revision: 0,
-            consumed_input_revision: 0,
-            processed_through_seq: 0,
-            summary: Default::default(),
-            updated_at: None,
-        }))
-}
-
-pub fn ensure_workstream_state_conn(conn: &Connection, workstream_id: &str) -> Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO workstream_context_state
-           (workstream_id, context_revision, input_revision, consumed_input_revision)
-         VALUES (?1, 0, 1, 0)",
-        params![workstream_id],
-    )?;
-    Ok(())
-}
-
-/// Bump the Workstream’s input revision when its summary inputs change.
-pub fn bump_input_revision_conn(conn: &Connection, workstream_id: &str) -> Result<i64> {
-    ensure_workstream_state_conn(conn, workstream_id)?;
-    conn.execute(
-        "UPDATE workstream_context_state SET input_revision = input_revision + 1
-         WHERE workstream_id = ?1",
-        params![workstream_id],
-    )?;
-    Ok(get_workstream_context_state_conn(conn, workstream_id)?.input_revision)
-}
-
 // Db-level wrappers
 
 impl Db {
@@ -354,14 +280,6 @@ impl Db {
     pub fn get_session_context(&self, session_id: &str) -> Result<Option<SessionContextRecord>> {
         let conn = self.read();
         get_session_context_conn(&conn, session_id)
-    }
-
-    pub fn get_workstream_context_state(
-        &self,
-        workstream_id: &str,
-    ) -> Result<WorkstreamContextState> {
-        let conn = self.read();
-        get_workstream_context_state_conn(&conn, workstream_id)
     }
 
     /// The ordered message ids of a Session's CURRENT conversation.

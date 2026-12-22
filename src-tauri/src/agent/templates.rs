@@ -1,4 +1,4 @@
-//! Reusable copies of user-editable archive documents.
+//! Reusable agent guides.
 use super::{files, lock, preset};
 use crate::{
     error::{other, Result},
@@ -53,10 +53,6 @@ const FORMAT_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct AgentTemplateDocuments {
     pub agents: Option<String>,
-    pub soul: Option<String>,
-    pub heartbeat: Option<String>,
-    pub user: Option<String>,
-    pub peers: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,8 +120,9 @@ fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTempl
         .and_then(|t| t.get_mut("documents"))
         .and_then(|d| d.as_table_like_mut())
     {
-        docs.remove("intro");
-        retired = docs.remove("specialty").is_some();
+        for field in ["intro", "heartbeat", "specialty", "soul", "user", "peers"] {
+            retired |= docs.remove(field).is_some();
+        }
         // Older preset templates outlive their preset. Update only a known
         // shipped guide, never an edited copy or an intentionally empty field.
         if clean
@@ -135,7 +132,7 @@ fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTempl
                 .and_then(|v| v.as_str())
                 .is_some_and(|v| {
                     let digest = preset::fingerprint(v);
-                    preset::Guide.follows(&digest, None)
+                    preset::follows(&digest, None)
                 })
         {
             docs.insert("agents", toml_edit::value(files::STANDARD_ENTRY));
@@ -147,7 +144,7 @@ fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTempl
     }
     name(&stored.template.name, "模板名称")?;
     // Only rewrite a verified, unchanged file during startup under the archive lock.
-    // Preserve the rest of the TOML, including user notes and custom documents.
+    // Preserve comments and customized guide text outside the retired fields.
     let revision = if clean && retired {
         let text = raw.to_string();
         files::write_document(root, &file, Some(&revision), &text)?;
@@ -290,49 +287,26 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
             None,
         ),
     };
-    installed.remove("IDENTITY.specialty");
-    let mut changed = installed.remove("INTRO.md").is_some();
-    let documents = &mut input.documents;
-    if let Some(old) = installed.remove("SOUL.md") {
-        if documents
-            .soul
-            .as_deref()
-            .is_some_and(|s| preset::matches(&preset::fingerprint(s), &old))
-        {
-            documents.soul = None;
-            changed = true;
+    let field = preset::GUIDE_NAME;
+    installed.retain(|key, _| key == field);
+    let value = &mut input.documents.agents;
+    let current = value.as_deref().map(preset::fingerprint);
+    let desired = preset::fingerprint(files::STANDARD_ENTRY);
+    let follows = match current.as_deref() {
+        Some(hash) => {
+            hash == desired || preset::follows(hash, installed.get(field).map(String::as_str))
         }
-    }
-    let heartbeat = member.heartbeat();
-    for (field, value, default) in [
-        (preset::Guide, &mut documents.agents, files::STANDARD_ENTRY),
-        (
-            preset::Heartbeat,
-            &mut documents.heartbeat,
-            heartbeat.as_str(),
-        ),
-    ] {
-        let current = value.as_deref().map(preset::fingerprint);
-        let desired = preset::fingerprint(default);
-        if current.as_deref() != Some(&desired) {
-            let follows = match current.as_deref() {
-                Some(hash) => field.follows(hash, installed.get(field.name()).map(String::as_str)),
-                // Version 1 did not have a guide. Later empty fields are intentional.
-                None => revision.is_none() || (marker == Some("1") && field == preset::Guide),
-            };
-            if !follows {
-                // An omitted or edited field must never be mistaken for a
-                // legacy default after this initial adoption.
-                installed.entry(field.name().into()).or_default();
-                continue;
-            }
-            *value = Some(default.into());
-            changed = true;
+        // Version 1 did not have a guide. Later empty fields are intentional.
+        None => revision.is_none() || marker == Some("1"),
+    };
+    if follows {
+        if current.as_ref() != Some(&desired) {
+            *value = Some(files::STANDARD_ENTRY.into());
+            store(root, member.template_id, input, revision.as_deref())?;
         }
-        installed.insert(field.name().into(), desired);
-    }
-    if changed {
-        store(root, member.template_id, input, revision.as_deref())?;
+        installed.insert(field.into(), desired);
+    } else {
+        installed.entry(field.into()).or_default();
     }
     // Publish the receipt only after the template CAS succeeds. If interrupted
     // after publication, the next start recognizes the new values in place.
@@ -366,13 +340,17 @@ mod tests {
         let root = dir.path();
         let id = Uuid::new_v4();
         let file = root.join(filename(id));
-        let text=format!("# note\nschema_version = 1\nid = '{id}'\n[template]\nname = 'custom'\n[template.documents]\nspecialty = 'old'\nuser = 'keep'\n");
+        let text=format!("# note\nschema_version = 1\nid = '{id}'\n[template]\nname = 'custom'\n[template.documents]\nspecialty = 'old'\nuser = 'old'\nsoul = 'old'\npeers = 'old'\nheartbeat = 'old'\nagents = 'keep'\n");
         fs::write(&file, &text).unwrap();
         let current = read_template(root, id, true).unwrap().unwrap();
-        assert_eq!(current.input.documents.user.as_deref(), Some("keep"));
+        assert_eq!(current.input.documents.agents.as_deref(), Some("keep"));
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            text.replace("specialty = 'old'\n", "")
+            text.lines()
+                .filter(|line| !line.ends_with("'old'"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
         );
         assert_eq!(
             read_template(root, id, true)
@@ -392,13 +370,7 @@ mod tests {
         let receipt = root.join(".mora-initialized");
         let input = AgentTemplateInput {
             name: "已改名".into(),
-            documents: AgentTemplateDocuments {
-                agents: None,
-                heartbeat: Some("old heartbeat\r\n".into()),
-                soul: Some("自定义性格".into()),
-                user: Some("保留用户印象".into()),
-                peers: Some("保留协作者印象".into()),
-            },
+            documents: AgentTemplateDocuments { agents: None },
         };
         let initial = store(root, member.template_id, input, None).unwrap();
         fs::write(&receipt, "2\n").unwrap();
@@ -407,7 +379,6 @@ mod tests {
         assert_eq!(current().version.revision, initial.version.revision);
 
         let receipts = serde_json::json!({
-            "HEARTBEAT.md": preset::fingerprint("old heartbeat\n"),
             "SOUL.md": preset::fingerprint("old soul"),
             "INTRO.md": preset::fingerprint("old intro"),
             "AGENTS.md": preset::fingerprint("old guide"),
@@ -417,10 +388,6 @@ mod tests {
         let updated = current();
         let docs = &updated.input.documents;
         assert_eq!(updated.input.name, "已改名");
-        assert_eq!(docs.heartbeat, Some(member.heartbeat()));
-        assert_eq!(docs.soul.as_deref(), Some("自定义性格"));
-        assert_eq!(docs.user.as_deref(), Some("保留用户印象"));
-        assert_eq!(docs.peers.as_deref(), Some("保留协作者印象"));
         assert!(docs.agents.is_none());
         refresh_template(root, member).unwrap();
         assert_eq!(current().version.revision, updated.version.revision);

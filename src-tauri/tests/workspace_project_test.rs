@@ -437,7 +437,7 @@ fn adopted_worktrees_report_the_existence_that_was_observed() {
 }
 
 #[test]
-fn two_worktrees_of_one_repo_share_one_project() {
+fn worktrees_share_a_project_with_the_main_path_first() {
     let (_d, db) = temp_db();
     let main = ensure(
         &db,
@@ -446,7 +446,7 @@ fn two_worktrees_of_one_repo_share_one_project() {
     let linked = ensure(
         &db,
         &repo(
-            "/work/repo-feature",
+            "/work/feature",
             "/work/repo/.git",
             GitWorktreeKind::Linked,
             &[],
@@ -458,8 +458,12 @@ fn two_worktrees_of_one_repo_share_one_project() {
         "one common dir means one Project"
     );
     assert_eq!(db.list_projects().unwrap().len(), 1);
-    assert_eq!(paths_of(&db, &main.project_id).len(), 2);
-    assert_eq!(linked.git_kind.as_deref(), Some("linked"));
+    let paths = paths_of(&db, &main.project_id);
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].git_kind.as_deref(), Some("main"));
+    assert_eq!(paths[0].canonical_path, canon("/work/repo"));
+    assert_eq!(paths[1].git_kind.as_deref(), Some("linked"));
+    assert_eq!(paths[1].canonical_path, canon("/work/feature"));
     assert_eq!(
         count_rows(
             &db,
@@ -695,9 +699,9 @@ fn merge_deletes_the_zero_path_project() {
             )
             .unwrap();
         db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
-            project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,created_at,updated_at)
-            VALUES(?1,'w-1',?1,1,'local','sender',?2,?3,?4,'native','codex',?5,'build',?1,?6,?7,?7)",
-            rusqlite::params![item,s2.id,merged_away,version,two.id,delivery,noending::storage::now()]).unwrap();
+            project_id,native_id,tool,path_id,instruction,message_id,delivery,created_at,updated_at)
+            VALUES(?1,'w-1',?1,1,'local','sender',?2,?3,'native','codex',?4,'build',?1,?5,?6,?6)",
+            rusqlite::params![item,s2.id,merged_away,two.id,delivery,noending::storage::now()]).unwrap();
     }
 
     // One of them belongs to a family that already has a Project.
@@ -1844,7 +1848,7 @@ use noending::workspace::project::{
 };
 
 #[test]
-fn global_refresh_reobserves_registered_paths() {
+fn only_global_refresh_reobserves_unrelated_paths_and_reports_progress() {
     let (_d, db) = temp_db_locked();
     let observer = Scripted::new();
     observer.set("/work/a", plain("/work/a", true));
@@ -1858,6 +1862,17 @@ fn global_refresh_reobserves_registered_paths() {
     }
     // /work/b 在两次刷新之间从磁盘上消失了。
     observer.set("/work/b", plain("/work/b", false));
+
+    let report =
+        reconcile_workspace_path_ids(&db, &projection, &[path_id_of("/work/a")], &|_, _| {})
+            .unwrap();
+    assert_eq!(report.scanned, 1, "exactly one path was observed");
+
+    let b = db
+        .get_workspace_path(&path_id_of("/work/b"))
+        .unwrap()
+        .expect("b registered");
+    assert!(b.exists, "unrelated project's path was never re-observed");
 
     let progress: std::sync::Arc<Mutex<Vec<(usize, usize)>>> =
         std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -1876,32 +1891,6 @@ fn global_refresh_reobserves_registered_paths() {
         .unwrap()
         .expect("missing registered paths are retained");
     assert!(!b.exists, "the observation is committed to the registry");
-}
-
-#[test]
-fn project_refresh_does_not_scan_unrelated_projects() {
-    let (_d, db) = temp_db_locked();
-    let observer = Scripted::new();
-    observer.set("/work/a", plain("/work/a", true));
-    // Scripted 的默认答案是"存在"；若 B 被扫到，它的自定义答案才会生效。
-    observer.set("/work/b", plain("/work/b", false));
-    let projection = ProjectProjection::new(&observer);
-    {
-        ensure(&db, &plain("/work/a", true));
-        ensure(&db, &plain("/work/b", true));
-    }
-
-    // 只定点刷新 A 的路径。
-    let report =
-        reconcile_workspace_path_ids(&db, &projection, &[path_id_of("/work/a")], &|_, _| {})
-            .unwrap();
-    assert_eq!(report.scanned, 1, "exactly one path was observed");
-
-    let b = db
-        .get_workspace_path(&path_id_of("/work/b"))
-        .unwrap()
-        .expect("b registered");
-    assert!(b.exists, "unrelated project's path was never re-observed");
 }
 
 #[test]
@@ -1929,28 +1918,7 @@ fn missing_directories_keep_their_project_and_become_available_again() {
 }
 
 #[test]
-fn refresh_preserves_explicit_task_projects() {
-    let (_d, db) = temp_db_locked();
-    let observer = Scripted::new();
-    observer.set("/work/a", plain("/work/a", true));
-    let projection = ProjectProjection::new(&observer);
-    let wp = {
-        let wp = ensure(&db, &plain("/work/a", true));
-        workstream(&db, "ws-1", "WS");
-        add_ws_path(&db, "ws-1", &wp.id);
-        wp
-    };
-    reconcile_workspace_path_ids(&db, &projection, &[wp.id.clone()], &|_, _| {}).unwrap();
-    assert_eq!(
-        noending::storage::workstream_projects::project_ids_for_workstream(&db.read(), "ws-1")
-            .unwrap(),
-        vec![wp.project_id.clone()],
-        "refresh never changes explicit task associations"
-    );
-}
-
-#[test]
-fn refresh_does_not_touch_session_history() {
+fn refresh_preserves_task_links_and_recorded_session_history() {
     let (_d, db) = temp_db_locked();
     let observer = Scripted::new();
     observer.set("/work/a", plain("/work/a", false));
@@ -1960,6 +1928,8 @@ fn refresh_does_not_touch_session_history() {
         let s_hist = session(&db, "s-hist", "/work/a", &wp.id);
         (wp, s_hist)
     };
+    workstream(&db, "ws-1", "WS");
+    add_ws_path(&db, "ws-1", &wp.id);
     let history = db
         .commit_ingest(
             &s_hist.id,
@@ -1973,6 +1943,12 @@ fn refresh_does_not_touch_session_history() {
         .unwrap();
     reconcile_workspace_path_ids(&db, &projection, &[wp.id.clone()], &|_, _| {}).unwrap();
     // 目录消失只会让路径标记 missing；Session 历史一行不动。
+    assert_eq!(
+        noending::storage::workstream_projects::project_ids_for_workstream(&db.read(), "ws-1")
+            .unwrap(),
+        vec![wp.project_id.clone()],
+        "refresh never changes explicit task associations"
+    );
     let s = { db.get_session(&s_hist.id).unwrap().expect("session intact") };
     assert!(s.archived_at.is_none());
     assert_eq!(s.workspace_path_id.as_deref(), Some(wp.id.as_str()));
@@ -2105,27 +2081,6 @@ fn a_project_detail_surfaces_the_repository_remote() {
 }
 
 #[test]
-fn project_workspace_paths_order_main_worktree_first() {
-    let (_d, db) = temp_db();
-    let main_obs = repo("/work/z_main", "/work/.git", GitWorktreeKind::Main, &[]);
-    let linked_obs = repo("/work/a_linked", "/work/.git", GitWorktreeKind::Linked, &[]);
-
-    let p_main = ensure(&db, &main_obs);
-    let p_linked = ensure(&db, &linked_obs);
-    assert_eq!(p_main.project_id, p_linked.project_id);
-
-    let paths = db
-        .list_workspace_paths_for_project(&p_main.project_id)
-        .unwrap();
-    assert_eq!(paths.len(), 2);
-    // Despite "/work/a_linked" being lexicographically smaller, the main worktree is first
-    assert_eq!(paths[0].git_kind.as_deref(), Some("main"));
-    assert_eq!(paths[0].canonical_path, canon("/work/z_main"));
-    assert_eq!(paths[1].git_kind.as_deref(), Some("linked"));
-    assert_eq!(paths[1].canonical_path, canon("/work/a_linked"));
-}
-
-#[test]
 fn explicit_cleanup_keeps_existing_and_referenced_paths_and_preserves_project_data() {
     let (root, db) = temp_db();
     let test_home =
@@ -2233,7 +2188,7 @@ fn explicit_cleanup_retains_an_empty_project_and_rejects_unknown_projects() {
 }
 
 #[test]
-fn owner_project_shows_only_owned_tasks_and_requires_pause_before_permanent_deletion() {
+fn session_tasks_stay_off_agent_profiles_and_survive_profile_deletion() {
     let root = tempfile::tempdir().unwrap();
     let home = noending::workspace::home::NoEndingHome::new(
         root.path().canonicalize().unwrap().to_str().unwrap(),
@@ -2250,35 +2205,42 @@ fn owner_project_shows_only_owned_tasks_and_requires_pause_before_permanent_dele
     noending::storage::agent_profiles::register(&db.write(), agent, &path).unwrap();
     workstream(&db, "owned", "Active task");
     workstream(&db, "other", "Other task");
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,cwd,source_kind,source_path)
+        VALUES ('lead','codex','a',?1,?2,'jsonl','/a'),('other','codex','b',NULL,NULL,'jsonl','/b')",rusqlite::params![path.id,path.canonical_path]).unwrap();
     db.write()
         .execute(
-            "UPDATE workstreams SET status='active',owner_agent_id=?1 WHERE id='owned'",
-            [agent.to_string()],
+            "UPDATE workstreams SET status='active',lead_session_id='lead' WHERE id='owned'",
+            [],
         )
         .unwrap();
     let detail = project_detail(&db, "profile", &UnrestrictedWorkspace, &home)
         .unwrap()
         .unwrap();
-    assert_eq!(detail.agent_workstreams.len(), 1);
-    assert_eq!(detail.agent_workstreams[0].workstream.id, "owned");
+    assert!(detail.agent.is_some());
     assert!(detail.workstreams.is_empty());
-    set_project_archived(&db, "profile", true).unwrap();
-    let remove = || delete_project_permanently(&db, "profile", &UnrestrictedWorkspace, Some(&home));
-    assert!(remove().unwrap_err().to_string().contains("移交或暂停"));
-    assert!(db.get_project("profile").unwrap().is_some());
+    assert!(serde_json::to_value(&detail)
+        .unwrap()
+        .get("agent_workstreams")
+        .is_none());
     db.write()
         .execute(
-            "UPDATE workstreams SET status='paused' WHERE id='owned'",
+            "UPDATE workstreams SET lead_session_id='other' WHERE id='owned'",
             [],
         )
+        .unwrap();
+    set_project_archived(&db, "profile", true).unwrap();
+    let remove = || delete_project_permanently(&db, "profile", &UnrestrictedWorkspace, Some(&home));
+    assert!(remove().is_err());
+    db.write()
+        .execute("DELETE FROM sessions WHERE id='lead'", [])
         .unwrap();
     remove().unwrap();
     assert!(db.get_project("profile").unwrap().is_none());
     assert_eq!(
         count_rows(
             &db,
-            "SELECT count(*) FROM workstreams WHERE status='paused' AND owner_agent_id=?1",
-            &agent.to_string()
+            "SELECT count(*) FROM workstreams WHERE status='active' AND lead_session_id=?1",
+            "other"
         ),
         1
     );

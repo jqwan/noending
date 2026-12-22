@@ -35,17 +35,23 @@ function PermissionDetails({ id, navigate }: { id: string; navigate: Navigate })
 }
 
 function PermissionFields({ permissions: p, navigate }: { permissions: SessionPermissions; navigate: Navigate }) {
-  const agent = p.history_scope === "ordinary_projects";
-  const project = p.history_scope === "project" && !!p.project_id;
-  const scope = agent ? "全部普通项目与本人档案" : project ? "本项目" : "仅本会话";
+  if (!p.plugin_enabled) return <div className="detail-empty">NoEnding 插件已停用</div>;
+
+  const project = p.history_scope === "project" && p.project_id;
+  const history = { ordinary_projects: "全部普通项目与本人档案", profile: "本人档案", project: "本项目", self: "仅本会话" };
+  const tasks = { workspace: "全部共享任务", project: "本项目关联任务", self: null, none: null };
+  const automatic = [p.supports_mail_wake && "来信唤醒", p.supports_auto_resume && "续接",
+    p.supports_auto_start && "新建会话"].filter(Boolean).join("、");
+
   return <DetailFields>
-    <Field label="身份" copyValue={p.agent_id} copyTitle="复制智能体 ID">{p.agent_id ? p.project_name || p.agent_id : project ? "普通项目会话" : "独立会话"}</Field>
-    <Field label="原文与摘要">{project && p.project_id ? <button className="link" onClick={() => navigate({view:"project",projectId:p.project_id!})}>{p.project_name || scope}</button> : scope}</Field>
-    <Field label="内嵌终端文件">{agent ? "普通文件和本人档案" : "普通文件，受系统与工具权限约束"}</Field>
-    <Field label="任务查阅">{p.task_scope === "workspace" ? "全部共享任务" : p.task_scope === "project" ? "本项目关联任务" : "无"}</Field>
-    <Field label="共享文档">{p.can_edit_documents ? "可维护能查阅的未归档任务文档" : "无"}</Field>
-    <Field label="任务管理">{agent || project ? <>{agent ? "本人负责的任务，其他分身须先接续" : "可创建任务，仅管理本会话负责的任务"}{p.managed_task_ids.map(id => <button key={id} className="link" onClick={() => navigate({view:"workstream",workstreamId:id})}>{id}</button>)}</> : "无"}</Field>
-    <Field label="会话调度">{!p.can_dispatch ? "不可调度" : agent ? "关联普通项目会话和本人分身" : "所负责任务关联的普通项目会话"}</Field>
-    <Field label="信箱">仅本会话</Field>
+    {p.agent_id && <Field label="智能体" copyValue={p.agent_id} copyTitle="复制智能体 ID">
+      <div className="truncate" title={p.project_name ?? undefined}>{p.project_name || p.agent_id}</div>
+    </Field>}
+    <Field label="原文与摘要">{project
+      ? <button className="link truncate" title={p.project_name || "本项目"} onClick={() => navigate({ view: "project", projectId: project })}>{p.project_name || "本项目"}</button>
+      : history[p.history_scope]}</Field>
+    {tasks[p.task_scope] && <Field label="任务查阅">{tasks[p.task_scope]}</Field>}
+    {p.supports_instruction && <Field label="接单方式">{p.supports_auto_assign ? "指定或项目自动分配" : "仅接受指定"}</Field>}
+    {automatic && <Field label="自动操作">{automatic}</Field>}
   </DetailFields>;
 }

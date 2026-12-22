@@ -12,7 +12,7 @@ import ScheduleTemplatesBoard from "../schedules/ScheduleTemplatesBoard";
 import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import AgentTemplateForm from "../agents/AgentTemplateForm";
-import { agentDocuments, agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
+import { agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
 
 type BoardEntry = { id: string; name: string; description: string; meta?: string; category: string; search: string[]; route: Route };
 type BoardMode = "cards" | "list";
@@ -46,11 +46,11 @@ export default function TemplateBoard({ tab, navigate }: {tab: TemplateTab; navi
 function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void }) {
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
   const entries = value?.templates.map((template): BoardEntry => {
-    const documents = agentDocuments.filter(({ file }) => template.documents[file] != null);
+    const guide = template.documents.agents?.trim();
     return {
-      id: template.id, name: template.name, description: documents.map(({ filename }) => filename).join(" · "),
-      meta: `${documents.length} 份文档`, category: documents.length ? "written" : "blank",
-      search: [template.name, ...documents.map(({ filename }) => filename)],
+      id: template.id, name: template.name, description: guide?.slice(0, 160) ?? "",
+      meta: guide ? "AGENTS.md" : "默认运行指南", category: guide ? "written" : "blank",
+      search: [template.name, guide ?? ""],
       route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
     };
   });
@@ -65,12 +65,12 @@ function AgentTemplatesBoard({ navigate }: { navigate: (route: Route) => void })
   const rows = entries?.filter(entry => (category === "all" || entry.category === category)
     && (entry.id.toLocaleLowerCase() === term || entry.search.some(value => value.toLocaleLowerCase().includes(term))));
   return <div className="board-scroll" ref={scrollRef}>
-    <BoardToolbar searchLabel="搜索智能体模板" placeholder="搜索智能体模板…（名称、文件名或 ID）" query={query} onQueryChange={setQuery}>
+    <BoardToolbar searchLabel="搜索智能体模板" placeholder="搜索智能体模板…（名称、运行指南或 ID）" query={query} onQueryChange={setQuery}>
       <div className="toolbar ws-controls">
         <div className="ws-controls-group">
           <div className="ws-control">
-            <span className="muted small">档案文档</span>
-            <CustomSelect ariaLabel="档案文档" value={category} onChange={setCategory} options={documentFilters} />
+            <span className="muted small">运行指南</span>
+            <CustomSelect ariaLabel="运行指南" value={category} onChange={setCategory} options={documentFilters} />
           </div>
           {(query || category !== "all") && <button type="button" className="btn ghost icon-button small" aria-label="清除筛选" title="清除筛选"
             onClick={() => { setQuery(""); setCategory("all"); }}><Icon name="close" /></button>}

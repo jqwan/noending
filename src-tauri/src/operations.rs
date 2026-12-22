@@ -28,7 +28,6 @@ impl Target {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Sync,
-    Summary,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -81,15 +80,6 @@ impl OperationStatus {
             Some(session) => Self::sync("session", &session.id, Some(agent)),
             None => Self::sync("native", native_id, Some(agent)),
         })
-    }
-    pub fn summary(kind: &str, id: &str) -> Self {
-        Self {
-            id: String::new(),
-            kind: Kind::Summary,
-            state: State::Running,
-            targets: vec![Target::new(kind, id)],
-            agent: None,
-        }
     }
 }
 fn directory(db: &Db) -> Result<PathBuf> {

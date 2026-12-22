@@ -28,7 +28,7 @@ it("highlights the section that owns the route and returns to its board when cli
     [{ view: "project", projectId: "p1" }, "项目", { view: "projects" }],
     [{ view: "project", projectId: "p1", fromAgents: true }, "智能体", { view: "projects", agentOnly: true }],
     [{ view: "agent-template", templateId: "review" }, "智能体", { view: "templates", tab: "agent-templates" }],
-    [{ view: "schedule-template", templateId: "heartbeat" }, "会话", { view: "templates", tab: "schedule-templates" }],
+    [{ view: "schedule-template", templateId: "daily-check" }, "会话", { view: "templates", tab: "schedule-templates" }],
     [{ view: "skill", resourceId: "skill1" }, "技能", { view: "skills" }],
     [{ view: "settings" }, "设置", { view: "settings" }],
   ];

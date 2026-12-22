@@ -1,3 +1,4 @@
+import { session as makeSession } from "./sessionFixtures";
 import { createMemory } from "../../mobile/MobileApp";
 import { createMobileApi } from "../../mobile/api";
 import { LinkedProvider } from "../workspaces/linked";
@@ -37,34 +38,15 @@ vi.mock("@tauri-apps/api/event", () => ({
 const navigate = vi.fn();
 
 function session(over: Partial<Session> = {}): Session {
-  return {
-    id: "s1",
-    agent: "codex",
+  return makeSession("s1", {
     root_native_session_id: "a1",
     title: "会话",
     cwd: "/repo",
-    workspace_path_id: null,
-    project_id: null,
-    forked_from_session_id: null,
     started_at: "2026-09-01T00:00:00Z",
     last_activity_at: "2026-09-02T00:00:00Z",
     last_conversation_at: "2026-09-02T00:00:00Z",
-    archived_at: null,
-        source_kind: "codex_rollout",
-        source_path: "/tmp/rollout.jsonl",
-        metadata: {},
-        source_file_identity: "identity",
-        source_generation: 1,
-        source_byte_offset: 100,
-        source_last_seen_size: 100,
-        source_mtime: null,
-        source_prefix_hash: "",
-        source_tail_hash: "",
-        fact_generation: 1,
-        latest_message_seq: 2,
-
     ...over,
-  };
+  });
 }
 
 beforeEach(() => {
@@ -112,7 +94,6 @@ it("loads archived sessions and keeps search and archive actions available", asy
   await screen.findByText("没有符合当前筛选条件的会话");
   expect(screen.queryByText("归档会话")).toBeNull();
 });
-
 
 it("bulk-deletes the archived sessions after confirmation", async () => {
   vi.mocked(api.listSessions).mockResolvedValue([

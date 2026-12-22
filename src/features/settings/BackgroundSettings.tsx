@@ -99,7 +99,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
         <span className="detail-list-icon"><Icon name="desktop" /></span>
         <span>关闭窗口后继续运行
           <span className="settings-row-hint" id="background-close-note">{status.keep_running
-            ? "保留终端和会话授权。来信唤醒、定时指令、心跳和已开启的远程联机继续运行。"
+            ? "保留终端和会话授权。来信唤醒、定时指令和已开启的远程联机继续运行。"
             : "关闭窗口将结束内嵌终端，停止后台和远程联机。"}</span>
         </span>
         <input className="setting-switch" type="checkbox" aria-label="关闭窗口后继续运行" aria-describedby="background-close-note"
@@ -122,9 +122,9 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     {confirming && <Modal title={restart ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
       {restart ? <>
         {restart.terminals > 0 && <p>重启将结束 {restart.terminals} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后需手动续接会话。</p>}
-        <p>会话记录会保留。来信唤醒、定时指令、心跳和远程联机会短暂停顿。</p>
+        <p>会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。</p>
         {restartHint && <Notice tone="warning">{restartHint}</Notice>}
-      </> : <p>正在运行的内嵌终端将结束，定时指令、心跳和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
+      </> : <p>正在运行的内嵌终端将结束，定时指令和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
       <DialogActions>
         <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>
         <button className={restart?.terminals === 0 ? "btn primary" : "btn danger"}

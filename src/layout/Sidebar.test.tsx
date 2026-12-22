@@ -124,17 +124,6 @@ function switchGroupBy(name: "按项目归类" | "按运行工具归类" | "不�
   fireEvent.click(item);
 }
 
-describe("Sidebar navigation", () => {
-  it("opens the new-session page", async () => {
-    const navigate = renderSidebar();
-    await waitFor(() => expect(api.terminalList).toHaveBeenCalled());
-    const newSession = screen.getByRole("button", { name: "新建" });
-    expect(newSession.className).toContain("active");
-    fireEvent.click(newSession);
-    expect(navigate).toHaveBeenCalledWith({ view: "new-session" });
-  });
-});
-
 describe("Sidebar unified sessions", () => {
   it("merges multiple terminals with their recent session into one navigable row", async () => {
     vi.mocked(api.listSessions).mockResolvedValue([session({ id: "s1", title: "共享会话" })]);
@@ -262,10 +251,12 @@ describe("Sidebar unified sessions", () => {
 });
 
 describe("Sidebar 最近活动", () => {
-  it("renders empty state and refetches recent sessions on EVT_SYNCED", async () => {
+  it("offers new-session navigation from the empty state and refreshes on sync", async () => {
     vi.mocked(api.listSessions).mockResolvedValueOnce([]);
-    renderSidebar();
+    const navigate = renderSidebar();
     expect(await screen.findByText("暂无会话")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    expect(navigate).toHaveBeenCalledWith({ view: "new-session" });
 
     vi.mocked(api.listSessions).mockResolvedValue([session({ id: "s-synced", title: "同步来的会话" })]);
     act(() => { window.dispatchEvent(new CustomEvent(EVT_SYNCED)); });
@@ -524,8 +515,6 @@ describe("Sidebar 最近活动", () => {
     expect(screen.getByText("可折叠会话")).toBeTruthy();
   });
 
-
-
   it("switches grouping to agent and collapses each agent independently", async () => {
     vi.mocked(api.listSessions).mockResolvedValue([
       session({
@@ -744,13 +733,20 @@ describe("Sidebar 最近活动", () => {
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "terminal", terminalId: "t-1" }));
   });
 
-  it("opens group dropdown menu, displays options and closes on selection or click outside", async () => {
+  it("closes the grouping menu on dismissal and switches to a flat list on selection", async () => {
     vi.mocked(api.listSessions).mockResolvedValue([
-      session({ id: "s-1", title: "测试会话" }),
+      session({ id: "s-1", title: "会话一", project_id: "ws-1" }),
+      session({ id: "s-2", title: "会话二", project_id: "ws-2" }),
+    ]);
+    vi.mocked(api.listProjectCards).mockResolvedValue([
+      projectCard({ id: "ws-1", name: "任务一" }),
+      projectCard({ id: "ws-2", name: "任务二" }),
     ]);
 
     renderSidebar();
-    await screen.findByText("测试会话");
+    await screen.findByText("任务一");
+    expect(screen.getByText("会话一")).toBeTruthy();
+    expect(screen.getByText("会话二")).toBeTruthy();
 
     const groupTrigger = screen.getByRole("button", { name: "会话归类：按项目归类" });
     expect(groupTrigger.getAttribute("aria-expanded")).toBe("false");
@@ -770,34 +766,10 @@ describe("Sidebar 最近活动", () => {
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole("menuitemradio", { name: "按项目归类" })).toBeNull();
 
-    // Reopen and select "按项目归类"
-    fireEvent.click(groupTrigger);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "按项目归类" }));
-
-    // Menu closes and trigger updates label
-    expect(screen.queryByRole("menuitemradio", { name: "按项目归类" })).toBeNull();
-    expect(screen.getByRole("button", { name: "会话归类：按项目归类" })).toBeTruthy();
-    expect(screen.getByText("项目")).toBeTruthy();
-  });
-
-  it("renders flat session list without group headers when ungrouped (会话) is selected", async () => {
-    vi.mocked(api.listSessions).mockResolvedValue([
-      session({ id: "s-1", title: "会话一", project_id: "ws-1" }),
-      session({ id: "s-2", title: "会话二", project_id: "ws-2" }),
-    ]);
-    vi.mocked(api.listProjectCards).mockResolvedValue([
-      projectCard({ id: "ws-1", name: "任务一" }),
-      projectCard({ id: "ws-2", name: "任务二" }),
-    ]);
-
-    renderSidebar();
-    await screen.findByText("任务一");
-    expect(screen.getByText("会话一")).toBeTruthy();
-    expect(screen.getByText("会话二")).toBeTruthy();
-
     // Switch to ungrouped "不分组（全部会话）"
     switchGroupBy("不分组（全部会话）");
 
+    expect(screen.queryByRole("menuitemradio", { name: "按项目归类" })).toBeNull();
     // Group headers should no longer exist
     expect(screen.queryByText("任务一")).toBeNull();
     expect(screen.queryByText("任务二")).toBeNull();
@@ -935,7 +907,6 @@ describe("Sidebar 最近活动", () => {
     expect(toggleIconBtn.getAttribute("aria-checked")).toBe("true");
   });
 
-
 });
 
 it("restores sidebar grouping, filters, running-only, sorting and display preferences after a restart", async () => {
@@ -1020,7 +991,6 @@ it("keeps an old pinned conversation available beyond 500 summaries without chec
   await waitFor(() => expect(new Set(vi.mocked(api.getSessionTerminalStates).mock.lastCall?.[0]))
     .toEqual(new Set(["many-0", "many-596", "many-597", "many-598", "many-599", "many-600"])));
 });
-
 
 describe("Sidebar 事件读取", () => {
   const settleBurst = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 130)); });

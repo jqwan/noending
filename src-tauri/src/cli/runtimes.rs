@@ -19,7 +19,6 @@ fn list_with(mut resolve: impl FnMut(AgentTool) -> Option<AgentToolInstallation>
                 "cli_available":installation.is_some(),
                 "executable_path":installation.as_ref().map(|i| &i.executable_path),
                 "version":installation.as_ref().and_then(|i| i.version.as_ref()),
-                "supports_extraction":crate::sync::extractor::supports_extraction(*agent),
                 "runtime_capabilities":crate::agent_runtime::capabilities_of(*agent)
             })
         })
@@ -51,13 +50,9 @@ mod tests {
         assert_eq!(item("codex")["cli_available"], true);
         assert_eq!(item("codex")["executable_path"], "/test/codex");
         assert_eq!(item("codex")["version"], "test-version");
-        assert_eq!(item("codex")["supports_extraction"], true);
         assert_eq!(item("pi")["supports_cli"], true);
         assert_eq!(item("pi")["cli_available"], false);
-        assert_eq!(item("pi")["supports_extraction"], true);
         assert_eq!(item("qoder")["supports_cli"], false);
         assert_eq!(item("qoder")["cli_available"], false);
-        assert_eq!(item("qoder")["supports_extraction"], false);
-        assert_eq!(item("antigravity")["supports_extraction"], true);
     }
 }

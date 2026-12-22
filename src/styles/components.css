@@ -412,7 +412,6 @@ p.ws-card-body.muted { color: var(--text-muted); }
 .task-completion progress::-webkit-progress-bar { background: var(--border-subtle); }
 .task-completion progress::-webkit-progress-value { background: var(--task-fill, var(--success)); border-radius: inherit; }
 .task-completion progress::-moz-progress-bar { background: var(--task-fill, var(--success)); border-radius: inherit; }
-.task-card.full { min-height: 132px; }
 .card-title-link {
   display: inline-flex;
   align-items: center;
@@ -443,7 +442,6 @@ p.ws-card-body.muted { color: var(--text-muted); }
   white-space: nowrap;
   min-width: 0;
 }
-.task-card .ws-card-title { min-width: 0; }
 /* 图标按钮与公共按钮工具 */
 button.icon-button,
 .btn.icon-button {
@@ -814,30 +812,6 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
   background: var(--bg-hover);
 }
 .page-head .actions .settings-seg > button.on { background: var(--accent-wash); box-shadow: none; }
-.history-search span, .history-search kbd { display: none; }
-@media (min-width: 760px) {
-  .app-titlebar .history-controls > button.history-search {
-    width: clamp(10rem, 14vw, 16rem);
-    white-space: nowrap;
-    margin-inline: var(--space-xs);
-    padding-inline: var(--space-sm);
-    gap: var(--space-icon);
-    color: var(--text-secondary);
-    background: var(--bg-sidebar);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    font: inherit;
-    font-size: var(--font-size-sm);
-  }
-  .history-search span { display: block; }
-  .history-search kbd {
-    display: block;
-    margin-inline-start: auto;
-    color: var(--text-muted);
-    font: inherit;
-    font-size: var(--font-size-xs);
-  }
-}
 :is(.rail-button, .history-controls > button, .page-head .actions button.icon-button, .page-head .actions .settings-seg > button):active:not(:disabled) {
   background: var(--bg-active);
   transform: scale(.985);
@@ -905,7 +879,6 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
 }
 .board-row-open,
 .session-open,
-.task-open,
 .project-open,
 .agent-open,
 .skill-open,

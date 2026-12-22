@@ -1,20 +1,16 @@
-//! Summary reads and extraction, delegated to an agent tool or performed by the
-//! current session. Both paths validate before a snapshot-guarded transaction.
+//! Session summaries are read from storage and updated by explicit, snapshot-guarded submissions.
 pub(crate) mod delegation;
-pub(crate) mod diagnostics;
 pub mod freshness;
 pub(crate) mod interactive;
 pub mod items;
 pub mod prompts;
 mod query;
 pub mod summary;
-mod task;
-pub mod tools;
 use crate::domain::{ContextUpdateError, ContextUpdateStatus, Session, SessionContextFields};
-use crate::error::{other, AppError, Result};
+use crate::error::{AppError, Result};
 use crate::storage::context_repo::commit_session_context_conn;
 use crate::storage::Db;
-use crate::sync::extractor::{self, CliExtractor, ExtractionSettings};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use summary::SessionReply;
@@ -31,33 +27,15 @@ pub struct SessionContextView {
     pub pending: bool,
     pub freshness: freshness::SummaryFreshness,
 }
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkstreamContextView {
-    pub workstream_id: String,
-    pub summary: Option<crate::domain::Summary>,
-    pub context_revision: i64,
-    pub updated_at: Option<String>,
-    pub pending: bool,
-    pub freshness: freshness::SummaryFreshness,
-    pub pending_messages: i64,
-    pub processed_through_seq: i64,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionUpdateOutcome {
-    pub session_id: String,
-    pub status: ContextUpdateStatus,
-    pub revision: i64,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkstreamUpdateOutcome {
-    pub workstream_id: String,
-    pub status: ContextUpdateStatus,
-    pub context_revision: i64,
-    pub processed_through_seq: i64,
-    pub remaining_pending: i64,
+
+#[derive(Serialize)]
+struct SessionUpdateOutcome {
+    session_id: String,
+    status: ContextUpdateStatus,
+    revision: i64,
 }
 
-#[derive(Clone, Serialize, serde::Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct SessionSnapshot {
     session: Session,
     revision: i64,
@@ -137,7 +115,6 @@ impl SessionSnapshot {
     }
 }
 
-use rusqlite::OptionalExtension;
 fn stale() -> AppError {
     AppError::context(ContextUpdateError::ConcurrencyConflict(
         "内容已变化，请重新更新".into(),
@@ -165,203 +142,12 @@ pub fn session_context_view(db: &Db, id: &str) -> Result<SessionContextView> {
         processed_through_seq: from,
         latest_message_seq: latest,
         updated_at: ctx.as_ref().map(|c| c.updated_at.clone()),
-        freshness: freshness::summary(&db.read(), "session", id)?,
+        freshness: freshness::summary(&db.read(), id)?,
         pending: latest > from
             || ctx
                 .as_ref()
                 .is_some_and(|c| c.ingest_generation != generation),
     })
-}
-pub fn workstream_context_view(db: &Db, id: &str) -> Result<WorkstreamContextView> {
-    task::view(db, id)
-}
-
-type ContextRunner<'a> = dyn FnMut(
-        &CliExtractor,
-        &str,
-        &std::path::Path,
-    ) -> std::result::Result<(), extractor::ContextCallFailure>
-    + 'a;
-
-pub fn update_session(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-) -> Result<SessionUpdateOutcome> {
-    extract_session(db, id, home, false, &mut |cli, prompt, dir| {
-        cli.run_context(prompt, dir)
-    })
-}
-pub fn regenerate_session(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-) -> Result<SessionUpdateOutcome> {
-    extract_session(db, id, home, true, &mut |cli, prompt, dir| {
-        cli.run_context(prompt, dir)
-    })
-}
-pub fn update_workstream(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-) -> Result<WorkstreamUpdateOutcome> {
-    extract_task(db, id, home, false, &mut |cli, prompt, dir| {
-        cli.run_context(prompt, dir)
-    })
-}
-pub fn regenerate_workstream(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-) -> Result<WorkstreamUpdateOutcome> {
-    extract_task(db, id, home, true, &mut |cli, prompt, dir| {
-        cli.run_context(prompt, dir)
-    })
-}
-fn extract_session(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-    regenerate: bool,
-    runner: &mut ContextRunner<'_>,
-) -> Result<SessionUpdateOutcome> {
-    extract(db, id, home, "session", regenerate, runner)
-}
-fn extract_task(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-    regenerate: bool,
-    runner: &mut ContextRunner<'_>,
-) -> Result<WorkstreamUpdateOutcome> {
-    extract(db, id, home, "task", regenerate, runner)
-}
-
-fn extract<T: serde::de::DeserializeOwned>(
-    db: &Db,
-    id: &str,
-    home: Option<&crate::workspace::home::NoEndingHome>,
-    kind: &'static str,
-    regenerate: bool,
-    runner: &mut ContextRunner<'_>,
-) -> Result<T> {
-    let _activity = crate::operations::Operation::start(
-        db,
-        crate::operations::OperationStatus::summary(kind, id),
-    )?;
-    let log_kind = if kind == "task" { "workstream" } else { kind };
-    let mut operation = diagnostics::ContextOperation::new(log_kind, id, home);
-    let result = (|| {
-        let home = home.ok_or_else(|| {
-            operation.fail_with(
-                "home_resolution",
-                "home_unavailable",
-                "应用工作目录未初始化，无法运行摘要提取。",
-            );
-            other("context home unavailable")
-        })?;
-        operation.set_stage("input_preparation");
-        let root = diagnostics::prepare_runtime_dir(home)?;
-        let mut scope = interactive::Scope::new(db, kind, id, regenerate.into())?;
-        let _locks = interactive::lock_scope(&root, &scope).map_err(|error| {
-            if matches!(&error, AppError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
-                operation.fail_with(
-                    "input_preparation",
-                    "summary_busy",
-                    "相关摘要正在提取，请稍后重试。",
-                );
-            }
-            error
-        })?;
-        scope.validate_target(db)?;
-        if let Some(outcome) = scope.no_change(db)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = scope.refresh_empty_session(db)? {
-            return Ok(outcome);
-        }
-        let settings = ExtractionSettings::from_settings(db)?;
-        let mut cli = require_cli(&settings, &mut operation)?;
-        cli.timeout_secs = if kind == "session" { 30 * 60 } else { 90 * 60 };
-        operation.set_stage("model_call");
-        let execution = tools::run(db, &mut scope, &root, |prompt, dir| {
-            match runner(&cli, prompt, dir) {
-                Ok(()) => {
-                    operation.set_cli_result(true, Some(0), None);
-                    Ok(())
-                }
-                Err(failure) => {
-                    operation.set_cli_result(
-                        failure.spawned,
-                        failure.exit_code,
-                        failure.io_error_kind,
-                    );
-                    let (code, message) = diagnostics::cli_failure(failure.kind);
-                    operation.record_cli_failure(code, message);
-                    Err(other("context model call failed"))
-                }
-            }
-        });
-        if let Some(outcome) = scope.outcome() {
-            return Ok(outcome);
-        }
-        execution?;
-        operation.set_stage("submission");
-        Err(invalid("提取会话退出前未提交摘要"))
-    })();
-    match result {
-        Ok(outcome) => {
-            let status = match outcome["status"].as_str() {
-                Some("updated") => "updated",
-                Some("skipped") => "skipped",
-                _ => "no_change",
-            };
-            operation.succeed(status);
-            Ok(serde_json::from_value(outcome)?)
-        }
-        Err(error) => Err(AppError::ContextUpdateFailed(operation.fail(&error))),
-    }
-}
-
-fn require_cli(
-    settings: &ExtractionSettings,
-    operation: &mut diagnostics::ContextOperation,
-) -> Result<CliExtractor> {
-    let agent = crate::domain::AgentTool::parse(&settings.tool);
-    let opts = settings.exec_options().ok().flatten().map(|(_, opts)| opts);
-    operation.record_config(&settings.tool, agent, opts.as_ref());
-    if settings.tool == "none" {
-        operation.fail_with(
-            "runtime_configuration",
-            "agent_not_configured",
-            "后台提取已停用，请在「设置 → 摘要」中选择运行工具。",
-        );
-        return Err(AppError::context(ContextUpdateError::AiUnavailable(
-            "未选择 Context 运行工具".into(),
-        )));
-    }
-    let Some(agent) = agent else {
-        operation.fail_with(
-            "runtime_configuration",
-            "agent_configuration_invalid",
-            "运行工具配置无效，请在「设置 → 摘要」中重新选择。",
-        );
-        return Err(AppError::context(ContextUpdateError::AiUnavailable(
-            "运行工具 配置无效".into(),
-        )));
-    };
-    let Some(opts) = opts else {
-        operation.fail_with(
-            "runtime_configuration",
-            "runtime_configuration_invalid",
-            "提取运行参数无效，请检查「设置 → 摘要」中的模型与推理配置。",
-        );
-        return Err(AppError::context(ContextUpdateError::AiUnavailable(
-            "运行工具 Runtime 配置不可用".into(),
-        )));
-    };
-    Ok(CliExtractor::new(agent, opts))
 }
 
 #[cfg(test)]

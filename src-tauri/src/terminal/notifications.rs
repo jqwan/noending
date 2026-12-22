@@ -432,7 +432,7 @@ impl TerminalRegistry {
         })
     }
 
-    /// Resolve the owner once for mail, scheduled prompts and heartbeats.
+    /// Resolve the owner once for mail and scheduled prompts.
     /// Hold the reservation through queue submission. Only None permits spawn.
     pub(crate) fn external_delivery(
         &self,

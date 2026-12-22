@@ -9,7 +9,6 @@
 //! temp DB with a scripted [`crate::workspace::WorkspaceAttaching`]. No
 //! invariant is implemented twice.
 
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 use tauri::State;
 
@@ -76,7 +75,7 @@ pub struct WorkstreamCardView {
     #[serde(flatten)]
     pub workstream: Workstream,
     pub projects: Vec<workstream::WorkstreamProject>,
-    /// Latest summary or task item activity.
+    /// Latest task change.
     pub last_activity_at: Option<String>,
     #[serde(flatten)]
     pub flow: crate::workspace::task_space::Card,
@@ -118,7 +117,7 @@ pub fn list_workstream_cards(state: State<AppState>) -> Result<Vec<WorkstreamCar
     with_db(&state, workstream_cards)
 }
 
-/// Compose card views from tasks, summaries and items.
+/// Compose card views from task and item activity.
 /// Also the testable core of `list_workstream_cards`.
 pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
     let mut cards = Vec::new();
@@ -127,14 +126,6 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
         // Item state, dispatch feedback and activity must describe the same snapshot.
         let conn = db.read();
         let tx = conn.unchecked_transaction()?;
-        let summary_activity: Option<String> = tx
-            .query_row(
-                "SELECT updated_at FROM workstream_context_state WHERE workstream_id=?1",
-                [&w.id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
         let item_activity: Option<String> = tx.query_row(
             "SELECT MAX(updated_at) FROM task_items WHERE task_id=?1",
             [&w.id],
@@ -142,7 +133,7 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
         )?;
         // The sort falls back to updated_at for tasks without work activity.
         let (flow, latest) = crate::workspace::task_space::card(&tx, &w.id)?;
-        let last_activity_at = later_ts(&later_ts(&summary_activity, &item_activity), &latest);
+        let last_activity_at = later_ts(&item_activity, &latest);
         cards.push(WorkstreamCardView {
             flow,
             projects,
@@ -181,6 +172,9 @@ pub fn task_write(
     use tauri::Emitter;
     let result = crate::workspace::task_space::write(&state.db, None, &name, &args, &request_id)?;
     let _ = app.emit("tasks-changed", ());
+    if result["handoff_sent"] == true {
+        super::notify_mailbox_changed(&app);
+    }
     Ok(result)
 }
 

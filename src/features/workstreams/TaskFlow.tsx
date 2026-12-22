@@ -1,5 +1,4 @@
-import { TaskSession } from "./taskPeers";
-import TaskProgress from "./TaskProgress";
+import { ItemFilter, TaskOverview } from "./TaskOverview";
 import ReconcileQueue from "./ReconcileQueue";
 import TaskItemPanel from "./TaskItemPanel";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -9,66 +8,64 @@ import { useViewState } from "../../hooks/useViewState";
 import { Modal } from "../../components/common";
 import { DetailSection, DetailList, DetailListRow } from "../../components/DetailSection";
 import { ReadFailure } from "../../components/ActionDialog";
-import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { peerAddress, deliveries, feedback, dispatchStatus, itemRows, filterItems, requiresCheck } from "../../taskLabels";
+import { dispatchIssue, dispatchStatus, itemRows, filterItems, requiresCheck } from "../../taskLabels";
 import { unresolved, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
-import { TaskStats } from "./WorkstreamCard";
 
 type Navigate = (r: Route) => void;
-const verbs:Record<string,string> = {task_reviewed:"确认已查阅",task_create:"创建任务",task_update:"更新任务",task_close:"交付任务",task_transfer:"变更负责会话",
-  item_create:"创建事项",item_update:"更新事项",task_review:"验收事项",document_save:"保存文档",document_restore:"恢复文档",
-  dispatch_create:"创建调度",dispatch_cancel:"结束调度",mailbox_reply:"原信回复",
-  dispatch_accepted:"执行会话接单",dispatch_progress:"同步派工进展",
-  dispatch_delivery:"记录投递状态",dispatch_feedback:"关联调度回信"};
 
-function ActivityRow({ event, task }: { event: Activity; task: Overview }) {
-  const { actor, kind, data } = event;
-  const systemEvent = kind.startsWith("dispatch_") && kind !== "dispatch_create" && kind !== "dispatch_cancel";
-  const source = !actor ? (systemEvent ? "系统" : "用户") : peerAddress(actor)
-    ? <TaskSession projects={task.projects} address={actor} /> : "会话 · " + actor;
-  const round = data.dispatch_id && task.dispatches.find(d => d.id === data.dispatch_id);
-  const item = task.items.find(i => i.id === event.item_id);
-  // Show the recorded state, even when this round has since been invalidated.
-  const state = kind === "dispatch_delivery" && data.delivery ? deliveries[data.delivery]
-    : kind === "dispatch_feedback" && data.feedback ? feedback[data.feedback] : undefined;
+const verbs: Record<string,string> = {
+  task_create:"创建任务", task_start:"开始或恢复任务", task_pause:"暂停任务", task_cancel:"取消任务",
+  task_close:"交付任务", task_transfer:"变更负责会话", task_archive:"归档任务", task_restore:"取消归档",
+};
+
+function ActivityRow({ event, open }: { event: Activity; open: (id: string) => void }) {
+  const session = (id: string) => <button className="link" title={id} onClick={() => open(id)}>
+    会话 · {id.slice(0, 8)}
+  </button>;
   return <li>
     <div className="flow-meta">
-      <b>{verbs[kind] || "任务动态"}</b>{item?.title}
-      {round && <span>第 {round.round} 轮</span>}
-      {state && <span>{state}</span>}
-      <time>{taskDate(event.created_at)}</time>
+      <b>{verbs[event.kind] ?? event.kind}</b>
+      <time dateTime={event.created_at}>{taskDate(event.created_at)}</time>
     </div>
-    <small className="flow-wrap">{source}</small>
-    <div className="flow-wrap">{[data.title, data.approved == null ? "" : data.approved ? "通过" : "退回", data.text].filter(Boolean).join("\n")}</div>
+    <div className="task-activity-actor small muted">
+      {event.actor ? session(event.actor) : "用户"}
+      {event.kind === "task_transfer" && event.lead_session_id && <>
+        <Icon name="arrowRight" />{session(event.lead_session_id)}
+      </>}
+    </div>
   </li>;
 }
 
-function History({task,onClose}: {task:Overview;onClose:()=>void}) {
+function History({ task, onClose, navigate }: { task: Overview; onClose: () => void; navigate: Navigate }) {
   const [before,setBefore] = useState<number[]>([]);
   const page = useSpaceQuery<Overview>(task.id,{kind:"task_get",before:before[before.length-1]},undefined,before.length>0);
   const data = before.length ? page.value : task;
+  const open = (sessionId: string) => {
+    onClose();
+    navigate({ view: "session", sessionId });
+  };
   return <Modal title="活动记录" onClose={onClose}>
     {page.error && <ReadFailure message={page.error} retry={page.retry}/>}
+    {data && !data.activities.length && <p className="detail-empty">暂无活动记录</p>}
     <ul className="flow-log">{data?.activities.map(event =>
-      <ActivityRow key={event.id} event={event} task={data} />)}</ul>
-    <div className="flow-buttons">
+      <ActivityRow key={event.id} event={event} open={open} />)}</ul>
+    {(before.length > 0 || !!data?.next_cursor) && <div className="flow-buttons">
       <button className="btn" disabled={!before.length} onClick={()=>setBefore(before.slice(0,-1))}>上一页</button>
       <button className="btn" disabled={!data?.next_cursor} onClick={()=>setBefore([...before,data!.next_cursor!])}>下一页</button>
-    </div>
+    </div>}
   </Modal>;
 }
-
 
 type FocusTarget = { itemId?: string; dispatchId?: string };
 type Props = {
   task: Overview; navigate: Navigate; initialItem?: string; initialDispatch?: string;
-  info?: ReactNode; documents?: ReactNode; summary?: ReactNode; children?: ReactNode;
+  info?: ReactNode; children?: ReactNode;
 };
 
-export default function TaskFlow({task,navigate,initialItem,initialDispatch,info,documents,summary,children}: Props) {
+export default function TaskFlow({task,navigate,initialItem,initialDispatch,info,children}: Props) {
   const panel = useDetailPanel()!;
   const [selected, setSelected] = useViewState<FocusTarget>("task.selection." + task.id, {});
   const [tab, setTab] = useViewState<"item" | "info">("task.tab." + task.id, "item");
@@ -76,11 +73,6 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
   const focus = useRef<FocusTarget>();
-  const lastPage = useRef(Boolean(documents));
-  useLayoutEffect(() => {
-    if (lastPage.current !== Boolean(documents) && panel.drawer && panel.open) panel.close();
-    lastPage.current = Boolean(documents);
-  }, [panel, documents]);
   const rows = itemRows(task.items, task.dispatches, task.reconcile_pending);
   const {shown, filters} = filterItems(rows, filter, true);
   const current = shown.find(row => row.item.id === selected.itemId) ?? shown[0];
@@ -91,6 +83,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   }, [current?.item.id, selected.itemId]);
   const showing = !!current && tab === "item";
   const manage = task.can_manage && task.visibility === "normal";
+  const canAdd = manage && ["active", "draft"].includes(task.status);
   const executing = manage && task.status === "active" && !task.needs_takeover;
   const canClose = executing && !task.reconcile_pending?.length && task.items.some(i=>i.status==="completed") &&
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
@@ -105,6 +98,13 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     setSelected(target);
     setTab("item");
   };
+  // Filters and live updates can also replace the displayed item. Reset only
+  // the item pane and leave keyboard focus on the triggering control.
+  useLayoutEffect(() => {
+    const scroller = panel.element.current?.querySelector(".task-inspector")?.closest(".detail-panel-scroll");
+    if (scroller) scroller.scrollTop = 0;
+  }, [current?.item.id, panel.element]);
+
   // A route may point at a historical round. Only follow it on navigation, never on a polling refresh.
   useLayoutEffect(() => {
     if (initialItem && task.items.some(i => i.id === initialItem)) select(initialItem, initialDispatch);
@@ -140,62 +140,53 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     </div>
   </>;
   return <>
-    <DetailLayout panel={<>
-      {info}
-      <button type="button" className="btn small" onClick={() => setHistory(true)}>查看活动记录</button>
-    </>} alternate={{tools, visible:showing, content:current &&
+    <DetailLayout panel={info} alternate={{tools, visible:showing, content:current &&
       <TaskItemPanel key={current.item.id} item={current.item} rounds={current.history} task={task}
         navigate={navigate} focused={selected.dispatchId} act={executing ? setIntent : undefined} />}}>
       {children}
-      {documents ?? <>
-        <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse"/>当前进展</>}
-          actions={<button className="btn ghost small" onClick={()=>setHistory(true)}>活动记录</button>}>
-          <div className="flow-fields task-overview">
-            <div className="flow-meta"><TaskStats card={task} />
-              {task.lead_session_id && <button type="button" className="link" title={task.lead_session_id}
-                onClick={() => navigate({view:"session",sessionId:task.lead_session_id!})}>负责会话 <Icon name="chevronRight"/></button>}
-            </div>
-            <TaskProgress counts={task.counts} items={task.items} />
-            {task.conclusion && <div className="flow-result flow-wrap">交付结论 · {task.conclusion}</div>}
-            {task.transfer_agent_id && <span className="flow-wrap">待接收移交 · {task.transfer_agent_id}</span>}
-            <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
-            {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
-              {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
-            </button>)}
-            {manage && !["completed","cancelled"].includes(task.status) && (task.needs_takeover || !task.lead_session_id) &&
-              <button className="btn small" onClick={()=>setIntent({type:"transfer",task})}>{task.lead_session_id ? "变更负责会话" : "指定负责人"}</button>}
-            {manage && task.status==="draft" && task.lead_session_id && !task.needs_takeover &&
-              <button className="btn primary small" onClick={()=>setIntent({type:"configure",task})}>设置并开始执行</button>}
-            {canClose && <button className="btn small primary" onClick={()=>setIntent({type:"close",task})}>交付任务</button>}
-          </div>
-        </DetailSection>
-        <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{shown.length}）</>}
-          actions={manage && ["active","draft"].includes(task.status) && <button className="btn small" onClick={()=>setIntent({type:"create",task})}>
-            <Icon name="plus" />新建事项</button>}>
-          <div className="flow-filters">
-            <CustomSelect ariaLabel="筛选事项" value={filter} onChange={setFilter}
-              options={filters.map(({value,label,count}) => ({value, label:label + " " + count}))}/>
-          </div>
-          {!shown.length && <p className="detail-empty">{!rows.length ? "暂无事项" : "没有符合条件的事项"}</p>}
-          <DetailList label="任务事项列表">{shown.map(({item:i, states, history, active, check, unlinked}) => {
-            const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
-              (active && dispatchStatus(active)) || i.conclusion || (i.status === "completed" && history[0]?.conclusion) || i.description;
-            return <DetailListRow key={i.id} title={i.title} description={hint}
-              icon={<span className="task-item-mark" data-status={i.status}>
-                {i.status === "completed" && <Icon name="check" />}
-                {i.status === "cancelled" && <Icon name="minus" />}
-                {i.status === "review" && <Icon name="clock" />}
-              </span>}
-              selected={panel.open && showing && current.item.id===i.id}
-              meta={<span className="flow-meta">{states.map(state =>
-                <span key={state} className="task-state" data-state={state}>{state}</span>)}</span>}
-              onOpen={() => select(i.id, (check ?? unlinked)?.id)} />;
-          })}</DetailList>
-        </DetailSection>
-        {summary}
-      </>}
+      <TaskOverview task={task} items={task.items} openLead={sessionId => navigate({ view: "session", sessionId })}
+        onHistory={() => setHistory(true)}>
+        <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
+        {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
+          {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
+        </button>)}
+        {manage && !["completed", "cancelled"].includes(task.status) && (task.needs_takeover || !task.lead_session_id) &&
+          <button className="btn small task-next" onClick={() => setIntent({type:"transfer", task})}>
+            <Icon name="chat" />{task.lead_session_id ? "交接任务" : "指定负责会话"}
+          </button>}
+        {manage && task.status === "draft" && task.lead_session_id && !task.needs_takeover &&
+          <button className="btn primary small task-next" onClick={() => setIntent({type:"configure",task})}>设置并开始执行</button>}
+        {canClose && <button className="btn small primary task-next" onClick={() => setIntent({type:"close",task})}>交付任务</button>}
+      </TaskOverview>
+      <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{shown.length}）</>}
+        actions={({expanded}) => <>
+          {expanded && rows.length > 0 && <ItemFilter filters={filters} value={filter} onChange={setFilter} />}
+          {canAdd && <button type="button" className="btn ghost icon-button small"
+            title="新建事项" aria-label="新建事项" onClick={() => setIntent({type:"create",task})}><Icon name="plus" /></button>}
+        </>}>
+        {!shown.length && <div className="detail-empty">
+          {rows.length ? "没有符合条件的事项" : "暂无事项"}
+          {rows.length > 0 && filter !== "all" && <button className="link" onClick={() => setFilter("all")}>清除筛选</button>}
+        </div>}
+        {shown.length > 0 && <DetailList label="任务事项列表">{shown.map(({item:i, states, active, check, unlinked}) => {
+          const issue = active && dispatchIssue(active);
+          const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
+            issue || (active?.feedback === "none" && !active.accepted_at && dispatchStatus(active))
+            || i.conclusion || i.description;
+          return <DetailListRow key={i.id} title={i.title} description={hint}
+            icon={<span className="task-item-mark" data-status={i.status}>
+              {i.status === "completed" && <Icon name="check" />}
+              {i.status === "cancelled" && <Icon name="minus" />}
+              {i.status === "review" && <Icon name="clock" />}
+            </span>}
+            selected={panel.open && showing && current.item.id===i.id}
+            meta={<span className="flow-meta">{states.map(state =>
+              <span key={state} className="task-state" data-state={state}>{state}</span>)}</span>}
+            onOpen={() => select(i.id, (check ?? unlinked)?.id)} />;
+        })}</DetailList>}
+      </DetailSection>
     </DetailLayout>
     {intent && <TaskAction intent={intent} onClose={()=>setIntent(undefined)}/>}
-    {history && <History task={task} onClose={()=>setHistory(false)}/>}
+    {history && <History task={task} navigate={navigate} onClose={()=>setHistory(false)}/>}
   </>;
 }

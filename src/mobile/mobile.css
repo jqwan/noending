@@ -479,9 +479,13 @@
 .mobile-main > .task-completion { margin-bottom: var(--space-lg); }
 .mobile-main > details.mobile-document { padding-block: 0; }
 .mobile-main > details.mobile-document[open] { padding-bottom: var(--space-md); }
+.mobile-task-lead { max-width: 100%; }
+.mobile-task-requirements summary { font-weight: var(--weight-medium); }
+.mobile-task-requirements p { color: var(--text-secondary); line-height: var(--line-height-body); }
 .mobile-task-item {
-  padding: var(--space-lg) var(--space-md) var(--space-xs);
+  padding: var(--space-md);
 }
+.mobile-task-item:has(details) { padding-bottom: var(--space-xs); }
 .mobile-task-item p {
   font-size: var(--font-size-section);
   color: var(--text-secondary);
@@ -501,22 +505,6 @@
   white-space: nowrap;
   font-size: var(--font-size-base);
 }
-.mobile-task-doc > button.btn {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-sm);
-  width: 100%;
-  text-align: left;
-  margin-bottom: var(--space-sm);
-  background: var(--bg-surface);
-  border-color: var(--border-subtle);
-}
-.mobile-task-doc > button > span:first-child {
-  flex: 1;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .mobile-task-title {
   display: flex;
   align-items: baseline;

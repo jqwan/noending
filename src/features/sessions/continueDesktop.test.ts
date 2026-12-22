@@ -24,21 +24,6 @@ beforeEach(() => {
   vi.mocked(api.terminalReconnect).mockResolvedValue({
     terminal_id: "reconnected", launched_via: "embedded", command_line: "", note: "", });
 });
-it("reuses a live terminal even when new resume prerequisites are unavailable", async () => {
-  vi.mocked(api.terminalList).mockResolvedValue([terminal(true)]);
-  vi.mocked(api.getSessionTerminalStates).mockResolvedValue({ s1: { available: false, reason: "源文件已移除" } });
-  const navigate = vi.fn();
-  await continueSessionTerminal(session, navigate);
-  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
-  expect(api.terminalReconnect).not.toHaveBeenCalled();
-  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ terminalId: "old" }));
-});
-it("starts a fresh terminal when no instance exists", async () => {
-  const navigate = vi.fn();
-  await continueSessionTerminal(session, navigate);
-  expect(api.launchEmbeddedResume).toHaveBeenCalledWith("s1");
-  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ terminalId: "new" }));
-});
 it("reconnects only the explicitly selected exited instance and includes expected identity", async () => {
   vi.mocked(api.terminalList).mockResolvedValue([terminal(false), { ...terminal(true), terminal_id: "live" }]);
   const navigate = vi.fn();
@@ -66,6 +51,7 @@ it("blocks startup and reconnection and forwards the backend refusal", async () 
   expect(api.terminalReconnect).not.toHaveBeenCalled();
 });
 it("prefers a remembered live instance, otherwise another live instance, and refuses stale explicit identity", async () => {
+  vi.mocked(api.getSessionTerminalStates).mockResolvedValue({ s1: { available: false, reason: "源文件已移除" } });
   sessionTerminals.set("s1", "selected");
   vi.mocked(api.terminalList).mockResolvedValue([{ ...terminal(true), terminal_id: "selected" }, terminal(true)]);
   const navigate = vi.fn();
@@ -76,5 +62,6 @@ it("prefers a remembered live instance, otherwise another live instance, and ref
   expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ terminalId: "old" }));
   vi.mocked(api.terminalList).mockResolvedValue([{ ...terminal(true), terminal_id: "selected", session_id: "other" }]);
   await expect(continueSessionTerminal(session, navigate, "selected")).rejects.toThrow("已切换会话");
+  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
   expect(api.terminalReconnect).not.toHaveBeenCalled();
 });

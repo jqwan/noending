@@ -1,5 +1,4 @@
 .agent-document-body { overflow-wrap: anywhere; }
-.agent-template-guide { grid-column: 1 / -1; }
 
 .agent-detail-sections:not([hidden]) {
   display: flex;
@@ -35,4 +34,3 @@
 .agent-card-name strong { overflow-wrap: anywhere; font-size: var(--font-size-section); }
 .agent-card .agent-card-id { color: var(--text-secondary); padding-inline: var(--space-xs); }
 .agent-card-id .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }
-.agent-card-source { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: var(--font-size-sm); }

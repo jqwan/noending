@@ -1,4 +1,4 @@
-//! Private file IPC for run-scoped extraction tools and desktop terminal control.
+//! Private file IPC for the background service and desktop session control.
 use super::{CliError, CliResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,7 +55,7 @@ pub(crate) fn publish_private(path: &Path, content: &str) -> CliResult<()> {
 impl Connection {
     pub(crate) fn read(path: &Path) -> CliResult<Self> {
         let text = std::fs::read_to_string(path)
-            .map_err(|_| CliError::new("connection_unavailable", "提取连接不可用或已结束"))?;
+            .map_err(|_| CliError::new("connection_unavailable", "NoEnding 连接不可用或已结束"))?;
         let connection: Self = serde_json::from_str(&text)?;
         if connection.version != 1 {
             return Err(CliError::new("protocol_mismatch", "CLI 连接协议版本不匹配"));
@@ -81,6 +81,7 @@ impl Connection {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn serve_pending(
     connection: &Connection,
     mut dispatch: impl FnMut(Value) -> CliResult<Value>,
@@ -123,10 +124,6 @@ pub(crate) fn serve_pending_with_notice(
         }
         let _ = std::fs::remove_file(path);
     }
-}
-
-pub(crate) fn request(path: &Path, command: Value) -> CliResult<Value> {
-    request_with_timeout(path, command, Duration::from_secs(5))
 }
 
 pub(crate) fn request_with_timeout(

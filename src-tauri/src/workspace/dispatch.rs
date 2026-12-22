@@ -4,7 +4,7 @@ pub(crate) mod alerts;
 pub(crate) mod automatic;
 use crate::{
     error::{other, Result},
-    storage::{mailbox::insert_message, new_id, now, Db},
+    storage::{new_id, now, Db},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -26,14 +26,16 @@ CREATE TABLE IF NOT EXISTS dispatches (
  item_id TEXT REFERENCES task_items(id) ON DELETE CASCADE,
  round INTEGER NOT NULL CHECK(round>0),
  workspace_id TEXT NOT NULL, sender_session_id TEXT NOT NULL, target_session_id TEXT NOT NULL,
- project_id TEXT NOT NULL, task_version INTEGER NOT NULL,
+ project_id TEXT NOT NULL,
  native_id TEXT NOT NULL, tool TEXT NOT NULL, path_id TEXT NOT NULL,
  instruction TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE,
  delivery TEXT NOT NULL DEFAULT 'queued' CHECK(delivery IN ('queued','sending','delivered','uncertain','failed','revoked')),
  feedback TEXT NOT NULL DEFAULT 'none' CHECK(feedback IN ('none','replied','ended','superseded')),
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
- conclusion TEXT NOT NULL DEFAULT '', approved INTEGER CHECK(approved IN (0,1)),
- verified_stop TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
+ approved INTEGER CHECK(approved IN (0,1)),
+ verified_stop TEXT NOT NULL DEFAULT '',
+ stop_verified INTEGER GENERATED ALWAYS AS (approved IS NOT NULL OR verified_stop!='') VIRTUAL,
+ reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0,
  CHECK((task_id IS NOT NULL AND item_id IS NOT NULL) OR
@@ -84,19 +86,13 @@ CREATE INDEX IF NOT EXISTS dispatch_feedback ON dispatch_replies(dispatch_id,cre
 CREATE TABLE IF NOT EXISTS dispatch_reconcile (
  message_id TEXT PRIMARY KEY, original_id TEXT NOT NULL,created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS dispatch_originals (
- message_id TEXT PRIMARY KEY REFERENCES mailbox_messages(id) ON DELETE CASCADE
-);
-CREATE TRIGGER IF NOT EXISTS dispatch_mark_original AFTER INSERT ON dispatches BEGIN
- INSERT INTO dispatch_originals SELECT id FROM mailbox_messages WHERE id=new.message_id;
-END;
 CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON dispatches
  WHEN new.delivery IN ('failed','revoked') AND new.attempted_at IS NULL AND new.confirmed_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=new.id AND accepted_at IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM dispatch_replies WHERE dispatch_id=new.id)
  BEGIN
  DELETE FROM mailbox_messages WHERE id=new.message_id AND recipient_session_id=new.target_session_id
- AND read_at IS NULL AND EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=new.message_id);
+ AND read_at IS NULL AND kind='instruction';
  END;
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
@@ -107,7 +103,7 @@ CREATE VIEW IF NOT EXISTS visible_mailbox_messages AS
  SELECT m.*,coalesce(d.id,r.dispatch_id) AS dispatch_id
  FROM mailbox_messages m LEFT JOIN dispatches d ON d.message_id=m.id
  LEFT JOIN dispatch_replies r ON r.message_id=m.id
- WHERE (d.id IS NULL AND NOT EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=m.id))
+ WHERE (d.id IS NULL AND m.kind!='instruction')
  OR d.delivery='delivered' OR d.confirmed_at IS NOT NULL;
 "#;
 
@@ -129,7 +125,6 @@ fn target(
     if from == to {
         return Err(denied());
     }
-    let owner = crate::agent::session_agent_id_conn(c, from)?;
     let valid: bool = c.query_row(
         "SELECT EXISTS(
  SELECT 1 FROM workstreams t JOIN task_items i ON t.id=i.task_id
@@ -143,55 +138,124 @@ fn target(
         return Err(denied());
     }
     if to.starts_with("peer:") {
-        return super::linked_tasks::target(c, task, to);
+        return super::linked_tasks::target(c, to);
     }
-    let agent = crate::agent::session_agent_id_conn(c, to)?;
-    if agent.is_some_and(|id| Some(id) != owner)
-        || (agent.is_some() && !super::task_space::can_read_task_conn(c, to, task)?)
-    {
-        return Err(denied());
-    }
-    let dest=c.query_row("SELECT p.id,s.agent_tool,s.root_native_session_id,w.id
- FROM sessions s JOIN workspace_paths w ON s.workspace_path_id=w.id JOIN projects p ON w.project_id=p.id
- LEFT JOIN project_agents a ON a.project_id=p.id
- WHERE s.id=?1 AND s.archived_at IS NULL AND p.visibility='normal' AND p.id!='noending-system'
- AND ((a.agent_id IS NULL AND EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=?2 AND project_id=p.id))
- OR (a.workspace_path_id=w.id AND a.agent_id=?3))",
- params![to,task,agent.map(|a|a.to_string())],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?.ok_or_else(denied)?;
-    if !matches!(
-        dest.1.as_str(),
-        "codex" | "claude_code" | "pi" | "antigravity"
-    ) || dest.2.trim().is_empty()
-    {
-        return Err(other(
-            "unsupported_target: 此会话仅支持通信，无法接收工作指令",
-        ));
-    }
-    supported(c, to)?;
-    Ok(dest)
+    explicit_target(c, to)
 }
-fn supported(c: &Connection, to: &str) -> Result<()> {
-    let row = Db::get_session_conn(c, to)?.ok_or_else(|| other("permission_denied: 会话已变化"))?;
-    if !crate::packages::official::enabled_conn(c, row.agent)? {
-        return Err(other(
-            "unsupported_target: 目标运行工具的 NoEnding 官方插件已停用",
-        ));
-    }
-    let adapter = crate::adapters::adapter_for(row.agent);
-    if !adapter.has_terminal_cli()
-        || !matches!(
-            adapter.continue_route(&row),
-            crate::adapters::ResumeRoute::Terminal
-        )
-    {
-        return Err(other("unsupported_target: 此会话不能在原终端续接"));
+
+// One eligibility check for the picker, peer inventory, permission card and
+// actual delivery. Do not query the session and plugin tables per candidate.
+pub(super) enum TargetScope<'a> {
+    Explicit(&'a str),
+    Local {
+        lead: &'a str,
+        project: Option<&'a str>,
+    },
+    Linked {
+        lead: &'a str,
+        task: &'a str,
+    },
+    Peer,
+}
+pub(super) fn visit_targets(
+    c: &Connection,
+    scope: TargetScope<'_>,
+    mut visit: impl FnMut(crate::domain::Session) -> bool,
+) -> Result<()> {
+    use TargetScope::*;
+    let filter=match scope {
+        Explicit(_)=>"s.id=?1",
+        Peer=>"NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)",
+        Local{..}=>"s.id!=?1 AND (?2 IS NULL OR p.id=?2)",
+        Linked{..}=>"s.id!=?1 AND a.project_id IS NULL AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
+    };
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT s.*,p.id AS project_id,a.agent_id IS NOT NULL AS is_profile
+        FROM sessions s LEFT JOIN workspace_paths w ON w.id=s.workspace_path_id
+        LEFT JOIN projects p ON p.id=w.project_id LEFT JOIN project_agents a ON a.project_id=p.id
+        WHERE s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
+        AND (s.workspace_path_id IS NULL OR (p.id!='noending-system' AND p.visibility='normal'))
+        AND s.agent_tool IN ('codex','pi','claude_code','antigravity') AND {filter} ORDER BY s.id"
+    ))?;
+    let mut rows = match scope {
+        Explicit(id) => stmt.query([id])?,
+        Local { lead, project } => stmt.query(params![lead, project])?,
+        Linked { lead, task } => stmt.query([lead, task])?,
+        Peer => stmt.query([])?,
+    };
+    let mut plugins = std::collections::HashMap::new();
+    while let Some(r) = rows.next()? {
+        let row = crate::storage::row_session(r)?;
+        let enabled = match plugins.entry(row.agent.as_str()) {
+            std::collections::hash_map::Entry::Occupied(v) => *v.get(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                *v.insert(crate::packages::official::enabled_conn(c, row.agent)?)
+            }
+        };
+        if !enabled {
+            continue;
+        }
+        let adapter = crate::adapters::adapter_for(row.agent);
+        if !adapter.has_terminal_cli()
+            || !matches!(
+                adapter.continue_route(&row),
+                crate::adapters::ResumeRoute::Terminal
+            )
+            || (r.get::<_, bool>("is_profile")?
+                && super::task_space::local_agent(c, &row.id)?.is_none())
+        {
+            continue;
+        }
+        if !visit(row) {
+            break;
+        }
     }
     Ok(())
+}
+
+pub(crate) fn explicit_target(
+    c: &Connection,
+    to: &str,
+) -> Result<(String, String, String, String)> {
+    let mut dest = None;
+    visit_targets(c, TargetScope::Explicit(to), |row| {
+        dest = Some((
+            row.project_id.unwrap_or_default(),
+            row.agent.as_str().to_owned(),
+            row.root_native_session_id,
+            row.workspace_path_id.unwrap_or_default(),
+        ));
+        false
+    })?;
+    dest.ok_or_else(|| other("unsupported_target: 会话已失效或无法接收工作指令"))
+}
+
+pub(crate) fn supports_instruction(c: &Connection, to: &str) -> Result<bool> {
+    let mut supported = false;
+    visit_targets(c, TargetScope::Explicit(to), |_| {
+        supported = true;
+        false
+    })?;
+    Ok(supported)
 }
 
 // Only the server-side original carries the instruction and its identity.
 pub(crate) fn prompt() -> String {
     crate::terminal::notifications::INCOMING_MAIL_REMINDER.to_owned()
+}
+
+pub(super) fn insert_instruction(
+    c: &Connection,
+    id: &str,
+    to: &str,
+    from: &str,
+    body: &str,
+    link: Option<&str>,
+) -> Result<()> {
+    c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,kind,origin,peer_id,remote_id)
+       VALUES(?1,?2,?3,?4,?5,'instruction',?6,?7,?8)",
+       params![id,to,from,body,now(),if link.is_some() {"remote_session"} else {"local"},link,link.map(|_|id)])?;
+    Ok(())
 }
 
 fn letter(
@@ -216,36 +280,7 @@ fn letter(
             body.push_str(&format!("\n\n{label}\n{}", content.trim()));
         }
     }
-    let mut docs=c.prepare("SELECT v.title,d.id,d.version,v.body FROM task_documents d
-        JOIN task_document_versions v ON v.task_id=d.task_id AND v.document_id=d.id AND v.version=d.version
-        WHERE d.task_id=?1 AND (json_array_length(v.item_ids)=0 OR EXISTS(SELECT 1 FROM json_each(v.item_ids) WHERE value=?2))
-        ORDER BY v.title,d.id")?;
-    for doc in docs.query_map(params![task, item], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })? {
-        let (title, doc, version, content) = doc?;
-        if args["project_id"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("peer:"))
-            || args["target_session_id"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("peer:"))
-        {
-            body.push_str(&format!(
-                "\n\n参考《{title}》第 {version} 版（个人互联只读副本）\n{content}"
-            ));
-            continue;
-        }
-        body.push_str(&format!(
-            "\n\n参考《{title}》 document_get(task_id={task}, id={doc}, version={version})"
-        ));
-    }
-    body.push_str(&format!("\n\n按项目规则执行，参考文档仅按要求修改。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 message_id={id} 和 message，外层传唯一 request_id。也可用 ne mailbox reply --message-id {id} --file <反馈文件>。\n交付时以【送验】开头回复原信，写明改动、已验证和未验证项。受阻或需确认时直接说明问题。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
+    body.push_str(&format!("\n\n按 ne-task 执行本轮事项（需要时查 workspace_tools guide=execution）。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 reply_to={id}、message，外层传唯一 request_id。交付加 kind=review，写明改动、已验证和未验证项。受阻加 kind=blocked 并说明原因。普通反馈省略 kind。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
     let text = body.replace("\r\n", "\n");
     if text.len() > 65536
         || text
@@ -270,7 +305,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
         let id = field(args, "dispatch_id")?;
         let (delivery,feedback,attempted):(String,String,bool)=tx.query_row(
             "SELECT delivery,feedback,attempted_at IS NOT NULL FROM dispatches
-             WHERE task_id=?1 AND id=?2 AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop=''))",
+             WHERE task_id=?1 AND id=?2 AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0))",
             params![task,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?
             .ok_or_else(||other("invalid_state: 当前轮次已结束"))?;
         let replied = delivery == "delivered" && feedback == "replied";
@@ -361,7 +396,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let (version, revision, round, active): (i64, i64, i64, bool) = tx.query_row(
         "SELECT t.version,i.revision,
  (SELECT coalesce(max(round),0)+1 FROM dispatches WHERE item_id=i.id),
- EXISTS(SELECT 1 FROM dispatches WHERE item_id=i.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND verified_stop='')))
+ EXISTS(SELECT 1 FROM dispatches WHERE item_id=i.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0)))
  FROM workstreams t JOIN task_items i ON t.id=i.task_id WHERE t.id=? AND i.id=?",
         params![task, item],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -376,11 +411,11 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let mid = new_id();
     let input = letter(tx, task, item, args, &mid, round)?;
     if auto.is_none() && !to.starts_with("peer:") {
-        insert_message(tx, &mid, to, Some(session), &input)?;
+        insert_instruction(tx, &mid, to, session, &input, None)?;
     }
-    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12,?13,?14,?15)",
- params![id,task,item,round,session,to,project,version,input,mid,at,workspace,tool,native,path])?;
+    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12,?13,?14)",
+ params![id,task,item,round,session,to,project,input,mid,at,workspace,tool,native,path])?;
     if let Some(selection) = selection {
         tx.execute(
             "UPDATE dispatch_control SET automatic=1,requested_tool=?2 WHERE dispatch_id=?1",
@@ -443,6 +478,21 @@ pub(crate) fn next(db: &Db) -> Result<Option<Delivery>> {
     Ok(pending(db)?.into_iter().next())
 }
 
+fn check_selection(c: &Connection, message: &str, session: &str) -> Result<()> {
+    let (automatic,task,project):(bool,Option<String>,String)=c.query_row(
+        "SELECT k.automatic,d.task_id,d.project_id FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?",
+        [message],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    if automatic {
+        let ordinary = super::task_space::ordinary_project(c, session)?;
+        if ordinary.as_ref()!=Some(&project) || (task.is_some() && !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
+            params![task,project],|r|r.get::<_,bool>(0))?) {
+            return Err(other("permission_denied: 自动派工仅限关联普通项目"));
+        }
+    }
+    Ok(())
+}
+
 fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
     if d.instruction != prompt() {
         return Err(other("invalid_state: 工作指令已变化"));
@@ -451,8 +501,9 @@ fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
  "SELECT coalesce(task_id,''),coalesce(item_id,''),sender_session_id,workspace_id,project_id,path_id FROM dispatches
  WHERE id=?1 AND message_id=?2 AND target_session_id=?3 AND active=1
  AND ((?4 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?4 AND delivery='queued' AND attempted_at IS NULL))
- AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.body=dispatches.instruction AND m.sender_session_id=dispatches.sender_session_id)",
+ AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.kind='instruction' AND m.body=dispatches.instruction AND m.sender_session_id=dispatches.sender_session_id)",
  params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
+    check_selection(c, &d.message_id, &d.target_session_id)?;
     if task.is_empty() {
         return inbound(
             c,
@@ -536,10 +587,10 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
     )? {
         return Ok(());
     }
-    let (task, item, state, feedback): (String, String, String, String) = c.query_row(
-        "SELECT task_id,item_id,delivery,feedback FROM dispatches WHERE id=?",
+    let (task, item): (String, String) = c.query_row(
+        "SELECT task_id,item_id FROM dispatches WHERE id=?",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     // A verified reply may arrive before a peer's acceptance receipt.
     // Do not advance unaccepted deliveries, superseded rounds or closed items.
@@ -558,18 +609,11 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
             params![now(), task, item, id],
         )?;
     }
-    super::task_flow::record(
-        c,
-        &task,
-        Some(&item),
-        None,
-        kind,
-        &json!({"dispatch_id":id,"delivery":state,"feedback":feedback}),
-    )?;
+    super::task_flow::touch(c, &task)?;
     Ok(())
 }
 
-// Append the change and invalidate summaries in the same transaction.
+// Update the pending change cursor in the same transaction.
 // Drop the RETURNING cursor before any nested write.
 pub(crate) fn transitions(c: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<bool> {
     let mut stmt = c.prepare(sql)?;
@@ -675,7 +719,7 @@ fn attach(
  params![original,reply,sender,recipient])?;
     if changed == 1 {
         c.execute("UPDATE dispatches SET feedback=CASE WHEN active=1 AND (SELECT late FROM dispatch_replies WHERE message_id=?2)=0 THEN 'replied' ELSE feedback END,
- delivery=CASE WHEN delivery='uncertain' AND active=0 AND verified_stop='' THEN delivery ELSE 'delivered' END,confirmed_at=coalesce(confirmed_at,?3),updated_at=?3,
+ delivery=CASE WHEN delivery='uncertain' AND active=0 AND stop_verified=0 THEN delivery ELSE 'delivered' END,confirmed_at=coalesce(confirmed_at,?3),updated_at=?3,
  reason=CASE WHEN active=0 THEN reason ELSE '' END,
  proof=CASE WHEN delivery='delivered' THEN proof ELSE '原收件会话已按原信回复' END
  WHERE message_id=?1",params![original,reply,at])?;
@@ -741,18 +785,36 @@ pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
 // Only the addressed, attempted, still-authorized round
 // can be opened early. Only an authenticated mailbox_read acknowledges it.
 pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result<bool> {
+    valid_instruction(c, session, message, false)
+}
+
+/// Further progress and delivery are allowed after an earlier reply, but
+/// never after the owner has ended the round or its authority has changed.
+pub(crate) fn can_report(c: &Connection, session: &str, message: &str) -> Result<bool> {
+    valid_instruction(c, session, message, true)
+}
+
+fn valid_instruction(
+    c: &Connection,
+    session: &str,
+    message: &str,
+    follow_up: bool,
+) -> Result<bool> {
     let round=c.query_row(
         "SELECT coalesce(d.task_id,''),coalesce(d.item_id,''),d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id
          FROM dispatches d JOIN mailbox_messages m ON m.id=d.message_id
          WHERE d.message_id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL
-         AND d.delivery IN ('sending','queued','uncertain','delivered') AND d.feedback='none'
-         AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id AND m.body=d.instruction
+         AND d.delivery IN ('sending','queued','uncertain','delivered') AND (d.feedback='none' OR (?3 AND d.feedback='replied'))
+         AND m.kind='instruction' AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id AND m.body=d.instruction
          AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=m.id)",
-         params![message,session], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
+         params![message,session,follow_up], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
             (r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?)))).optional()?;
     let Some((task, item, sender, workspace, dest)) = round else {
         return Ok(false);
     };
+    if check_selection(c, message, session).is_err() {
+        return Ok(false);
+    }
     if task.is_empty() {
         return Ok(inbound(c, &workspace, session, &dest.0, &dest.1, &dest.2, &dest.3).is_ok());
     }
@@ -770,20 +832,14 @@ fn inbound(
     native: &str,
     path: &str,
 ) -> Result<()> {
-    let valid: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_peer_cache h JOIN sessions s ON s.id=?2
-        JOIN workspace_paths w ON w.id=s.workspace_path_id JOIN projects p ON p.id=w.project_id
-        WHERE h.link=?1 AND unixepoch()-h.seen BETWEEN 0 AND 15 AND s.archived_at IS NULL
-        AND p.visibility='normal' AND p.id=?3 AND p.id!='noending-system'
-        AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id)
-        AND s.agent_tool=?4 AND s.root_native_session_id=?5 AND w.id=?6)",
-        params![link, to, project, tool, native, path],
-        |r| r.get(0),
-    )?;
-    if !valid || unmanaged(c, to)? {
+    let online:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",[link],|r|r.get(0))?;
+    if !online
+        || unmanaged(c, to)?
+        || explicit_target(c, to)? != (project.into(), tool.into(), native.into(), path.into())
+    {
         return Err(other("permission_denied: 个人互联授权或接收会话已变化"));
     }
-    supported(c, to)
+    Ok(())
 }
 pub(crate) fn eligible(db: &Db, d: &Delivery) -> Result<bool> {
     let c = db.read();
@@ -819,8 +875,8 @@ pub(crate) mod tests {
  INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path)
  VALUES('s','codex','ns','a','test','/s'),('s2','codex','ns2','a','test','/s2'),
  ('x','codex','nx','p','test','/x'),('y','codex','ny','q','test','/y');
- INSERT INTO workstreams(id,title,created_at,updated_at,status,owner_agent_id,lead_session_id)
- SELECT 't','T','x','x','active',agent_id,'s' FROM project_agents WHERE project_id='a';
+ INSERT INTO workstreams(id,title,created_at,updated_at,status,lead_session_id)
+ VALUES('t','T','x','x','active','s');
  INSERT INTO workstream_projects VALUES('t','p');
  INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES('i','t','I','x','x'),('j','t','J','x','x');
  ").unwrap();
@@ -872,7 +928,7 @@ pub(crate) mod tests {
         let (_dir, db, a) = fixture();
         for (name, value) in [
             ("workspace_id", json!("other")),
-            ("target_session_id", json!("y")),
+            ("target_session_id", json!("s")),
             ("revision", json!(2)),
             ("version", json!(2)),
             ("instruction", json!("bad\u{1b}[201~")),
@@ -946,10 +1002,6 @@ pub(crate) mod tests {
             (
                 "UPDATE workstreams SET lead_session_id='s2'",
                 "UPDATE workstreams SET lead_session_id='s'",
-            ),
-            (
-                "DELETE FROM workstream_projects",
-                "INSERT INTO workstream_projects VALUES('t','p')",
             ),
         ] {
             db.write().execute(query, []).unwrap();
@@ -1275,11 +1327,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             db.read()
-                .query_row(
-                    "SELECT count(*) FROM task_activities WHERE kind='dispatch_feedback'",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
+                .query_row("SELECT count(*) FROM dispatch_replies", [], |r| r
+                    .get::<_, i64>(0))
                 .unwrap(),
             4
         );
@@ -1363,11 +1412,8 @@ pub(crate) mod tests {
             .is_err());
         assert_eq!(
             db.read()
-                .query_row(
-                    "SELECT count(*) FROM task_activities WHERE kind='dispatch_feedback'",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
+                .query_row("SELECT count(*) FROM dispatch_replies", [], |r| r
+                    .get::<_, i64>(0))
                 .unwrap(),
             2
         );

@@ -4,7 +4,7 @@ import CustomSelect from "../../components/CustomSelect";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import Icon, { type IconName } from "../../components/Icon";
-import type { HeartbeatScheduleDefinition, ScheduleDefinition, ScheduleFrequency, SessionSchedule } from "../../types";
+import type { ScheduleDefinition, ScheduleFrequency, SessionSchedule } from "../../types";
 
 import { api } from "../../api";
 import CustomRepeatFields, { WeekdayPicker } from "./CustomRepeatFields";
@@ -26,7 +26,7 @@ export function frequencyLabel(frequency: ScheduleFrequency | null) {
   return `${when} ${frequency.time}`;
 }
 
-export function ScheduleTiming({ schedule }: { schedule: SessionSchedule<{ frequency: ScheduleFrequency | null }> }) {
+export function ScheduleTiming({ schedule }: { schedule: SessionSchedule }) {
   const { definition, finished, next_at, last_at, last_result } = schedule;
   const waiting = last_result?.startsWith("等待投递") === true;
   if (waiting && next_at !== null && last_at !== null && next_at <= last_at) {
@@ -102,20 +102,16 @@ type ScheduleFormProps = {
   busy: boolean;
   onCancel: () => void;
   children?: ReactNode;
-} & (
-  | { kind?: "prompt"; initial?: ScheduleDefinition; onSave: (value: ScheduleDefinition) => void }
-  | { kind: "heartbeat"; initial?: HeartbeatScheduleDefinition; onSave: (value: HeartbeatScheduleDefinition) => void }
-);
-
+  initial?: ScheduleDefinition;
+  onSave: (value: ScheduleDefinition) => void;
+};
 export function ScheduleForm(props: ScheduleFormProps) {
   const { initial, activeSchedule, busy, onCancel, children, leadingFields, submitDisabled, saveLabel = "保存" } = props;
-  const heartbeat = props.kind === "heartbeat";
-  const prompt = props.kind === "heartbeat" ? undefined : props.initial;
   const id = useId();
-  const [name, setName] = useState(prompt?.name ?? "");
-  const [description, setDescription] = useState(prompt?.description ?? "");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
   const initialFrequency = initial?.frequency;
-  const [scheduled, setScheduled] = useState(heartbeat || !!initialFrequency);
+  const [scheduled, setScheduled] = useState(!!initialFrequency);
   const [kind, setKind] = useState<ScheduleFrequency["kind"]>(initialFrequency?.kind ?? "interval");
   const [minutes, setMinutes] = useState(
     String(initialFrequency?.kind === "interval" ? initialFrequency.minutes : 30),
@@ -187,56 +183,52 @@ export function ScheduleForm(props: ScheduleFormProps) {
     (frequency.kind !== "interval" || (Number.isInteger(frequency.minutes) && frequency.minutes >= 1 && frequency.minutes <= 4294967295)) &&
     (!("time" in frequency) || !!frequency.time) &&
     (kind !== "weekly" || weekdays.length > 0);
-  const valid = (!scheduled || validTiming) && (heartbeat || (name.trim() && description.trim()));
+  const valid = (!scheduled || validTiming) && !!name.trim() && !!description.trim();
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid || busy || submitDisabled) return;
-        if (props.kind === "heartbeat") props.onSave({ kind: "heartbeat", frequency });
-        else props.onSave({ name: name.trim(), description, frequency: scheduled ? frequency : null });
+        props.onSave({ name: name.trim(), description, frequency: scheduled ? frequency : null });
       }}
     >
       <div className="ui-form">
         {leadingFields}
-        {!heartbeat && <>
-          <div className="dialog-field">
-            <label className="label bold" htmlFor={id}>
-              名称
-            </label>
-            <input
-              id={id}
-              type="text"
-              className="input"
-              data-dialog-autofocus
-              required
-              disabled={busy}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          <div className="dialog-field">
-            <label className="label bold" htmlFor={id + "-prompt"}>
-              提示词
-            </label>
-            <textarea
-              id={id + "-prompt"}
-              className="input textarea"
-              rows={4}
-              placeholder="输入触发时发送给会话的内容"
-              required
-              disabled={busy}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </div>
-        </>}
-        {!heartbeat && <label className="schedule-timing-toggle">
+        <div className="dialog-field">
+          <label className="label bold" htmlFor={id}>
+            名称
+          </label>
+          <input
+            id={id}
+            type="text"
+            className="input"
+            data-dialog-autofocus
+            required
+            disabled={busy}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div className="dialog-field">
+          <label className="label bold" htmlFor={id + "-prompt"}>
+            提示词
+          </label>
+          <textarea
+            id={id + "-prompt"}
+            className="input textarea"
+            rows={4}
+            placeholder="输入触发时发送给会话的内容"
+            required
+            disabled={busy}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </div>
+        <label className="schedule-timing-toggle">
           <input type="checkbox" checked={scheduled} disabled={busy} onChange={event => setScheduled(event.target.checked)} />
           定时触发
-        </label>}
-        {scheduled && <fieldset className="dialog-form-group inset-card compact ui-form" aria-label={heartbeat ? undefined : "定时触发"}>
-          {heartbeat && <legend className="label bold">触发设置</legend>}
+        </label>
+        {scheduled && <fieldset className="dialog-form-group inset-card compact ui-form" aria-label="定时触发">
           <div className="dialog-form-columns">
             <div className="dialog-field">
               <div className="schedule-frequency-label">

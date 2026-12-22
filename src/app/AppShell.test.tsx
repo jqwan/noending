@@ -38,8 +38,8 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("../api", () => ({ api: {
   desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), getSessionContext: vi.fn(), taskRead: vi.fn(),
   listProjectCards: vi.fn(), listWorkstreamCards: vi.fn(), getDefaultTool: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
-  listSkillCatalog: vi.fn(), listPackages: vi.fn(),  getWorkstreamContextState: vi.fn(), mailboxList: vi.fn(), getOperationStatus: vi.fn(),
-  getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), getProjectDetail: vi.fn(),
+  listSkillCatalog: vi.fn(), listPackages: vi.fn(),   mailboxList: vi.fn(), getOperationStatus: vi.fn(),
+  getWorkspaceSettings: vi.fn(), getProjectDetail: vi.fn(),
 } }));
 // 导航用例默认 运行工具 数据已预热，首次读取的等待由下面的独立用例覆盖。
 vi.mock("../features/agent-tools/agentToolsCache", async importOriginal => ({
@@ -74,10 +74,8 @@ beforeEach(() => {
   vi.mocked(api.listSkillCatalog).mockReset().mockResolvedValue({ resources: [], locations: [], warnings: [] });
   vi.mocked(api.listPackages).mockReset().mockResolvedValue({ packages: [], warnings: [] });
   vi.mocked(api.getDefaultTool).mockReset().mockResolvedValue(null);
-  vi.mocked(api.getWorkstreamContextState).mockReset().mockResolvedValue(null as never);
   vi.mocked(api.mailboxList).mockReset().mockResolvedValue({ items: [], unread: 0, total: 0, next_cursor: null });
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
-  vi.mocked(api.getExtractionSettings).mockReset().mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockReset().mockResolvedValue({} as never);
   Object.values(removedTargets).forEach(ids => ids.clear());
   vi.mocked(listen).mockClear();
@@ -88,7 +86,7 @@ beforeEach(() => {
   vi.mocked(api.getSessionDetail).mockReset();
   vi.mocked(api.getSessionContext).mockReset().mockImplementation(async session_id => ({
     session_id, fields: null, revision: 0, ingest_generation: 0,
-    processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false }, updated_at: null, pending: false,
+    processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, pending: false }, updated_at: null, pending: false,
   }));
   sessionPages.clear(); sessionTerminals.clear();
   localStorage.clear();
@@ -111,7 +109,7 @@ it("prepares task detail before navigation and leaves candidate reads to the dia
   let finish!: (room: Awaited<ReturnType<typeof api.taskRead>>) => void;
   vi.mocked(api.taskRead).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(<AppShell />);
-  await act(async () => { pageNavigation.navigate!({ view: "workstream", workstreamId: "task", entry: "documents" }); });
+  await act(async () => { pageNavigation.navigate!({ view: "workstream", workstreamId: "task" }); });
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
   await act(async () => { finish({ task_id: "task", title: "协作任务", items: [], dispatches: [] }); });
@@ -146,6 +144,9 @@ it("keeps icon navigation fixed and allows toggling the session sidebar in any s
   expect(screen.getByRole("complementary", { name: "会话侧边栏" })).toBeTruthy();
   expect(screen.getByRole("separator")).toBeTruthy();
   const toggle = screen.getByRole("button", { name: "收起侧边栏" });
+  const search = screen.getByRole("button", { name: "查找" });
+  expect(search.textContent).toBe("");
+  expect(search.nextElementSibling).toBe(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(document.getElementById(toggle.getAttribute("aria-controls")!)).toBe(screen.getByRole("complementary", { name: "会话侧边栏" }));
 
@@ -159,7 +160,7 @@ it("keeps icon navigation fixed and allows toggling the session sidebar in any s
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "收起侧边栏" })); });
   expect(screen.queryByRole("complementary", { name: "会话侧边栏" })).toBeNull();
   expect(screen.queryByRole("separator")).toBeNull();
-  expect(screen.getByRole("button", { name: "展开侧边栏" })).toBeTruthy();
+  expect(search.nextElementSibling).toBe(screen.getByRole("button", { name: "展开侧边栏" }));
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
   // Re-expand in projects section

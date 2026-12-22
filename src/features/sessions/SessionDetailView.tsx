@@ -6,7 +6,7 @@ import SummaryExtractionActions from "./SummaryExtractionActions";
 import SessionDetailPanel from "./SessionDetailPanel";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailSection } from "../../components/DetailSection";
-import { useOperationState, refreshOperationStatus } from "../../hooks/useOperationState";
+import Notice from "../../components/Notice";
 import { MailboxHistory } from "./MailboxMessages";
 import { removedTargets } from "../../app/removedTargets";
 import SummaryContent, { summaryMarkdown, SummaryControls, useSummaryExpansion } from "./SummaryContent";
@@ -17,7 +17,7 @@ import { api } from "../../api";
 
 import PageHeader from "../../layout/PageHeader";
 import AgentToolIcon from "../../components/AgentToolIcon";
-import { contextUpdateErrorCopyText, contextUpdateErrorDetails, copyToClipboard, useRefreshSignal } from "../../components/common";
+import { copyToClipboard, useRefreshSignal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
@@ -58,10 +58,8 @@ export default function SessionDetailView({
   /** Current summary content is generated from session history. */
   const [sessionCtx, setSessionCtx] = useState<SessionContextView | null>(() => sessionContextCache.get(sessionId) ?? null);
   const summaryExpansion = useSummaryExpansion(sessionCtx?.fields?.summary);
-  const operation = useOperationState("summary", "session", sessionId);
-  const [ctxBusy, setCtxBusy] = useState<"update" | "regenerate" | false>(false);
-  const [ctxReadError, setCtxReadError] = useState<ReturnType<typeof contextUpdateErrorDetails> | null>(null);
-  const [ctxError, setCtxError] = useState<ReturnType<typeof contextUpdateErrorDetails> | null>(null);
+  const [ctxReadError, setCtxReadError] = useState(false);
+  const refreshRequest = useRef(0);
   const currentSessionId = useRef(sessionId);
   // 已归档动作（Session Lifecycle & Deletion）：执行中的 busy、
   // 以及从详情页直接发起的删除 Modal。归档的确认与执行在
@@ -70,9 +68,7 @@ export default function SessionDetailView({
   const [purgeOpen, setPurgeOpen] = useState(false);
 
   useEffect(() => {
-    setCtxError(null);
-    setCtxReadError(null);
-    setCtxBusy(false);
+    setCtxReadError(false);
     if (currentSessionId.current !== sessionId) {
       currentSessionId.current = sessionId;
       setDetail(sessionDetailCache.get(sessionId) ?? null);
@@ -82,22 +78,25 @@ export default function SessionDetailView({
 
   /** 打开 / 刷新这一页：详情与 Session Context 都是纯读取。 */
   const refresh = useCallback(() => {
+    // 委托回执与同步都能触发刷新，旧请求不得覆盖刚保存的摘要。
+    const request = ++refreshRequest.current;
+    const isCurrent = () => request === refreshRequest.current && !removedTargets.sessions.has(sessionId);
     api.getSessionDetail(sessionId)
       .then((d) => {
-        if (removedTargets.sessions.has(sessionId)) return;
+        if (!isCurrent()) return;
         sessionDetailCache.set(sessionId, d);
         setDetail(d);
         setFailed(false);
       })
-      .catch((e) => { console.error(e); setFailed(true); });
+      .catch((e) => { if (isCurrent()) { console.error(e); setFailed(true); } });
     api.getSessionContext(sessionId)
       .then((c) => {
-        if (removedTargets.sessions.has(sessionId)) return;
+        if (!isCurrent()) return;
         sessionContextCache.set(sessionId, c);
         setSessionCtx(c);
-        setCtxReadError(null);
+        setCtxReadError(false);
       })
-      .catch((e) => { console.error(e); setCtxReadError(contextUpdateErrorDetails(e)); });
+      .catch(() => { if (isCurrent()) setCtxReadError(true); });
   }, [sessionId]);
   useEffect(refresh, [refresh]);
   useRefreshSignal(refresh);
@@ -137,37 +136,6 @@ export default function SessionDetailView({
   }
   const { session } = detail;
 
-  /** 一次点击 → 最多启动一次 运行工具 → 一份新的 Markdown 摘要。失败按后端原因给可行动文案。 */
-  const updateSummary = async (regenerate = false) => {
-    if (ctxBusy || operation.busy || operation.checking) return;
-    const updateSessionId = sessionId;
-    setCtxBusy(regenerate ? "regenerate" : "update");
-    setCtxReadError(null);
-    setCtxError(null);
-    try {
-      const out = regenerate
-        ? await api.regenerateSessionContext(updateSessionId)
-        : await api.updateSessionContext(updateSessionId);
-      if (currentSessionId.current !== updateSessionId) return;
-      showToast(
-        out.status === "no_change"
-          ? "没有新内容，摘要保持不变"
-          : out.status === "skipped"
-            ? "没有新的摘要内容"
-            : regenerate ? "已重新生成摘要" : "已更新摘要",
-      );
-      refresh();
-    } catch (e) {
-      console.error(e);
-      if (currentSessionId.current === updateSessionId) {
-        setCtxError(contextUpdateErrorDetails(e));
-      }
-    } finally {
-      await refreshOperationStatus(true);
-      if (currentSessionId.current === updateSessionId) setCtxBusy(false);
-    }
-  };
-
   /** 复制当前摘要：保留 Markdown 原文。 */
   const copyContext = async () => {
     if (!sessionCtx?.fields) return;
@@ -197,13 +165,6 @@ export default function SessionDetailView({
   /** 派生链自带的路径与 Project。 */
   const workspacePath = detail.workspace_path;
   const hasMessages = detail.ingested_message_sequence > 0;
-
-  /** 更新处理增量；重新生成即使没有增量也可从完整历史重建。归档不影响这两项操作。 */
-  const canUpdateSummary =
-    sessionCtx !== null
-    && hasMessages
-    && sessionCtx.pending;
-  const canRegenerateSummary = sessionCtx !== null && hasMessages;
 
   return (
     <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main session-detail detail-page">
@@ -255,43 +216,24 @@ export default function SessionDetailView({
                     <Icon name="copy" />
                   </button>
                 )}
-                <SummaryExtractionActions key={sessionId} kind="session" id={sessionId}
-                  showUpdate={canUpdateSummary} showRegenerate={canRegenerateSummary}
-                  disabled={operation.checking || operation.busy || !!ctxBusy} statusError={operation.error}
-                  busy={ctxBusy} running={operation.busy} onBackground={updateSummary} />
-              </>} status={<>
-      <SummaryDelegationStatus key={sessionId} kind="session" id={sessionId} onSaved={refresh} />
-      {sessionCtx?.pending && (
-              <div className="small muted">
-                有新消息待并入摘要。
-              </div>
-            )}
-      {ctxReadError && (
-              <div className="badge warn" style={{ overflowWrap: "anywhere" }}>
-                {ctxReadError.message}
-              </div>
-            )}
-      {ctxError && (
-              <div className="badge warn" style={{ overflowWrap: "anywhere", display: "flex", gap: 8, alignItems: "center" }}>
-                <span>{ctxError.message}{ctxError.operationId ? ` · 操作 ID ${ctxError.operationId}` : ""}</span>
-                {ctxError.operationId && (
-                  <button className="btn small ghost" onClick={async () => {
-                    const ok = await copyToClipboard(contextUpdateErrorCopyText(ctxError));
-                    showToast(ok ? "已复制错误详情" : "复制失败");
-                  }}>复制错误详情</button>
+                {hasMessages && sessionCtx && (
+                  <SummaryExtractionActions key={sessionId} id={sessionId} pending={sessionCtx.pending}
+                    targetProject={workspacePath?.project_id ?? session.project_id} archived={archived} />
                 )}
-              </div>
-            )}
-    </>}>
-
+              </>} status={<>
+                <SummaryDelegationStatus key={sessionId} id={sessionId} onCompleted={refresh} />
+                {sessionCtx?.pending && <div className="small muted">有新消息待并入摘要。</div>}
+                {ctxReadError && <Notice>读取会话摘要失败。
+                  <button type="button" className="btn small ghost" onClick={refresh}>重试读取摘要</button>
+                </Notice>}
+              </>}>
             {sessionCtx && sessionCtx.fields ? (
               <DetailContent label="会话摘要内容" className="md-body">
-                <SummaryContent expansion={summaryExpansion}
-                 >
+                <SummaryContent expansion={summaryExpansion}>
                   {sessionCtx.fields?.summary ?? {items:[]}}
                 </SummaryContent>
               </DetailContent>
-            ) : sessionCtx === null ? (
+            ) : ctxReadError ? null : sessionCtx === null ? (
               <div className="skeleton" style={{ height: 48, borderRadius: "var(--radius-md)" }} />
             ) : (
               <div className="detail-empty">

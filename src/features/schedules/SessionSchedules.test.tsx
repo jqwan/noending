@@ -22,7 +22,7 @@ vi.mock("../../api", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 const draft: ScheduleDefinition = {
-  name: "NoEnding 心跳",
+  name: "每日检查",
   description: "请查收本次会话的来信",
   frequency: { kind: "interval", minutes: 30 },
 };
@@ -61,7 +61,7 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   fireEvent.click(await screen.findByRole("button", { name: "从模板添加指令" }));
   const next = screen.getByRole("button", { name: "继续" });
   expect(next).toHaveProperty("disabled", true);
-  fireEvent.click(await screen.findByRole("radio", { name: "NoEnding 心跳" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "每日检查" }));
   expect(screen.getByText(draft.description)).toBeTruthy();
   fireEvent.click(next);
   const dialog = within(await screen.findByRole("dialog", { name: "添加指令" }));
@@ -75,7 +75,6 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加指令" })).toBeNull());
   fireEvent.click(await screen.findByRole("button", { name: "指令（1）" }));
   await screen.findByRole("region", { name: "会话指令" });
-  expect(screen.queryByRole("button", { name: "新建心跳" })).toBeNull();
   expect(api.saveSessionSchedule).toHaveBeenCalledWith(
     "s",
     null,
@@ -143,14 +142,14 @@ it("sets a custom monthly template with visual controls and previews it before s
   vi.mocked(api.previewSchedule).mockRejectedValueOnce("无法识别规则").mockResolvedValue(2000000000);
   const navigate = vi.fn();
   const board = render(<TemplateBoard tab="schedule-templates" navigate={navigate} />);
-  fireEvent.click(await screen.findByRole("button", { name: "NoEnding 心跳" }));
+  fireEvent.click(await screen.findByRole("button", { name: "每日检查" }));
   const route = { view: "schedule-template", templateId: "template", initialTitle: draft.name } as const;
   expect(navigate).toHaveBeenCalledWith(route);
   expect(screen.queryByRole("dialog")).toBeNull();
   board.unmount();
   await prepareRouteModule(route);
   render(<Router route={route} actionSeq={0} navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(await screen.findByRole("heading", { name: "NoEnding 心跳" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "每日检查" })).toBeTruthy();
   expect(screen.getByText(draft.description)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "编辑指令模板" }));
   fireEvent.click(screen.getByRole("button", { name: /重复频率/ }));
@@ -192,7 +191,7 @@ it.each([
     next_at: 2_000_000_100, last_at: null, last_result: null, finished: false,
   }]);
   render(<SessionSchedules sessionId="s" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^NoEnding 心跳/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^每日检查/ }));
   const form = within(screen.getByRole("dialog", { name: "编辑指令" }));
   if (graphic) {
     expect(form.getByLabelText("触发时间")).toHaveProperty("value", "09:00");
@@ -240,7 +239,6 @@ it("shows why scheduling is unavailable and enables creation after the terminal 
   ));
 });
 
-
 it("filters templates by frequency and supports name sorting in list view", async () => {
   vi.mocked(api.listScheduleTemplates).mockResolvedValue([
     { id: "z", definition: { ...draft, name: "Zulu" } },
@@ -269,7 +267,7 @@ it("keeps schedule edits when dismissing a template confirmation", async () => {
     next_at: 2000000000, last_at: null, last_result: null, finished: false,
   }]);
   render(<SessionSchedules sessionId="s" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^NoEnding 心跳/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^每日检查/ }));
   const editor = within(screen.getByRole("dialog", { name: "编辑指令" }));
   const prompt = editor.getByRole("textbox", { name: "提示词" });
   fireEvent.change(prompt, { target: { value: "暂未保存的提示词" } });

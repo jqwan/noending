@@ -742,53 +742,33 @@ fn a_pass_attaches_sessions_whose_directory_was_registered_later() {
 
 /// The adapter's source verdict follows the actual file's presence on disk.
 #[test]
-fn the_source_verdict_follows_the_file_on_disk() {
-    let dir = unique_dir("verdict-src");
-    let file = dir.join("session.jsonl");
-    std::fs::write(&file, "transcript\n").unwrap();
-    let session_at = |path: &Path| Session {
-        id: "s".into(),
-        agent: AgentTool::Codex,
-        root_native_session_id: "root".into(),
-        title: None,
-        cwd: None,
-        workspace_path_id: None,
-        project_id: None,
-        forked_from_session_id: None,
-        started_at: None,
-        last_activity_at: None,
-        last_conversation_at: None,
-        archived_at: None,
-        source_kind: "test".into(),
-        source_path: path.to_string_lossy().to_string(),
-        metadata: serde_json::json!({}),
-        source_file_identity: String::new(),
-        source_generation: 0,
-        source_byte_offset: 0,
-        source_last_seen_size: 0,
-        source_mtime: None,
-        source_prefix_hash: String::new(),
-        source_tail_hash: String::new(),
-        fact_generation: 0,
-        latest_message_seq: 0,
-    };
-
-    let adapter = adapter_for(AgentTool::Codex);
-    assert_eq!(
-        adapter.inspect_session_source(&session_at(&file)).unwrap(),
-        noending::domain::SourceAvailability::Present
-    );
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(
-        adapter.inspect_session_source(&session_at(&file)).unwrap(),
-        noending::domain::SourceAvailability::Missing
-    );
-
-    // A directory is a non-regular file: Unavailable — any doubt ≠ missing.
-    assert_eq!(
-        adapter.inspect_session_source(&session_at(&dir)).unwrap(),
-        noending::domain::SourceAvailability::Unavailable
-    );
+fn file_backed_adapters_distinguish_present_missing_and_unavailable_sources() {
+    use noending::domain::SourceAvailability::{Missing, Present, Unavailable};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.jsonl");
+    for agent in [AgentTool::Codex, AgentTool::ClaudeCode, AgentTool::Pi] {
+        let adapter = adapter_for(agent);
+        let mut session = support::session("s".into(), agent, "root");
+        session.source_path = file.to_string_lossy().into_owned();
+        std::fs::write(&file, "transcript\n").unwrap();
+        assert_eq!(
+            adapter.inspect_session_source(&session).unwrap(),
+            Present,
+            "{agent:?}"
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            adapter.inspect_session_source(&session).unwrap(),
+            Missing,
+            "{agent:?}"
+        );
+        session.source_path = dir.path().to_string_lossy().into_owned();
+        assert_eq!(
+            adapter.inspect_session_source(&session).unwrap(),
+            Unavailable,
+            "{agent:?}"
+        );
+    }
 }
 
 #[test]

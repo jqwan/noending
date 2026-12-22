@@ -4,7 +4,7 @@ import { clearAgentToolsCache } from "../agent-tools/agentToolsCache";
 import { clearRuntimeCatalog } from "../agent-tools/useAgentRuntime";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runtimeFixture } from "../agent-tools/runtimeFixtures";
+import { runtimeFixture, toolStatus } from "../agent-tools/runtimeFixtures";
 import NewSessionView from "./NewSessionView";
 import { api } from "../../api";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,94 +13,14 @@ import type { PathProbe, ProjectCardData, ProjectDetailData } from "../../types"
 const probeFixture: PathProbe = {raw: "/tmp/agents/mora", status: "ok", canonical_path: "/tmp/agents/mora", exists: true, git_state: "none", git_kind: null, project: null};
 
 const mockToolStatus = {
-  codex: {
-    name: "Codex",
-    detected: true,
-    executable: "/usr/local/bin/codex",
-    version: "0.1.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-    resume_open_method: "terminal" as const,
-  },
-  claude_code: {
-    name: "Claude Code",
-    detected: true,
-    executable: "/usr/local/bin/claude",
-    version: "1.0.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-    resume_open_method: "terminal" as const,
-  },
-  pi: {
-    name: "Pi",
-    detected: true,
-    executable: "/usr/local/bin/pi",
-    version: "0.2.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-    resume_open_method: "terminal" as const,
-  },
-  antigravity: {
-    name: "Antigravity",
-    detected: true,
-    executable: "/usr/local/bin/agy",
-    version: "2.0.0",
-    terminal_cli: true,
-    launch_enabled: true,
-    desktop_app: "Antigravity",
-    desktop_app_present: true,
-    resume_open_method: "terminal" as const,
-  },
-  workbuddy: {
-    name: "WorkBuddy",
-    detected: false,
-    executable: null,
-    version: null,
-    terminal_cli: false,
-    launch_enabled: true,
-    desktop_app: "WorkBuddy",
-    desktop_app_present: true,
-    resume_open_method: "desktop" as const,
-  },
-  qoder: {
-    name: "Qoder",
-    detected: false,
-    executable: null,
-    version: null,
-    terminal_cli: false,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-    resume_open_method: "terminal" as const,
-  },
-  dsh: {
-    name: "DSH",
-    detected: false,
-    executable: null,
-    version: null,
-    terminal_cli: false,
-    launch_enabled: true,
-    desktop_app: null,
-    desktop_app_present: false,
-    resume_open_method: "terminal" as const,
-  },
-  zcode: {
-    name: "ZCode",
-    detected: false,
-    executable: null,
-    version: null,
-    terminal_cli: false,
-    launch_enabled: true,
-    desktop_app: "ZCode",
-    desktop_app_present: true,
-    resume_open_method: "desktop" as const,
-  },
+  codex: toolStatus("Codex", { executable: "/usr/local/bin/codex", version: "0.1.0" }),
+  claude_code: toolStatus("Claude Code", { executable: "/usr/local/bin/claude", version: "1.0.0" }),
+  pi: toolStatus("Pi", { executable: "/usr/local/bin/pi", version: "0.2.0" }),
+  antigravity: toolStatus("Antigravity", { executable: "/usr/local/bin/agy", version: "2.0.0", desktop_app: "Antigravity" }),
+  workbuddy: toolStatus("WorkBuddy", { desktop_app: "WorkBuddy" }),
+  qoder: toolStatus("Qoder"),
+  dsh: toolStatus("DSH"),
+  zcode: toolStatus("ZCode", { desktop_app: "ZCode" }),
 };
 
 vi.mock("../../api", () => ({

@@ -108,20 +108,24 @@ fn session_permissions(
         .map(|id| db.get_project(id))
         .transpose()?
         .flatten();
-    let (history, files, tasks) = if a.active_agent {
-        ("ordinary_projects", "ordinary_projects", "workspace")
+    let (history, tasks) = if a.active_agent {
+        ("ordinary_projects", "workspace")
     } else if a.own_project.as_ref().is_some_and(|id| a.project_read(id)) {
-        ("project", "project", "project")
+        ("project", "project")
+    } else if a.can_lead() {
+        ("self", "self")
     } else {
-        ("self", "none", "none")
+        ("self", "none")
     };
-    Ok(json!({
-        "session_id":session_id, "agent_id":a.agent_id,
-        "project_id":a.own_project, "project_name":project.map(|p|p.name),
-        "history_scope":history, "file_scope":files, "task_scope":tasks,
-        "can_dispatch":a.can_lead(),"managed_task_ids":a.managed,
-        "can_edit_documents":tasks!="none","mailbox_scope":"self"
-    }))
+    let mut info = crate::cli::authority::collaboration_capabilities(db, &a)?;
+    info["session_id"] = json!(session_id);
+    info["agent_id"] = json!(a.agent_id);
+    info["project_id"] = json!(a.own_project);
+    info["project_name"] = json!(project.map(|p| p.name));
+    info["history_scope"] = json!(history);
+    info["task_scope"] = json!(if a.can_lead() { tasks } else { "none" });
+    info["mailbox_scope"] = json!("self");
+    Ok(info)
 }
 
 #[tauri::command]
@@ -166,13 +170,52 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
 
     let inspect = |id| session_permissions(&db, &home, id).unwrap();
     assert_eq!(inspect("s")["history_scope"], "project");
-    assert_eq!(inspect("s")["can_dispatch"], true);
+    assert_eq!(inspect("s")["can_lead"], true);
+    assert_eq!(inspect("s")["can_dispatch"], false);
+    assert_eq!(inspect("s")["supports_instruction"], true);
+    assert_eq!(inspect("s")["supports_auto_resume"], false);
+    assert_eq!(inspect("alone")["can_lead"], true);
+    assert_eq!(inspect("alone")["supports_instruction"], true);
+    assert_eq!(inspect("alone")["supports_auto_assign"], false);
+    assert_eq!(inspect("s")["supports_auto_assign"], true);
+    assert_eq!(inspect("alone")["task_scope"], "self");
     assert_eq!(inspect("alone")["can_dispatch"], false);
     assert_eq!(inspect("alone")["history_scope"], "self");
+    db.write().execute_batch("
+        INSERT INTO projects(id,name,created_at,updated_at) VALUES ('noending-system','system','now','now');
+        INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('extra','/extra','profile'), ('system','/system','noending-system');
+        INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+            VALUES ('extra','codex','extra','jsonl','extra','extra'), ('system','codex','system','jsonl','system','system');
+        INSERT INTO workstreams(id, title, status, created_at, updated_at,lead_session_id)
+            VALUES('t','owned','active','now','now','alone');
+        INSERT INTO workstream_projects(workstream_id,project_id) VALUES('t','work');
+    ").unwrap();
+    for id in ["extra", "system"] {
+        let card = inspect(id);
+        assert_eq!(card["can_lead"], false);
+        assert_eq!(card["task_scope"], "none");
+        assert_eq!(card["supports_instruction"], false);
+    }
+    let standalone = || Access::load(&db, &home, "alone").unwrap();
+    assert!(standalone().can_launch_in("work"));
+    assert_eq!(inspect("alone")["can_dispatch"], true);
+    assert!(inspect("alone").get("managed_tasks").is_none());
+    db.set_setting("plugins.noending.codex", "disabled")
+        .unwrap();
+    assert!(!standalone().can_launch_in("work"));
+    assert!(!standalone().manages_task("t"));
+    assert_eq!(inspect("alone")["can_lead"], false);
+    assert_eq!(inspect("s")["supports_instruction"], false);
+    assert_eq!(inspect("review")["task_scope"], "none");
+    assert_eq!(inspect("s")["plugin_enabled"], false);
+    db.set_setting("plugins.noending.codex", "enabled").unwrap();
+    assert!(standalone().manages_task("t"));
     let card = inspect("review");
     assert_eq!(card["project_name"], "Reviewer");
+    assert_eq!(card["supports_instruction"], true);
+    assert_eq!(card["supports_auto_assign"], false);
     assert_eq!(card["history_scope"], "ordinary_projects");
-    assert_eq!(card["can_dispatch"], true);
+    assert_eq!(card["can_lead"], true);
     assert!(card.get("positions").is_none());
     let access = Access::load(&db, &home, "review").unwrap();
     assert!(access.session_read("s"));
@@ -182,6 +225,7 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
     crate::lifecycle::archive_session(&db, "review").unwrap();
     let card = inspect("review");
     assert_eq!(card["history_scope"], "self");
+    assert_eq!(card["can_lead"], false);
     assert_eq!(card["can_dispatch"], false);
     assert!(!Access::load(&db, &home, "review")
         .unwrap()

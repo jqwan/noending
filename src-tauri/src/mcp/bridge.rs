@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 struct Lookup {
     /// Omit for a compact list. Supply an exact name for its argument schema.
     name: Option<String>,
-    /// Read an official Skill page on demand, e.g. index, task, workflow or mailbox.
+    /// Read an official Skill page on demand, e.g. index, tasks, execution or mailbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guide: Option<String>,
 }
@@ -55,7 +55,7 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","List on-demand tools, pass name for its schema, or guide for a bundled NoEnding Skill page. Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
+        Spec::new("workspace_tools","List on-demand tools, pass name for its schema, or guide=index for NoEnding guides (mailbox, tasks, brief, memory, extraction). Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
         Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
         Spec::new("workspace_write","Run an authorized change from workspace_tools. Keep request_id outside arguments.",true,true, |p:Invocation| wrap(Operation::Write(p))),
     ]
@@ -237,7 +237,6 @@ mod tests {
             can_lead: true,
             manages: true,
             tasks: true,
-            documents: true,
         };
         let Resolution::Catalog(schema) =
             request(json!({"kind":"discover","name":"task_assign"}), manager).unwrap()
@@ -417,7 +416,6 @@ mod tests {
         let ordinary = Scope {
             can_lead: true,
             tasks: true,
-            documents: true,
             ..Default::default()
         };
         let manager = Scope {
@@ -440,9 +438,9 @@ mod tests {
             };
             for (name, allowed) in [
                 ("task_get", scope.tasks),
-                ("document_save", scope.documents),
                 ("task_create", scope.can_lead),
                 ("task_assign", scope.manages),
+                ("task_transfer", scope.manages),
                 ("session_start", scope.agent || scope.manages),
                 ("mailbox_reply", true),
                 ("wake_pull", true),
@@ -484,21 +482,13 @@ mod tests {
                 .code,
             "invalid_arguments"
         );
-        for legacy in [
-            "team_show",
-            "room_join",
-            "task_item_note",
-            "task_space_write",
-            "object_archive",
-        ] {
-            assert_eq!(
-                resolve("workspace_tools", json!({"name":legacy}), manager)
-                    .err()
-                    .unwrap()
-                    .code,
-                "tool_unavailable"
-            );
-        }
+        assert_eq!(
+            resolve("workspace_tools", json!({"name":"unknown_tool"}), manager)
+                .err()
+                .unwrap()
+                .code,
+            "tool_unavailable"
+        );
         let mut nested = request;
         nested["arguments"]["request_id"] = json!("override");
         assert_eq!(

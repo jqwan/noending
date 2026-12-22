@@ -1,4 +1,4 @@
-use super::{require_heartbeat_session, require_terminal, Definition, Trigger};
+use super::{require_terminal, PromptDefinition, Trigger};
 use crate::{
     commands::{noending_home, resume_in_background, AppState},
     error::{other, AppError, Result},
@@ -72,16 +72,13 @@ fn dispatch(
     app: &AppHandle,
     db: &Db,
     session: &str,
-    definition: &Definition,
+    definition: &PromptDefinition,
     trigger: Trigger,
     claim: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Delivery> {
     let registry = app.state::<TerminalRegistry>();
     if !super::active_session(&db.read(), session)? {
         return Err(other("会话或所属智能体已失效，无法触发指令"));
-    }
-    if matches!(definition, Definition::Heartbeat(_)) {
-        require_heartbeat_session(&db.read(), session)?;
     }
     if trigger == Trigger::Scheduled && !crate::packages::official::session_enabled(db, session)? {
         return Ok(Delivery::Waiting(
@@ -158,7 +155,7 @@ impl Due {
         ).optional()?)
     }
 
-    fn claim(&self, db: &Db, id: &str, now: i64, definition: &Definition) -> Result<()> {
+    fn claim(&self, db: &Db, id: &str, now: i64, definition: &PromptDefinition) -> Result<()> {
         self.advance(db, id, now, definition, true)
     }
 
@@ -167,11 +164,12 @@ impl Due {
         db: &Db,
         id: &str,
         now: i64,
-        definition: &Definition,
+        definition: &PromptDefinition,
         notify: bool,
     ) -> Result<()> {
         let next = definition
-            .frequency()
+            .frequency
+            .as_ref()
             .ok_or_else(|| other("该指令未设置定时触发"))?
             .next(now)?;
         let changed = db.write().execute(
@@ -189,7 +187,7 @@ impl Due {
         db: &Db,
         id: &str,
         now: i64,
-        deliver: impl FnOnce(&Definition, &mut dyn FnMut() -> Result<()>) -> Result<Delivery>,
+        deliver: impl FnOnce(&PromptDefinition, &mut dyn FnMut() -> Result<()>) -> Result<Delivery>,
     ) -> Result<bool> {
         let definition = serde_json::from_str(&self.raw)?;
         let mut claimed = false;
@@ -232,13 +230,13 @@ impl Due {
     }
 }
 
-fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<Definition> {
+fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<PromptDefinition> {
     db.tx(|tx| {
         if !super::active_session(tx,session)? {
             return Err(other("会话或所属智能体已失效，无法触发指令"));
         }
         let raw: String = tx.query_row(
-            "SELECT definition FROM session_schedules WHERE id=? AND session_id=? AND json_extract(definition,'$.kind') IS NULL",
+            "SELECT definition FROM session_schedules WHERE id=? AND session_id=?",
             params![id, session], |row| row.get(0),
         ).optional()?.ok_or_else(|| other("会话指令不存在"))?;
         let definition = serde_json::from_str(&raw)?;
@@ -326,12 +324,12 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
 mod tests {
     use super::*;
     use crate::schedules::{
-        agent_heartbeats, apply_template, delete_prompt_schedule, session_schedules,
-        set_schedule_enabled, write_schedule, Definition, Frequency, PromptDefinition,
+        apply_template, session_schedules, set_schedule_enabled, write_schedule, Frequency,
+        PromptDefinition,
     };
     use chrono::{Local, TimeZone};
 
-    fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, Definition)>> {
+    fn reserve(db: &Db, id: &str, now: i64) -> Result<Option<(String, PromptDefinition)>> {
         let Some(due) = Due::load(db, id, now)? else {
             return Ok(None);
         };
@@ -347,11 +345,11 @@ mod tests {
             "s",
             None,
             None,
-            &Definition::Prompt(PromptDefinition {
+            &PromptDefinition {
                 name: "检查".into(),
                 description: "正文".into(),
                 frequency: Some(frequency),
-            }),
+            },
             true,
             100,
         )
@@ -494,7 +492,7 @@ mod tests {
         let template = "scheduled-check";
         let mut draft = PromptDefinition {
             name: "检查来信".into(),
-            description: "【心跳】".into(),
+            description: "自定义正文".into(),
             frequency: Some(Frequency::Interval { minutes: 30 }),
         };
         let raw = serde_json::to_string(&draft).unwrap();
@@ -505,16 +503,7 @@ mod tests {
             )
             .unwrap();
         draft.frequency = Some(Frequency::Once { at: 180 });
-        write_schedule(
-            &db.write(),
-            "s",
-            None,
-            Some(template),
-            &Definition::Prompt(draft.clone()),
-            true,
-            120,
-        )
-        .unwrap();
+        write_schedule(&db.write(), "s", None, Some(template), &draft, true, 120).unwrap();
         let id: String = db
             .read()
             .query_row("SELECT id FROM session_schedules", [], |r| r.get(0))
@@ -547,7 +536,7 @@ mod tests {
             "s",
             Some(&id),
             Some(template),
-            &Definition::Prompt(draft.clone()),
+            &draft,
             true,
             720
         )
@@ -559,7 +548,7 @@ mod tests {
             "s",
             Some(&id),
             Some(template),
-            &Definition::Prompt(draft),
+            &draft,
             true,
             720,
         )
@@ -655,16 +644,7 @@ mod tests {
                 params![template, serde_json::to_string(&draft).unwrap()],
             )
             .unwrap();
-        write_schedule(
-            &db.write(),
-            "s",
-            None,
-            Some(template),
-            &Definition::Prompt(draft.clone()),
-            true,
-            100,
-        )
-        .unwrap();
+        write_schedule(&db.write(), "s", None, Some(template), &draft, true, 100).unwrap();
         let id = session_schedules(&db, "s").unwrap()[0].id.clone();
         let state = || {
             let row = session_schedules(&db, "s").unwrap().pop().unwrap();
@@ -719,91 +699,5 @@ mod tests {
             .unwrap();
         assert!(reserve_manual(&db, "s", &id, 321).is_err());
         assert_eq!(state(), (None, false, Some(310)));
-    }
-
-    #[test]
-    fn heartbeat_requires_an_archive_and_delivers_only_the_fixed_message() {
-        let root = std::env::temp_dir().join(format!(
-            "noending-heartbeat-schedule-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let db = Db::open(&root.join("db.sqlite")).unwrap();
-        let value = serde_json::json!({"kind": "heartbeat", "frequency": {"kind": "interval", "minutes": 5}});
-        let heartbeat: Definition = serde_json::from_value(value.clone()).unwrap();
-        let mut with_prompt = value.clone();
-        with_prompt["description"] = "用户输入的提示词".into();
-        assert!(serde_json::from_value::<Definition>(with_prompt).is_err());
-        db.write()
-            .execute_batch(
-                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
-             VALUES ('s','codex','root','test','source');",
-            )
-            .unwrap();
-        assert!(write_schedule(&db.write(), "s", None, None, &heartbeat, true, 100).is_err());
-        db.write().execute_batch(
-            "INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','档案','now','now');
-             INSERT INTO workspace_paths(id,canonical_path,project_id) VALUES ('archive','/archive','p');
-             INSERT INTO project_agents(agent_id,project_id,workspace_path_id)
-             VALUES ('3264f753-f5b8-48a8-8220-2bc635e80d0b','p','archive');
-             UPDATE sessions SET workspace_path_id='archive' WHERE id='s';"
-        ).unwrap();
-        assert!(write_schedule(
-            &db.write(),
-            "s",
-            None,
-            Some("template"),
-            &heartbeat,
-            true,
-            100
-        )
-        .is_err());
-        write_schedule(&db.write(), "s", None, None, &heartbeat, true, 100).unwrap();
-        let (id, raw): (String, String) = db
-            .read()
-            .query_row("SELECT id,definition FROM session_schedules", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&raw).unwrap(),
-            value
-        );
-        let agent_id = uuid::Uuid::parse_str("3264f753-f5b8-48a8-8220-2bc635e80d0b").unwrap();
-        let prompt = Definition::Prompt(PromptDefinition {
-            name: "检查进度".into(),
-            description: "核对发布进度".into(),
-            frequency: Some(Frequency::Interval { minutes: 30 }),
-        });
-        write_schedule(&db.write(), "s", None, None, &prompt, false, 100).unwrap();
-        let commands = session_schedules(&db, "s").unwrap();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].definition.name, "检查进度");
-        delete_prompt_schedule(&db.write(), "s", &commands[0].id).unwrap();
-        assert!(session_schedules(&db, "s").unwrap().is_empty());
-        assert!(delete_prompt_schedule(&db.write(), "s", &id).is_err());
-        let heartbeats = agent_heartbeats(&db, agent_id).unwrap();
-        assert_eq!(heartbeats.len(), 1);
-        let response = serde_json::to_value(&heartbeats[0]).unwrap();
-        assert_eq!(response["session_id"], "s");
-        assert_eq!(response["id"], id);
-        assert_eq!(response["definition"], value);
-        assert!(agent_heartbeats(&db, uuid::Uuid::new_v4())
-            .unwrap()
-            .is_empty());
-        let (session, reserved) = reserve(&db, &id, 400).unwrap().unwrap();
-        assert_eq!(session, "s");
-        assert_eq!(reserved.delivery_text(Trigger::Scheduled), "【唤醒】");
-        assert!(reserve(&db, &id, 401).unwrap().is_none());
-        set_schedule_enabled(&db.write(), "s", &id, false, 400).unwrap();
-        db.write()
-            .execute(
-                "UPDATE sessions SET workspace_path_id=NULL WHERE id='s'",
-                [],
-            )
-            .unwrap();
-        assert!(set_schedule_enabled(&db.write(), "s", &id, true, 400).is_err());
-        assert!(agent_heartbeats(&db, agent_id).unwrap().is_empty());
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,3 +1,4 @@
+import { detail, session as makeSession } from "./sessionFixtures";
 import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -8,8 +9,6 @@ import { sessionDetailCache, sessionContextCache } from "./sessionDetailCache";
 import { viewState } from "../../hooks/useViewState";
 import { api } from "../../api";
 import type {
-  Session,
-  SessionDetail,
   SessionMessage,
   SessionMessageMark,
   SessionMessageWindow,
@@ -51,7 +50,7 @@ beforeEach(() => {
   vi.mocked(api.getToolStatus).mockResolvedValue({});
   vi.mocked(api.getSessionContext).mockResolvedValue({ session_id: "me", fields: null, revision: 0, ingest_generation: 0,
     processed_through_seq: 0, latest_message_seq: 0, updated_at: null, pending: false,
-    freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, scope_changed: false, pending: false } });
+    freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, pending: false } });
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   viewState.clear(); localStorage.clear(); sessionDetailCache.clear(); sessionContextCache.clear();
 });
@@ -61,47 +60,8 @@ afterEach(() => {
   viewState.clear(); localStorage.clear(); sessionDetailCache.clear(); sessionContextCache.clear();
 });
 
-function session(id: string): Session {
-  return {
-    id,
-    agent: "codex",
-    root_native_session_id: `${id}-agent`,
-    title: "重构会话消息",
-    cwd: null,
-    project_id: null,
-    workspace_path_id: null,
-    forked_from_session_id: null,
-    started_at: null,
-    last_activity_at: null,
-    last_conversation_at: null,
-    archived_at: null,
-        source_kind: "codex_rollout",
-        source_path: "/tmp/rollout.jsonl",
-        metadata: {},
-        source_file_identity: "identity",
-        source_generation: 1,
-        source_byte_offset: 100,
-        source_last_seen_size: 100,
-        source_mtime: null,
-        source_prefix_hash: "",
-        source_tail_hash: "",
-        fact_generation: 1,
-        latest_message_seq: 2,
-
-  };
-}
-
-function detail(me: Session): SessionDetail {
-  return {
-    session: me,
-    workspace_path: null,
-    ingested_message_sequence: 0,
-    processed_message_sequence: 0,
-    source_status: "present",
-    can_resume: true,
-    forked_from: null,
-
-  };
+function session(id: string) {
+  return makeSession(id, { title: "重构会话消息" });
 }
 
 function message(
@@ -159,7 +119,7 @@ it("searches only this session from its header and opens the original unread mai
   vi.mocked(api.searchSessionMailbox).mockResolvedValue({ items: [
     { id: "old-mail", session_id: "me", title: "用户", timestamp: "2026-11-20T12:00:00Z", snippet: "「交接」…" },
   ], has_more: false });
-  vi.mocked(api.getSessionMailboxMessage).mockResolvedValue({ id: "old-mail", origin: "user", recipient_session_id: "me", sender_session_id: null,
+  vi.mocked(api.getSessionMailboxMessage).mockResolvedValue({ id: "old-mail", kind:"normal", origin: "user", recipient_session_id: "me", sender_session_id: null,
     body: "交接内容的全文", created_at: "2026-11-20T12:00:00Z", read_at: null, revision: 0 });
   await renderConversation();
   const trigger = screen.getByRole("button", { name: "搜索当前会话" });
@@ -288,36 +248,6 @@ function fakeRows(container: HTMLElement, rowHeight = 100, clientHeight = 150) {
   return scroller;
 }
 
-it("opens on the newest page and counts the older messages left above it", async () => {
-  // 骨架模式（默认）：一页按「用户消息 + 最终回复」计，夹具给足 3 条用户消息，
-  // 首屏预载不再向上补页（补页逻辑另有专测）。
-  vi.mocked(api.getSessionMessages).mockResolvedValue(page({
-    messages: [
-      message(2, "user", "第二句"),
-      message(3, "user", "第三句"),
-      message(4, "user", "第四句"),
-      message(5, "assistant", "第五句"),
-    ],
-    total: 4,
-    tail_ordinal: 5,
-    remaining: 2,
-    next_before_ordinal: 1,
-  }));
-
-  await renderConversation([mark(1, "第一次提问"), mark(4, "第四句")]);
-
-  await screen.findByText("第四句");
-  screen.getByText("第五句");
-  expect(api.getSessionMessages).toHaveBeenCalledWith("me", { limit: expect.any(Number) });
-  screen.getByRole("button", { name: "加载更早的消息（还有 2 条）" });
-  // 导航条按用户消息给出 tick，悬停文案是消息首行。
-  const ticks = document.querySelectorAll(".conversation-nav .nav-tick");
-  expect(ticks).toHaveLength(2);
-  expect(ticks[0].getAttribute("title")).toBe("第一次提问");
-  // 没带轮摘要的页不渲染任何中间回复块。
-  expect(document.querySelectorAll(".turn-toggle")).toHaveLength(0);
-});
-
 it("collapses each turn's intermediates into a block that expands and collapses in place", async () => {
   // 一轮带 2 条中间回复（10:00:00 提问 → 10:03:04 最终回复 = 3 分 4 秒），
   // 另一轮没有中间回复：默认收起，展开就地插入提问与最终回复之间，收起即丢。
@@ -405,38 +335,7 @@ it("says so in the block when a turn's intermediates were cut short", async () =
   screen.getByText(/只显示了前 2 条/);
 });
 
-it("prepends the older page the cursor points at", async () => {
-  vi.mocked(api.getSessionMessages)
-    .mockResolvedValueOnce(page({
-      messages: [message(2, "user", "第二句"), message(3, "user", "第三句"), message(4, "user", "第四句")],
-      total: 3,
-      tail_ordinal: 4,
-      remaining: 2,
-      next_before_ordinal: 1,
-    }))
-    .mockResolvedValueOnce(page({
-      messages: [message(0, "assistant", "第零句"), message(1, "user", "第一句")],
-      total: 3,
-      tail_ordinal: 4,
-      remaining: 0,
-      next_before_ordinal: null,
-    }));
-
-  await renderConversation();
-
-  fireEvent.click(await screen.findByRole("button", { name: "加载更早的消息（还有 2 条）" }));
-
-  await screen.findByText("第一句");
-  expect(api.getSessionMessages).toHaveBeenLastCalledWith("me", {
-    beforeOrdinal: 1,
-    limit: expect.any(Number),
-  });
-  const body = document.body.textContent ?? "";
-  expect(body.indexOf("第一句")).toBeLessThan(body.indexOf("第四句"));
-  expect(screen.queryByRole("button", { name: /加载更早的消息/ })).toBeNull();
-});
-
-it("keeps the conversation ordered by ordinal even when a page repeats or arrives scrambled", async () => {
+it("requests the older cursor and merges an overlapping page once in ordinal order", async () => {
   // 第二页与已加载的内容重叠（序号 3 又来一次）、并且自己就是乱序的：
   // 同一 ordinal 只留一条，最终顺序仍严格按 ordinal——不会出现「563 下一条是 504」。
   vi.mocked(api.getSessionMessages)
@@ -460,42 +359,13 @@ it("keeps the conversation ordered by ordinal even when a page repeats or arrive
   fireEvent.click(await screen.findByRole("button", { name: "加载更早的消息（还有 1 条）" }));
   await screen.findByText("第一句");
 
+  expect(api.getSessionMessages).toHaveBeenLastCalledWith("me", { beforeOrdinal: 1, limit: expect.any(Number) });
+  expect(screen.queryByRole("button", { name: /加载更早的消息/ })).toBeNull();
   const rendered = [...document.querySelectorAll(".conversation-scroll .event")].map((el) => el.getAttribute("data-seq"));
   expect(rendered).toEqual(["0", "1", "2", "3", "4"]);
 });
 
-it("jumps to an unloaded user message by loading a window around it", async () => {
-  vi.mocked(api.getSessionMessages)
-    .mockResolvedValueOnce(page({
-      messages: [message(18, "user", "较早的一条"), message(19, "user", "次近的一条"), message(20, "user", "较近的一条"), message(21, "assistant", "回答")],
-      total: 4,
-      tail_ordinal: 21,
-      remaining: 3,
-      next_before_ordinal: 17,
-    }))
-    .mockResolvedValueOnce(page({
-      messages: [message(1, "user", "很久以前的提问"), message(2, "assistant", "当时的回答")],
-      total: 4,
-      tail_ordinal: 21,
-      remaining: 0,
-      next_before_ordinal: null,
-    }));
-
-  await renderConversation([mark(1, "很久以前的提问")]);
-
-  const tick = await screen.findByRole("button", { name: "很久以前的提问" });
-  fireEvent.click(tick);
-
-  await screen.findByText("很久以前的提问");
-  // 跳转取的是一个以目标为中心的窗口，不是一页；落点上方留了 JUMP_LEAD 条。
-  expect(api.getSessionMessages).toHaveBeenLastCalledWith("me", {
-    beforeOrdinal: 42,
-    limit: expect.any(Number),
-  });
-  expect(screen.queryByText("较近的一条")).toBeNull();
-});
-
-it("keeps reading forward after a jump", async () => {
+it("loads the target window on jump and continues from its last ordinal", async () => {
   vi.mocked(api.getSessionMessages)
     .mockResolvedValueOnce(page({
       messages: [message(18, "user", "较早的一条"), message(19, "user", "次近的一条"), message(20, "user", "较近的一条")],
@@ -523,6 +393,12 @@ it("keeps reading forward after a jump", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "很久以前的提问" }));
   await screen.findByText("当时的回答");
 
+  expect(api.getSessionMessages).toHaveBeenLastCalledWith("me", {
+    beforeOrdinal: 42,
+    limit: expect.any(Number),
+  });
+  expect(screen.queryByText("较近的一条")).toBeNull();
+
   // 跳进中段之后，往下来到已加载范围的末尾就该接上更新的一页。
   const scroller = sizeScroller(container, 2000, 400, 1560);
   fireEvent.scroll(scroller);
@@ -534,7 +410,7 @@ it("keeps reading forward after a jump", async () => {
   });
 });
 
-it("keeps the row the reader is on when older messages are inserted above", async () => {
+it("opens at the newest window with navigation marks and preserves the reader position on prepend", async () => {
   vi.mocked(api.getSessionMessages)
     .mockResolvedValueOnce(page({
       messages: [
@@ -556,8 +432,13 @@ it("keeps the row the reader is on when older messages are inserted above", asyn
       next_before_ordinal: null,
     }));
 
-  const container = await renderConversation();
-  await screen.findByText("第三句");
+  const container = await renderConversation([mark(1, "第一次提问"), mark(4, "第四句")]);
+  await screen.findByText("第五句");
+  expect(api.getSessionMessages).toHaveBeenCalledWith("me", { limit: expect.any(Number) });
+  const ticks = container.querySelectorAll(".conversation-nav .nav-tick");
+  expect(ticks).toHaveLength(2);
+  expect(ticks[0].getAttribute("title")).toBe("第一次提问");
+  expect(container.querySelector(".turn-toggle")).toBeNull();
   const scroller = fakeRows(container);
   const topRowSeq = () => {
     const box = scroller.getBoundingClientRect();
@@ -644,7 +525,6 @@ it("waits for the scroll to settle before pulling an older page", async () => {
   await waitFor(() => expect(api.getSessionMessages).toHaveBeenCalledTimes(1), { timeout: 2000 });
   expect(api.getSessionMessages).toHaveBeenCalledWith("me", { beforeOrdinal: 1, limit: expect.any(Number) });
 });
-
 
 it("reloads from the tail when the conversation was rewritten", async () => {
   vi.mocked(api.getSessionMessages)

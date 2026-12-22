@@ -44,7 +44,6 @@ pub fn set_projects_conn(conn: &Connection, id: &str, projects: &[String]) -> Re
             params![id, project],
         )?;
     }
-    super::bump_input_revision_conn(conn, id)?;
     Ok(())
 }
 pub fn workstreams_for_project(conn: &Connection, id: &str) -> Result<Vec<Workstream>> {

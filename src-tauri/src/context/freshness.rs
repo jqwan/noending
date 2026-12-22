@@ -1,5 +1,5 @@
 //! Read-only memory coverage. Counts refer to ingested user/assistant messages
-//! or task-local activity, never to unseen bytes or private correspondence.
+//! and exclude unseen bytes and private correspondence.
 use crate::error::{other, Result};
 use crate::storage::{freshness as repo, Db};
 use rusqlite::{params, Connection};
@@ -12,17 +12,10 @@ pub struct SummaryFreshness {
     pub pending_messages: Option<i64>,
     pub history_rewritten_sessions: usize,
     pub unknown_coverage_sessions: usize,
-    pub scope_changed: bool,
     pub pending: bool,
 }
 
-pub fn summary(conn: &Connection, kind: &str, id: &str) -> Result<SummaryFreshness> {
-    if kind == "task" {
-        return super::task::freshness(conn, id);
-    }
-    if kind != "session" {
-        return Err(other("无效的记忆范围"));
-    }
+pub fn summary(conn: &Connection, id: &str) -> Result<SummaryFreshness> {
     let mut result = SummaryFreshness::default();
     let (generation,latest,consumed,through,exists,refreshed) = conn.query_row(
         "SELECT s.fact_generation,s.latest_message_seq,c.ingest_generation,c.processed_through_seq,c.session_id IS NOT NULL,c.refreshed_at
@@ -77,16 +70,14 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let scope = match (kind,id) {
-        (None,None) => Some("1=1"),
-        (Some("session"),Some(_)) => Some("s.id=?1"),
-        (Some("task"),Some(_)) => None,
-        (Some("project"),Some(_)) => Some("EXISTS(SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?1)"),
-        _ => return Err(other("kind 与 id 必须同时提供，kind 为 session/task/project")),
+        (None,None) => "1=1",
+        (Some("session"),Some(_)) => "s.id=?1",
+        (Some("project"),Some(_)) => "EXISTS(SELECT 1 FROM project_session_membership m WHERE m.session_id=s.id AND m.project_id=?1)",
+        _ => return Err(other("kind 与 id 必须同时提供，kind 为 session/project")),
     };
     if let (Some(kind), Some(id)) = (kind, id) {
         let table = match kind {
             "session" => "sessions",
-            "task" => "workstreams",
             _ => "projects",
         };
         let exists: bool = tx.query_row(
@@ -100,7 +91,7 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
     }
     let mut stats = SessionChecks::default();
     let mut source_paths = Vec::new();
-    if let Some(scope) = scope {
+    {
         let sql = format!("SELECT s.agent_tool,s.source_path,c.started_at,c.finished_at,c.outcome,c.checked_at FROM sessions s LEFT JOIN sync_checks c ON c.scope='session' AND c.target_id=s.id WHERE {scope}");
         let mut stmt = tx.prepare(&sql)?;
         let mut rows = if kind.is_some() {
@@ -181,9 +172,9 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
             None
         },
         summary: kind
-            .filter(|k| *k != "project")
+            .filter(|k| *k == "session")
             .zip(id)
-            .map(|(kind, id)| summary(&tx, kind, id))
+            .map(|(_, id)| summary(&tx, id))
             .transpose()?,
     };
     drop(stmt);

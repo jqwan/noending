@@ -2,12 +2,39 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import type { Route } from "../../app/routes";
 import { Field, openPath, timeAgo } from "../../components/common";
-import { DetailFields, DetailIdentifiers, DetailSection } from "../../components/DetailSection";
+import { DetailFields, DetailIdentifiers, DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
-import type { Project, SessionDetail } from "../../types";
+import type { Project, SessionDetail, SessionTask } from "../../types";
+import { taskStatus } from "../../taskLabels";
+import TaskProgress from "../workstreams/TaskProgress";
 import SessionPermissionsSection from "./SessionPermissionsSection";
 import { agentDisplayLabel, formatDateTime, projectCellFor, sessionDisplayTitle, NO_CWD, UNTITLED_SESSION } from "./SessionTable";
+
+function SessionTasks({ tasks, navigate }: { tasks: SessionTask[]; navigate: (route: Route) => void }) {
+  const current: SessionTask[] = [];
+  const ended: SessionTask[] = [];
+  for (const task of tasks) {
+    if (task.status === "completed" || task.status === "cancelled") ended.push(task);
+    else current.push(task);
+  }
+
+  const list = (rows: SessionTask[], label: string) => <DetailList label={label}>
+    {rows.map(task => <DetailListRow key={task.id} title={task.title}
+      openLabel={task.title} meta={taskStatus[task.status]}
+      description={task.total > 0 ? <TaskProgress counts={task} /> : undefined}
+      onOpen={() => navigate({ view: "workstream", workstreamId: task.id, initialTitle: task.title })} />)}
+  </DetailList>;
+
+  return <DetailSection sectionId="session-tasks" label="负责任务"
+    title={<><Icon name="tasks" />负责任务（{tasks.length}）</>}>
+    {current.length > 0 && list(current, "当前负责的任务")}
+    {ended.length > 0 && <DetailSection sectionId="session-tasks-ended" variant="row" defaultExpanded={false}
+      label="已结束" title={<>已结束（{ended.length}）</>}>
+      {list(ended, "已结束的任务")}
+    </DetailSection>}
+  </DetailSection>;
+}
 
 /** 会话详情与历史消息共用会话信息及操作。 */
 export default function SessionDetailPanel({ detail, navigate }: {
@@ -148,6 +175,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
       )}
     </Field>
 </SessionProperties>
+{!!detail.managed_tasks?.length && <SessionTasks tasks={detail.managed_tasks} navigate={navigate} />}
 <SessionPermissionsSection detail={detail} navigate={navigate} />
 <DetailIdentifiers label="标识与统计">
     <Field label="会话统计">

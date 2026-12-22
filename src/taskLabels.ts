@@ -30,7 +30,6 @@ export type DispatchState = {
   feedback: keyof typeof feedback;
   active: boolean;
   approved?: boolean | null;
-  conclusion?: string;
   stop_verified?: boolean;
   verified_stop?: string;
 };
@@ -54,13 +53,13 @@ export function dispatchIssue(d: DispatchState) {
 }
 
 export function dispatchStatus(d: DispatchState) {
+  if (d.approved != null) return d.approved ? "验收通过" : "退回修改";
   const pending = awaitingReply(d);
   const assigning = pending && !d.target_session_id && d.delivery !== "uncertain";
   const parts = [assigning ? "自动分配中" : deliveries[d.delivery]];
   if (d.feedback !== "none") parts.push(feedback[d.feedback]);
   else if (pending && !assigning && d.accepted_at) parts.push("已接单");
   else if (!assigning && d.delivery === "delivered") {
-    // Older projections have no acceptance information.
     parts.push(pending && d.accepted_at === null ? "待接单" : feedback.none);
   }
   if (needsStopCheck(d)) parts.push("须核实原执行已停止");
@@ -70,14 +69,9 @@ export function dispatchStatus(d: DispatchState) {
   return parts.join(" · ");
 }
 
-export function dispatchConclusion(d: DispatchState) {
-  const verdict = d.approved == null ? "" : d.approved ? "验收通过" : "退回修改";
-  return [verdict, d.conclusion].filter(Boolean).join(" · ");
-}
-
 export function dispatchRecord(d: DispatchState) {
   const issue = dispatchIssue(d);
-  return [dispatchStatus(d), d.target_session_id && dispatchTarget(d.target_session_id), issue && "异常 · " + issue, dispatchConclusion(d)]
+  return [dispatchStatus(d), d.target_session_id && dispatchTarget(d.target_session_id), issue && "异常 · " + issue]
     .filter(Boolean).join(" · ");
 }
 
@@ -94,7 +88,7 @@ export type TaskCounts = AttentionCounts & {
   total: number; completed: number; cancelled?: number; blocked: number; review: number;
 };
 
-export function progressTotal(counts: TaskCounts) {
+export function progressTotal(counts: Pick<TaskCounts, "total" | "cancelled">) {
   return counts.total - (counts.cancelled ?? 0);
 }
 
@@ -163,7 +157,12 @@ export function filterItems<R extends {item: TaskItem; flags: string[]}>(rows: R
   return { shown, filters };
 }
 
-// An agent's siblings share one filter. Ordinary leads are individual sessions.
-export function taskOwnerKey(task?: {owner_agent_id?:string|null; lead_session_id?:string|null} | null) {
-  return task?.owner_agent_id || (task?.lead_session_id ? "session:" + task.lead_session_id : null);
+interface TaskLead {
+  lead_session_id?: string | null;
+  owner_name?: string | null;
+}
+
+export function taskLeadLabel(task?: TaskLead | null) {
+  if (!task?.lead_session_id) return "未指定";
+  return task.owner_name || "会话 · " + task.lead_session_id.slice(0, 8);
 }

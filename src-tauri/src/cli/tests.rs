@@ -367,7 +367,43 @@ fn cli_history_pages_messages_and_continues_long_content_across_appends() {
 }
 
 #[test]
-fn task_writes_are_versioned_and_old_or_forged_routes_are_rejected() {
+fn task_targets_cli_keeps_workspace_and_project_filters_distinct() {
+    let parse = |options: &[&str]| {
+        let args = ["task", "targets", "t"]
+            .iter()
+            .chain(options)
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let arguments::Invocation::Request { command, .. } = arguments::parse(&args)? else {
+            panic!("expected task query")
+        };
+        let service::Command::TaskSpaceRead { name, args } =
+            serde_json::from_value(command).unwrap()
+        else {
+            panic!("expected a task read")
+        };
+        assert_eq!(name, "task_targets");
+        Ok::<_, CliError>(args)
+    };
+    assert_eq!(parse(&[]).unwrap(), json!({"task_id":"t"}));
+    assert_eq!(
+        parse(&["--project", "peer:abc:p"]).unwrap(),
+        json!({"task_id":"t","project_id":"peer:abc:p"})
+    );
+    assert_eq!(
+        parse(&["--workspace", "abc", "--after", "5", "--limit", "2"]).unwrap(),
+        json!({"task_id":"t","workspace_id":"abc","after":5,"limit":2})
+    );
+    assert_eq!(
+        parse(&["--workspace", "abc", "--project", "p"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+}
+
+#[test]
+fn task_writes_are_versioned_and_reject_forged_identity_or_mail_links() {
     let f = Fixture::managed();
     let create = [
         "task",
@@ -422,31 +458,52 @@ fn task_writes_are_versioned_and_old_or_forged_routes_are_rejected() {
         f.call(&["task", "list", "--mine"]).unwrap()["items"][0]["id"],
         id
     );
-    for retired in [
-        "team show",
-        "room join x",
-        "task space read x",
-        "task item note x",
-        "task item review x",
-        "task count",
-        "task project list x",
-        "mailbox send --session x --message y --task id",
+    assert_eq!(
+        f.call(&[
+            "mailbox",
+            "send",
+            "--to",
+            "x",
+            "--message",
+            "y",
+            "--task",
+            id
+        ])
+        .unwrap_err()
+        .code,
+        "invalid_arguments"
+    );
+    for field in [
+        "actor",
+        "owner_agent_id",
+        "lead_session_id",
+        "transfer_session_id",
     ] {
+        let forged = json!({"title":"bad","description":"x",(field):"other"});
         assert_eq!(
-            f.call(&retired.split_whitespace().collect::<Vec<_>>())
+            f.call(&["task", "create", "--input", &forged.to_string()])
+                .unwrap_err()
+                .code,
+            "invalid_arguments"
+        );
+    }
+    for invalid in [
+        json!({"lead_session_id":" "}),
+        json!({"lead_session_id":"other","action":"force"}),
+        json!({"transfer_session_id":"other"}),
+        json!({"action":"accept"}),
+    ] {
+        let mut args = invalid;
+        args["version"] = json!(1);
+        args["text"] = json!("handoff");
+        assert_eq!(
+            f.call(&["task", "transfer", id, "--input", &args.to_string()])
                 .unwrap_err()
                 .code,
             "invalid_arguments",
-            "{retired}"
+            "{args}"
         );
     }
-    let forged = r#"{"title":"bad","description":"x","project_ids":[],"actor":"user"}"#;
-    assert_eq!(
-        f.call(&["task", "create", "--input", forged])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
 }
 
 #[test]
@@ -525,7 +582,7 @@ fn cli_lists_paginate_without_losing_sessions() {
     );
 }
 #[test]
-fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
+fn standalone_cli_allows_status_but_rejects_desktop_operations() {
     assert!(execute(&["--help".into()]).unwrap()["usage"].is_array());
     let f = Fixture::new();
     assert_eq!(
@@ -533,8 +590,13 @@ fn cli_help_and_standalone_status_do_not_need_a_desktop_connection() {
         f.home.root.to_str().unwrap()
     );
     for args in [
-        vec!["job", "list"],
-        vec!["status", "--connection", "unused"],
+        vec!["session", "archive", "id"],
+        vec!["project", "unarchive", "id"],
+        vec!["sync"],
+        vec!["path", "register", "--path", "/tmp"],
+        vec!["mcp", "serve", "--connection", "unused"],
+        vec!["summary", "config", "show"],
+        vec!["summary", "config", "set", "--tool", "codex"],
         vec!["extraction", "inputs"],
         vec!["extraction", "submit", "--connection", "unused"],
     ] {
@@ -630,6 +692,46 @@ fn cli_global_search_filters_before_paging_and_excludes_retired_messages() {
 }
 
 #[test]
+fn summary_cli_uses_the_verified_recipient_for_delegated_submissions() {
+    use crate::context::{delegation, interactive::Mode};
+
+    let f = Fixture::managed();
+    let sid = f.session();
+    delegation::send(f.db(), &f.home, &sid, Mode::Update, "manager", "delegate").unwrap();
+    let latest = || delegation::latest(f.db(), &f.home, &sid).unwrap().unwrap();
+    let mail = latest().message_id;
+    let context = f.call(&["summary", "context", "session", &sid]).unwrap();
+    let id = context["context_id"].as_str().unwrap();
+    for input in context["inputs"].as_array().unwrap() {
+        let name = input["name"].as_str().unwrap();
+        let page = f.call(&["summary", "read", id, "--input", name]).unwrap();
+        assert_eq!(page["end"], true);
+    }
+    let file = f.root.join("submission.json");
+    let submission = json!({
+        "reply": {"status":"completed"},
+        "results": {format!("session-{sid}"): {"summary":{"items":[{"title":"会话结论","description":"","details":[]}]}}}
+    });
+    std::fs::write(&file, submission.to_string()).unwrap();
+    let submit = |actor: &str| {
+        f.call(&[
+            "summary",
+            "submit",
+            id,
+            "--file",
+            file.to_str().unwrap(),
+            "--delegation",
+            &mail,
+            "--from-session",
+            actor,
+        ])
+    };
+    assert_eq!(submit(&sid).unwrap_err().code, "identity_mismatch");
+    assert_eq!(submit("manager").unwrap()["status"], "updated");
+    assert_eq!(latest().state, "saved");
+}
+
+#[test]
 fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revision() {
     let f = Fixture::managed();
     let sid = f.session();
@@ -640,30 +742,11 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
         .unwrap()
         .project_id
         .unwrap();
-    let task = f
-        .call(&[
-            "task",
-            "create",
-            "--input",
-            &json!({"title":"同步任务","description":"同步","project_ids":[pid]}).to_string(),
-        ])
-        .unwrap();
-    let tid = task["task_id"].as_str().unwrap();
     let session = json!({"items":[
         {"title":"路径同步","description":"保留目录","details":["literal_% 的文件保持不变"]},
         {"title":"窗口修复","description":"路径同步后的行为","details":[]}
     ]});
-    let topic = json!({"items":[{"title":"项目与任务","description":"路径同步","details":["CaseSensitiveWord"]}]});
-    for (kind, id, body) in [("session", sid.as_str(), &session), ("task", tid, &topic)] {
-        seed_summary(
-            f.db(),
-            kind,
-            id,
-            1,
-            serde_json::from_value(body.clone()).unwrap(),
-        )
-        .unwrap();
-    }
+    seed_summary(f.db(), &sid, 1, serde_json::from_value(session).unwrap()).unwrap();
     let first = f
         .call(&["summary", "search", "--query", "路径同步", "--limit", "1"])
         .unwrap();
@@ -685,7 +768,7 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
             .unwrap();
         hits.extend(page["items"].as_array().unwrap().clone());
     }
-    assert_eq!(hits.len(), 3);
+    assert_eq!(hits.len(), 2);
     assert!(hits.iter().all(|h| h["kind"] != "project"));
     assert!(f.call(&["project", "summary", &pid]).is_err());
     assert!(f.call(&["summary", "context", "project", &pid]).is_err());
@@ -719,45 +802,17 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
             "summary",
             "search",
             "--query",
-            "casesensitiveword",
-            "--kind",
-            "task",
+            "路径同步",
             "--project",
             &pid
         ])
         .unwrap()["items"][0]["id"],
-        tid
+        sid
     );
     assert_eq!(
         f.call(&["summary", "search", "--query", "details"])
             .unwrap()["items"],
         json!([])
-    );
-    f.db()
-        .write()
-        .execute(
-            "UPDATE workstreams SET visibility='archived' WHERE id=?1",
-            [tid],
-        )
-        .unwrap();
-    assert_eq!(
-        f.call(&["summary", "search", "--query", "路径同步", "--kind", "task"])
-            .unwrap()["items"],
-        json!([])
-    );
-    assert_eq!(
-        f.call(&[
-            "summary",
-            "search",
-            "--query",
-            "路径同步",
-            "--kind",
-            "task",
-            "--scope",
-            "archived"
-        ])
-        .unwrap()["items"][0]["id"],
-        tid
     );
     let cursor = f
         .call(&["summary", "search", "--query", "路径同步", "--limit", "1"])
@@ -767,7 +822,6 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
         .to_string();
     seed_summary(
         f.db(),
-        "session",
         &sid,
         2,
         serde_json::from_value(
@@ -803,40 +857,15 @@ fn summary_items_are_searchable_by_content_scope_and_kind_and_readable_at_a_revi
 }
 
 #[test]
-fn desktop_only_commands_are_not_cli_operations() {
-    for args in [
-        "path register --path /tmp",
-        "sync",
-        "source list",
-        "summary config set --tool none",
-        "summary config show",
-        "task item delete id --item-id item --revision 1",
-        "session archive id",
-        "project unarchive id",
-    ] {
-        assert!(
-            arguments::parse(
-                &args
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            )
-            .is_err(),
-            "{args}"
-        );
-    }
-}
-
-#[test]
 fn cli_summary_item_ids_locate_renamed_items_after_reordering_and_guard_stale_versions() {
     let f = Fixture::new();
     let sid = f.session();
-    let created=seed_summary(f.db(), "session", &sid, 1, serde_json::from_value(json!({"items":[{"title":"同步策略","description":"保持内容","details":[]},{"title":"其他结论","description":"独立事项","details":[]}]})).unwrap()).unwrap();
+    let created=seed_summary(f.db(), &sid, 1, serde_json::from_value(json!({"items":[{"title":"同步策略","description":"保持内容","details":[]},{"title":"其他结论","description":"独立事项","details":[]}]})).unwrap()).unwrap();
     let id = created.items[0].id.clone();
     let mut reordered = created;
     reordered.items.reverse();
     reordered.items[1].title = "同步策略已修正".into();
-    seed_summary(f.db(), "session", &sid, 2, reordered).unwrap();
+    seed_summary(f.db(), &sid, 2, reordered).unwrap();
     let read = f
         .call(&[
             "session",
@@ -886,27 +915,14 @@ fn cli_summary_item_ids_locate_renamed_items_after_reordering_and_guard_stale_ve
 
 pub fn seed_summary(
     db: &crate::storage::Db,
-    kind: &str,
     id: &str,
     revision: i64,
     summary: crate::domain::Summary,
 ) -> crate::error::Result<crate::domain::Summary> {
     let summary = summary.resolve_ids()?;
-    let generation = if kind == "session" {
-        db.get_session_ingest_state(id)?.0
-    } else {
-        0
-    };
+    let generation = db.get_session_ingest_state(id)?.0;
     let conn = db.write();
-    match kind {
-        "session" => {
-            conn.execute("INSERT INTO session_contexts(session_id,summary,revision,ingest_generation,updated_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET summary=?2,revision=?3",rusqlite::params![id,summary,revision,generation,crate::storage::now()])?;
-        }
-        "task" => {
-            conn.execute("INSERT INTO workstream_context_state(workstream_id,summary,context_revision) VALUES(?1,?2,?3) ON CONFLICT(workstream_id) DO UPDATE SET summary=?2,context_revision=?3",rusqlite::params![id,summary,revision])?;
-        }
-        _ => panic!("invalid fixture kind"),
-    }
+    conn.execute("INSERT INTO session_contexts(session_id,summary,revision,ingest_generation,updated_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET summary=?2,revision=?3",rusqlite::params![id,summary,revision,generation,crate::storage::now()])?;
     Ok(summary)
 }
 

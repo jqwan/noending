@@ -18,7 +18,7 @@ struct Metadata {
     description: String,
 }
 
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -267,6 +267,15 @@ pub(super) fn scan(loc: &Location, seen: &mut HashSet<String>, inventory: &mut I
     let mut stack = vec![(Path::new(&loc.path).to_path_buf(), 0)];
     let mut visited = HashSet::new();
     while let Some((dir, depth)) = stack.pop() {
+        if depth == 1
+            && loc.scope == "user"
+            && loc.agent.is_some_and(|tool| {
+                (tool == AgentTool::Codex && super::shortcuts::managed(&dir))
+                    || super::shortcuts::managed_native(&dir, tool)
+            })
+        {
+            continue;
+        }
         let real = match fs::canonicalize(&dir) {
             Ok(p) => p,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.is_symlink() => continue,
@@ -947,19 +956,6 @@ pub fn enable_skill_project(
     if user_entry_exists(roots, id) {
         return Err(other("该 Skill 已由用户级启用，不能再配置项目级入口"));
     }
-    prepare_project_skill_entries(roots, cwds, id, source)
-}
-
-/// Prepare native project loading entries for an application's newly created
-/// workspace. Unlike the user-facing scope switch, this must work even when a
-/// user entry only covers some Agents. Call only during initial provisioning,
-/// so reopening a workspace never restores entries the user disabled.
-pub(crate) fn prepare_project_skill_entries(
-    roots: &Roots,
-    cwds: &[PathBuf],
-    id: &str,
-    source: Option<&str>,
-) -> Result<SkillInstallResult> {
     let source = match source {
         Some(path) => PathBuf::from(path),
         None => find_source_path(roots, cwds, id).ok_or_else(|| other("Skill 已不存在"))?,
@@ -1191,7 +1187,7 @@ fn install(
     })
 }
 
-fn remove_link(path: &Path) -> Result<()> {
+pub(super) fn remove_link(path: &Path) -> Result<()> {
     #[cfg(windows)]
     fs::remove_dir(path)?;
     #[cfg(not(windows))]
@@ -1524,6 +1520,35 @@ fn source_link_dirs(
     Ok(links)
 }
 
+pub(super) fn remove_source_links(
+    roots: &Roots,
+    cwds: &[PathBuf],
+    id: &str,
+    source_dir: &Path,
+) -> Result<usize> {
+    let mut removed = 0;
+    let (entries, _, _) = scan_registered(roots, cwds, id)?;
+    let mut dirs = source_link_dirs(roots, cwds, source_dir)?;
+    for entry in entries {
+        let path = Path::new(&entry);
+        if entry_is_removable(path) {
+            dirs.insert(
+                path.parent()
+                    .ok_or_else(|| other("Skill 入口无效"))?
+                    .to_path_buf(),
+            );
+        }
+    }
+    for dir in dirs {
+        // Aliased load roots may expose the same link more than once.
+        if entry_is_removable(&dir.join("SKILL.md")) {
+            remove_entry_dir(&dir)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// Stop managing an external source without deleting Skill files. Only the
 /// Skill's own removable entries are removed; physical entries and ancestor
 /// directory links stay in place.
@@ -1546,28 +1571,11 @@ pub fn unregister_skill(
     if source_is_managed(managed_root, source_dir) {
         return Err(other("NoEnding 技能库中的 Skill 不能取消托管"));
     }
-    let mut removed = 0;
-    if remove_links {
-        let (entries, _, _) = scan_registered(roots, cwds, id)?;
-        let mut dirs = source_link_dirs(roots, cwds, source_dir)?;
-        for entry in entries {
-            let path = Path::new(&entry);
-            if entry_is_removable(path) {
-                dirs.insert(
-                    path.parent()
-                        .ok_or_else(|| other("Skill 入口无效"))?
-                        .to_path_buf(),
-                );
-            }
-        }
-        for dir in dirs {
-            // Aliased load roots may expose the same link more than once.
-            if entry_is_removable(&dir.join("SKILL.md")) {
-                remove_entry_dir(&dir)?;
-                removed += 1;
-            }
-        }
-    }
+    let removed = if remove_links {
+        remove_source_links(roots, cwds, id, source_dir)?
+    } else {
+        0
+    };
     super::remove_source(registry, id);
     Ok(OperationResult {
         message: if remove_links {
@@ -2143,7 +2151,7 @@ fn copy_migration_tree(source: &Path, dest: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
-fn create_dir_link(source: &Path, dest: &Path) -> Result<()> {
+pub(super) fn create_dir_link(source: &Path, dest: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::symlink(source, dest)?;
     #[cfg(windows)]
@@ -2191,7 +2199,7 @@ fn create_dir_junction(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace_dir_link(dir: &Path, target: &Path) -> Result<()> {
+pub(super) fn replace_dir_link(dir: &Path, target: &Path) -> Result<()> {
     let parent = dir.parent().ok_or_else(|| other("Skill 入口无效"))?;
     let temp = parent.join(format!(".noending-link-{}", uuid::Uuid::new_v4()));
     create_dir_link(target, &temp)?;

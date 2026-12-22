@@ -163,26 +163,17 @@ fn move_profile(destination: &Path, managed: bool) {
     let base = tmp.path().canonicalize().unwrap();
     let old = home(&base.join("原 Home"));
     let new = home(&target.path().canonicalize().unwrap().join("新 Home"));
-    let roots = crate::skills::Roots {
-        home: base.join("user"),
-        codex: base.join("user/.codex"),
-        claude: base.join("user/.claude"),
-        pi: base.join("user/.pi/agent"),
-        dsh: base.join("user/.dsh"),
-    };
     old.ensure_dirs().unwrap();
     let db = Db::open(&old.db_path).unwrap();
     let layer = WorkspaceLayer::new(&old);
-    agent::prepare_preset_profiles(&db, &old, &layer, &roots).unwrap();
+    agent::prepare_preset_profiles(&db, &old, &layer).unwrap();
     let (owner, project) = agent::create_user_profile(
         &db,
         &old,
         &layer,
-        &roots,
-        agent::AgentProfileInput {
+        agent::AgentCreate {
             template: None,
             name: "Owner".into(),
-            soul_md: None,
         },
     )
     .unwrap();
@@ -192,7 +183,9 @@ fn move_profile(destination: &Path, managed: bool) {
     std::fs::write(legacy.join("local.toml"), "local content").unwrap();
     let rel = PathBuf::from("agents").join(owner.to_string());
     let archive = old.root.join(&rel);
+    fs::create_dir_all(archive.join("personal")).unwrap();
     fs::write(archive.join("personal/.note"), "private").unwrap();
+    fs::write(archive.join("HEARTBEAT.md"), "user notes").unwrap();
     let path = identity::path_identity(archive.to_str().unwrap());
     let native = storage_id();
     let stage = PathBuf::from("terminal-state").join(storage_id());
@@ -296,12 +289,16 @@ fn move_profile(destination: &Path, managed: bool) {
         b""
     );
     assert_eq!(
+        fs::read(new.root.join(&rel).join("HEARTBEAT.md")).unwrap(),
+        b"user notes"
+    );
+    assert_eq!(
         fs::read(new.root.join(&rel).join("personal/.note")).unwrap(),
         b"private"
     );
     let db = Db::open(&new.db_path).unwrap();
     let layer = WorkspaceLayer::new(&new);
-    agent::prepare_preset_profiles(&db, &new, &layer, &roots).unwrap();
+    agent::prepare_preset_profiles(&db, &new, &layer).unwrap();
     assert_eq!(
         std::fs::read_to_string(new.root.join("role-templates/local.toml")).unwrap(),
         "local content"

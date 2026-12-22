@@ -69,11 +69,9 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
         &db,
         &old,
         &WorkspaceLayer::new(&old),
-        &roots,
-        agent::AgentProfileInput {
+        agent::AgentCreate {
             template: None,
             name: "Resume".into(),
-            soul_md: None,
         },
     )
     .unwrap();
@@ -608,7 +606,7 @@ fn registered_agent_directories_wake_after_reopening_without_native_trust() {
     let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &host).unwrap();
+    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
     drop(db);
     for _ in 0..2 {
         let db = Db::open(&home.db_path).unwrap();
@@ -694,9 +692,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             "external-mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
         ),
-        ("external-heartbeat", "【心跳】"),
         ("external-schedule", "【定时指令】\n\n外部测试"),
-        ("heartbeat", "【心跳】"),
         ("schedule", "【定时指令】\n\n本地验证"),
         ("work", order.as_str()),
     ] {
@@ -852,7 +848,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
     let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &host).unwrap();
+    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
     let owner = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
     let path = agent::directory(&home).join(&owner);
     let caller = db
@@ -1090,7 +1086,7 @@ fn check_codex_prompt(
                                     .filter(|t| t.ends_with("-page-text") || *t == prompt)
                                     .collect();
                                 delivered = if case.starts_with("external-")
-                                    || matches!(case, "schedule" | "mail" | "heartbeat")
+                                    || matches!(case, "schedule" | "mail")
                                 {
                                     let events: Vec<_> = body["input"]
                                         .as_array()
@@ -1156,7 +1152,7 @@ fn check_codex_prompt(
         );
     }
     output.join().unwrap();
-    if case.starts_with("external-") || matches!(case, "schedule" | "mail" | "heartbeat") {
+    if case.starts_with("external-") || matches!(case, "schedule" | "mail") {
         let mut count = 0;
         for source in fs::read_dir(host.codex.join("sessions/2026/01/02"))
             .unwrap()

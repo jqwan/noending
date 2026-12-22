@@ -127,6 +127,19 @@ fn recover(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
+    // A successful transfer can revoke its own caller's task access. Return
+    // only that caller's immutable delivery confirmation, never task content.
+    if let Some((task, body)) = &row {
+        let value: Value = serde_json::from_str(body)?;
+        if value["handoff_sent"] == true
+            && super::access::Access::from_conn(&tx, home, session)?.can_lead()
+        {
+            return Ok(Some(
+                serde_json::json!({"task_id":task,"version":value["version"],
+                "handoff_sent":true,"lead_session_id":value["lead_session_id"]}),
+            ));
+        }
+    }
     // The on-disk envelope only gates retries. A successful task result
     // always comes from the same DB snapshot as the current authorization.
     if let Some(task) = row

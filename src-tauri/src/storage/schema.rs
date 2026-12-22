@@ -243,8 +243,9 @@ fn validate(conn: &Connection) -> Result<()> {
         (
             "workstreams",
             &[
-                "owner_agent_id",
                 "lead_session_id",
+                "change_seq",
+                "reviewed_through",
                 "version",
                 "status",
                 "description",
@@ -275,15 +276,10 @@ fn validate(conn: &Connection) -> Result<()> {
                 "delivery",
                 "feedback",
                 "active",
-                "conclusion",
                 "approved",
             ][..],
         ),
-        ("task_activities", &["task_id", "kind", "data"][..]),
-        (
-            "task_document_versions",
-            &["task_id", "document_id", "version", "body", "item_ids"][..],
-        ),
+        ("task_events", &["task_id", "kind", "lead_session_id"][..]),
         (
             "task_space_requests",
             &["request_id", "actor", "digest", "result"][..],
@@ -323,6 +319,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "read_at",
                 "revision",
                 "wake_seen",
+                "kind",
                 "origin",
                 "reply_to",
                 "peer_id",
@@ -330,10 +327,6 @@ fn validate(conn: &Connection) -> Result<()> {
                 "remote_seq",
                 "event_key",
             ][..],
-        ),
-        (
-            "workstream_context_state",
-            &["refreshed_at", "processed_through_seq"][..],
         ),
     ] {
         for column in columns {
@@ -451,9 +444,9 @@ const CURRENT_SCHEMA: &str = r#"
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
-      owner_agent_id TEXT,
       lead_session_id TEXT,
-      transfer_agent_id TEXT,
+      change_seq INTEGER NOT NULL DEFAULT 0,
+      reviewed_through INTEGER NOT NULL DEFAULT 0 CHECK(reviewed_through BETWEEN 0 AND change_seq),
       version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),
       status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','active','paused','completed','cancelled')),
       priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high','urgent')),
@@ -463,7 +456,7 @@ const CURRENT_SCHEMA: &str = r#"
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS tasks_owner ON workstreams(owner_agent_id,status,lead_session_id);
+    CREATE INDEX IF NOT EXISTS tasks_lead ON workstreams(lead_session_id,status);
     CREATE TABLE IF NOT EXISTS task_items (
       id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
@@ -597,18 +590,6 @@ const CURRENT_SCHEMA: &str = r#"
       ingest_generation INTEGER NOT NULL DEFAULT 0,
       processed_through_seq INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
-      refreshed_at TEXT
-    );
-    -- Shared task summary and its input frontier.
-    CREATE TABLE IF NOT EXISTS workstream_context_state (
-      workstream_id TEXT PRIMARY KEY REFERENCES workstreams(id) ON DELETE CASCADE,
-      context_revision INTEGER NOT NULL DEFAULT 0,
-      input_revision INTEGER NOT NULL DEFAULT 0,
-      consumed_input_revision INTEGER NOT NULL DEFAULT 0,
-      processed_through_seq INTEGER NOT NULL DEFAULT 0,
-      summary TEXT NOT NULL DEFAULT '{"items":[]}'
-        CHECK(json_valid(summary) AND json_type(summary) = 'object' AND json_type(summary, '$.items') IS 'array'),
-      updated_at TEXT,
       refreshed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS agent_tool_installations (
@@ -753,6 +734,7 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
       AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
       AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
+  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','review','blocked')),
   origin TEXT NOT NULL DEFAULT 'local' CHECK(origin IN ('local','user','remote_session','remote_user')),
   reply_to TEXT,
   peer_id TEXT,
@@ -765,7 +747,9 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   created_at TEXT NOT NULL,
   read_at TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  wake_seen INTEGER NOT NULL DEFAULT 0 CHECK(wake_seen IN (0,1))
+  wake_seen INTEGER NOT NULL DEFAULT 0 CHECK(wake_seen IN (0,1)),
+  CHECK(kind='normal' OR (sender_session_id IS NOT NULL AND origin IN ('local','remote_session')
+        AND ((kind='instruction' AND reply_to IS NULL) OR (kind IN ('review','blocked') AND reply_to IS NOT NULL))))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);
@@ -775,11 +759,10 @@ CREATE TABLE IF NOT EXISTS summary_delegations (
   message_id TEXT PRIMARY KEY,
   event_key TEXT NOT NULL UNIQUE,
   recipient_session_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('session','task')),
   target_id TEXT NOT NULL,
   mode TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS summary_delegations_by_target ON summary_delegations(kind,target_id);
+CREATE INDEX IF NOT EXISTS summary_delegations_by_target ON summary_delegations(target_id);
 CREATE INDEX IF NOT EXISTS mailbox_recipient ON mailbox_messages(recipient_session_id,seq);
 CREATE INDEX IF NOT EXISTS mailbox_unread ON mailbox_messages(recipient_session_id,seq) WHERE read_at IS NULL;
 

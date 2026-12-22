@@ -19,15 +19,15 @@ export function refreshOperationStatus(fresh = false): Promise<void> {
 }
 const refresh = () => { void refreshOperationStatus(); };
 export function prepareOperationStatus() { return status.ensure("operations"); }
-function matches(operation: OperationStatus, kind: "sync" | "summary", targetKind?: string, id?: string) {
+function matches(operation: OperationStatus, kind: OperationStatus["kind"], targetKind?: string, id?: string) {
   if (operation.kind !== kind) return false;
   if (!targetKind) return true;
   return operation.targets.some(target => {
     if (target.kind === targetKind && target.id === id) return true;
-    return kind === "sync" && target.kind === "all";
+    return target.kind === "all";
   });
 }
-export function useOperationState(kind: "sync" | "summary", targetKind?: string, id?: string) {
+export function useOperationState(kind: OperationStatus["kind"], targetKind?: string, id?: string) {
   const state = status.useValue("operations") ?? initial;
   useEffect(() => {
     if (++consumers === 1) {

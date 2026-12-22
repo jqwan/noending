@@ -201,12 +201,12 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
-        const GUIDE: &str = "简单工作直接做。协作按 NoEnding Skill 建任务、指派、跟进并验收。【唤醒】用 workspace_write 调 wake_pull，arguments={}，外层传 request_id。";
+        const GUIDE: &str = "NoEnding Skill 协作用 ne-task (guide=tasks)。【唤醒】用 workspace_write 调 wake_pull，arguments={}，外层传 request_id。";
         if self.backend.connector().is_some() {
             // Some hosts append initialize.instructions to every tool. Keep
             // domain-specific guidance in the corresponding tool descriptions.
             return config.with_instructions(format!(
-                "Check session_identity, permissions and user authorization. workspace_tools guide=index. Check request_get before retrying same request_id and arguments. {GUIDE}"
+                "Check session_identity, permissions and user authorization. workspace_tools guide=index. Retry same request_id and arguments after request_get. {GUIDE}"
             ));
         }
         let more = if self.backend.has_verified_identity() {
@@ -274,6 +274,7 @@ impl ServerHandler for Server {
                 m.get("sessionId")?,
                 m.get("x-codex-turn-metadata")?,
                 m.get("callId")?,
+                m.get("itemId"),
                 &request.name,
                 args.clone(),
             )

@@ -1,6 +1,6 @@
 //! Local directory projection. Neither the profile nor an outbound request
 //! can publish a session, select a default, or supply a runtime state.
-use super::{card, profiles, Agent, AgentCard};
+use super::{profiles, Agent, AgentCard};
 use crate::{
     adapters::{antigravity, codex, AgentAdapter, ResumeRoute},
     cli::access::Access,
@@ -12,7 +12,7 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 use uuid::Uuid;
 
 #[derive(Serialize)]
@@ -21,23 +21,6 @@ pub(crate) struct CardContact {
     tool: AgentTool,
     state: &'static str,
     last_activity_at: Option<String>,
-    tasks: Vec<ContactTask>,
-}
-
-#[derive(Serialize)]
-struct ContactTask {
-    id: String,
-    title: String,
-    lead: bool,
-    items: Vec<ContactItem>,
-}
-
-#[derive(Serialize)]
-struct ContactItem {
-    blocked: bool,
-    id: String,
-    title: String,
-    status: String,
 }
 
 pub(crate) fn valid_contact_directory(
@@ -163,54 +146,6 @@ fn state(session: &Session, terminals: Option<&[Value]>, observable: bool) -> &'
     }
 }
 
-fn work(
-    conn: &Connection,
-    access: &Access,
-    path: &WorkspacePath,
-    agent: Uuid,
-) -> Result<HashMap<String, Vec<ContactTask>>> {
-    if !access.active_agent {
-        return Ok(HashMap::new());
-    }
-    // Only current ownership is public work. Dispatches never turn into
-    // local appointments or expose the text of a private instruction.
-    let mut stmt = conn.prepare(&format!(
-        "SELECT w.lead_session_id,w.id,w.title,1,i.id,i.title,i.status,i.blocked
-        FROM workstreams w JOIN sessions s ON s.id=w.lead_session_id
-        LEFT JOIN {} i ON i.task_id=w.id AND i.status NOT IN ('completed','cancelled')
-        WHERE w.owner_agent_id=?1 AND s.workspace_path_id=?2 AND s.archived_at IS NULL
-        AND w.visibility='normal' AND w.status NOT IN ('completed','cancelled')
-        ORDER BY w.lead_session_id,w.updated_at DESC,w.id,i.id",
-        crate::workspace::task_flow::ITEMS
-    ))?;
-    let mut rows = stmt.query(rusqlite::params![agent.to_string(), path.id])?;
-    let mut result: HashMap<String, Vec<ContactTask>> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(1)?;
-        if !access.task_details(&id) {
-            continue;
-        }
-        let tasks = result.entry(row.get(0)?).or_default();
-        if tasks.last().is_none_or(|t| t.id != id) {
-            tasks.push(ContactTask {
-                id,
-                title: row.get(2)?,
-                lead: row.get(3)?,
-                items: Vec::new(),
-            });
-        }
-        if let Some(id) = row.get(4)? {
-            tasks.last_mut().unwrap().items.push(ContactItem {
-                blocked: row.get(7)?,
-                id,
-                title: row.get(5)?,
-                status: row.get(6)?,
-            });
-        }
-    }
-    Ok(result)
-}
-
 pub(crate) fn public_card(
     db: &Db,
     home: &NoEndingHome,
@@ -230,7 +165,6 @@ pub(crate) fn public_card(
             id,
             name: project.name,
         },
-        revision: None,
         contacts: Vec::new(),
     };
     let root = match profiles::validate_directory(home, &path) {
@@ -240,9 +174,7 @@ pub(crate) fn public_card(
         }
         Err(e) => return Err(e.into()),
     };
-    let status = card::inspect(&root);
-    result.revision = status.revision;
-    let (sessions, access, mut tasks) = {
+    let (sessions, access) = {
         let conn = db.read();
         let tx = conn.unchecked_transaction()?;
         let sessions = sessions(&tx, &path, &root)?;
@@ -250,9 +182,8 @@ pub(crate) fn public_card(
             return Ok(Some(result));
         }
         let access = Access::from_conn(&tx, home, caller)?;
-        let tasks = work(&tx, &access, &path, id)?;
         tx.commit()?;
-        (sessions, access, tasks)
+        (sessions, access)
     };
     drop(guard);
     let live = snapshot
@@ -263,7 +194,6 @@ pub(crate) fn public_card(
             state: state(&s, live, access.base_session_access(&s.id)),
             tool: s.agent,
             last_activity_at: s.last_activity_at.or(s.started_at),
-            tasks: tasks.remove(&s.id).unwrap_or_default(),
             session_id: s.id,
         });
     }

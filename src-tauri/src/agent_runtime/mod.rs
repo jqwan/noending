@@ -69,8 +69,7 @@ impl AgentRuntimeOverrides {
         self.exec_options().override_summary()
     }
 
-    /// The single conversion every consumer shares: New Session, Resume,
-    /// Context evaluation and summary extraction all reach the CLI through this.
+    /// Shared runtime overrides for starting and resuming sessions.
     pub fn exec_options(&self) -> ExecOptions {
         let o = self.normalized();
         ExecOptions {

@@ -47,46 +47,6 @@ export function timeAgo(iso: string | null | undefined): string {
   return new Date(iso).toLocaleDateString();
 }
 
-export interface ContextUpdateErrorDetails {
-  code: string;
-  message: string;
-  operationId: string | null;
-}
-
-/** Context commands reject with a structured, privacy-safe backend failure. */
-export function contextUpdateErrorDetails(err: unknown): ContextUpdateErrorDetails {
-  let value: unknown = err;
-  if (typeof value === "string" && value.trimStart().startsWith("{")) {
-    try { value = JSON.parse(value); } catch { /* keep the original value */ }
-  }
-  if (typeof value === "object" && value !== null) {
-    const record = value as Record<string, unknown>;
-    if (typeof record.code === "string" && typeof record.message === "string") {
-      return {
-        code: record.code,
-        message: record.message,
-        operationId: typeof record.operation_id === "string" ? record.operation_id : null,
-      };
-    }
-  }
-  const text = String(err);
-  if (text.includes("ConcurrencyConflict")) {
-    return { code: "stale_snapshot", message: "内容已变化，请重新更新", operationId: null };
-  }
-  if (text.includes("AiUnavailable")) {
-    return { code: "ai_unavailable", message: "未配置 运行工具（Settings → Agents）", operationId: null };
-  }
-  return { code: "update_failed", message: "更新失败，请重试", operationId: null };
-}
-
-export function contextUpdateErrorCopyText(error: ContextUpdateErrorDetails): string {
-  return [
-    error.message,
-    `错误代码：${error.code}`,
-    ...(error.operationId ? [`操作 ID：${error.operationId}`] : []),
-  ].join("\n");
-}
-
 /**
  * 共用的确认 / 编辑 / 关系弹窗外壳。Escape 与点击背板走同一个 `onClose`，所以
  * 调用方挂在 `onClose` 上的收尾（例如 New / Resume 释放令牌）不会因键盘退出而漏掉。

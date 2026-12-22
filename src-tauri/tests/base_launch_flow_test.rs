@@ -13,11 +13,11 @@ use noending::adapters::{AgentToolCommand, DesktopResume, ResumeRoute};
 use noending::domain::AgentTool;
 use noending::error::Result;
 use noending::launcher::{LaunchWorkspace, SessionLauncher};
-use noending::platform::exec_resolver::AgentToolInstallation;
 use noending::platform::launcher::LaunchOutcome;
 use noending::storage::{new_id, now, Db};
 use noending::workspace::normalize_path;
 use noending_lib as noending;
+use support::seed_installation;
 
 const PROJECT: &str = "p-base-launch";
 
@@ -39,20 +39,6 @@ fn real_dir(tag: &str, name: &str) -> String {
     normalize_path(&dir.to_string_lossy()).expect("fixture path normalizes")
 }
 
-/// Point the resolver at a binary that certainly exists so `resolve_install`
-/// never touches PATH (`current_exe` is real on macOS, Windows and Linux).
-fn seed_installation(db: &Db, agent: AgentTool) {
-    db.save_installation(&AgentToolInstallation {
-        agent,
-        executable_path: std::env::current_exe()
-            .unwrap()
-            .to_string_lossy()
-            .to_string(),
-        version: Some("test".into()),
-    })
-    .unwrap();
-}
-
 /// Records nothing: tests assert on `LaunchResult::launched_via`, which proves
 /// the spawn step was reached *and* that no real Terminal was opened
 /// (`crate::platform::launcher::launch` would report "Terminal"/"PowerShell").
@@ -71,37 +57,6 @@ fn fake_spawn(_cmd: &AgentToolCommand) -> Result<LaunchOutcome> {
 }
 
 const FAKE_SPAWN_TAG: &str = "test-spawn";
-
-#[test]
-fn standalone_new_session_launches_through_the_prepared_flow() {
-    let db = open_db("standalone-new");
-    seed_installation(&db, AgentTool::Codex);
-    let launcher = SessionLauncher;
-
-    let prepared = launcher
-        .prepare_new_in(
-            &db,
-            AgentTool::Codex,
-            Some(&real_dir("standalone-new", "cwd")),
-            &LaunchWorkspace::default(),
-        )
-        .expect("standalone prepare");
-    assert_eq!(prepared.mode, "new");
-    assert!(prepared.cwd.is_some());
-    assert!(prepared.runtime.is_default());
-
-    let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &LaunchWorkspace::default(),
-            fake_spawn,
-            fake_open,
-            None,
-        )
-        .expect("standalone prepared launch must succeed");
-    assert_eq!(result.launched_via, FAKE_SPAWN_TAG);
-}
 
 /// An embedded NEW launch goes through the same seam with an UNBOUND
 /// terminal: the LaunchResult carries the terminal id and the target's
@@ -578,7 +533,7 @@ fn codex_resume_session(db: &Db, tag: &str) -> String {
 }
 
 #[test]
-fn an_embedded_resume_launch_spawns_through_the_embedded_seam() {
+fn embedded_resume_requires_the_embedded_surface_and_releases_its_reservation() {
     let db = open_db("embedded-resume");
     seed_installation(&db, AgentTool::Codex);
     let launcher = SessionLauncher;
@@ -593,6 +548,11 @@ fn an_embedded_resume_launch_spawns_through_the_embedded_seam() {
     // the same way.
     prepared.embedded = true;
     assert!(prepared.desktop_open.is_none());
+
+    let err = launcher
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
+        .expect_err("embedded without a registry must refuse");
+    assert!(err.to_string().contains("内嵌终端"));
 
     let registry = noending::terminal::TerminalRegistry::new(None);
     let embedded = noending::launcher::EmbeddedSpawn {
@@ -737,25 +697,6 @@ fn an_external_resume_does_not_consume_an_embedded_reservation() {
         .expect("external resumes do not use the embedded registry");
     assert_eq!(result.launched_via, FAKE_SPAWN_TAG);
     assert!(registry.reserve_resume(&sid).is_err());
-}
-
-#[test]
-fn an_embedded_prepared_launch_without_a_surface_is_refused_not_downgraded() {
-    let db = open_db("embedded-refused");
-    seed_installation(&db, AgentTool::Codex);
-    let launcher = SessionLauncher;
-    let workspace = LaunchWorkspace::default();
-    let sid = codex_resume_session(&db, "refuse");
-
-    let mut prepared = launcher
-        .prepare_resume_in(&db, &sid, &workspace)
-        .expect("prepare");
-    prepared.embedded = true;
-
-    let err = launcher
-        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
-        .expect_err("embedded without a registry must refuse");
-    assert!(err.to_string().contains("内嵌终端"));
 }
 
 #[test]

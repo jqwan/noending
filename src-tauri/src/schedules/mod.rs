@@ -10,7 +10,7 @@ use crate::{
 use chrono::{Datelike, Days, Local, NaiveTime, TimeZone, Utc};
 use rmcp::schemars;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 pub(crate) use worker::Scheduler;
@@ -106,13 +106,6 @@ pub(crate) async fn preview_schedule(frequency: Frequency) -> Result<Option<i64>
     run_on_blocking_worker(move || frequency.next(Utc::now().timestamp())).await?
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum Definition {
-    Prompt(PromptDefinition),
-    Heartbeat(HeartbeatDefinition),
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PromptDefinition {
@@ -138,19 +131,12 @@ impl PromptDefinition {
             .as_ref()
             .map_or(Ok(None), |frequency| frequency.next(now))
     }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HeartbeatDefinition {
-    kind: HeartbeatKind,
-    frequency: Frequency,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum HeartbeatKind {
-    Heartbeat,
+    fn delivery_text(&self, trigger: Trigger) -> String {
+        match trigger {
+            Trigger::Manual => self.description.clone(),
+            Trigger::Scheduled => crate::terminal::notifications::INCOMING_MAIL_REMINDER.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,52 +145,20 @@ enum Trigger {
     Scheduled,
 }
 
-impl Definition {
-    fn validate(&self, now: i64) -> Result<Option<i64>> {
-        match self {
-            Self::Prompt(definition) => definition.validate(now),
-            Self::Heartbeat(definition) => definition.frequency.next(now),
-        }
-    }
-
-    fn frequency(&self) -> Option<&Frequency> {
-        match self {
-            Self::Prompt(definition) => definition.frequency.as_ref(),
-            Self::Heartbeat(definition) => Some(&definition.frequency),
-        }
-    }
-
-    fn delivery_text(&self, trigger: Trigger) -> String {
-        match self {
-            Self::Prompt(definition) if trigger == Trigger::Manual => {
-                definition.description.clone()
-            }
-            _ => crate::terminal::notifications::INCOMING_MAIL_REMINDER.to_owned(),
-        }
-    }
-}
-
 #[derive(Serialize)]
 pub(crate) struct Template {
     pub(crate) id: String,
     pub(crate) definition: PromptDefinition,
 }
 #[derive(Serialize)]
-pub(crate) struct Schedule<D> {
+pub(crate) struct Schedule {
     id: String,
     template_id: Option<String>,
-    definition: D,
+    definition: PromptDefinition,
     next_at: Option<i64>,
     last_at: Option<i64>,
     last_result: Option<String>,
     finished: bool,
-}
-
-#[derive(Serialize)]
-pub(crate) struct AgentHeartbeat {
-    session_id: String,
-    #[serde(flatten)]
-    schedule: Schedule<HeartbeatDefinition>,
 }
 
 #[tauri::command]
@@ -273,15 +227,15 @@ pub(crate) fn delete_schedule_template(state: State<AppState>, id: String) -> Re
 pub(crate) fn list_session_schedules(
     state: State<AppState>,
     session_id: String,
-) -> Result<Vec<Schedule<PromptDefinition>>> {
+) -> Result<Vec<Schedule>> {
     session_schedules(&state.db, &session_id)
 }
 
-fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule<PromptDefinition>>> {
+fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule>> {
     let conn = db.read();
     let mut st = conn.prepare(
         "SELECT id,template_id,definition,next_at,last_at,last_result,finished
-         FROM session_schedules WHERE session_id=? AND json_extract(definition,'$.kind') IS NULL
+         FROM session_schedules WHERE session_id=?
          ORDER BY rowid DESC",
     )?;
     let mut rows = st.query([session_id])?;
@@ -292,55 +246,7 @@ fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule<PromptDef
     Ok(result)
 }
 
-#[tauri::command]
-pub(crate) fn list_agent_heartbeats(
-    state: State<AppState>,
-    agent_id: Uuid,
-) -> Result<Vec<AgentHeartbeat>> {
-    agent_heartbeats(&state.db, agent_id)
-}
-
-pub(crate) fn heartbeat_status(db: &Db, id: Uuid) -> Result<&'static str> {
-    let schedules = agent_heartbeats(db, id)?;
-    for entry in &schedules {
-        if !entry.schedule.finished
-            && entry.schedule.next_at.is_some()
-            && db
-                .get_session(&entry.session_id)?
-                .is_some_and(|s| !s.is_archived())
-            && crate::agent::session_agent_id(db, &entry.session_id)? == Some(id)
-        {
-            return Ok("scheduled");
-        }
-    }
-    Ok(if schedules.is_empty() {
-        "unconfigured"
-    } else {
-        "inactive"
-    })
-}
-
-fn agent_heartbeats(db: &Db, agent_id: Uuid) -> Result<Vec<AgentHeartbeat>> {
-    let conn = db.read();
-    let mut st = conn.prepare(
-        "SELECT q.id,q.template_id,q.definition,q.next_at,q.last_at,q.last_result,q.finished,q.session_id
-         FROM project_agents a JOIN sessions s ON s.workspace_path_id=a.workspace_path_id
-         JOIN session_schedules q ON q.session_id=s.id
-         WHERE a.agent_id=? AND json_extract(q.definition,'$.kind')='heartbeat'
-         ORDER BY q.rowid DESC",
-    )?;
-    let mut rows = st.query([agent_id.to_string()])?;
-    let mut result = Vec::new();
-    while let Some(row) = rows.next()? {
-        result.push(AgentHeartbeat {
-            session_id: row.get(7)?,
-            schedule: read_schedule(row)?,
-        });
-    }
-    Ok(result)
-}
-
-fn read_schedule<D: DeserializeOwned>(row: &rusqlite::Row<'_>) -> Result<Schedule<D>> {
+fn read_schedule(row: &rusqlite::Row<'_>) -> Result<Schedule> {
     Ok(Schedule {
         id: row.get(0)?,
         template_id: row.get(1)?,
@@ -350,13 +256,6 @@ fn read_schedule<D: DeserializeOwned>(row: &rusqlite::Row<'_>) -> Result<Schedul
         last_result: row.get(5)?,
         finished: row.get(6)?,
     })
-}
-
-fn require_heartbeat_session(conn: &Connection, session: &str) -> Result<()> {
-    if crate::agent::session_agent_id_conn(conn, session)?.is_none() {
-        return Err(other("只有智能体档案会话可以使用心跳"));
-    }
-    Ok(())
 }
 
 pub(crate) fn active_session(conn: &Connection, session: &str) -> Result<bool> {
@@ -390,18 +289,12 @@ fn write_schedule(
     session: &str,
     id: Option<&str>,
     template: Option<&str>,
-    definition: &Definition,
+    definition: &PromptDefinition,
     enabled: bool,
     now: i64,
 ) -> Result<String> {
-    if matches!(definition, Definition::Heartbeat(_)) {
-        require_heartbeat_session(conn, session)?;
-        if template.is_some() {
-            return Err(other("心跳不使用指令模板"));
-        }
-    }
     let candidate = definition.validate(now)?;
-    let next = if enabled && definition.frequency().is_some() {
+    let next = if enabled && definition.frequency.as_ref().is_some() {
         Some(candidate.ok_or_else(|| other("该设置没有将来的触发时间"))?)
     } else {
         None
@@ -415,8 +308,7 @@ fn write_schedule(
                             THEN next_at ELSE ?1 END,
                finished=finished AND ?1 IS NULL AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency'),
                definition=?2, template_id=?3
-             WHERE id=?4 AND session_id=?5
-               AND json_extract(definition,'$.kind') IS json_extract(?2,'$.kind')",
+             WHERE id=?4 AND session_id=?5",
             params![next, raw, template, id, session],
         )?;
         require_row(changed)?;
@@ -437,7 +329,7 @@ pub(crate) async fn save_session_schedule(
     session_id: String,
     id: Option<String>,
     template_id: Option<String>,
-    definition: Definition,
+    definition: PromptDefinition,
 ) -> Result<()> {
     run_on_blocking_worker(move || {
         let state = app.state::<AppState>();
@@ -499,10 +391,7 @@ fn set_schedule_enabled(
         if finished {
             return Err(other("指令已结束，请先修改触发规则"));
         }
-        let definition: Definition = serde_json::from_str(&raw)?;
-        if matches!(definition, Definition::Heartbeat(_)) {
-            require_heartbeat_session(conn, session_id)?;
-        }
+        let definition: PromptDefinition = serde_json::from_str(&raw)?;
         Some(
             definition
                 .validate(now)?
@@ -569,8 +458,7 @@ pub(crate) async fn delete_session_schedule(
 
 fn delete_prompt_schedule(conn: &Connection, session_id: &str, id: &str) -> Result<()> {
     require_row(conn.execute(
-        "DELETE FROM session_schedules WHERE session_id=? AND id=?
-         AND json_extract(definition,'$.kind') IS NULL",
+        "DELETE FROM session_schedules WHERE session_id=? AND id=?",
         params![session_id, id],
     )?)
 }
@@ -624,12 +512,6 @@ pub(crate) fn publish_session_schedule(
             params![session_id, id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if matches!(
-            serde_json::from_str::<Definition>(&raw)?,
-            Definition::Heartbeat(_)
-        ) {
-            return Err(other("心跳没有可保存为模板的提示词"));
-        }
         if new_template {
             let template = Uuid::new_v4().to_string();
             tx.execute(
@@ -674,18 +556,10 @@ pub(crate) fn collect_wakes(
         return Ok(());
     }
     for (id, raw, pending, next) in rows {
-        let definition: Definition = serde_json::from_str(&raw)?;
-        let mut event = match &definition {
-            Definition::Heartbeat(_) => {
-                if crate::agent::session_agent_id_conn(c, session)?.is_none() {
-                    continue;
-                }
-                serde_json::json!({"type":"heartbeat"})
-            }
-            Definition::Prompt(p) => serde_json::json!({"type":"schedule","text":p.description}),
-        };
+        let definition: PromptDefinition = serde_json::from_str(&raw)?;
+        let mut event = serde_json::json!({"type":"schedule","text":definition.description});
         if next.is_some_and(|due| due <= at) {
-            let Some(freq) = definition.frequency() else {
+            let Some(freq) = definition.frequency.as_ref() else {
                 continue;
             };
             let upcoming = freq.next(at)?;

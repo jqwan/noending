@@ -2,7 +2,6 @@
 use serde::{Deserialize, Serialize};
 
 const SESSION_REQUIREMENTS: &str = include_str!("../../prompts/summary/session.md");
-const TASK_REQUIREMENTS: &str = include_str!("../../prompts/summary/task.md");
 const SUMMARY_SYNTHESIS: &str = include_str!("../../prompts/summary/synthesis.md");
 const SUMMARY_LAYOUT: &str = include_str!("../../prompts/summary/layout.md");
 
@@ -10,13 +9,11 @@ const SUMMARY_LAYOUT: &str = include_str!("../../prompts/summary/layout.md");
 #[serde(deny_unknown_fields)]
 pub struct PromptTemplates {
     pub session: String,
-    pub task: String,
 }
 impl Default for PromptTemplates {
     fn default() -> Self {
         Self {
             session: default_summary(SESSION_REQUIREMENTS),
-            task: default_summary(TASK_REQUIREMENTS),
         }
     }
 }

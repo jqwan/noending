@@ -221,7 +221,7 @@ it("pops a connection dialog only once if authorization resolves before browser 
 
 it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
   const { api } = mock();
-  const base = { body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
+  const base = { kind: "normal" as const, body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 5, next_cursor: null, items: [
     { ...base, id: "a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70",origin:"remote_user" },
     { ...base, id: "a6c5d2ff-144f-4035-8084-dbaa40cc5b47",origin:"remote_session" },
@@ -274,6 +274,7 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   expect(screen.queryByLabelText("消息内容")).toBeNull();
   expect(api.mailbox).not.toHaveBeenCalled();
   await waitFor(() => expect(api.sessions).toHaveBeenCalledWith("agent-project"));
+  expect(api.tasks).not.toHaveBeenCalled();
   await openSession();
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "尚未运行" } });
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
@@ -445,9 +446,41 @@ it.each([false, true, undefined])("flags a superseded delivery before opening th
   expect(screen.getByText("第 2 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
 });
 
-it("filters task status and reads only the selected version of a shared document", async () => {
+it("combines task search with attention filters and matches the lead", async () => {
   const { api } = mock();
-  api.taskDocument = vi.fn(async () => ({ title: "复测报告", body: "逐项验证结果", version: 2 }));
+  vi.mocked(api.tasks).mockResolvedValue([
+    { id: "one", title: "检查布局", description: "跨端验证", lead_session_id: "s", owner_name: "Mora · s" },
+    { id: "two", title: "检查同步", description: "同步验证", counts: { total: 1, completed: 0, blocked: 1, review: 0 } },
+  ]);
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", {name:"任务"}));
+  const search = await screen.findByRole("searchbox", {name:"搜索任务"});
+  await screen.findByText("检查同步");
+  fireEvent.change(search, { target: { value:"mora" } });
+  screen.getByText("检查布局");
+  expect(screen.queryByText("检查同步")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"需关注"}));
+  screen.getByText("没有符合条件的任务");
+  fireEvent.change(search, { target: { value:"验证" } });
+  screen.getByText("检查同步");
+  expect(screen.queryByText("检查布局")).toBeNull();
+});
+
+it("opens the current lead directly from a mobile task", async () => {
+  const { api } = mock();
+  vi.mocked(api.task).mockResolvedValue({
+    id: "t", title: "联测", description: "", status: "active", items: [],
+    owner_name: "Mora · a", lead_session_id: "a",
+  });
+  render(<MobileApp api={api} />);
+  fireEvent.click(await screen.findByRole("button", { name: "任务" }));
+  fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "负责会话 · Mora · a" }));
+  await waitFor(() => expect(api.session).toHaveBeenCalledWith("a"));
+});
+
+it("filters task items and shows the verdict for each round", async () => {
+  const { api } = mock();
   vi.mocked(api.task).mockResolvedValue({
     id: "t", title: "联测", description: "", status: "active",
     counts: { total: 3, cancelled: 1, blocked: 1, review: 1, completed: 0 },
@@ -457,8 +490,7 @@ it("filters task status and reads only the selected version of a shared document
       { id: "k", title: "旧版接口", description: "", status: "cancelled", conclusion:"已合并" },
     ],
     dispatches: [{id:"old", item_id:"j", round:1, active:false, target_session_id:"worker",
-      delivery:"delivered", feedback:"ended", stop_verified:true, approved:false, conclusion:"补充断网验证"}],
-    documents: [{ id: "report", title: "复测报告", version: 2 }],
+      delivery:"delivered", feedback:"ended", stop_verified:true, approved:false}],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name: "任务"}));
@@ -470,20 +502,16 @@ it("filters task status and reads only the selected version of a shared document
   expect(screen.queryByText("接口")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "待验收 1"}));
   fireEvent.click(screen.getByText("成果与调度"));
-  screen.getByText(/第 1 轮.*退回修改 · 补充断网验证/);
+  screen.getByText(/第 1 轮.*退回修改/);
   fireEvent.click(screen.getByRole("button", {name: "已取消 1"}));
   screen.getByText("取消原因 · 已合并");
-  expect(api.taskDocument).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", {name: /复测报告/}));
-  await screen.findByText("逐项验证结果");
-  expect(api.taskDocument).toHaveBeenCalledWith("t", "report", 2);
 });
 
 it("keeps answered orders in mobile history and counts only outstanding mail", async () => {
   const { api } = mock();
-  const mail = { body: "正文", created_at: "2026-12-21", read_at: null, sender_session_id: "s", revision: 1, origin: "local" as const };
+  const mail = { kind: "normal" as const, body: "正文", created_at: "2026-12-21", read_at: null, sender_session_id: "s", revision: 1, origin: "local" as const };
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 1, total: 2, next_cursor: null, items: [
-    { ...mail, id: "original", dispatch_id: "round", dispatch_answered: true }, { ...mail, id: "other" },
+    { ...mail, id: "original", kind:"instruction", dispatch_id: "round", dispatch_answered: true }, { ...mail, id: "other" },
   ] });
   render(<MobileApp api={api} />);
   await openSession();

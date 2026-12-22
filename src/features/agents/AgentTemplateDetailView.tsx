@@ -12,7 +12,7 @@ import PageHeader from "../../layout/PageHeader";
 import type { AgentTemplate } from "../../types";
 import { ConfirmAction } from "../schedules/ScheduleForm";
 import AgentTemplateForm from "./AgentTemplateForm";
-import { agentDocuments, agentTemplateCatalog, changeAgentTemplateCatalog } from "./agentTemplates";
+import { agentTemplateCatalog, changeAgentTemplateCatalog } from "./agentTemplates";
 import { AgentMarkdown } from "./ProjectAgentSection";
 
 export default function AgentTemplateDetailView({ templateId, initialTitle }: {
@@ -41,13 +41,11 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
           <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
         </DetailIdentifiers>
       </>}>
-        {agentDocuments.map(({ file, filename }) => (
-          <DetailSection key={file} sectionId={file} label={filename} title={<><Icon name="file" />{filename}</>}>
-            {template.documents[file]?.trim()
-              ? <AgentMarkdown label={`${filename} 内容`} content={template.documents[file]} />
-              : <p className="detail-empty">未填写</p>}
-          </DetailSection>
-        ))}
+        <DetailSection sectionId="agents" label="AGENTS.md" title={<><Icon name="file" />AGENTS.md</>}>
+          {template.documents.agents?.trim()
+            ? <AgentMarkdown label="AGENTS.md 内容" content={template.documents.agents} />
+            : <p className="detail-empty">使用默认运行指南</p>}
+        </DetailSection>
       </DetailLayout>}
       {dialog && <ActionDialog wide={dialog.mode === "edit"}
         title={dialog.mode === "edit" ? "编辑智能体模板" : "删除智能体模板"} onClose={() => setDialog(null)}>

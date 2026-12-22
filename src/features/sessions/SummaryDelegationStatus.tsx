@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { summaryReceipts } from "./sessionDetailCache";
 import { EVT_SYNCED } from "../../app/routes";
-import type { SummaryDelegation, SummaryTargetKind } from "../../types";
+import type { SummaryDelegation } from "../../types";
 import { sessionDisplayTitle } from "./sessionDisplay";
 
 const labels = {
@@ -10,25 +10,26 @@ const labels = {
   failed: "提交失败", interrupted: "提交中断，结果待核实",
 } satisfies Record<SummaryDelegation["state"], string>;
 
-export default function SummaryDelegationStatus({ kind, id, onSaved }: {
-  kind: SummaryTargetKind; id: string; onSaved: () => void;
+export default function SummaryDelegationStatus({ id, onCompleted }: {
+  id: string; onCompleted: () => void;
 }) {
-  const receipt = summaryReceipts[kind].useValue(id);
+  const receipt = summaryReceipts.useValue(id);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     let request = 0;
-    let previous = summaryReceipts[kind].get(id);
+    let previous = summaryReceipts.get(id);
     let timer: number | undefined;
     const refresh = async () => {
       window.clearTimeout(timer);
       const seq = ++request;
       try {
-        const next = await summaryReceipts[kind].refresh(id);
+        const next = await summaryReceipts.refresh(id);
         if (!active || seq !== request) return;
-        if (previous && next?.state === "saved" &&
-            (previous.message_id !== next.message_id || previous.state !== "saved")) onSaved();
+        // 跳过提取也会推进已处理的消息位置。
+        if (previous !== undefined && next && ["saved", "skipped", "no_change"].includes(next.state) &&
+            (previous?.message_id !== next.message_id || previous.state !== next.state)) onCompleted();
         previous = next;
         setError("");
         // Reading mail or writing a CLI receipt need not change the summary itself.
@@ -46,7 +47,7 @@ export default function SummaryDelegationStatus({ kind, id, onSaved }: {
       window.clearTimeout(timer);
       window.removeEventListener(EVT_SYNCED, refresh);
     };
-  }, [kind, id, attempt, onSaved]);
+  }, [id, attempt, onCompleted]);
   return <>
     {receipt && <p className="small muted summary-delegation-status" role="status">
       最近委托 · <span title={receipt.recipient}>{sessionDisplayTitle(receipt.title)}</span> · {labels[receipt.state]}{receipt.error && `：${receipt.error}`}

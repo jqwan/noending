@@ -1,6 +1,8 @@
 //! A single NoEnding integration per Home and host. Never register a second
 //! MCP transport, write project files or serialize per-terminal credentials.
 mod bundle;
+mod guides;
+pub(crate) mod shortcuts;
 use super::{
     Capabilities, Origin, PackageEntry, PackageInventory, PackageOperationResult, Scope,
     ScopeState, ToggleState,
@@ -15,6 +17,18 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::{path::Path, sync::Mutex};
+
+#[cfg(target_os = "macos")]
+pub(crate) fn terminal_files(
+    db: &Db,
+    home: &NoEndingHome,
+    tool: AgentTool,
+) -> Result<Vec<std::path::PathBuf>> {
+    if !enabled(db, tool) {
+        return Ok(Vec::new());
+    }
+    bundle::Bundle::new(home, tool, &crate::cli::executable()?).terminal_files()
+}
 
 // Preserve the different argument orders used by existing managed configurations.
 pub(crate) fn mcp_args(tool: AgentTool, home: &str) -> [&str; 4] {
@@ -101,15 +115,15 @@ pub(crate) fn disabled() -> CliError {
 pub(crate) fn prepare(db: &Db, home: &NoEndingHome, exe: &Path) -> Result<()> {
     let _guard = MUTATION.lock().map_err(|_| other("插件操作锁不可用"))?;
     let _access = home.acquire_access()?;
-    let skill = crate::skills::prepare_noending_skill(db, home, exe);
     let mut warnings = Vec::new();
-    if let Err(e) = skill {
-        warnings.push(e.to_string());
-    }
     for &agent in AgentTool::all() {
         if let Err(e) = bundle::Bundle::new(home, agent, exe).install() {
             warnings.push(format!("{}: {e}", agent.display_name()));
         }
+    }
+    // A damaged bundle for one tool must not leave global native skill links active.
+    if let Err(error) = crate::skills::retire_builtin_sources(db, home) {
+        warnings.push(error.to_string());
     }
     if warnings.is_empty() {
         Ok(())
@@ -243,9 +257,6 @@ pub(crate) fn change(
     super::files::check_revision(&current.revision, expected)?;
     if action != Some(false) {
         bundle::Bundle::new(home, agent, exe).install()?;
-        if action.is_none() {
-            crate::skills::prepare_noending_skill(db, home, exe)?;
-        }
     }
     if let Some(active) = action {
         db.set_setting(&key(agent), if active { "enabled" } else { "disabled" })?;
@@ -266,23 +277,27 @@ mod tests;
 // Verified hosts without a native Skill loader use this same embedded copy.
 // Never read an arbitrary path or reveal the private launcher configuration.
 pub(crate) fn guide(page: &str) -> CliResult<serde_json::Value> {
-    let pages: Vec<_> = crate::skills::BUNDLED_FILES
-        .iter()
-        .filter_map(|&(path, body)| {
-            let name = if path == "SKILL.md" {
-                "index"
+    let mut pages = Vec::new();
+    let mut selected = None;
+    for skill in guides::SKILLS {
+        for &(path, body) in skill.files {
+            let page_name = if path == "SKILL.md" {
+                skill.entry
+            } else if let Some(name) = path
+                .strip_prefix("references/")
+                .and_then(|s| s.strip_suffix(".md"))
+            {
+                name
             } else {
-                path.strip_prefix("references/")?.strip_suffix(".md")?
+                continue;
             };
-            Some((name, body))
-        })
-        .collect();
-    let (_, body) = pages
-        .iter()
-        .find(|(name, _)| *name == page)
+            pages.push(page_name);
+            if page_name == page {
+                selected = Some((skill.name, body));
+            }
+        }
+    }
+    let (name, body) = selected
         .ok_or_else(|| CliError::new("invalid_arguments", "请先用 guide=index 查看内置技能目录"))?;
-    Ok(
-        serde_json::json!({"name":"noending","version":VERSION,"page":page,"body":body,
-        "pages":pages.iter().map(|p|p.0).collect::<Vec<_>>()}),
-    )
+    Ok(serde_json::json!({"name":name,"version":VERSION,"page":page,"body":body,"pages":pages}))
 }

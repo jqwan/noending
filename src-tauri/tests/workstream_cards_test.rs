@@ -11,11 +11,11 @@ fn db(tag: &str) -> Db {
 }
 
 #[test]
-fn card_activity_comes_from_task_items_and_summary_edits() {
+fn card_activity_comes_from_task_items() {
     use noending::workspace::workstream;
 
     let db = db("task-activity");
-    let task = workstream::create_workstream(&db, "Summary or progress", "", &[]).unwrap();
+    let task = workstream::create_workstream(&db, "Build progress", "", &[]).unwrap();
     let card = || {
         noending::commands::workstream::workstream_cards(&db)
             .unwrap()
@@ -37,15 +37,6 @@ fn card_activity_comes_from_task_items_and_summary_edits() {
     assert_eq!(counts["completed"], 1);
     assert_eq!(counts["replies"], 0);
     assert_eq!(counts["blocked"], 0);
-
-    let summary_at = "2090-01-01T00:00:00Z";
-    db.write()
-        .execute(
-            "UPDATE workstream_context_state SET updated_at=?2 WHERE workstream_id=?1",
-            rusqlite::params![task.id, summary_at],
-        )
-        .unwrap();
-    assert_eq!(card().last_activity_at.as_deref(), Some(summary_at));
 }
 
 #[test]

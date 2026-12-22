@@ -1,11 +1,10 @@
-import { agentHeartbeats, scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
+import { scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
 import { api } from "../api";
 import { prepareSessionPermissions, sessionDetailCache, sessionContextCache, summaryReceipts } from "../features/sessions/sessionDetailCache";
 import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
-import { taskSummaryResource } from "../features/workstreams/taskResources";
 
 import { sessionPages } from "../features/sessions/sessionNavigation";
 import type { Route } from "./routes";
@@ -19,7 +18,7 @@ import { packageDetailCache } from "../features/packages/packageDetailCache";
 import { taskOverview } from "../features/workstreams/taskSpace";
 import { mailboxes } from "../features/sessions/mailboxResources";
 import { liveTerminals } from "../features/sessions/terminalCache";
-import { extractionSettingsResource, workspaceSettingsResource } from "../features/settings/settingsResources";
+import { workspaceSettingsResource } from "../features/settings/settingsResources";
 import { viewState } from "../hooks/useViewState";
 import { prepareOperationStatus } from "../hooks/useOperationState";
 import { sectionExpanded, showsDetailPanel } from "../components/detailPreferences";
@@ -39,17 +38,6 @@ function prepareSession(detail: SessionDetail, conversation: boolean) {
   const schedules = !conversation && !session.archived_at && capsOf(session.agent, session.source_kind).terminal
     ? prepareSchedules(session.id) : undefined;
   return files || schedules ? Promise.allSettled([files, schedules]) : undefined;
-}
-
-function prepareProjectPanel(detail: ProjectDetailData, agentView: boolean) {
-  const { project, agent } = detail;
-  if (!showsDetailPanel("project", `project:${project.id}`)) return;
-  if (!agent) return;
-  if (!agentView || !sectionExpanded("project", "agent-heartbeats")) return;
-  if (project.visibility !== "archived") {
-    warmTerminalResumeStates(detail.sessions.filter(s => !s.archived_at && s.workspace_path_id === agent.workspace_path_id).map(s => s.id));
-  }
-  return agentHeartbeats.ensure(agent.id);
 }
 
 export function prepareNavigationData(route: Route): Route | Promise<Route> {
@@ -111,11 +99,7 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
   }
   if (route.view === "project") {
     const ready = (detail: ProjectDetailData, initialTitle = detail.project.name) => {
-      const next = { ...route, initialTitle };
-      if (isRemovedRoute(route)) return next;
-      const panel = prepareProjectPanel(detail, route.entry === "agent");
-      // 与其他辅助读取相同，失败时仍可进入页面并从对应分区重试。
-      return panel ? panel.then(() => next, () => next) : next;
+      return { ...route, initialTitle };
     };
     const cached = projectDetailCache.get(route.projectId);
     if (cached) return ready(cached, route.initialTitle);
@@ -158,7 +142,7 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
       if (!isRemovedRoute(route)) sessionContextCache.set(route.sessionId, context);
     }));
     add(mailboxes.all.ensure(route.sessionId));
-    add(summaryReceipts.session.ensure(route.sessionId));
+    add(summaryReceipts.ensure(route.sessionId));
   }
   if (route.view === "terminal") {
     const snapshot = liveTerminals.get(route.terminalId)?.snapshot;
@@ -168,12 +152,6 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
       if (showsDetailPanel("session", `session:${sessionId}`) && !sessionDetailCache.get(sessionId)?.session.archived_at) {
         add(prepareSchedules(sessionId));
       }
-    }
-  }
-  if (route.view === "workstream") {
-    if (route.entry !== "documents") {
-      add(taskSummaryResource.ensure(route.workstreamId));
-      add(summaryReceipts.task.ensure(route.workstreamId));
     }
   }
   if (route.view === "skills") {
@@ -186,7 +164,6 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     }
   }
   if (route.view === "settings") {
-    add(extractionSettingsResource.ensure("settings"));
     add(workspaceSettingsResource.ensure("settings"));
   }
   if (route.view === "projects" && route.agentOnly) {

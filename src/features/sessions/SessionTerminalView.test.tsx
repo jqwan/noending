@@ -1,3 +1,4 @@
+import { deferred } from "../../test/deferred";
 import { clearReadResources } from "../../hooks/readResource";
 import { removedTargets } from "../../app/removedTargets";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -232,13 +233,6 @@ function detail(title: string): Awaited<ReturnType<typeof api.getSessionDetail>>
   return { session: { agent: "codex", title }, can_resume: true } as never;
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
-
 function pushIdentity(sessionId: string | null, revision: number, terminalId = "t-1") {
   const payload: TerminalBound = { terminal_id: terminalId, session_id: sessionId, identity_revision: revision };
   act(() => { eventHandlers.get("terminal-bound")?.({ payload }); });
@@ -351,8 +345,11 @@ it("keeps a cached terminal visible and its controls available while checking a 
 it("attaches by terminal ID, replays scrollback and forwards input", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ scrollback: btoa("hello-pty") }));
 
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail("已有身份"));
   renderView();
   await waitFor(() => expect(FakeTerminal.last).not.toBeNull());
+  expect(screen.getByRole("button", { name: "会话详情" })).toHaveProperty("disabled", false);
+  await screen.findByText("已有身份");
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
   expect(
     new TextDecoder().decode(FakeTerminal.last!.written[0] as Uint8Array),
@@ -426,6 +423,8 @@ it("an unbound terminal keeps the session-detail entry disabled; binding lights 
   pushIdentity("s9", 2);
   await waitFor(() => expect(entry.disabled).toBe(false));
   await waitFor(() => expect(screen.getByText("页面匹配的会话")).toBeTruthy());
+  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
   fireEvent.click(entry);
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s9", initialTitle: "页面匹配的会话", initialTool: "codex" }));
 });
@@ -443,11 +442,15 @@ it("reconnects an exited terminal and navigates to the new PTY", async () => {
   expect(old.disposed).toBe(true);
 });
 
-it("retains an exited terminal across page changes until manual removal disposes its cache", async () => {
-  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ live: false, exit_code: 0 }));
-  vi.mocked(api.terminalList).mockResolvedValue([snapshot({ live: false, exit_code: 0 })]);
+it("retains a read-only exit snapshot until manual removal disposes it", async () => {
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ live: false, exit_code: 7, scrollback: btoa("done") }));
+  vi.mocked(api.terminalList).mockResolvedValue([snapshot({ live: false, exit_code: 7 })]);
   const view = renderView();
   await screen.findByText(/AgentTool 已退出/);
+  expect(screen.getByText(/退出码 7/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "终端输入" })).toHaveProperty("readOnly", true));
+  FakeTerminal.last!.focus();
+  expect(document.activeElement).not.toBe(FakeTerminal.last!.textarea);
   const old = FakeTerminal.last!;
   view.unmount();
   expect(old.disposed).toBe(false);
@@ -559,23 +562,6 @@ it("the route seed renders the final header on the first frame — no 新会话 
   expect(screen.queryByText("新会话")).toBeNull();
   await act(async () => attach.resolve(snapshot({ session_id: "s1", session_title: null })));
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("修复布局");
-});
-
-it("a bound snapshot shows the session-detail entry enabled from the start", async () => {
-  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_id: "s1" }));
-  vi.mocked(api.getSessionDetail).mockResolvedValue({
-    session: { agent: "codex", source_kind: "codex", archived_at: null, title: "已有身份" },
-    messages: [],
-    workspace_path: null,
-    source_status: "available",
-    can_resume: true,
-  } as never);
-
-  renderView();
-  await waitFor(() => expect(FakeTerminal.last).not.toBeNull());
-  const entry = screen.getByRole("button", { name: "会话详情" }) as HTMLButtonElement;
-  expect(entry.disabled).toBe(false);
-  await waitFor(() => expect(screen.getByText("已有身份")).toBeTruthy());
 });
 
 it("opens output locations in the bound project on each mount, and removes them when the terminal unbinds", async () => {
@@ -913,33 +899,6 @@ it("the diff shim ignores non-IME typing and mid-composition states", async () =
   expect(api.terminalInput).not.toHaveBeenCalledWith("t-1", "ni", undefined, 0);
 });
 
-it("shows the exit banner with the exit code for an exited terminal", async () => {
-  vi.mocked(api.terminalAttach).mockResolvedValue(
-    snapshot({ live: false, exit_code: 7, scrollback: btoa("done") }),
-  );
-  renderView();
-  await screen.findByText(/AgentTool 已退出/);
-  expect(screen.getByText(/退出码 7/)).toBeTruthy();
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "终端输入" })).toHaveProperty("readOnly", true));
-  FakeTerminal.last!.focus();
-  expect(document.activeElement).not.toBe(FakeTerminal.last!.textarea);
-});
-
-it("attaching by terminal id never launches and never navigates away on bind", async () => {
-  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ terminal_id: "t-free", session_id: null }));
-  const navigate = vi.fn();
-
-  render(<SessionTerminalView terminalId="t-free" navigate={navigate} />);
-  await waitFor(() => expect(FakeTerminal.last).not.toBeNull());
-  // 本视图只 attach：launch 是会话页终端入口的职责。
-  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
-
-  // 绑定事实到达：视图留在原地，只点亮入口（旧的"replace 跳子页"已退场）。
-  pushIdentity("s-bound", 2, "t-free");
-  await act(async () => { await tick(); });
-  expect(navigate).not.toHaveBeenCalled();
-});
-
 it("closes only the selected terminal and switches to another live instance", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   vi.mocked(api.terminalClose).mockResolvedValue(snapshot({ session_id: "s1" }));
@@ -1211,7 +1170,7 @@ it("preserves an unsent terminal draft when its Session gets a replacement termi
 it("keeps the unread mailbox and its focus when returning before notification state arrives", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ id: "mail-1", origin: "user", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
+    items: [{ id: "mail-1", kind:"normal", origin: "user", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
     total: 1, unread: 1, next_cursor: null,
   });
   const first = renderView();

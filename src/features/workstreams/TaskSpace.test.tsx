@@ -1,14 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
+import ToastHost from "../../components/Toast";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
-import AgentTaskReplies from "../agents/AgentTaskReplies";
 import { DetailPanelProvider } from "../../components/DetailLayout";
 import Flow from "./TaskFlow";
-import TaskDocuments from "./TaskDocuments";
-import TaskSubpageTabs from "./TaskSubpageTabs";
-import type { Dispatch, DocumentView, FlowItem, Overview } from "./taskSpace";
+import type { Dispatch, FlowItem, Overview } from "./taskSpace";
 
 function TaskFlow(props: React.ComponentProps<typeof Flow>) {
   return <DetailPanelProvider kind="task" temporaryDrawer><Flow {...props} /></DetailPanelProvider>;
@@ -20,63 +18,84 @@ const item: FlowItem = {
 };
 const task: Overview = {
   id:"task",title:"测试任务",description:"",version:2,visibility:"normal",created_at:"",updated_at:"",last_activity_at:null,
-  projects:[],priority:"normal",status:"active",can_manage:true,can_edit_documents:true,dispatches:[],activities:[],
+  projects:[],priority:"normal",status:"active",can_manage:true,dispatches:[],activities:[],
   items:[{...item,id:"two",title:"检查窗口",blocked:true},item],
-};
-const sampleDoc: DocumentView = {
-  title:"验收计划", body:"## 任务步骤\n![外部](https://example.invalid/not-loaded.png)", id:"doc",
-  version:2, current_version:2, item_ids:["one"], author:null, summary:"", updated_at:"2026-12-20",
-  can_edit:true,versions:[2,1].map(version => ({version,author:null,summary:"修改",created_at:"2026-12-20"})),
 };
 beforeEach(() => {
   clearReadResources(); viewState.clear(); localStorage.clear();
-  vi.spyOn(api,"taskRead").mockImplementation(async (name,query) => {
-    switch (name) {
-      case "document_list": return {items:[sampleDoc],more:false};
-      case "document_get": return query.version === 1 ? {...sampleDoc,version:1,body:"上一版"} : sampleDoc;
-      default: return task;
-    }
-  });
-  vi.spyOn(api,"taskWrite").mockResolvedValue({id:"doc",version:3});
+  vi.spyOn(api,"taskRead").mockResolvedValue(task);
+  vi.spyOn(api,"taskWrite").mockResolvedValue({version:3});
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("retains document draft after a conflict and replays an identical request without fetching external images", async () => {
-  vi.mocked(api.taskWrite).mockRejectedValueOnce(new Error("版本冲突"));
-  const view = render(<TaskDocuments taskId="task" task={task} archived={false}/>);
-  fireEvent.click(await screen.findByText("验收计划"));
-  fireEvent.click(await screen.findByRole("button",{name:"编辑文档"}));
-  fireEvent.change(screen.getByRole("textbox",{name:"文档正文"}),{target:{value:"我的修改"}});
-  fireEvent.click(screen.getByRole("checkbox",{name:"检查窗口"}));
-  fireEvent.click(screen.getByRole("button",{name:"保存文档"}));
-  await screen.findByText(/版本冲突/);
-  screen.getByDisplayValue("我的修改");
-  expect(view.container.querySelector("img")).toBeNull();
-  fireEvent.click(screen.getByRole("button",{name:"保存文档"}));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  const calls = vi.mocked(api.taskWrite).mock.calls;
-  expect(calls[0]).toEqual(calls[1]);
-  expect(calls[0][1]).toMatchObject({task_id:"task",base_version:2,id:"doc",body:"我的修改",item_ids:["one","two"]});
+it("searches only eligible sessions and assigns a projectless session by its full ID", async () => {
+  const id = "1234abcd-connected";
+  vi.mocked(api.taskRead).mockResolvedValueOnce({items: [
+    {session_id:"agent-session", project_name:"Mora", tool:"codex", title:"任务检查"},
+    {session_id:id, project_name:null, tool:"pi", title:"任务检查"},
+  ]});
+  render(<TaskFlow task={{...task, status:"draft"}} navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", {name:"指定负责会话"}));
+  const dialog = within(screen.getByRole("dialog", {name:"指定负责会话"}));
+  const query = dialog.getByRole("textbox", {name:"搜索负责会话"});
+  expect(document.activeElement).toBe(query);
+  await dialog.findByRole("radiogroup", {name:"负责会话"});
+  expect(api.taskRead).toHaveBeenCalledWith("task_leads", {task_id:task.id});
+  expect(dialog.getAllByRole("radio")).toHaveLength(2);
+  fireEvent.click(dialog.getByRole("radio", {name:/Mora/}));
+  fireEvent.change(dialog.getByRole("textbox",{name:"交接说明"}),{target:{value:"继续复核"}});
+  const submit = dialog.getByRole("button",{name:"指定并发信"});
+  expect(submit).toHaveProperty("disabled",false);
+  fireEvent.change(query,{target:{value:"connected"}});
+  expect(dialog.getAllByRole("radio")).toHaveLength(1);
+  expect(submit).toHaveProperty("disabled",true);
+  fireEvent.click(dialog.getByRole("radio", {name:/任务检查 .*1234abcd · 独立会话/}));
+  fireEvent.click(submit);
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_transfer", {
+    task_id:task.id, version:task.version, lead_session_id:id, text:"继续复核",
+  }, expect.any(String)));
 });
 
-it("opens the documents route, compares an old version and restores only after confirmation", async () => {
+it("hands off directly to a different session and records the new lead", async () => {
   const navigate = vi.fn();
-  render(<><TaskSubpageTabs workstreamId="task" navigate={navigate}/><TaskDocuments taskId="task" task={task} archived={false}/></>);
-  fireEvent.click(within(screen.getByRole("group",{name:"任务子页"})).getByRole("button",{name:"共享文档"}));
-  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({entry:"documents",workstreamId:"task"}));
-  fireEvent.click(await screen.findByText("验收计划"));
-  fireEvent.click(await screen.findByRole("button",{name:/文档版本/}));
-  fireEvent.click(screen.getByRole("option",{name:/v1/}));
-  await screen.findByText("上一版");
-  screen.getByText("查看中 v1");
-  screen.getByText("最新 v2");
-  await screen.findByRole("heading",{name:"任务步骤"});
-  fireEvent.click(screen.getByRole("button",{name:"恢复为新版"}));
-  expect(api.taskWrite).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"确认恢复"}));
-  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("document_restore",{task_id:"task",id:"doc",base_version:2,version:1},expect.any(String)));
-});
+  const current = { ...task, lead_session_id: "lead", needs_takeover: true };
+  render(<ToastHost />);
+  vi.mocked(api.taskWrite).mockResolvedValueOnce({ handoff_sent: true });
+  vi.mocked(api.taskRead).mockResolvedValueOnce({ items: [
+    { session_id: "lead", title: "原会话", tool: "codex" },
+    { session_id: "next-session", title: "新会话", tool: "pi" },
+  ] });
+  const view = render(<TaskFlow navigate={navigate} task={current} />);
+  fireEvent.click(screen.getByRole("button", { name: "交接任务" }));
+  const dialog = within(screen.getByRole("dialog", { name: "交接任务" }));
+  dialog.getByText(/立即负责并收到交接信.*核实原执行已停止/);
+  fireEvent.click(await dialog.findByRole("radio", { name: /新会话/ }));
+  expect(dialog.queryByRole("radio", { name: /原会话/ })).toBeNull();
+  const confirm = dialog.getByRole("button", { name: "交接并发信" });
+  expect(confirm).toHaveProperty("disabled", true);
+  fireEvent.change(dialog.getByRole("textbox", { name: "交接说明" }), { target: { value: " 检查新提交 " } });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.taskWrite).toHaveBeenCalledWith("task_transfer", {
+    task_id: task.id, version: task.version, lead_session_id: "next-session", text: "检查新提交",
+  }, expect.any(String));
 
+  screen.getByText("已变更负责会话并发送交接信");
+  const event = { kind:"task_transfer", created_at:"2026-12-19T12:00:00Z", actor:null, id:2,
+    lead_session_id:"next-session" };
+  view.rerender(<TaskFlow navigate={navigate} task={{ ...task, lead_session_id:"next-session", activities:[event] }} />);
+  fireEvent.click(screen.getByRole("button",{name:"负责会话"}));
+  expect(navigate).toHaveBeenCalledWith({view:"session",sessionId:"next-session"});
+  fireEvent.click(screen.getByRole("button",{name:"活动记录"}));
+  const log = within(screen.getByRole("dialog"));
+  log.getByText("变更负责会话");
+  log.getByText("用户");
+  const target = log.getByRole("button", { name: "会话 · next-ses" });
+  expect(target.title).toBe("next-session");
+  fireEvent.click(target);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(navigate).toHaveBeenLastCalledWith({view:"session",sessionId:"next-session"});
+});
 
 it("completes self-managed work with only the inspected revision and a nonempty conclusion",async()=>{
   const ui=render(<TaskFlow task={task} navigate={vi.fn()} initialItem="one"/>);
@@ -222,7 +241,7 @@ const invalidated = {
   active: false, created_at, delivery: "delivered" as const, feedback: "superseded" as const, stop_verified: true,
 };
 const unlinked: Overview = {
-  ...task, owner_agent_id: "agent", dispatches: [
+  ...task, lead_session_id: "source", dispatches: [
     { ...invalidated, id: "new", round: 2, active: true, feedback: "none", stop_verified: false }, invalidated,
   ],
   reconcile_pending: [
@@ -231,45 +250,26 @@ const unlinked: Overview = {
   ],
 };
 
-it("uses the event's status and distinguishes system, session and user activity", () => {
-  const event = { item_id: "one", created_at, actor: null, data: { dispatch_id: "old" } };
-  const history: Overview = { ...unlinked, activities: [
-    { ...event, id: 1, kind: "dispatch_delivery", data: { ...event.data, delivery: "queued" } },
-    { ...event, id: 2, kind: "dispatch_feedback", data: { ...event.data, feedback: "replied" } },
-    { ...event, id: 3, kind: "task_update" },
-    { ...event, id: 4, kind: "dispatch_feedback", actor: "session-A" },
-  ] };
+it("shows lifecycle events with the transfer destination", () => {
+  const history: Overview = { ...task, activities: [
+    {id:2,kind:"task_transfer",actor:"from",lead_session_id:"to",created_at},
+    {id:1,kind:"task_create",actor:null,created_at}
+  ]};
   render(<TaskFlow task={history} navigate={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", { name: "活动记录" }));
-  const log = within(screen.getByRole("dialog"));
-  const rows = log.getAllByRole("listitem").map(row => row.textContent);
-  expect(rows[0]).toMatch(/记录投递状态.*第 1 轮.*排队中.*系统/);
-  expect(rows[1]).toMatch(/关联调度回信.*已回复.*系统/);
-  expect(rows[2]).toMatch(/更新任务.*用户/);
-  expect(rows[3]).toMatch(/关联调度回信.*会话 · session-A/);
-  expect(log.getAllByText("用户")).toHaveLength(1);
-  expect(log.queryByText(/dispatch_|已失效/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"活动记录"}));
+  const rows = within(screen.getByRole("dialog")).getAllByRole("listitem");
+  expect(rows[0].textContent).toMatch(/变更负责会话.*from.*to/);
+  expect(rows[1].textContent).toMatch(/创建任务.*用户/);
 });
 
-it("keeps reconciliation separate in the agent profile and deep-links to the original round without fetching mail", async () => {
+it("opens a specific reconciliation round without fetching private mail", () => {
   const navigate = vi.fn();
-  vi.mocked(api.taskRead).mockResolvedValueOnce(unlinked);
   const mailbox = vi.spyOn(api, "mailboxList").mockRejectedValue(new Error("unexpected mailbox read"));
-  const profile = render(<AgentTaskReplies taskId="task" agentId="agent" navigate={navigate} />);
-  fireEvent.click(screen.getByRole("button", { name: "待处理回信" }));
-  const queue = within(await screen.findByRole("region", { name: "待核对轮次" }));
-  expect(screen.queryByText(/暂无待处理回信/)).toBeNull();
-  expect(screen.queryByRole("region", { name: "待处理轮次" })).toBeNull();
-  expect(queue.getAllByRole("button")).toHaveLength(1);
-  fireEvent.click(queue.getByRole("button", { name: /验证同步.*第 1 轮/ }));
-  expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "task", itemId: "one", dispatchId: "old" });
-  profile.unmount();
   render(<TaskFlow task={unlinked} navigate={navigate} initialItem="one" initialDispatch="old" />);
   const round = screen.getByText("第 1 轮").closest("li")!;
   expect(document.activeElement).toBe(round);
   expect(within(round).getAllByText("回信待核对")).toHaveLength(2);
   expect(screen.getByText("第 2 轮").closest("li")?.textContent).not.toContain("回信待核对");
-  expect(api.taskRead).toHaveBeenCalledTimes(1);
   expect(mailbox).not.toHaveBeenCalled();
   expect(api.taskWrite).not.toHaveBeenCalled();
 });
@@ -307,18 +307,28 @@ it("creates an item from just its name and the requirements used in the work let
     "item_create", {task_id:"task",title:"重连",description:"断线后保留草稿"}, expect.any(String)));
 });
 
+it.each([null, "unlinked-project"])("opens a manually selected local session outside the task's projects (%s)", project_id => {
+  const navigate = vi.fn();
+  const round: Dispatch = { ...invalidated, project_id, target_session_id: "12345678-explicit" };
+  render(<TaskFlow task={{ ...task, dispatches: [round] }} initialItem="one" navigate={navigate} />);
+  const history = within(screen.getByText("第 1 轮").closest("li")!);
+  history.getByText("本工作区 · 12345678");
+  fireEvent.click(history.getByRole("button", { name: "核实原会话" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: round.target_session_id });
+});
+
 it("identifies remote executors in task records without offering local navigation or dispatch", () => {
   const address = "peer:desk:12345678-remote";
-  const round = { ...invalidated, target_session_id: address, project_id: "peer:desk:p" };
+  const round = { ...invalidated, feedback: "ended" as const, approved:true, target_session_id: address, project_id: "peer:desk:p" };
   const remote = { ...task, projects: [{id: round.project_id, name: "构建", workspace: "工作站"}],
-    dispatches: [round], activities: [{id: 1, kind: "dispatch_feedback", actor: address, created_at, data: {}}] };
+    dispatches: [round] };
   render(<TaskFlow task={remote} initialItem="one" navigate={vi.fn()} />);
   const history = within(screen.getByText("第 1 轮").closest("li")!);
+  history.getByText("验收通过");
+  expect(history.queryByText(/已投递|已核实停止|历史轮次/)).toBeNull();
   expect(history.getByText(/远程会话 · 12345678/).title).toBe(address);
   expect(history.getByRole("img", { name: "来自 工作站" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /核实原会话|指派|派工/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "活动记录" }));
-  expect(within(screen.getByRole("dialog")).getByText(/远程会话 · 12345678/).title).toBe(address);
 });
 
 it("expands a short multiline reply only when clipped, and resets for the next reply", () => {

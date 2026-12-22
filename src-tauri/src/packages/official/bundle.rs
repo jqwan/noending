@@ -1,7 +1,8 @@
 //! Distribution artifacts are private to the Home. The live adapters use
 //! the compiled definitions, never execute a modified on-disk manifest.
+use super::guides::SKILLS;
 use super::{hook, AgentTool, NoEndingHome, Result, VERSION};
-use crate::{cli, error::other, skills::BUNDLED_FILES};
+use crate::{cli, error::other};
 use serde_json::json;
 use std::{
     fs,
@@ -97,8 +98,8 @@ impl<'a> Bundle<'a> {
     }
     pub fn fingerprint(&self) -> String {
         static CONTENT: OnceLock<String> = OnceLock::new();
-        let hash = CONTENT
-            .get_or_init(|| super::super::files::key(serde_json::to_vec(&BUNDLED_FILES).unwrap()));
+        let hash =
+            CONTENT.get_or_init(|| super::super::files::key(serde_json::to_vec(&SKILLS).unwrap()));
         super::super::files::key(format!(
             "v1:{VERSION}:{hash}:{}:{}:{}",
             self.tool.as_str(),
@@ -108,7 +109,7 @@ impl<'a> Bundle<'a> {
     }
     fn manifest(&self) -> String {
         json!({"name":"noending","tool":self.tool,"version":VERSION,"revision":self.fingerprint(),
-            "skill":"skills/noending/SKILL.md","cli":cli_path(),"mcp":self.mcp_file(),
+            "skills":SKILLS.iter().map(|s|format!("skills/{}/SKILL.md",s.name)).collect::<Vec<_>>(),"cli":cli_path(),"mcp":self.mcp_file(),
             "hook":hook(self.tool),"settings":super::key(self.tool)})
         .to_string()
     }
@@ -141,25 +142,35 @@ impl<'a> Bundle<'a> {
         }
     }
     fn skill_files(&self) -> impl Iterator<Item = (PathBuf, String)> + '_ {
-        BUNDLED_FILES.iter().map(|&(name, body)| {
-            let text = if name == "references/access.json" {
-                json!({"home":self.home.root_str(),"cli":self.root().join(cli_path())}).to_string()
-            } else {
-                body.into()
-            };
-            (self.root().join("skills/noending").join(name), text)
+        SKILLS.iter().flat_map(move |skill| {
+            skill.files.iter().map(move |&(name, body)| {
+                let text = if name == "references/access.json" {
+                    json!({"home":self.home.root_str(),"cli":self.root().join(cli_path())})
+                        .to_string()
+                } else {
+                    body.into()
+                };
+                (self.root().join("skills").join(skill.name).join(name), text)
+            })
         })
     }
     fn dirs(&self, create: bool) -> Result<bool> {
-        let mut dirs = vec![
-            "bin",
-            "skills",
-            "skills/noending",
-            "skills/noending/references",
-        ];
+        let mut dirs = vec![PathBuf::from("bin"), PathBuf::from("skills")];
+        for skill in SKILLS {
+            let base = Path::new("skills").join(skill.name);
+            dirs.push(base.clone());
+            for (file, _) in skill.files {
+                if let Some((parent, _)) = file.split_once('/') {
+                    let path = base.join(parent);
+                    if !dirs.contains(&path) {
+                        dirs.push(path);
+                    }
+                }
+            }
+        }
         if let Some((path, _)) = self.native() {
             if let Some((parent, _)) = path.split_once('/') {
-                dirs.push(parent);
+                dirs.push(parent.into());
             }
         }
         for dir in dirs {
@@ -172,6 +183,27 @@ impl<'a> Bundle<'a> {
         }
         Ok(true)
     }
+    // Only grant read access to verified guides and CLI launchers, never the data directory.
+    #[cfg(target_os = "macos")]
+    pub fn terminal_files(&self) -> Result<Vec<PathBuf>> {
+        let status = self.check()?;
+        if !status.cli || !status.skill {
+            return Ok(Vec::new());
+        }
+        let root = self.root().canonicalize()?;
+        self.skill_files()
+            .map(|(p, _)| p)
+            .chain(["bin/ne", "bin/noending"].map(|p| self.root().join(p)))
+            .map(|p| {
+                let real = p.canonicalize()?;
+                if real != root.join(p.strip_prefix(self.root()).unwrap()) {
+                    return Err(other("官方插件资源路径已改变"));
+                }
+                Ok(real)
+            })
+            .collect()
+    }
+
     pub fn install(&self) -> Result<()> {
         self.owned(true)?;
         self.dirs(true)?;
@@ -181,6 +213,23 @@ impl<'a> Bundle<'a> {
         for (file, text) in self.skill_files() {
             publish(&file, &text)?;
         }
+        // Keep any notes in the former task directory. Only remove the exact
+        // bundled entry point so native discovery will not list it twice.
+        let previous = root.join("skills/noending-tasks");
+        if safe(&previous, true)? {
+            let entry = previous.join("SKILL.md");
+            if safe(&entry, false)? {
+                use sha2::{Digest, Sha256};
+                if let Ok(text) = fs::read_to_string(&entry) {
+                    if format!("{:x}", Sha256::digest(text.replace("\r\n", "\n")))
+                        == "70aa9347a949bdd7827627c3a8a967b5a195c9ddff9390b628bc17052993d77a"
+                    {
+                        fs::remove_file(entry)?;
+                    }
+                }
+            }
+        }
+        super::guides::retire_old_pages(&root.join("skills/noending/references"))?;
         if let Some((path, content)) = self.native() {
             publish(&root.join(path), &content)?;
         }

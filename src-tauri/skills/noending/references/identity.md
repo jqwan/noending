@@ -6,13 +6,16 @@
 
 ## 会话权限
 
-`session_permissions {}` 可带 `project` 或 `task`。普通项目会话查本项目历史与摘要、关联任务的共享内容。智能体会话查全部普通项目及本人档案的历史与摘要、工作区共享任务。普通会话和智能体均可创建任务，只有当前负责会话能指派和验收。普通会话只能在本人负责的进行中任务关联项目内新建和续接会话。共享文档按[指令分工](task.md#共享文档)维护。各会话只查本人信箱，不能因跨项目任务访问其他项目原文、文件或私人回信。
+`session_permissions {}` 可带 `project` 或 `task`。核验有效的普通项目、智能体及无项目会话都能发起协作，`can_lead` 表示可负责，`can_dispatch` 表示可调度。只有当前负责会话能管理和验收。`supports_instruction`、`supports_auto_assign`、`supports_mail_wake`、`supports_auto_start`、`supports_auto_resume` 分别对应接受指定、参与项目自动分配、来信唤醒、自动新建和自动续接的支持情况。实际投递还需核对运行状态和目录信任。收到交接信按 `ne-task` 交接指南核对。
 
-未归属项目时仅处理本人范围。身份不明、拒绝或撤权时停止相关操作，不切换身份、操作数据库或通过其他入口绕过。`sender_unbound` 等绑定，`sender_unavailable` 来源失效，`desktop_unavailable` 查[后台](service.md)。ChatGPT 的 `/mcp` 和「运行工具」只反映连接状态。Codex 仅有脚本记录时无法核验具体调用，需原生函数记录。独立 shell 不继承身份。
+普通项目会话查本项目历史与关联任务，智能体会话查本人档案和全部普通项目的历史及工作区共享任务。无项目会话查本人历史及本人负责的任务。项目关联和任务交接不会开放其他项目历史、私人信箱或额外文件权限。
+
+身份不明、拒绝或撤权时停止相关操作，不切换身份、操作数据库或通过其他入口绕过。`sender_unbound` 等绑定，`sender_unavailable` 来源失效，`desktop_unavailable` 查[后台](service.md)。ChatGPT 的 `/mcp` 和「运行工具」只反映连接状态。外部 Codex CLI 可核验直接调用，或通过宿主提供的 `itemId` 匹配当前轮次进行中的脚本调用。脚本文本不能证明身份。独立 shell 不继承身份。
 
 ## 档案与分身
 
-- `agent_list {name?}` 查姓名和智能体 ID。`agent_get {id}` 取名片、版本和具体联系会话，`agent_get {}` 查本人。有效分身自动列出。公开信息不授予其他智能体档案访问权。
-- 可选 `SOUL.md` 自主维护。新建智能体和改名在桌面办理，修改心跳指南需用户授权。
-- 需要并行先看[原会话和已有会话](task.md#选择与调度)。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start`。用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 查本人档案与心跳。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。
-- 其他智能体自主决定是否协作。经授权向明确的联系会话[发信](mailbox.md)，不代为启动、续接或接管。
+- 档案会话用 `agent_get {}` 查本人 `name` 和智能体 `id`，按需核对。分身共享智能体 ID，各有独立的会话 ID 和信箱。
+- `agent_list {name?}` 查姓名和智能体 ID。`agent_get {id}` 查公开名片，从 `contacts` 选择具体的 `session_id` 发信。公开信息不授予其他智能体档案访问权。
+- 档案只管理运行指南 `AGENTS.md`。新建智能体、改名和编辑指南在桌面办理。
+- 派工按 `ne-task` 的调度指南。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start`。用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 用本人智能体 ID 检查档案和联系会话数。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。
+- 与其他智能体沟通时按授权用 `ne-mail` 发信。正式派工可指定其具备执行能力的会话。派工不授予直接启动、续接或接管其终端的权限。

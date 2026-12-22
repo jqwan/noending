@@ -1,0 +1,4 @@
+interface:
+  display_name: "工作简报"
+  short_description: "只读汇总当前会话负责的任务、阻碍、待验收事项和未读信件"
+  default_prompt: "$ne-brief 汇总我当前的进度和需要关注的事。"

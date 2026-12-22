@@ -14,15 +14,24 @@
 }
 
 /* Keep each permission and its scope together, even in the narrow detail drawer. */
-.session-permissions .detail-fields { grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.session-permissions .detail-fields {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xs);
+  container-type: inline-size;
+}
+.session-permissions .detail-field-value .link.truncate { display: block; line-height: inherit; }
+.session-permissions .detail-fields + * {
+  border-top: 1px solid var(--border-subtle);
+  padding-block-start: var(--space-md);
+}
 .session-permissions .detail-field {
   display: grid;
-  grid-template-columns: 5.5em minmax(0, 1fr);
+  grid-template-columns: 5em minmax(0, 1fr);
   gap: var(--space-sm);
   align-items: baseline;
 }
-@container (max-width: 218px) {
-  .session-permissions .detail-field { display: flex; gap: var(--space-xs); }
+@container (max-width: 180px) {
+  .session-permissions .detail-field { display: flex; gap: 0; }
 }
 
 /* ---------- Session detail messages ---------- */

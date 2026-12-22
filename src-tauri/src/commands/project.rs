@@ -124,17 +124,11 @@ pub fn project_cards(
 
     let agent_projects = {
         let mut st = conn.prepare(
-            "SELECT a.project_id, a.agent_id, CASE WHEN wp.exists_on_disk = 1 THEN wp.canonical_path END
+            "SELECT a.project_id, CASE WHEN wp.exists_on_disk = 1 THEN wp.canonical_path END
              FROM project_agents a JOIN workspace_paths wp ON wp.id=a.workspace_path_id",
         )?;
         let rows = st.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    crate::storage::agent_profiles::read_agent_id(row, 1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ),
-            ))
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
         rows.collect::<std::result::Result<BTreeMap<_, _>, _>>()?
     };
@@ -177,11 +171,6 @@ pub fn project_cards(
         }
     }
 
-    for (project, (agent, _)) in &agent_projects {
-        let (n,updated)=conn.query_row("SELECT count(*),max(updated_at) FROM workstreams WHERE owner_agent_id=? AND visibility='normal'",[agent.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        workstream_count.insert(project.clone(), n);
-        workstream_activity.insert(project.clone(), updated);
-    }
     drop(conn);
     let cards = projects
         .into_iter()
@@ -195,9 +184,7 @@ pub fn project_cards(
                     policy,
                 ),
                 is_agent: agent_projects.contains_key(&p.id),
-                default_session_directory: agent_projects
-                    .get(&p.id)
-                    .and_then(|(_, path)| path.clone()),
+                default_session_directory: agent_projects.get(&p.id).cloned().flatten(),
                 kind: project_kind(
                     &p,
                     search_paths.get(&p.id).map(Vec::as_slice).unwrap_or(&[]),

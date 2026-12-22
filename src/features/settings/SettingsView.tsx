@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import "./settings.css";
 
 import BackgroundSettings from "./BackgroundSettings";
-import ContextSettings from "./ContextSettings";
 import RemoteSettings from "./RemoteSettings";
 import { remoteSettingsClient } from "./remoteSettingsTypes";
 import PageHeader from "../../layout/PageHeader";
@@ -12,7 +11,6 @@ import { showToast } from "../../components/Toast";
 import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
 
-/** Settings：设置页合并为统一平铺视图，聚焦于主题外观、摘要提取与本地存储数据。 */
 export default function SettingsView({ backgroundRequest }: { backgroundRequest?: number }) {
   return (
     <div className="main settings-page">
@@ -20,7 +18,6 @@ export default function SettingsView({ backgroundRequest }: { backgroundRequest?
       <div className="settings-pane">
         <AppearanceSettings />
         <BackgroundSettings focusRequest={backgroundRequest} />
-        <ContextSettings />
         <RemoteSettings client={remoteSettingsClient} />
         <WorkspaceStorageSettings />
       </div>

@@ -116,34 +116,11 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "updated_at",
         ]
     );
-    let conn = db.read();
-    let old_fields: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('workstreams') WHERE name IN ('goal','scope','criteria')",
-        [], |r| r.get(0)
+    let kind: (String, bool, String) = db.read().query_row(
+        "SELECT type, [notnull], dflt_value FROM pragma_table_info('mailbox_messages') WHERE name='kind'",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     ).unwrap();
-    assert_eq!(old_fields, 0);
-    for (table, retired) in [
-        ("mailbox_messages", "notify_immediately"),
-        ("dispatches", "frontier"),
-    ] {
-        assert!(!conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                [table, retired],
-                |r| r.get::<_, bool>(0)
-            )
-            .unwrap());
-    }
-    assert!(!object_exists(&conn, "dispatch_silent_mail"));
-    drop(conn);
-    for name in [
-        "project_context_state",
-        "project_session_frontiers",
-        "idx_project_frontiers_session",
-    ] {
-        assert!(!object_exists(&db.read(), name));
-    }
-    assert!(db.write().execute("INSERT INTO summary_delegations VALUES('mail','event','session','project','p','update')",[]).is_err());
+    assert_eq!(kind, ("TEXT".into(), true, "'normal'".into()));
     let sources = db.list_ingest_sources().unwrap();
     assert!(!sources.is_empty());
     assert!(sources.iter().all(|source| source.origin == "default"));
@@ -547,7 +524,6 @@ fn matching_definition_does_not_bypass_required_column_checks() {
         ("agent_tool_installations", "agent_tool"),
         ("ingest_sources", "agent_tool"),
         ("task_items", "conclusion"),
-        ("dispatches", "conclusion"),
         ("dispatches", "approved"),
     ] {
         let path = db_path(table);

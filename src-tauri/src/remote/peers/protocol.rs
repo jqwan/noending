@@ -106,6 +106,8 @@ pub(super) fn join(code: &str, name: String) -> CliResult<Link> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Letter {
+    #[serde(default)]
+    kind: crate::mailbox::ReplyKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     id: String,
@@ -178,6 +180,7 @@ impl Link {
             .find(|m| m.status == Status::Queued)
             .map(|m| Letter {
                 reply_to: m.reply_to.clone(),
+                kind: m.kind,
                 id: m.id.clone(),
                 seq: m.seq,
                 from: m.from.clone(),
@@ -355,6 +358,7 @@ impl Link {
                             .or_else(|| self.shared.get(&m.to))
                             .filter(|g| {
                                 g.generation == m.generation
+                                    && (m.kind == crate::mailbox::ReplyKind::Normal || work_reply)
                                     && self.contacts.contains_key(&m.from)
                                     && m.reply_to.as_ref().is_none_or(|id| {
                                         work_reply
@@ -376,6 +380,7 @@ impl Link {
                                 &m.body,
                                 m.user,
                                 m.reply_to.as_deref(),
+                                m.kind,
                             )? {
                                 receipt.id = Some(id);
                                 inserted = fresh;

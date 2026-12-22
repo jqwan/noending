@@ -21,7 +21,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   const [description,setDescription]=useState(workstream?.description ?? "");
   const [remoteProjects, setRemoteProjects] = useState<WorkstreamProject[]>([]);
   const [projects,setProjects]=useState<ProjectCardData[]>();
-  const [selected,setSelected]=useState<string[]>(()=>workstream ? initialProjects.map(p=>p.id) : initialProjectId && initialProjectId!=="none" ? [initialProjectId]:[]);
+  const [selected,setSelected]=useState<string[]>(()=>workstream ? initialProjects.map(p=>p.id) : initialProjectId && initialProjectId!=="none" && initialProjectId!=="noending-system" ? [initialProjectId]:[]);
   const [baselineProjects] = useState(selected);
   const [pickerModalOpen, setPickerModalOpen] = useState(false);
   const [busy,setBusy]=useState(false);
@@ -31,7 +31,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     let active = true;
     api.listProjectCards()
       .then((p) => {
-        if (active) setProjects(p.filter(row=>!row.is_agent));
+        if (active) setProjects(p.filter(row=>!row.is_agent && row.id !== "noending-system"));
       })
       .catch((e) => {
         if (active) setError(String(e));

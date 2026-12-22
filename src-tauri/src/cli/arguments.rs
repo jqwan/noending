@@ -20,7 +20,6 @@ pub(super) enum Invocation {
     },
     Request {
         home: Option<PathBuf>,
-        connection: Option<PathBuf>,
         command: Value,
         request_id: Option<String>,
     },
@@ -131,7 +130,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             i += 1;
         }
     }
-    let connection = options.take("connection").map(PathBuf::from);
     let home = options.take("home").map(PathBuf::from);
     if help {
         return Ok(Invocation::Help(help_for(&words)?));
@@ -143,10 +141,8 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
     let action = words.get(1).map(String::as_str).unwrap_or("");
     if resource == "service" {
         use crate::session_control::ServiceOperation;
-        if words.len() != 2 || connection.is_some() {
-            return Err(invalid(
-                "使用 ne service start/stop/restart/status，不接受 --connection",
-            ));
+        if words.len() != 2 {
+            return Err(invalid("使用 ne service start/stop/restart/status"));
         }
         let operation = match action {
             "status" => ServiceOperation::Status,
@@ -170,9 +166,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         });
     }
     if resource == "mcp" && action == "serve" && words.len() == 2 {
-        if connection.is_some() {
-            return Err(invalid("MCP 使用 --home，不接受 --connection"));
-        }
         options.finish()?;
         return Ok(Invocation::Mcp { home });
     }
@@ -187,52 +180,20 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             action: action.into(),
         });
     }
-    if resource != "extraction" && connection.is_some() {
-        return Err(invalid("--connection 仅用于受限提取；业务命令使用 --home"));
-    }
-    if resource == "extraction" && home.is_some() {
-        return Err(invalid("受限提取不能使用 --home"));
-    }
     let requested_id = options.take("request-id");
-    let command = if resource == "extraction" {
-        if words.len() != 2 {
-            return Err(invalid("使用 extraction inputs/read/search/submit"));
-        }
-        if connection.is_none() {
-            return Err(invalid("提取命令需要 --connection"));
-        }
-        match action {
-            "inputs" => json!({"action":"inputs"}),
-            "read" | "search" => {
-                let name = options.required("input")?;
-                let cursor = options.number("cursor", 0usize)?;
-                let limit = options.number("limit", 8usize)?;
-                if !(1..=50).contains(&limit) {
-                    return Err(invalid("limit 必须在 1 到 50 之间"));
-                }
-                let mut v = json!({"action":action,"name":name,"cursor":cursor,"limit":limit});
-                if action == "search" {
-                    v["query"] = json!(options.required("query")?);
-                }
-                v
-            }
-            "submit" => json!({"action":"submit","submission":read_submission(&mut options)?}),
-            _ => return Err(invalid("提取命令仅支持 inputs、read、search、submit")),
-        }
-    } else {
+    let (command, is_write) = {
         let c = match resource {
             "status" if words.len() == 1 => Command::Status,
             "freshness" if words.len() == 1 => {
                 let targets = [
                     (Kind::Session, options.take("session")),
-                    (Kind::Task, options.take("task")),
                     (Kind::Project, options.take("project")),
                 ]
                 .into_iter()
                 .filter_map(|(kind, id)| id.map(|id| (kind, id)))
                 .collect::<Vec<_>>();
                 if targets.len() > 1 {
-                    return Err(invalid("只能指定一个会话、任务或项目"));
+                    return Err(invalid("只能指定一个会话或项目"));
                 }
                 let (kind, id) = targets
                     .into_iter()
@@ -346,7 +307,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "send" && words.len() == 2 => {
                 Command::MailboxSend(crate::mailbox::Send {
-                    session: options.required("session")?,
+                    to: options.required("to")?,
                     message: options
                         .message()?
                         .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
@@ -354,7 +315,13 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             }
             "mailbox" if action == "reply" && words.len() == 2 => {
                 Command::MailboxReply(crate::mailbox::Reply {
-                    message_id: options.required("message-id")?,
+                    reply_to: options.required("reply-to")?,
+                    kind: match options.take("kind").as_deref() {
+                        None | Some("normal") => crate::mailbox::ReplyKind::Normal,
+                        Some("blocked") => crate::mailbox::ReplyKind::Blocked,
+                        Some("review") => crate::mailbox::ReplyKind::Review,
+                        _ => return Err(invalid("回信类型只能为 normal、review 或 blocked")),
+                    },
                     message: options
                         .message()?
                         .ok_or_else(|| invalid("缺少 --message 或 --file"))?,
@@ -378,11 +345,10 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                     limit: options.number("limit", 50)?,
                 })
             }
-            "task" if action != "summary" => task(&words, &mut options)?,
-            "session" | "task" | "project" => {
+            "task" => task(&words, &mut options)?,
+            "session" | "project" => {
                 let kind = match resource {
                     "session" => Kind::Session,
-                    "task" => Kind::Task,
                     _ => Kind::Project,
                 };
                 match action {
@@ -405,7 +371,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
                         kind,
                         id: id(&words)?,
                     },
-                    "summary" if kind != Kind::Project => Command::Summary {
+                    "summary" if kind == Kind::Session => Command::Summary {
                         kind,
                         id: id(&words)?,
                         item_id: options.take("item-id"),
@@ -446,8 +412,7 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "summary" if action == "context" && words.len() == 4 => {
                 let kind = match words[2].as_str() {
                     "session" => Kind::Session,
-                    "task" => Kind::Task,
-                    _ => return Err(invalid("目标类型必须为 session/task")),
+                    _ => return Err(invalid("目标类型必须为 session")),
                 };
                 let mode = match options.take("mode").as_deref().unwrap_or("update") {
                     "update" => crate::context::interactive::Mode::Update,
@@ -490,11 +455,9 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
             "summary" => return Err(invalid("使用 ne summary --help 查看用法")),
             _ => return Err(invalid("未知命令，使用 ne --help 查看用法")),
         };
-        serde_json::to_value(c)?
+        (serde_json::to_value(&c)?, c.is_write())
     };
-    let (command, request_id) = if resource != "extraction"
-        && serde_json::from_value::<Command>(command.clone())?.is_write()
-    {
+    let (command, request_id) = if is_write {
         let id = requested_id.unwrap_or_else(crate::storage::new_id);
         if id.is_empty()
             || id.len() > 128
@@ -517,7 +480,6 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
     options.finish()?;
     Ok(Invocation::Request {
         home,
-        connection,
         command,
         request_id,
     })
@@ -554,13 +516,18 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
         }
         ["task", "projects"] => return super::task_space::command("task_projects", json!({})),
         ["task", "targets", id] if !id.trim().is_empty() => {
-            let project = options
-                .take("project")
-                .ok_or_else(|| invalid("请指定 --project PROJECT_ID"))?;
-            return super::task_space::command(
-                "task_targets",
-                json!({"task_id":id,"project_id":project,"after":options.optional_number::<u64>("after")?,"limit":options.optional_number::<u32>("limit")?}),
-            );
+            let mut args = json!({"task_id":id});
+            for (key, field) in [("project", "project_id"), ("workspace", "workspace_id")] {
+                if let Some(value) = options.take(key) {
+                    args[field] = json!(value);
+                }
+            }
+            for key in ["after", "limit"] {
+                if let Some(value) = options.optional_number::<u64>(key)? {
+                    args[key] = json!(value);
+                }
+            }
+            return super::task_space::command("task_targets", args);
         }
         ["task", "show", id] if !id.trim().is_empty() => {
             return super::task_space::command(
@@ -572,9 +539,7 @@ fn task(words: &[String], options: &mut Options) -> CliResult<Command> {
         ["task", action @ ("update" | "transfer" | "close" | "assign" | "review" | "stop"), id] => {
             (format!("task_{action}"), Some(*id))
         }
-        ["task", group @ ("item" | "document"), action, id] => {
-            (format!("{group}_{action}"), Some(*id))
-        }
+        ["task", "item", action, id] => (format!("item_{action}"), Some(*id)),
         _ => return Err(invalid("请使用 ne task --help 查看用法")),
     };
     let mut args: Value = match (options.take("input"), options.take("file")) {
@@ -658,7 +623,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
         Some("wake") => vec!["ne wake pull --request-id ID"],
         Some("mcp") => vec!["ne mcp serve [--home ABSOLUTE_DIRECTORY]"],
         Some("agent") => vec!["ne agent start AGENT_ID --tool TOOL (--message TEXT | --file FILE) [--request-id ID]", "ne agent list [--name TEXT]", "ne agent show ID", "ne agent self", "ne agent health ID", "ne agent session-status REQUEST_ID"],
-        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --session ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --message-id FULL_UUID --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
+        Some("mailbox") => vec!["ne mailbox peers", "ne mailbox list [--session ID] [--state unread|read|all] [--cursor N] [--limit 50]", "ne mailbox read [--session ID] --message-id FULL_UUID", "ne mailbox send --to ID_OR_PEER_ADDRESS --message TEXT (or --file FILE)", "ne mailbox reply --reply-to FULL_UUID [--kind normal|review|blocked] --message TEXT (or --file FILE)", "ne mailbox mark [--session ID] --message-id FULL_UUID --revision N --state read|unread", "ne mailbox wait [--session ID] [--timeout SECONDS] [--limit 50]"],
         Some("schedule") => vec![
             "仅当前核验会话的普通指令。写入可带 --request-id，重试时保持不变。",
             "ne schedule list", "ne schedule get ID",
@@ -670,42 +635,34 @@ fn help_for(words: &[String]) -> CliResult<Value> {
         Some("session") => vec!["ne session identity", "ne session permissions [--task ID | --project ID]", "ne session resolve --tool TOOL --native-id NATIVE_ID", "ne session new --tool TOOL --cwd ABSOLUTE_PATH [--message TEXT | --file FILE] [--model MODEL] [--provider PROVIDER] [--effort EFFORT]", "ne session terminals [--session ID]", "ne session resume SESSION_ID", "ne session list [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne session count [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne session show ID", "ne session summary ID [--item-id ID | --item NUMBER] [--revision REVISION]", "ne session messages ID [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session messages ID --cursor CURSOR", "ne session messages ID --content-cursor CURSOR", "ne session search ID --query TEXT [--from ORDINAL] [--to ORDINAL] [--limit 8]", "ne session search ID --cursor CURSOR"],
         Some("task") => vec![
             "ne task list [--project ID] [--mine] [--pending-changes] [--status STATUS] [--visibility normal|archived] [--dispatch-id ID] [--after CURSOR] [--limit N]",
-            "ne task targets TASK_ID --project PROJECT_ID [--after CURSOR] [--limit N]",
+            "ne task projects",
+            "ne task targets TASK_ID [--project PROJECT_ID | --workspace LINK_ID] [--after CURSOR] [--limit N]",
             "ne task show TASK_ID [--before CURSOR] [--limit N]",
-            "ne task summary TASK_ID [--item-id ID | --item NUMBER] [--revision REVISION]",
             "ne task create (--input JSON | --file FILE) [--request-id ID]  title, description, project_ids?, items?",
             "ne task update TASK_ID (--input JSON | --file FILE) [--request-id ID]  version 及变更字段",
             "当前负责会话可单独提交 version 与 reviewed_through 核对变化，或 version 与 reconcile_message_id 核对原信。原信完整 UUID 取自 task show 返回的 reconcile_pending[].message_id。",
-            "ne task transfer TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, action, text",
+            "ne task transfer TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, lead_session_id, text（立即交接并发送交接信）",
             "ne task close TASK_ID (--input JSON | --file FILE) [--request-id ID]  version, conclusion",
             "ne task item create TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, description?",
             "ne task item update TASK_ID (--input JSON | --file FILE) [--request-id ID]  item_id, revision, title?, description?, status? (active 开工或重开，cancelled 取消时须传 text 说明原因)",
-            "ne task document list TASK_ID [--input JSON | --file FILE]",
-            "ne task document get TASK_ID (--input JSON | --file FILE)  id, version?, section?",
-            "ne task document save TASK_ID (--input JSON | --file FILE) [--request-id ID]  title, body，更新需 id, base_version",
-            "ne task document restore TASK_ID (--input JSON | --file FILE) [--request-id ID]  id, version, base_version",
             "ne task assign TASK_ID (--input JSON | --file FILE) [--request-id ID]  assignments: [{item_id, project_id, tool?, exclude_session_ids?, revision?}] 或 [{item_id, session_id, revision?}]",
-            "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  派工传 item_id, reply_id, approved, text。自办传 item_id, revision, approved=true, text",
+            "ne task review TASK_ID (--input JSON | --file FILE) [--request-id ID]  派工传 item_id, reply_id, approved，仅打回时加 text 写补做要求。自办传 item_id, revision, approved=true, text",
             "ne task stop TASK_ID (--input JSON | --file FILE) [--request-id ID]  dispatch_id, reason?, verified_stop?",
         ],
         Some("project") => vec!["ne project resolve [--path ABSOLUTE_DIRECTORY]", "ne project list [--scope unarchived|archived|all] [--title TEXT] [--path PATH] [--cursor CURSOR] [--limit 20]", "ne project count [--scope unarchived|archived|all] [--title TEXT] [--path PATH]", "ne project show ID"],
-        Some("summary") => vec!["ne summary context session|task ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session|task] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
+        Some("summary") => vec!["ne summary context session ID [--mode update|regenerate]", "ne summary read CONTEXT_ID --input NAME [--cursor 0] [--limit 8]", "ne summary search-input CONTEXT_ID --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne summary submit CONTEXT_ID --file FILE [--delegation LETTER --from-session SELF]","ne summary search --query TEXT [--kind session] [--project ID] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("runtime") => vec!["ne runtime list"],
         Some("search")=>vec!["ne search --query TEXT [--project ID] [--tool TOOL] [--scope unarchived|archived|all] [--cursor CURSOR] [--limit 20]"],
         Some("request")=>vec!["ne request show ID", "写操作可用 --request-id ID 重试相同操作；查询操作不接受该选项"],
-        Some("freshness")=>vec!["ne freshness [--session ID | --task ID | --project ID]"],
+        Some("freshness")=>vec!["ne freshness [--session ID | --project ID]"],
         Some("status")=>vec!["ne status"],
         Some("service")=>vec!["ne service status [--watch] [--json]", "ne service start","ne service stop","ne service restart"],
         Some("cli")=>vec!["ne cli install --dir <PATH目录>", "ne cli status --dir <PATH目录>", "ne cli update --dir <PATH目录>", "ne cli uninstall --dir <PATH目录>"],
-        Some("extraction")=>vec!["ne --connection FILE extraction inputs", "ne --connection FILE extraction read --input NAME [--cursor 0] [--limit 8]", "ne --connection FILE extraction search --input NAME --query TEXT [--cursor 0] [--limit 8]", "ne --connection FILE extraction submit --file FILE"],
         _=>return Err(invalid("未知命令")),
     };
     if words.len() > 1 {
         usage.retain(|line| {
-            let Some(command) = line
-                .strip_prefix("ne --connection FILE ")
-                .or_else(|| line.strip_prefix("ne "))
-            else {
+            let Some(command) = line.strip_prefix("ne ") else {
                 return false;
             };
             command
@@ -728,7 +685,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
 
 #[cfg(test)]
 #[test]
-fn help_scopes_to_an_operation_and_omits_retired_commands() {
+fn help_scopes_to_an_operation_and_rejects_unknown_paths() {
     for name in [
         "task item update",
         "task review",
@@ -736,7 +693,10 @@ fn help_scopes_to_an_operation_and_omits_retired_commands() {
         "schedule trigger",
         "wake pull",
         "mailbox read",
-        "extraction inputs",
+        "summary context",
+        "summary read",
+        "summary search-input",
+        "summary submit",
     ] {
         let args = name
             .split_whitespace()
@@ -747,12 +707,10 @@ fn help_scopes_to_an_operation_and_omits_retired_commands() {
         assert!(help["usage"][0].as_str().unwrap().contains(name));
     }
     for name in [
-        "sync",
-        "path register",
-        "task item delete",
-        "task item review",
-        "summary config",
-        "project archive",
+        "unknown",
+        "task item unknown",
+        "extraction",
+        "extraction inputs",
     ] {
         assert!(help_for(
             &name

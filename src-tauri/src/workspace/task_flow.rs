@@ -5,28 +5,21 @@ use crate::{
     storage::now,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::Value;
 
 pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS task_activities (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
-    item_id TEXT,
-    session_id TEXT,
-    kind TEXT NOT NULL,
-    data TEXT NOT NULL CHECK(json_valid(data)),
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS task_activities_by_task ON task_activities(task_id,id);
-CREATE INDEX IF NOT EXISTS task_activities_by_item ON task_activities(task_id,item_id,id);
+CREATE TABLE IF NOT EXISTS task_events (
+ task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
+ id INTEGER NOT NULL, actor TEXT, kind TEXT NOT NULL, lead_session_id TEXT, created_at TEXT NOT NULL,
+ PRIMARY KEY(task_id,id)
+) WITHOUT ROWID;
 ";
 
 // Only the latest linked, on-time reply of the current round can affect
 // shared state. Expose its markers, never its text or mailbox identifiers.
 pub(crate) const ITEMS: &str = "(
     SELECT i.id,i.task_id,i.title,i.description,i.conclusion,i.revision,i.created_at,i.updated_at,
-           CASE WHEN trim(m.body) GLOB '【送验】?*' THEN 'review' ELSE i.status END AS status,
-           coalesce(trim(m.body) GLOB '【受阻】?*',0) AS blocked
+           CASE WHEN m.kind='review' THEN 'review' ELSE i.status END AS status,
+           coalesce(m.kind='blocked',0) AS blocked
     FROM task_items i
     LEFT JOIN mailbox_messages m ON m.id=(
         SELECT r.message_id FROM dispatches d
@@ -39,48 +32,49 @@ pub(crate) const ITEMS: &str = "(
     )
 )";
 
-pub(crate) fn record(
-    conn: &Connection,
-    task: &str,
-    item: Option<&str>,
-    session: Option<&str>,
-    kind: &str,
-    data: &Value,
-) -> Result<i64> {
-    let stamp = now();
-    record_at(conn, task, item, session, kind, data, &stamp)
+pub(super) fn touch(c: &Connection, task: &str) -> Result<()> {
+    touch_at(c, task, &now())
 }
 
-// Lifecycle writes already have a timestamp returned by existing commands.
-// Keep the activity, object and list in sync down to the exact timestamp.
-pub(super) fn record_at(
-    conn: &Connection,
-    task: &str,
-    item: Option<&str>,
-    session: Option<&str>,
-    kind: &str,
-    data: &Value,
-    stamp: &str,
-) -> Result<i64> {
-    conn.execute(
-        "UPDATE workstreams SET updated_at=?2 WHERE id=?1",
+fn touch_at(c: &Connection, task: &str, stamp: &str) -> Result<()> {
+    c.execute(
+        "UPDATE workstreams SET updated_at=?2,change_seq=change_seq+1 WHERE id=?1",
         params![task, stamp],
     )?;
-    conn.execute(
-        "INSERT INTO task_activities(task_id,item_id,session_id,kind,data,created_at)
-        VALUES (?1,?2,?3,?4,?5,?6)",
-        params![
-            task,
-            item,
-            session,
-            kind,
-            serde_json::to_string(data)?,
-            stamp
-        ],
-    )?;
-    let id = conn.last_insert_rowid();
-    crate::storage::bump_input_revision_conn(conn, task)?;
-    Ok(id)
+    Ok(())
+}
+
+pub(super) fn record(c: &Connection, task: &str, actor: Option<&str>, kind: &str) -> Result<()> {
+    record_at(c, task, actor, kind, &now())
+}
+
+// Rounds, replies and items have their own records. Keep only task lifecycle events here.
+pub(super) fn record_at(
+    c: &Connection,
+    task: &str,
+    actor: Option<&str>,
+    kind: &str,
+    stamp: &str,
+) -> Result<()> {
+    touch_at(c, task, stamp)?;
+    if matches!(
+        kind,
+        "task_create"
+            | "task_start"
+            | "task_pause"
+            | "task_cancel"
+            | "task_close"
+            | "task_transfer"
+            | "task_archive"
+            | "task_restore"
+    ) {
+        c.execute(
+            "INSERT INTO task_events(task_id,id,actor,kind,lead_session_id,created_at)
+          SELECT id,change_seq,?2,?3,CASE WHEN ?3='task_transfer' THEN lead_session_id END,?4 FROM workstreams WHERE id=?1",
+            params![task, actor, kind, stamp],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn writable(conn: &Connection, task: &str) -> Result<()> {

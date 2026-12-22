@@ -10,7 +10,6 @@ use noending::agent_runtime::{
 };
 use noending::domain::AgentTool;
 use noending::storage::{new_id, Db};
-use noending::sync::extractor::{CliExtractor, ExtractionSettings};
 use noending_lib as noending;
 
 fn temp_db() -> Db {
@@ -47,7 +46,7 @@ fn no_override_resolves_to_no_exec_options_at_all() {
 }
 
 #[test]
-fn runtime_overrides_roundtrip_for_agents_with_and_without_providers() {
+fn runtime_overrides_roundtrip_and_reset_only_the_selected_agent() {
     let db = temp_db();
     for (agent, model, provider, effort) in [
         (AgentTool::Codex, "gpt-5.6-sol", None, "high"),
@@ -64,6 +63,26 @@ fn runtime_overrides_roundtrip_for_agents_with_and_without_providers() {
             (Some(model), provider, Some(effort))
         );
     }
+    set_runtime_overrides(
+        &db,
+        AgentTool::Codex,
+        &overrides(Some("  "), None, Some("")),
+    )
+    .unwrap();
+    assert!(db
+        .get_setting("agent_tool.runtime.codex")
+        .unwrap()
+        .is_none());
+    assert!(runtime_exec_options(&db, AgentTool::Codex)
+        .unwrap()
+        .is_default());
+    assert_eq!(
+        runtime_exec_options(&db, AgentTool::Pi)
+            .unwrap()
+            .provider
+            .as_deref(),
+        Some("lmstudio")
+    );
 }
 
 #[test]
@@ -136,37 +155,6 @@ fn overrides_never_leak_between_agents() {
 }
 
 #[test]
-fn blank_input_is_agent_default_and_clears_the_row() {
-    let db = temp_db();
-    set_runtime_overrides(
-        &db,
-        AgentTool::Codex,
-        &overrides(Some("gpt-5.6-sol"), None, None),
-    )
-    .unwrap();
-    assert!(db
-        .get_setting("agent_tool.runtime.codex")
-        .unwrap()
-        .is_some());
-
-    // "Use AgentTool default" for the only overridden field: row goes away.
-    set_runtime_overrides(
-        &db,
-        AgentTool::Codex,
-        &overrides(Some("   "), None, Some("")),
-    )
-    .unwrap();
-    assert!(db
-        .get_setting("agent_tool.runtime.codex")
-        .unwrap()
-        .is_none());
-    assert!(runtime_exec_options(&db, AgentTool::Codex)
-        .unwrap()
-        .model
-        .is_none());
-}
-
-#[test]
 fn a_corrupt_override_row_is_an_error_not_a_silent_default() {
     let db = temp_db();
     db.set_setting("agent_tool.runtime.pi", "not json").unwrap();
@@ -199,91 +187,4 @@ fn serialized_vocabulary_is_the_ui_contract() {
             .iter()
             .all(|e| e != "off")
     );
-}
-
-#[test]
-fn extraction_settings_persist_independently_and_name_the_actual_runtime() {
-    let path = std::env::temp_dir()
-        .join(format!("noending-context-runtime-{}", new_id()))
-        .join("test.db");
-    let db = Db::open(&path).unwrap();
-    set_runtime_overrides(
-        &db,
-        AgentTool::Codex,
-        &overrides(Some("session-only"), None, Some("low")),
-    )
-    .unwrap();
-    assert_eq!(
-        CliExtractor::try_from_settings(&db)
-            .unwrap()
-            .unwrap()
-            .name(),
-        "cli:codex:agent-default"
-    );
-    let settings = ExtractionSettings {
-        tool: "codex".into(),
-        runtime: overrides(Some("summary-model"), None, Some("high")),
-    };
-    settings.save(&db).unwrap();
-    assert_eq!(
-        CliExtractor::try_from_settings(&db)
-            .unwrap()
-            .unwrap()
-            .name(),
-        "cli:codex:override:model=summary-model,effort=high"
-    );
-    drop(db);
-    // Reopening the same database restores the dedicated configuration.
-    let reopened = Db::open(&path).unwrap();
-    let saved = ExtractionSettings::from_settings(&reopened).unwrap();
-    assert_eq!(saved.tool, "codex");
-    assert_eq!(saved.runtime.model.as_deref(), Some("summary-model"));
-    assert_eq!(saved.runtime.effort.as_deref(), Some("high"));
-    assert_eq!(
-        get_runtime_overrides(&reopened, AgentTool::Codex).unwrap(),
-        overrides(Some("session-only"), None, Some("low"))
-    );
-    ExtractionSettings {
-        tool: "none".into(),
-        ..Default::default()
-    }
-    .save(&reopened)
-    .unwrap();
-    assert!(CliExtractor::try_from_settings(&reopened)
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn invalid_extraction_settings_are_rejected_without_overwriting_saved_settings() {
-    let db = temp_db();
-    ExtractionSettings::default().save(&db).unwrap();
-    for settings in [
-        ExtractionSettings {
-            tool: "claude_code".into(),
-            runtime: overrides(None, Some("openai"), None),
-        },
-        ExtractionSettings {
-            tool: "qoder".into(),
-            ..Default::default()
-        },
-        ExtractionSettings {
-            tool: "unknown".into(),
-            ..Default::default()
-        },
-    ] {
-        assert!(settings.save(&db).is_err());
-        assert_eq!(
-            ExtractionSettings::from_settings(&db).unwrap().tool,
-            "codex"
-        );
-    }
-    db.set_setting(
-        "context.extraction",
-        r#"{"tool":"no_such_agent","runtime":{"model":null,"provider":null,"effort":null}}"#,
-    )
-    .unwrap();
-    assert!(CliExtractor::try_from_settings(&db).is_err());
-    db.set_setting("context.extraction", "not json").unwrap();
-    assert!(CliExtractor::try_from_settings(&db).is_err());
 }

@@ -136,6 +136,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
+    #[serde(default)]
+    kind: crate::mailbox::ReplyKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     id: String,
@@ -309,7 +311,7 @@ impl Link {
             .map(str::to_owned)
             .unwrap_or_else(|| receipt_placeholder(&msg.to));
         json!({"message_id":msg.id,"address":self.address(&msg.to),"workspace":self.name,
-            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to})
+            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to,"kind":msg.kind})
     }
 
     fn unshare(&mut self, id: &str) {
@@ -482,11 +484,20 @@ pub(crate) fn enqueue_reply(
     address: &str,
     message: &str,
     remote_id: &str,
+    kind: crate::mailbox::ReplyKind,
 ) -> CliResult<Value> {
     if !uuid(remote_id) {
         return Err(invalid());
     }
-    enqueue_message(db, home, session, address, message, false, Some(remote_id))
+    enqueue_message(
+        db,
+        home,
+        session,
+        address,
+        message,
+        false,
+        Some((remote_id, kind)),
+    )
 }
 
 fn enqueue_message(
@@ -496,7 +507,7 @@ fn enqueue_message(
     address: &str,
     message: &str,
     user: bool,
-    reply_to: Option<&str>,
+    reply_to: Option<(&str, crate::mailbox::ReplyKind)>,
 ) -> CliResult<Value> {
     let (pair, to) = address
         .strip_prefix("peer:")
@@ -506,7 +517,15 @@ fn enqueue_message(
     if !body_ok(message) {
         return Err(invalid());
     }
-    if let Some(id) = reply_to {
+    if let Some((id, kind)) = reply_to {
+        if kind != crate::mailbox::ReplyKind::Normal
+            && !crate::workspace::dispatch::can_report(&db.read(), session, id)?
+        {
+            return Err(CliError::new(
+                "invalid_state",
+                "送验或受阻必须回复本人当前有效的工作指令",
+            ));
+        }
         let known:bool=db.read().query_row("SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=? AND origin IN ('remote_user','remote_session'))",
             [pair,id,session,address],|r|r.get(0))?;
         if !known {
@@ -515,6 +534,9 @@ fn enqueue_message(
     }
     if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user, reply_to)? {
         return Ok(result);
+    }
+    if reply_to.is_some_and(|(_, kind)| kind != crate::mailbox::ReplyKind::Normal) {
+        return Err(denied());
     }
     store(home, true, |s| {
         let link = s
@@ -537,7 +559,7 @@ fn queue(
     to: &str,
     message: &str,
     user: bool,
-    reply_to: Option<&str>,
+    reply_to: Option<(&str, crate::mailbox::ReplyKind)>,
 ) -> CliResult<Value> {
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
@@ -559,7 +581,8 @@ fn queue(
         link.sent.remove(idx);
     }
     link.sent.push(Sent {
-        reply_to: reply_to.map(str::to_owned),
+        reply_to: reply_to.map(|(id, _)| id.to_owned()),
+        kind: reply_to.map(|(_, kind)| kind).unwrap_or_default(),
         id: id.clone(),
         seq: link.next,
         from: session.into(),

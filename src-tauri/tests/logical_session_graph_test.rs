@@ -330,7 +330,7 @@ fn a_root_discovered_in_a_later_batch_still_becomes_the_session() {
 /// Child transcript text never becomes conversation; only the
 /// root's user/assistant prose is stored.
 #[test]
-fn child_transcript_text_never_becomes_conversation() {
+fn child_rollouts_cannot_change_root_messages_directory_or_activity() {
     let root_dir = temp_root("child-text");
     write_rollout(
         &root_dir,
@@ -347,7 +347,7 @@ fn child_transcript_text_never_becomes_conversation() {
         &[
             meta_line(
                 CHILD_ID,
-                serde_json::json!({"thread_source": "subagent", "parent_thread_id": ROOT_ID}),
+                serde_json::json!({"thread_source": "subagent", "parent_thread_id": ROOT_ID, "cwd": "/repo-b-child"}),
             ),
             message_line(1, "c1", "user", "子任务的提示"),
             message_line(2, "c2", "assistant", "子任务的结论"),
@@ -358,6 +358,8 @@ fn child_transcript_text_never_becomes_conversation() {
     reconcile(&db);
 
     let sessions = db.list_sessions(Default::default()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].cwd.as_deref(), Some("/repo-a"));
     let messages = db.get_messages(&sessions[0].id, None, 100).unwrap();
     let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
     assert_eq!(
@@ -373,6 +375,42 @@ fn child_transcript_text_never_becomes_conversation() {
             .is_none(),
         "a skipped child never becomes a session"
     );
+    let session_id = sessions[0].id.clone();
+    let before = db.get_session(&session_id).unwrap().unwrap();
+
+    // A no-change read is not source activity.
+    ingestion::ingest_session(&db, &before).unwrap();
+    assert_eq!(
+        db.get_session(&session_id)
+            .unwrap()
+            .unwrap()
+            .last_activity_at,
+        before.last_activity_at
+    );
+
+    // The child's source GROWS (a new reply lands in the child transcript) —
+    // same-size-mtime would be skipped, so append real bytes.
+    let child_path = root_dir.join(rollout_name(CHILD_ID));
+    let mut body = std::fs::read_to_string(&child_path).unwrap();
+    body.push_str(&message_line(9, "c9", "assistant", "子任务又说话了"));
+    body.push('\n');
+    std::fs::write(&child_path, body).unwrap();
+
+    reconcile(&db);
+
+    let after = db.get_session(&session_id).unwrap().unwrap();
+    assert_eq!(
+        after.last_conversation_at, before.last_conversation_at,
+        "child chatter is not conversation"
+    );
+    assert_eq!(
+        after.last_activity_at, before.last_activity_at,
+        "a skipped child is not activity either"
+    );
+    assert!(db
+        .find_session_by_root_native_id(AgentTool::Codex, CHILD_ID)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -459,119 +497,6 @@ fn a_missing_root_does_not_fail_reconcile_and_resumes_when_it_returns() {
         "removed sources must not be retried"
     );
     assert_eq!(db.message_count(&session.id).unwrap(), 2);
-}
-
-/// A child rollout whose cwd differs is invisible: it never becomes a
-/// session, so its execution cwd can never reach any Session — Session.cwd
-/// is Root authority only.
-#[test]
-fn a_child_rollout_never_moves_the_session() {
-    let root_dir = temp_root("child-cwd");
-    write_rollout(
-        &root_dir,
-        &rollout_name(ROOT_ID),
-        &[
-            meta_line(ROOT_ID, serde_json::json!({})),
-            message_line(1, "m1", "user", "提问"),
-        ],
-    );
-    // The child's rollout records a DIFFERENT cwd in its meta.
-    write_rollout(
-        &root_dir,
-        &rollout_name(CHILD_ID),
-        &[{
-            let mut payload = serde_json::json!({
-                "session_id": CHILD_ID, "id": CHILD_ID,
-                "timestamp": "2026-09-20T13:00:32.388Z",
-                "cwd": "/repo-b-child",
-            });
-            payload["thread_source"] = serde_json::json!("subagent");
-            payload["parent_thread_id"] = serde_json::json!(ROOT_ID);
-            serde_json::json!({
-                "timestamp": "2026-09-20T13:01:47.832Z", "ordinal": 0,
-                "type": "session_meta", "payload": payload,
-            })
-            .to_string()
-        }],
-    );
-    let db = open_db("child-cwd");
-    register_codex_source(&db, &root_dir);
-    reconcile(&db);
-
-    let sessions = db.list_sessions(Default::default()).unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(
-        sessions[0].cwd.as_deref(),
-        Some("/repo-a"),
-        "child cwd is execution fact, never Session.cwd — and the child has no row at all"
-    );
-    assert!(db
-        .find_session_by_root_native_id(AgentTool::Codex, CHILD_ID)
-        .unwrap()
-        .is_none());
-}
-
-/// A growing child transcript touches nothing: skipped at discovery, it never
-/// becomes a session, so neither `last_activity_at` nor `last_conversation_at`
-/// may move for it.
-#[test]
-fn a_growing_child_transcript_touches_nothing() {
-    let root_dir = temp_root("child-activity");
-    write_rollout(
-        &root_dir,
-        &rollout_name(ROOT_ID),
-        &[
-            meta_line(ROOT_ID, serde_json::json!({})),
-            message_line(1, "m1", "user", "提问"),
-        ],
-    );
-    write_rollout(
-        &root_dir,
-        &rollout_name(CHILD_ID),
-        &[meta_line(
-            CHILD_ID,
-            serde_json::json!({"thread_source": "subagent", "parent_thread_id": ROOT_ID}),
-        )],
-    );
-    let db = open_db("child-activity");
-    register_codex_source(&db, &root_dir);
-    reconcile(&db);
-    let session_id = db.list_sessions(Default::default()).unwrap()[0].id.clone();
-    let before = db.get_session(&session_id).unwrap().unwrap();
-
-    // A no-change read is not source activity.
-    ingestion::ingest_session(&db, &before).unwrap();
-    assert_eq!(
-        db.get_session(&session_id)
-            .unwrap()
-            .unwrap()
-            .last_activity_at,
-        before.last_activity_at
-    );
-
-    // The child's source GROWS (a new reply lands in the child transcript) —
-    // same-size-mtime would be skipped, so append real bytes.
-    let child_path = root_dir.join(rollout_name(CHILD_ID));
-    let mut body = std::fs::read_to_string(&child_path).unwrap();
-    body.push_str(&message_line(9, "c9", "assistant", "子任务又说话了"));
-    body.push('\n');
-    std::fs::write(&child_path, body).unwrap();
-
-    reconcile(&db);
-
-    let after = db.get_session(&session_id).unwrap().unwrap();
-    assert_eq!(
-        after.last_conversation_at, before.last_conversation_at,
-        "child chatter is not conversation"
-    );
-    assert_eq!(
-        after.last_activity_at, before.last_activity_at,
-        "a skipped child is not activity either"
-    );
-    assert!(db
-        .find_session_by_root_native_id(AgentTool::Codex, CHILD_ID)
-        .unwrap()
-        .is_none());
 }
 
 #[test]

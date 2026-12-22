@@ -1,7 +1,7 @@
 import type { TerminalMessageDelivery } from "../types";
 
 export type ObjectKind = "session" | "agent" | "project" | "task";
-export type Agent = { task_ids?: string[]; id: string; name: string; project_id: string | null };
+export type Agent = { id: string; name: string; project_id: string | null };
 export type Project = {
   id: string; name: string; kind?: string; last_activity_at?: string;
   path_count?: number; missing_path_count?: number;
@@ -10,11 +10,10 @@ export type Task = {
   id:string; title:string; description:string; created_at?:string; updated_at?:string; project_ids?:string[];
   conclusion?:string;
   status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
-  owner_agent_id?:string|null; owner_name?:string|null; lead_session_id?:string|null;
+  owner_name?:string|null; lead_session_id?:string|null;
   counts?:import("../taskLabels").TaskCounts;
 };
 export type TaskDetail = Task & {
-  documents?: {id:string; title:string; version:number}[];
   dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number})[];
   items: import("../taskLabels").TaskItem[];
 };
@@ -33,6 +32,7 @@ export type HistoryPage = {
 };
 export type Letter = {
   dispatch_answered?: boolean;
+  kind: import("../features/sessions/mailboxOrigin").MailKind;
   origin: import("../features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;
@@ -77,7 +77,6 @@ export interface MobileApi {
   project(id: string): Promise<Project>;
   tasks(projectId?: string): Promise<Task[]>;
   task(id: string): Promise<TaskDetail>;
-  taskDocument?(task: string, id: string, version: number): Promise<{ title: string; body: string; version: number }>;
 }
 export class MobileError extends Error {
   constructor(message: string, public readonly status: number, public readonly code = "") { super(message); }

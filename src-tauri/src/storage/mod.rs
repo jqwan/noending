@@ -27,9 +27,8 @@ pub mod workspace;
 pub mod workstream_projects;
 
 pub use context_repo::{
-    apply_projection_conn, bump_input_revision_conn, commit_session_context_conn,
-    get_ingest_state_conn, get_session_context_conn, get_workstream_context_state_conn,
-    projection_ids_conn, ProjectionOutcome,
+    apply_projection_conn, commit_session_context_conn, get_ingest_state_conn,
+    get_session_context_conn, projection_ids_conn, ProjectionOutcome,
 };
 
 pub use schema::{DATABASE_APPLICATION_ID, DATABASE_FORMAT_VERSION};
@@ -1480,13 +1479,6 @@ pub fn get_workstream_conn(conn: &Connection, id: &str) -> Result<Option<Workstr
 }
 
 pub fn upsert_workstream_conn(conn: &Connection, w: &Workstream) -> Result<()> {
-    let previous: Option<(String, String)> = conn
-        .query_row(
-            "SELECT title, description FROM workstreams WHERE id = ?1",
-            params![w.id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
     conn.execute(
         "INSERT INTO workstreams (id, title, description, visibility, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -1501,17 +1493,6 @@ pub fn upsert_workstream_conn(conn: &Connection, w: &Workstream) -> Result<()> {
             w.updated_at
         ],
     )?;
-    // The two-level revision state: a Workstream starts as (0, 1, 0) so its
-    // first explicit generation is allowed, and any title / description
-    // movement is an INPUT change the next synthesis must consume.
-    let text_changed = match &previous {
-        Some((t, d)) => t != &w.title || d != &w.description,
-        None => false,
-    };
-    crate::storage::context_repo::ensure_workstream_state_conn(conn, &w.id)?;
-    if text_changed {
-        crate::storage::bump_input_revision_conn(conn, &w.id)?;
-    }
     Ok(())
 }
 
@@ -1834,7 +1815,7 @@ pub(crate) fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
     })
 }
 
-fn row_session(r: &Row) -> rusqlite::Result<Session> {
+pub(crate) fn row_session(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get("id")?,
         agent: AgentTool::parse(&r.get::<_, String>("agent_tool")?).unwrap_or(AgentTool::Codex),

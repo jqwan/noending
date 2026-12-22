@@ -8,33 +8,11 @@ use std::{
     path::Path,
 };
 
-const AGENTS: &str = "AGENTS.md";
-const SOUL: &str = "SOUL.md";
-const USER: &str = "USER.md";
-const PEERS: &str = "PEERS.md";
-const HEARTBEAT: &str = "HEARTBEAT.md";
+use preset::GUIDE_NAME as AGENTS;
 const CLAUDE: &str = "CLAUDE.md";
-const PERSONAL_SPACE: &str = "personal";
-const PERSONAL_SPACE_INITIALIZED: &str = ".personal-space-initialized";
 pub(super) const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
-pub(super) const STANDARD_HEARTBEAT: &str = include_str!("templates/HEARTBEAT.md");
-pub(super) fn initialize_profile(root: &Path, documents: &AgentTemplateDocuments) -> Result<()> {
-    if let Some(content) = &documents.user {
-        create_document(root, USER, content)?;
-    }
-    if let Some(content) = &documents.peers {
-        create_document(root, PEERS, content)?;
-    }
-    initialize(
-        root,
-        documents.agents.as_deref(),
-        documents.soul.as_deref(),
-        documents.heartbeat.as_deref(),
-    )
-}
-
-fn create_entry_points(root: &Path, guide: &str) -> Result<()> {
-    create_missing_document(root, AGENTS, guide)?;
+pub(super) fn initialize(root: &Path, guide: Option<&str>) -> Result<()> {
+    create_missing_document(root, AGENTS, guide.unwrap_or(STANDARD_ENTRY))?;
     create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
@@ -44,132 +22,53 @@ pub(super) fn record_created_defaults(
     tx: &rusqlite::Transaction<'_>,
     id: uuid::Uuid,
     documents: &AgentTemplateDocuments,
-    is_preset: bool,
 ) -> Result<()> {
-    let record = |field: preset::Field, supplied: Option<&str>, default: &str| -> Result<()> {
-        let desired = preset::fingerprint(default);
-        let installed = if supplied.is_none_or(|text| preset::fingerprint(text) == desired) {
-            desired
-        } else {
-            // No shipped value was applied. Keep the field out of legacy detection.
-            String::new()
-        };
-        tx.execute(
-            "INSERT INTO settings(key,value) VALUES(?1,?2)",
-            [field.key(id), installed],
-        )?;
-        Ok(())
-    };
-    record(preset::Guide, documents.agents.as_deref(), STANDARD_ENTRY)?;
-    if is_preset {
-        record(
-            preset::Heartbeat,
-            None,
-            documents.heartbeat.as_deref().unwrap_or(STANDARD_HEARTBEAT),
-        )?;
+    let desired = preset::fingerprint(STANDARD_ENTRY);
+    let installed = if documents
+        .agents
+        .as_deref()
+        .is_none_or(|text| preset::fingerprint(text) == desired)
+    {
+        desired
     } else {
-        record(
-            preset::Heartbeat,
-            documents.heartbeat.as_deref(),
-            STANDARD_HEARTBEAT,
-        )?;
-    }
+        String::new()
+    };
+    tx.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2)",
+        [preset::guide_key(id), installed],
+    )?;
     Ok(())
 }
 
-pub(super) fn refresh_defaults(
-    db: &crate::storage::Db,
-    id: uuid::Uuid,
-    root: &Path,
-    member: Option<&preset::Member>,
-) -> Result<()> {
-    let custom = member.map(preset::Member::heartbeat);
-    let heartbeat = custom.as_deref().unwrap_or(STANDARD_HEARTBEAT);
-    create_entry_points(root, STANDARD_ENTRY)?;
-    create_missing_document(root, HEARTBEAT, heartbeat)?;
-    refresh_document(db, id, root, preset::Guide, STANDARD_ENTRY)?;
-    refresh_document(db, id, root, preset::Heartbeat, heartbeat)?;
-    Ok(())
-}
-
-// Retire an old shipped SOUL only once. A missing or edited file belongs to
-// the agent, even if its text later happens to match a former default.
-pub(super) fn retire_soul(
-    db: &crate::storage::Db,
-    id: uuid::Uuid,
-    root: &Path,
-    preset: bool,
-) -> Result<()> {
-    let field = if preset {
-        "SOUL.md"
-    } else {
-        "standard.SOUL.md"
-    };
-    let key = format!("agent.preset.defaults.{id}.{field}");
-    let Some(receipt) = db.get_setting(&key)?.filter(|s| !s.is_empty()) else {
+pub(super) fn refresh_defaults(db: &crate::storage::Db, id: uuid::Uuid, root: &Path) -> Result<()> {
+    initialize(root, None)?;
+    let Some((text, revision)) = read_document(root, AGENTS)? else {
         return Ok(());
     };
-    if let Some((text, revision)) = read_document(root, SOUL)? {
-        if !text.is_empty() && preset::matches(&preset::fingerprint(&text), &receipt) {
-            save_document(root, SOUL, &revision, "")?;
-        }
-    }
-    db.set_setting(&key, "")?;
-    Ok(())
-}
-
-fn refresh_document(
-    db: &crate::storage::Db,
-    id: uuid::Uuid,
-    root: &Path,
-    field: preset::Field,
-    desired: &str,
-) -> Result<()> {
-    let Some((bytes, revision)) = read_document_bytes(root, field.name())? else {
-        return Ok(());
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return Ok(());
-    };
-    field.refresh(db, id, text, desired, || {
-        save_document(root, field.name(), &revision, desired)
+    preset::refresh(db, id, &text, STANDARD_ENTRY, || {
+        save_document(root, AGENTS, &revision, STANDARD_ENTRY)
     })
 }
 
-pub(super) fn seed_personal_space(root: &Path) -> Result<()> {
-    // Keep provisioning state outside the agent-owned space so removing its
-    // files or the whole directory does not trigger a later restore.
-    match fs::symlink_metadata(root.join(PERSONAL_SPACE_INITIALIZED)) {
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let personal = root.join(PERSONAL_SPACE);
-    match fs::create_dir(&personal) {
-        Ok(()) => {
-            if let Err(error) = create_document(
-                &personal,
-                "README.md",
-                include_str!("templates/personal/README.md"),
-            ) {
-                let _ = fs::remove_dir(&personal);
-                return Err(error.into());
-            }
-            create_document(
-                &personal,
-                "WORK.md",
-                include_str!("templates/personal/WORK.md"),
-            )?;
-            create_document(
-                &personal,
-                "EXPERIENCE.md",
-                include_str!("templates/personal/EXPERIENCE.md"),
-            )?;
+/// Retire only exact NoEnding output in a validated, locked archive. Leave
+/// custom files, directories and symlinks alone.
+pub(super) fn retire_generated_files(root: &Path, id: uuid::Uuid, name: &str) -> Result<()> {
+    let display = name.replace(['\r', '\n'], " ");
+    let generated = format!("# {display}\n\n- 智能体 ID：`{id}`\n");
+    for (file, expected) in [
+        ("IDENTITY.md", generated.as_str()),
+        (".personal-space-initialized", ""),
+    ] {
+        let path = root.join(file);
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == expected.len() as u64)
+            && fs::read(&path)? == expected.as_bytes()
+        {
+            fs::remove_file(path)?;
         }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
     }
-    Ok(create_document(root, PERSONAL_SPACE_INITIALIZED, "")?)
+    Ok(())
 }
 
 pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec<u8>, String)>> {
@@ -204,15 +103,8 @@ pub(crate) fn read_document(root: &Path, name: &str) -> Result<Option<(String, S
 }
 
 pub fn inspect(root: &Path) -> ProjectAgent {
-    let card = super::card::inspect(root);
     ProjectAgent {
         agents: inspect_document(root, AGENTS),
-        soul: inspect_document(root, SOUL),
-        heartbeat: inspect_document(root, HEARTBEAT),
-        user: inspect_document(root, USER),
-        peers: inspect_document(root, PEERS),
-        card,
-        identity: String::new(),
     }
 }
 
@@ -233,20 +125,6 @@ fn inspect_document(root: &Path, name: &str) -> AgentFile {
             },
         },
     }
-}
-
-pub(super) fn initialize(
-    root: &Path,
-    agents: Option<&str>,
-    soul: Option<&str>,
-    heartbeat: Option<&str>,
-) -> Result<()> {
-    create_entry_points(root, agents.unwrap_or(STANDARD_ENTRY))?;
-    if let Some(text) = soul.filter(|s| !s.trim().is_empty()) {
-        create_missing_document(root, SOUL, text)?;
-    }
-    create_missing_document(root, HEARTBEAT, heartbeat.unwrap_or(STANDARD_HEARTBEAT))?;
-    seed_personal_space(root)
 }
 
 fn create_document(root: &Path, name: &str, content: &str) -> std::io::Result<()> {
@@ -303,13 +181,8 @@ pub(crate) fn write_document(
 }
 
 pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Result<()> {
-    let (name, content) = match patch {
-        AgentPatch::Agents { content } => (AGENTS, content),
-        AgentPatch::Soul { content } => (SOUL, content),
-        AgentPatch::Heartbeat { content } => (HEARTBEAT, content),
-        AgentPatch::User { content } => (USER, content),
-        AgentPatch::Peers { content } => (PEERS, content),
-    };
+    let AgentPatch::Agents { content } = patch;
+    let name = AGENTS;
     match write_document(root, name, revision, &content) {
         Err(AppError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
             Err(other(format!("{name} 已变化，请重新读取")))

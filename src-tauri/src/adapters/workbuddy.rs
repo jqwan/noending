@@ -511,15 +511,6 @@ impl crate::adapters::AgentAdapter for WorkBuddyAdapter {
         Err(other("WorkBuddy 是 GUI 应用，没有可启动的 CLI"))
     }
 
-    fn build_exec_command(
-        &self,
-        _install: &crate::platform::exec_resolver::AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        Err(other("WorkBuddy 是 GUI 应用，没有可启动的 CLI"))
-    }
-
     /// macOS task notifications deep-link `workbuddy://chat/{id}`.
     /// Windows currently activates the app only. No desktop → refuse.
     fn desktop_app_name(&self) -> Option<&'static str> {

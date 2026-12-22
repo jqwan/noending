@@ -313,39 +313,6 @@ impl crate::adapters::AgentAdapter for PiAdapter {
         }
         Ok(command)
     }
-
-    fn build_exec_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &crate::adapters::ExecOptions,
-        prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        // pi -p: non-interactive; --no-session keeps analysis ephemeral;
-        // --no-tools makes it a pure text model call (safe + cheap).
-        let mut args: Vec<String> = vec!["-p".into(), "--no-session".into(), "--no-tools".into()];
-        args.extend(runtime_args(opts));
-        args.push(prompt.to_string());
-        Ok(AgentToolCommand {
-            program: install.executable_path.clone(),
-            args,
-            cwd: None,
-        })
-    }
-
-    fn build_context_extraction_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &crate::adapters::ExecOptions,
-        prompt: &str,
-        runtime_dir: &Path,
-    ) -> Result<AgentToolCommand> {
-        let mut cmd = self.build_exec_command(install, opts, prompt)?;
-        // Explicit tools for skill reads, result writes and the scoped query CLI.
-        cmd.args
-            .splice(3..3, ["--tools".into(), "read,write,bash".into()]);
-        cmd.cwd = Some(runtime_dir.to_path_buf());
-        Ok(cmd)
-    }
 }
 
 /// One line's contribution. `toolResult` messages and every other role are
@@ -397,35 +364,6 @@ mod tests {
         dir
     }
 
-    fn root_session(path: &Path) -> Session {
-        Session {
-            id: "sess-pi".into(),
-            agent: AgentTool::Pi,
-            root_native_session_id: "p1".into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "pi_session_transcript".into(),
-            source_path: path.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
-    }
-
     fn session_lines() -> String {
         [
             r#"{"type":"session","id":"p1","cwd":"/repo","version":3,"timestamp":"2026-09-18T12:40:00.000Z"}"#,
@@ -449,26 +387,6 @@ mod tests {
         assert_eq!(found[0].source_member_id, "p1");
         assert_eq!(found[0].kind, DiscoveredMemberKind::Root);
         assert_eq!(found[0].cwd.as_deref(), Some("/repo"));
-    }
-
-    /// A missing file is the only confirmed-absent verdict: the store is
-    /// Present as long as the file is there.
-    #[test]
-    fn inspect_reports_missing_only_for_a_confirmed_absent_file() {
-        let dir = unique_dir("inspect");
-        let path = dir.join("a.jsonl");
-        std::fs::write(&path, session_lines()).unwrap();
-        let session = root_session(&path);
-        assert_eq!(
-            PiAdapter.inspect_session_source(&session).unwrap(),
-            SourceAvailability::Present
-        );
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(
-            PiAdapter.inspect_session_source(&session).unwrap(),
-            SourceAvailability::Missing
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

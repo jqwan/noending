@@ -48,23 +48,18 @@ impl From<crate::error::AppError> for CliError {
             AppError::Context(crate::domain::ContextUpdateError::ConcurrencyConflict(_)) => {
                 "stale_result"
             }
-            AppError::Context(crate::domain::ContextUpdateError::AiUnavailable(_)) => {
-                "agent_unavailable"
-            }
             AppError::Context(crate::domain::ContextUpdateError::ModelCallFailed(_)) => {
                 "agent_failed"
             }
             AppError::Context(crate::domain::ContextUpdateError::InvalidOutput(_)) => {
                 "invalid_result"
             }
-            AppError::Context(crate::domain::ContextUpdateError::Storage(_)) => "storage_error",
             AppError::Db(_) => "database_error",
             AppError::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => "cancelled",
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "invalid_json",
             AppError::DirectoryConfirmationRequired => "directory_confirmation_required",
-            AppError::ContextUpdateFailed(_)
-            | AppError::Other(_)
+            AppError::Other(_)
             | AppError::SessionOccupied(_)
             | AppError::TerminalAwaitingIdentity => "operation_rejected",
             AppError::AgentLaunchUncertain(_) => "delivery_uncertain",
@@ -177,14 +172,10 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
         } => crate::background::service::cli(home.as_deref(), operation, watch),
         arguments::Invocation::Request {
             home,
-            connection,
             command,
             request_id,
         } => {
             let result = (|| {
-                if let Some(connection) = connection {
-                    return transport::request(&connection, command);
-                }
                 if let Some(client) =
                     crate::session_control::terminal_rpc::Client::from_environment(
                         home.as_deref(),
@@ -274,16 +265,9 @@ pub(crate) fn executable() -> std::io::Result<PathBuf> {
     let console = exe.with_file_name(if cfg!(windows) { "ne.exe" } else { "ne" });
     Ok(if console.is_file() { console } else { exe })
 }
-pub(crate) fn shell_quote(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    #[cfg(windows)]
-    {
-        crate::platform::launcher::ps_quote(&text)
-    }
-    #[cfg(not(windows))]
-    {
-        format!("'{}'", text.replace('\'', "'\\''"))
-    }
+#[cfg(not(windows))]
+fn shell_quote(path: &Path) -> String {
+    crate::platform::launcher::shell_quote(&path.to_string_lossy())
 }
 #[cfg(test)]
 mod tests;

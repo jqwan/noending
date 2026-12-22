@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { prepareNavigation } from "./navigation";
@@ -7,8 +7,6 @@ import { viewState } from "../hooks/useViewState";
 import { clearProjectCardsCache } from "../features/projects/projectCardsCache";
 import { clearProjectDetailCache } from "../features/projects/projectDetailCache";
 import SessionSchedules from "../features/schedules/SessionSchedules";
-import AgentHeartbeats from "../features/agents/AgentHeartbeats";
-import SummaryDelegationStatus from "../features/sessions/SummaryDelegationStatus";
 import { toolSessions, desktopAuthorization, clearAgentToolsCache } from "../features/agent-tools/agentToolsCache";
 import ProjectsView from "../features/projects/ProjectsView";
 import WorkstreamDetailView from "../features/workstreams/WorkstreamDetailView";
@@ -24,11 +22,11 @@ import { setPackageCatalogCache } from "../features/packages/packageDetailCache"
 
 vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
-  getProjectDetail: vi.fn(), listAgentHeartbeats: vi.fn(), listSessionSchedules: vi.fn(),
+  getProjectDetail: vi.fn(), listSessionSchedules: vi.fn(),
   getSessionTerminalStates: vi.fn(), latestSummaryDelegation: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
-  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(), getWorkstreamContextState: vi.fn(),
-  getOperationStatus: vi.fn(), getExtractionSettings: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
+  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(),
+  getOperationStatus: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
   listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listAgentBoardProfiles: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
@@ -46,20 +44,6 @@ beforeEach(() => {
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
   vi.mocked(api.taskRead).mockResolvedValue({...task,projects:[],status:"active",can_manage:true,items:[{id:"one",title:"接入公共加载流程",status:"pending"}],dispatches:[],activities:[]});
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "首屏约定", description: "先预备，再切换。", details: [] }] } } as never);
-});
-
-it("prepares agent heartbeats without reading unrelated project seats or blocking on terminal availability", async () => {
-  vi.mocked(api.getProjectDetail).mockResolvedValue({ project: { id: "p", name: "档案" },
-    agent: { id: "iris", workspace_path_id: "archive" }, sessions: [{ id: "s", workspace_path_id: "archive" }] } as never);
-  vi.mocked(api.getSessionTerminalStates).mockImplementation(pending);
-  vi.mocked(api.listAgentHeartbeats).mockResolvedValue([]);
-  await prepareNavigation({ view: "project", projectId: "p", entry: "agent" });
-  expect(api.getSessionTerminalStates).toHaveBeenCalledWith(["s"]);
-  vi.mocked(api.listAgentHeartbeats).mockImplementation(pending);
-  render(<AgentHeartbeats agentId="iris" archived={false} sessions={[]} />);
-  expect(screen.getByText("尚未设置心跳。")).toBeTruthy();
-  await act(async () => {});
 });
 
 it.each(["session", "terminal"])("prepares %s schedules and preserves the first available action", async page => {
@@ -84,14 +68,6 @@ it("keeps hidden panels and non-terminal sessions out of first-frame preparation
   expect(api.listSessionSchedules).not.toHaveBeenCalled();
 });
 
-it("has the summary receipt ready when opening the task", async () => {
-  vi.mocked(api.latestSummaryDelegation).mockResolvedValue({ title: "复核", state: "saved", message_id: "m" } as never);
-  await prepareNavigation({ view: "workstream", workstreamId: "task" });
-  vi.mocked(api.latestSummaryDelegation).mockImplementation(pending);
-  render(<SummaryDelegationStatus kind="task" id="task" onSaved={vi.fn()} />);
-  expect(screen.getByText(/摘要已保存/)).toBeTruthy();
-});
-
 it("prepares the selected tool's authorization and session list only for its detail page", async () => {
   vi.mocked(api.getToolStatus).mockResolvedValue({} as never);
   vi.mocked(api.listIngestSources).mockResolvedValue([]);
@@ -109,6 +85,16 @@ it("prepares the selected tool's authorization and session list only for its det
   expect(api.listPackages).not.toHaveBeenCalled();
 });
 
+function permissionSnapshot(id: string, name: string) {
+  return {
+    session_id: id, agent_id: "profile-" + id, project_id: "project-" + id, project_name: name,
+    history_scope: "ordinary_projects", task_scope: "workspace", mailbox_scope: "self",
+    plugin_enabled: true, can_lead: true, supports_auto_assign: false, supports_instruction: true,
+    supports_mail_wake: true, supports_auto_start: true, supports_auto_resume: false,
+    can_dispatch: false,
+  } satisfies import("../types").SessionPermissions;
+}
+
 it("renders expanded permissions on the first frame of each session while refresh is pending", async () => {
   localStorage.setItem("noending.view.details.session.sections.session-permissions", "true");
   vi.mocked(api.getSessionDetail).mockImplementation(async id => ({
@@ -118,8 +104,7 @@ it("renders expanded permissions on the first frame of each session while refres
   vi.mocked(api.getSessionPermissions).mockImplementation(async id => {
     if (reads.has(id)) return pending();
     reads.add(id);
-    return { session_id: id, agent_id: "agent-" + id, project_id: null, history_scope: "self",
-      project_name: null, file_scope: "none", task_scope: "none", can_dispatch:false, can_edit_documents:false, managed_task_ids:[], mailbox_scope:"self" };
+    return permissionSnapshot(id, "agent-" + id);
   });
   for (const entry of [undefined, "conversation"] as const) {
     const sessionId = entry ?? "overview";
@@ -136,9 +121,8 @@ it("renders expanded permissions on the first frame of each session while refres
 it("allows navigation and retries when the initial permission read fails", async () => {
   viewState.set("details.session.sections.session-permissions", true);
   vi.mocked(api.getSessionDetail).mockResolvedValue({ session: { id: "retry", agent: "codex" } } as never);
-  vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("暂不可用")).mockResolvedValue({
-    session_id: "retry", agent_id: "recovered", project_id: null, history_scope: "self", project_name: null, file_scope: "none", task_scope: "none", can_dispatch:false, can_edit_documents:false, managed_task_ids:[], mailbox_scope:"self",
-  });
+  vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("暂不可用"))
+    .mockResolvedValue(permissionSnapshot("retry", "recovered"));
   await prepareNavigation({ view: "session", sessionId: "retry" });
   expect(api.getSessionPermissions).toHaveBeenCalledTimes(1);
   render(<DetailPanelProvider kind="session">
@@ -202,7 +186,7 @@ it("renders a cold project board with real content on its first commit while bac
 it("prepares the agent template board without reading inactive tabs", async () => {
   vi.mocked(api.listAgentTemplates).mockResolvedValue({
     templates: [{ id: "template", revision: "version", name: "通用审阅",
-      documents: { agents: null, soul: null, heartbeat: null, user: null } }],
+      documents: { agents: null } }],
     unreadable_templates: [],
   });
   await prepareNavigation({ view: "templates", tab: "agent-templates" });
@@ -227,40 +211,22 @@ it("preloads instruction templates under the template board without reading task
   expect(screen.getByRole("button", { name: "每日回顾" })).toBeTruthy();
 });
 
-it("prepares task items, summary controls and the current status for the first task detail frame", async () => {
+it("prepares task items and actions for the first task detail frame", async () => {
   await prepareNavigation({ view: "workstream", workstreamId: "task" });
   vi.mocked(api.taskRead).mockImplementation(pending);
-  vi.mocked(api.getWorkstreamContextState).mockImplementation(pending);
   render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
   expect(screen.getByRole("button", { name: "接入公共加载流程" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "首屏约定" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "复制摘要" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "新建事项" })).toHaveProperty("disabled", false);
   await act(async () => {});
 });
 
-it("keeps auxiliary read failures recoverable inside the destination rather than preventing navigation", async () => {
-  vi.mocked(api.getWorkstreamContextState).mockRejectedValue(new Error("摘要暂不可读"));
-  await expect(prepareNavigation({ view: "workstream", workstreamId: "task" })).resolves.toMatchObject({ view: "workstream", workstreamId: "task" });
-  render(<WorkstreamDetailView workstreamId="task" navigate={vi.fn()} goBack={vi.fn()} />);
-  expect(screen.getByText("需求与验收标准")).toBeTruthy();
-  const retry = await screen.findByRole("button", { name: "重试读取" });
-  expect(screen.getByRole("button", { name: "接入公共加载流程" })).toBeTruthy();
-  vi.mocked(api.getWorkstreamContextState).mockResolvedValue({ summary: { items: [{ id: "summary", title: "恢复读取的摘要", description: "", details: [] }] } } as never);
-  fireEvent.click(retry);
-  await screen.findByRole("heading", { name: "恢复读取的摘要" });
-});
-
 it("renders prepared settings immediately and retains their controls during revalidation", async () => {
-  vi.mocked(api.getExtractionSettings).mockResolvedValue({ tool: "none", runtime: { model: null, provider: null, effort: null } });
   vi.mocked(api.getWorkspaceSettings).mockResolvedValue({ noending_home: "/tmp/isolated", db_path: "/tmp/isolated/noending.db", home_source: "default_home" });
   await prepareNavigation({ view: "settings" });
-  vi.mocked(api.getExtractionSettings).mockImplementation(pending);
   vi.mocked(api.getWorkspaceSettings).mockImplementation(pending);
   render(<SettingsView />);
   expect(screen.getByText("/tmp/isolated/noending.db")).toBeTruthy();
   expect(screen.getByRole("button", { name: "复制存储根目录路径" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /停用后台提取/ })).toBeTruthy();
   expect(screen.queryByText("正在读取存储配置…")).toBeNull();
 });
 

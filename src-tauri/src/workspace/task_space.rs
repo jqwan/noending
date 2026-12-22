@@ -9,7 +9,6 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 mod assignments;
-pub(crate) mod documents;
 mod hints;
 mod mutations;
 mod projection;
@@ -17,26 +16,6 @@ pub(crate) use projection::{card, overview, shared_conn, Card};
 #[cfg(test)]
 mod tests;
 pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS task_documents (
-    id TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
-    creator TEXT,
-    version INTEGER NOT NULL CHECK(version>0),
-    UNIQUE(task_id,id)
-);
-CREATE TABLE IF NOT EXISTS task_document_versions (
-    task_id TEXT NOT NULL,
-    document_id TEXT NOT NULL,
-    version INTEGER NOT NULL CHECK(version>0),
-    title TEXT NOT NULL,
-    body TEXT NOT NULL,
-    item_ids TEXT NOT NULL CHECK(json_valid(item_ids) AND json_type(item_ids)='array'),
-    author TEXT,
-    summary TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY(task_id,document_id,version),
-    FOREIGN KEY(task_id,document_id) REFERENCES task_documents(task_id,id) ON DELETE CASCADE
-);
 CREATE TABLE IF NOT EXISTS task_space_requests (
     request_id TEXT NOT NULL,
     actor TEXT NOT NULL,
@@ -61,7 +40,7 @@ fn field<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         .filter(|x| !x.trim().is_empty())
         .ok_or_else(|| other(format!("缺少有效的 {k}")))
 }
-fn local_agent(c: &Connection, s: &str) -> Result<Option<String>> {
+pub(super) fn local_agent(c: &Connection, s: &str) -> Result<Option<String>> {
     let Some(id) = agent::session_agent_id_conn(c, s)? else {
         return Ok(None);
     };
@@ -76,17 +55,36 @@ fn local_agent(c: &Connection, s: &str) -> Result<Option<String>> {
     let valid = agent::valid_contact_directory(c, &home, s)?;
     Ok((valid && agent::active_agent(c, id)?).then(|| id.to_string()))
 }
-pub(crate) fn can_read_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
-    let agent = local_agent(c, s)?.is_some();
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM workstreams w WHERE w.id=?1 AND (?2 OR EXISTS(
- SELECT 1 FROM sessions s JOIN project_session_membership m ON s.id=m.session_id
- JOIN projects p ON p.id=m.project_id JOIN workstream_projects wp ON wp.project_id=p.id
- WHERE s.id=?3 AND s.archived_at IS NULL AND wp.workstream_id=w.id AND p.visibility='normal'
- AND p.id!='noending-system' AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id))))",
- params![id,agent,s],|r|r.get(0))?)
+/// Only a genuinely unattached session is eligible. A dangling workspace ID,
+/// an archived project or an invalid profile is never an unbound session.
+pub(crate) fn unbound_session(c: &Connection, s: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND archived_at IS NULL
+       AND workspace_path_id IS NULL AND trim(root_native_session_id)!='')",
+        [s],
+        |r| r.get(0),
+    )?)
 }
+
+pub(crate) fn can_read_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
+    if unbound_session(c, s)? {
+        return Ok(session_enabled(c, s)?
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?1
+            AND lead_session_id=?2)",
+                params![id, s],
+                |r| r.get(0),
+            )?);
+    }
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? && valid_lead(c, id, s)?)
+}
+
 // An ordinary lead is a specific live session, never an agent with a missing identity.
-fn ordinary_project(c: &Connection, s: &str) -> Result<Option<String>> {
+pub(super) fn ordinary_project(c: &Connection, s: &str) -> Result<Option<String>> {
     Ok(c.query_row(
         "SELECT p.id FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
         JOIN projects p ON p.id=m.project_id WHERE s.id=? AND s.archived_at IS NULL
@@ -97,33 +95,41 @@ fn ordinary_project(c: &Connection, s: &str) -> Result<Option<String>> {
     )
     .optional()?)
 }
-fn valid_lead(c: &Connection, task: &str, owner: Option<&str>, lead: &str) -> Result<bool> {
-    if let Some(owner) = owner {
-        return Ok(local_agent(c, lead)?.as_deref() == Some(owner));
-    }
-    let Some(project) = ordinary_project(c, lead)? else {
-        return Ok(false);
-    };
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
-        params![task, project],
-        |r| r.get(0),
-    )?)
-}
-pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
-    let owner = c.query_row("SELECT owner_agent_id FROM workstreams WHERE id=? AND lead_session_id=? AND visibility='normal'",
-        params![id,s],|r|r.get::<_,Option<String>>(0)).optional()?;
-    match owner {
-        Some(agent) => valid_lead(c, id, agent.as_deref(), s),
+/// The ability to lead is independent of the host's terminal or wake support.
+pub(crate) fn session_enabled(c: &Connection, s: &str) -> Result<bool> {
+    let tool = c
+        .query_row(
+            "SELECT agent_tool FROM sessions WHERE id=? AND archived_at IS NULL
+        AND trim(root_native_session_id)!=''",
+            [s],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    match tool.as_deref().and_then(crate::domain::AgentTool::parse) {
+        Some(tool) => crate::packages::official::enabled_conn(c, tool),
         None => Ok(false),
     }
 }
-fn doc_args(args: &Value, kind: &str) -> Result<Value> {
-    let mut a = args.clone();
-    let o = a.as_object_mut().ok_or_else(invalid)?;
-    o.remove("task_id");
-    o.insert("kind".into(), kind.into());
-    Ok(a)
+
+/// Eligibility is shared by assignment, handoff and the desktop picker.
+pub(crate) fn valid_lead(c: &Connection, task: &str, lead: &str) -> Result<bool> {
+    if !session_enabled(c, lead)? {
+        return Ok(false);
+    }
+    if let Some(project) = ordinary_project(c, lead)? {
+        return Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
+            params![task, project],
+            |r| r.get(0),
+        )?);
+    }
+    Ok(unbound_session(c, lead)? || local_agent(c, lead)?.is_some())
+}
+
+pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
+    let current: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=? AND lead_session_id=? AND visibility='normal')",
+        params![id,s], |r| r.get(0))?;
+    Ok(current && valid_lead(c, id, s)?)
 }
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let mut result = projection::read(db, session, name, args)?;
@@ -161,7 +167,9 @@ pub(crate) fn write(
         .optional()?;
     if let Some((task, old, body)) = previous {
         if let Some(s) = session {
-            if !can_read_task_conn(&tx, s, &task)? {
+            if !can_read_task_conn(&tx, s, &task)?
+                && !(name == "task_transfer" && old == digest && session_enabled(&tx, s)?)
+            {
                 return Err(denied());
             }
         }

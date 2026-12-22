@@ -1282,14 +1282,7 @@ mod tests {
         let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
-        let roots = crate::skills::Roots {
-            home: root.join("user"),
-            codex: root.join("codex"),
-            claude: root.join("claude"),
-            pi: root.join("pi"),
-            dsh: root.join("dsh"),
-        };
-        agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home), &roots).unwrap();
+        agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
         let agent_id = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
         let cwd = agent::directory(&home).join(&agent_id);
         let archive = crate::workspace::path_identity(cwd.to_str().unwrap());
@@ -1436,10 +1429,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (home, db, _) = external_agent_home(&root.path().canonicalize().unwrap());
         let sessions = ExternalSessions::new(db, home.clone());
-        let lookup = |who: &str, revision: u32| {
+        let lookup = |who: &str, revision: u32, name: &str| {
             let actor = sessions.resolve_native_session(ExternalHost::Codex, who.into(), false)?;
             let request = serde_json::from_value(
-                json!({"connector_revision":revision,"operation":{"kind":"discover","name":"task_create"}}),
+                json!({"connector_revision":revision,"operation":{"kind":"discover","name":name}}),
             )?;
             sessions.dispatch(
                 &home,
@@ -1451,21 +1444,28 @@ mod tests {
                 &|_| unreachable!(),
             )
         };
+        for revision in [super::CONNECTOR_PROTOCOL, 1] {
+            for who in ["agent", "peer"] {
+                assert_eq!(
+                    lookup(who, revision, "task_create").unwrap()["tool"]["via"],
+                    "workspace_write"
+                );
+            }
+            assert_eq!(
+                lookup("agent", revision, "agent_health").unwrap()["tool"]["via"],
+                "workspace_read"
+            );
+            assert_eq!(
+                lookup("peer", revision, "agent_health").unwrap_err().code,
+                "permission_denied"
+            );
+            assert_eq!(
+                lookup("peer", revision, "task_assign").unwrap_err().code,
+                "permission_denied"
+            );
+        }
         assert_eq!(
-            lookup("agent", super::CONNECTOR_PROTOCOL).unwrap()["tool"]["via"],
-            "workspace_write"
-        );
-        assert_eq!(
-            lookup("peer", super::CONNECTOR_PROTOCOL).unwrap_err().code,
-            "permission_denied"
-        );
-        assert_eq!(
-            lookup("agent", 1).unwrap()["tool"]["via"],
-            "workspace_write"
-        );
-        assert_eq!(lookup("peer", 1).unwrap_err().code, "permission_denied");
-        assert_eq!(
-            lookup("agent", 0).unwrap_err().code,
+            lookup("agent", 0, "task_create").unwrap_err().code,
             "connector_version_mismatch"
         );
     }
@@ -1529,7 +1529,7 @@ mod tests {
         );
         let send = || {
             Command::MailboxSend(mailbox::Send {
-                session: other.clone(),
+                to: other.clone(),
                 message: "desktop delivery".into(),
             })
         };
@@ -1544,7 +1544,8 @@ mod tests {
         assert_eq!(items["items"][0]["id"], result["message_id"]);
         let reply = || {
             Command::MailboxReply(mailbox::Reply {
-                message_id: result["message_id"].as_str().unwrap().into(),
+                kind: crate::mailbox::ReplyKind::Normal,
+                reply_to: result["message_id"].as_str().unwrap().into(),
                 message: "desktop reply".into(),
             })
         };

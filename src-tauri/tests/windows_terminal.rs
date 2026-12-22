@@ -659,7 +659,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
 fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
-    use noending_lib::{agent, skills::Roots, workspace::wiring::WorkspaceLayer};
+    use noending_lib::{agent, workspace::wiring::WorkspaceLayer};
     let tmp = physical_tempdir();
     // Outside both the worker's temporary profile and all registered paths.
     let external = physical_tempdir();
@@ -684,24 +684,15 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
     let layer = WorkspaceLayer::new(&home);
-    let roots = Roots {
-        home: tmp.path().join("user"),
-        codex: tmp.path().join("user/.codex"),
-        claude: tmp.path().join("user/.claude"),
-        pi: tmp.path().join("user/.pi/agent"),
-        dsh: tmp.path().join("user/.dsh"),
-    };
     let create = |name: &str| {
-        let project = agent::create_profile_with_roots(
+        let project = agent::create_profile(
             &db,
             &home,
             &layer,
             agent::AgentCreate {
                 name: name.into(),
                 template: None,
-                soul_md: None,
             },
-            &roots,
         )
         .unwrap();
         let (id, workspace): (String, String) = db

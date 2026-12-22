@@ -125,7 +125,7 @@ pub(crate) fn refresh_installation(db: &Db, agent: AgentTool) -> Result<()> {
     record_installation_probe(db, agent, resolved)
 }
 
-// ---------------- Explicit Context update ----------------
+// ---------------- Session summaries ----------------
 
 /// Read the Session's summary + pending state. A pure read: no ingestion, no AI.
 #[tauri::command]
@@ -136,93 +136,6 @@ pub fn get_session_context(
     with_db(&state, |db| {
         crate::context::session_context_view(db, &session_id)
     })
-}
-
-/// Read the Workstream's Context + revision + pending state. Pure read.
-#[tauri::command]
-pub fn get_workstream_context_state(
-    state: State<AppState>,
-    workstream_id: String,
-) -> Result<crate::context::WorkstreamContextView> {
-    with_db(&state, |db| {
-        crate::context::workstream_context_view(db, &workstream_id)
-    })
-}
-
-/// ONE user action → AT MOST ONE agent tool invocation → one new Session Context.
-/// Returns `updated`, `skipped` or `no_change`; a stale snapshot is an error.
-///
-/// Async on purpose: the model call blocks for up to the configured CLI
-/// timeout, so the body goes through [`run_on_blocking_worker`] and the UI
-/// thread stays responsive (same seam as `refresh_tool_runtime_options`).
-#[tauri::command]
-pub async fn update_session_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    session_id: String,
-) -> Result<crate::context::SessionUpdateOutcome> {
-    let db = state.inner().db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || crate::context::update_session(&db, &session_id, home.as_ref()))
-        .await
-        .and_then(|outcome| outcome)
-}
-
-/// Rebuild the summary from all current messages, ignoring the existing summary.
-#[tauri::command]
-pub async fn regenerate_session_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    session_id: String,
-) -> Result<crate::context::SessionUpdateOutcome> {
-    let db = state.inner().db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || {
-        crate::context::regenerate_session(&db, &session_id, home.as_ref())
-    })
-    .await
-    .and_then(|outcome| outcome)
-}
-
-/// ONE user action → AT MOST ONE agent tool invocation → every affected Session Context AND
-/// the task summary, committed atomically.
-#[tauri::command]
-pub async fn update_workstream_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workstream_id: String,
-) -> Result<crate::context::WorkstreamUpdateOutcome> {
-    let db = state.inner().db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || {
-        crate::context::update_workstream(db.as_ref(), &workstream_id, home.as_ref())
-    })
-    .await
-    .and_then(|outcome| outcome)
-}
-
-/// Regenerate the task summary without supplying its current summary.
-#[tauri::command]
-pub async fn regenerate_workstream_context(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workstream_id: String,
-) -> Result<crate::context::WorkstreamUpdateOutcome> {
-    let db = state.db.clone();
-    let home = noending_home(&app);
-    run_on_blocking_worker(move || {
-        crate::context::regenerate_workstream(&db, &workstream_id, home.as_ref())
-    })
-    .await?
-}
-
-/// Open the active Home's summary extraction log folder.
-#[tauri::command]
-pub fn open_context_extraction_logs(app: AppHandle) -> Result<()> {
-    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 尚未初始化"))?;
-    let path = crate::context::diagnostics::log_dir(&home);
-    std::fs::create_dir_all(&path)?;
-    crate::platform::paths::open_directory(&path)
 }
 
 /// Open a remote repository URL in the default browser. The platform layer
@@ -253,27 +166,6 @@ pub fn open_path(path: String) -> Result<()> {
 }
 
 // ---------------- Task detail ----------------
-
-#[derive(Serialize)]
-pub struct WorkstreamContext {
-    pub workstream: Workstream,
-    pub projects: Vec<crate::workspace::workstream::WorkstreamProject>,
-}
-
-#[tauri::command]
-pub fn get_workstream_context(
-    state: State<AppState>,
-    workstream_id: String,
-) -> Result<WorkstreamContext> {
-    with_db(&state, |db| {
-        Ok(WorkstreamContext {
-            workstream: db
-                .get_workstream(&workstream_id)?
-                .ok_or_else(|| other("任务不存在"))?,
-            projects: crate::workspace::workstream::projects_for_workstream(db, &workstream_id)?,
-        })
-    })
-}
 
 // ---------------- Launcher ----------------
 
@@ -1176,25 +1068,6 @@ pub async fn refresh_tool_runtime_options(
     discover_runtime_options_async(agent).await
 }
 
-#[tauri::command]
-pub fn get_extraction_settings(
-    state: State<AppState>,
-) -> Result<crate::sync::extractor::ExtractionSettings> {
-    with_db(
-        &state,
-        crate::sync::extractor::ExtractionSettings::from_settings,
-    )
-}
-
-#[tauri::command]
-pub async fn set_extraction_settings(
-    state: State<'_, AppState>,
-    settings: crate::sync::extractor::ExtractionSettings,
-) -> Result<crate::sync::extractor::ExtractionSettings> {
-    let db = state.db.clone();
-    run_on_blocking_worker(move || settings.save(&db)).await?
-}
-
 // ---------------- Agent ----------------
 
 /// The async seam test: the refresh command's blocking CLI probe must run on
@@ -1287,15 +1160,15 @@ pub async fn get_session_mailbox_message(
 pub(crate) async fn send_summary_delegation(
     app: AppHandle,
     state: State<'_, AppState>,
-    kind: String,
     target: String,
     mode: crate::context::interactive::Mode,
     recipient: String,
     request_id: String,
 ) -> Result<()> {
     let db = state.db.clone();
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
     let created = run_on_blocking_worker(move || {
-        crate::context::delegation::send(&db, &kind, &target, mode, &recipient, &request_id)
+        crate::context::delegation::send(&db, &home, &target, mode, &recipient, &request_id)
     })
     .await??;
     if created {
@@ -1308,13 +1181,11 @@ pub(crate) async fn send_summary_delegation(
 pub(crate) async fn latest_summary_delegation(
     app: AppHandle,
     state: State<'_, AppState>,
-    kind: String,
     target: String,
 ) -> Result<Option<crate::context::delegation::Status>> {
     let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
     let db = state.db.clone();
-    run_on_blocking_worker(move || crate::context::delegation::latest(&db, &home, &kind, &target))
-        .await?
+    run_on_blocking_worker(move || crate::context::delegation::latest(&db, &home, &target)).await?
 }
 
 pub(crate) fn notify_mailbox_changed(app: &AppHandle) {

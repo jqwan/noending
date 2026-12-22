@@ -109,23 +109,6 @@ it("uses the app background independently of content and card surfaces", () => {
   expect(theme.selectionBackground).toBe("#ddddff");
 });
 
-it("updates existing terminals on app changes and stops observing when disposed", async () => {
-  document.documentElement.dataset.theme = "light";
-  const term = terminal();
-  const stop = observeTerminalTheme(term, vi.fn());
-  try {
-    expect(term.options.theme?.background).toBe("#ffffff");
-    document.documentElement.dataset.theme = "dark";
-    await waitFor(() => expect(term.options.theme?.background).toBe("#141413"));
-  } finally {
-    stop();
-  }
-  const held = term.options.theme;
-  document.documentElement.dataset.theme = "light";
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  expect(term.options.theme).toBe(held);
-});
-
 it("follows system changes only while the app uses the system theme", async () => {
   const media = systemTheme(false);
   const term = terminal();
@@ -156,6 +139,8 @@ it("follows system changes only while the app uses the system theme", async () =
   const held = term.options.theme;
   media.matches = false;
   media.dispatchEvent(new Event("change"));
+  document.documentElement.dataset.theme = "light";
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
   expect(term.options.theme).toBe(held);
 });
 

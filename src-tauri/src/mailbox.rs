@@ -33,18 +33,41 @@ pub struct Read {
     pub session: Option<String>,
     pub message_id: String,
 }
+/// The only types a sender may choose when replying. Work instructions
+/// are created exclusively by the dispatch service.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyKind {
+    #[default]
+    Normal,
+    Review,
+    Blocked,
+}
+
+impl ReplyKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Review => "review",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     /// ID of a letter in the verified session's own inbox.
-    pub message_id: String,
+    pub reply_to: String,
+    #[serde(default)]
+    pub kind: ReplyKind,
     pub message: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
     /// A local NoEnding session ID, or an exact address from mailbox_peers.
-    pub session: String,
+    pub to: String,
     pub message: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -139,47 +162,24 @@ pub(crate) fn read_with_context(
                 message.sender = None;
             }
             let agent = crate::agent::session_agent_id(db, id)?;
-            let mut info = match agent {
+            match agent {
                 Some(agent) => json!({"kind":"agent","session_id":id,"agent_id":agent}),
                 None => json!({"kind":"session","session_id":id}),
-            };
-            if let Some(dispatch) = &message.dispatch_id {
-                info["dispatch_id"] = json!(dispatch);
-                if message.reply_to.is_none() {
-                    info["actionable"] = json!(crate::workspace::dispatch::actionable(
-                        &db.read(),
-                        session,
-                        message_id
-                    )?);
-                }
-                info["message_kind"] = json!(if message.reply_to.is_some() {
-                    "feedback"
-                } else {
-                    "instruction"
-                });
             }
-            info
         }
     };
-    if authority["kind"] == "remote_session" {
-        if let Some(dispatch) = &message.dispatch_id {
+    if let Some(dispatch) = &message.dispatch_id {
+        if matches!(
+            authority["kind"].as_str(),
+            Some("session" | "agent" | "remote_session")
+        ) {
             authority["dispatch_id"] = json!(dispatch);
-            if message.reply_to.is_none() {
-                authority["message_kind"] = json!("instruction");
-                authority["actionable"] = json!(crate::workspace::dispatch::actionable(
-                    &db.read(),
-                    session,
-                    message_id
-                )?);
-            } else {
-                authority["message_kind"] = json!("feedback");
+            if message.kind == "instruction" {
+                authority["actionable"] = json!(
+                    crate::workspace::dispatch::automatic::acknowledge(db, session, message_id)?
+                );
             }
         }
-    }
-    if authority["actionable"] == true && authority["message_kind"] == "instruction" {
-        authority["actionable"] = json!(crate::workspace::dispatch::automatic::acknowledge(
-            db, session, message_id
-        )?);
     }
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message
@@ -214,9 +214,8 @@ pub(crate) fn send_as(
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
-    if p.session.starts_with("peer:") {
-        let send =
-            || crate::remote::peers::enqueue(db, home, sender, &p.session, &p.message, false);
+    if p.to.starts_with("peer:") {
+        let send = || crate::remote::peers::enqueue(db, home, sender, &p.to, &p.message, false);
         return match request_id {
             Some(id) => receipts::execute_for(home, id, Some(sender), &payload, send),
             None => send(),
@@ -224,7 +223,7 @@ pub(crate) fn send_as(
     }
     let send = |event: Option<&str>| {
         local_sent(
-            db.mailbox_local(sender, LocalTarget::Session(&p.session), &p.message, event),
+            db.mailbox_local(sender, LocalTarget::Session(&p.to), &p.message, event),
             on_sent,
         )
     };
@@ -247,9 +246,9 @@ pub(crate) fn reply_as(
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
-    if db.mailbox_is_peer(current, &p.message_id)? {
+    if db.mailbox_is_peer(current, &p.reply_to)? {
         let reply = || {
-            let original = db.mailbox_read(current, &p.message_id)?;
+            let original = db.mailbox_read(current, &p.reply_to)?;
             let invalid = || CliError::new("invalid_arguments", "原信没有有效的互联回信地址");
             let peer = original.peer_id.as_deref().ok_or_else(invalid)?;
             let address = original
@@ -264,10 +263,10 @@ pub(crate) fn reply_as(
                 .ok_or_else(invalid)?;
             let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
             let receipt = crate::remote::peers::enqueue_reply(
-                db, home, current, address, &p.message, remote,
+                db, home, current, address, &p.message, remote, p.kind,
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
-                db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.message_id,current,crate::storage::now()])?;
+                db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
             }
             Ok(receipt)
         };
@@ -280,7 +279,7 @@ pub(crate) fn reply_as(
         local_sent(
             db.mailbox_local(
                 current,
-                LocalTarget::Reply(&p.message_id),
+                LocalTarget::Reply(&p.reply_to, p.kind),
                 &p.message,
                 event,
             ),
@@ -438,12 +437,13 @@ mod wait_tests {
         let home = NoEndingHome::new(t.0.canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         t.db().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('b','codex','nb','jsonl','/b')").unwrap();
         let send = Send {
-            session: "b".into(),
+            to: "b".into(),
             message: "body".into(),
         };
         let original = send_as(t.db(), &home, "a", send.clone(), Some("test"), || {}).unwrap();
         let reply = Reply {
-            message_id: original["message_id"].as_str().unwrap().into(),
+            kind: ReplyKind::Normal,
+            reply_to: original["message_id"].as_str().unwrap().into(),
             message: "feedback".into(),
         };
         let response = reply_as(t.db(), &home, "b", reply.clone(), Some("test"), || {}).unwrap();

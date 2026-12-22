@@ -176,7 +176,7 @@ impl Pi {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-'));
         let args = format!(
-            "mailbox send --session {address} --message {marker} --request-id {}",
+            "mailbox send --to {address} --message {marker} --request-id {}",
             new_id()
         );
         let queued = self.cli(&args);

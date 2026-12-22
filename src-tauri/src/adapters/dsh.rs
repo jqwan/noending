@@ -601,15 +601,6 @@ impl crate::adapters::AgentAdapter for DshAdapter {
     ) -> Result<AgentToolCommand> {
         Err(other("dsh 需要指定 profile，NoEnding 无法替用户选择"))
     }
-
-    fn build_exec_command(
-        &self,
-        _install: &AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-    ) -> Result<AgentToolCommand> {
-        Err(other("dsh 需要指定 profile，NoEnding 无法替用户选择"))
-    }
 }
 
 #[cfg(test)]
@@ -671,32 +662,13 @@ mod tests {
     const REMINDER: &str = r#"{"type":"user/message","seq":2,"time":1788969927206,"data":{"content":[{"type":"text","text":"<system-reminder>\nworkspace instructions\n</system-reminder>"}],"role":"user"}}"#;
 
     fn session_at(path: &Path) -> Session {
-        Session {
-            id: "sess-dsh".into(),
-            agent: AgentTool::Dsh,
-            root_native_session_id: "session-x".into(),
-            title: None,
-            cwd: None,
-            workspace_path_id: None,
-            project_id: None,
-            forked_from_session_id: None,
-            started_at: None,
-            last_activity_at: None,
-            last_conversation_at: None,
-            archived_at: None,
-            source_kind: "dsh_zstd_transcript".into(),
-            source_path: path.to_string_lossy().to_string(),
-            metadata: serde_json::json!({}),
-            source_file_identity: String::new(),
-            source_generation: 0,
-            source_byte_offset: 0,
-            source_last_seen_size: 0,
-            source_mtime: None,
-            source_prefix_hash: String::new(),
-            source_tail_hash: String::new(),
-            fact_generation: 0,
-            latest_message_seq: 0,
-        }
+        crate::adapters::test_session(
+            "sess-dsh",
+            AgentTool::Dsh,
+            "session-x",
+            "dsh_zstd_transcript",
+            path,
+        )
     }
 
     #[test]

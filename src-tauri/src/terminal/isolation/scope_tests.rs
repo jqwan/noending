@@ -27,23 +27,14 @@ impl Workspace {
         crate::workspace::vault::mac::migrate(&home).unwrap();
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
-        let tools = crate::skills::Roots {
-            home: root.clone(),
-            codex: root.join("codex"),
-            claude: root.join("claude"),
-            pi: root.join("pi"),
-            dsh: root.join("dsh"),
-        };
         let create = |name: &str| {
             agent::create_user_profile(
                 &db,
                 &home,
                 &layer,
-                &tools,
-                agent::AgentProfileInput {
+                agent::AgentCreate {
                     template: None,
                     name: name.into(),
-                    soul_md: None,
                 },
             )
             .unwrap()
@@ -407,9 +398,9 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
     {
         let tx = w.db.write();
         tx.execute(
-            "INSERT INTO workstreams(id,title,owner_agent_id,lead_session_id,created_at,updated_at)
-        VALUES(?1,'shared-marker',?2,?3,'now','now')",
-            [&task, &w.actor.to_string(), &w.session],
+            "INSERT INTO workstreams(id,title,lead_session_id,created_at,updated_at)
+        VALUES(?1,'shared-marker',?2,'now','now')",
+            [&task, &w.session],
         )
         .unwrap();
         tx.execute(
@@ -428,10 +419,14 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
         .unwrap()
     };
     let a = access(&ordinary);
-    assert!(a.session_read(&same) && a.task_details(&task) && a.can_edit_documents(&task));
+    assert!(a.session_read(&same) && a.task_details(&task));
     assert!(!a.session_read(&foreign) && !a.session_read(&w.session) && !a.manages_task(&task));
-    assert!(!card(&ordinary).contains("shared-marker"));
-    assert!(card(&sibling).contains("shared-marker"));
+    for reader in [&ordinary, &sibling, &w.session] {
+        let contact = card(reader);
+        assert!(contact.contains(&w.session));
+        assert!(!contact.contains("shared-marker"));
+    }
+    assert!(access(&sibling).task_details(&task));
     let lead = access(&w.session);
     assert!(lead.session_read(&sibling) && lead.session_read(&foreign) && lead.manages_task(&task));
     assert!(!lead.session_read(&private) && !access(&sibling).manages_task(&task));
@@ -448,7 +443,7 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
             [],
         )
         .unwrap();
-    assert!(!access(&ordinary).task_details(&task) && !access(&ordinary).can_edit_documents(&task));
+    assert!(!access(&ordinary).task_details(&task));
     assert!(access(&foreign).task_details(&task));
     std::fs::rename(&w.archive, w.archive.with_extension("gone")).unwrap();
     assert!(!access(&sibling).active_agent && !access(&sibling).manages_task(&task));
@@ -494,7 +489,7 @@ fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
               echo ok > allowed && echo ok > "$1/allowed" || exit 2
               /bin/cat Q/secret alias/secret >/dev/null || exit 5
               echo ok >> Q/secret && echo ok > ../unregistered || exit 6
-              for name in "$2/IDENTITY.md" "$3/secret" "$4" "$5/IDENTITY.md"; do
+              for name in "$2/AGENTS.md" "$3/secret" "$4" "$5/AGENTS.md"; do
                 if ( : <"$name" ) 2>/dev/null; then exit 3; fi
                 if ( : >>"$name" ) 2>/dev/null; then exit 4; fi
               done

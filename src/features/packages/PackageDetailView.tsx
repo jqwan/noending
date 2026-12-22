@@ -147,19 +147,16 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
             : <p className="small muted">暂无描述。</p>}
           {entry.error && <Notice>{entry.error}</Notice>}
         </DetailSection>
-{isOfficial(entry) ? <OfficialPlugin key={entry.id} entry={entry} detail={detail ?? undefined} onChange={() => refresh(true)} /> :
-<DetailSection sectionId="contents" label="包内内容" title={<><Icon name="folder" />包内内容</>}>
-
-          {detail && detail.contents.skills.length === 0 && detail.contents.mcp_files.length === 0
+        {isOfficial(entry) && <OfficialPlugin key={entry.id} entry={entry} detail={detail ?? undefined} onChange={() => refresh(true)} />}
+        {detail && <DetailSection sectionId="contents" label="包内内容" title={<><Icon name="folder" />包内内容</>}>
+          {!detail.contents.skills.length && !detail.contents.mcp_files.length
             ? <p className="small muted">未识别到包内 Skill 或 MCP 配置。</p>
             : <>
-              {detail && detail.contents.skills.length > 0 && <div className="package-contents">
-                {detail.contents.skills.map(skill => <span key={skill} className="badge" title="包内 Skill（由所属 运行工具 加载，NoEnding 只读展示）">Skill · {skill}</span>)}
-              </div>}
-              {detail && detail.contents.mcp_files.length > 0 && <div className="package-contents">
-                {detail.contents.mcp_files.map(file => <span key={file} className="badge" title="包内 MCP 配置（由所属 运行工具 加载，NoEnding 只读展示）">MCP · {file}</span>)}
-              </div>}
-              <p className="small muted">包内资源由提供方 运行工具 加载，NoEnding 只读展示。</p>
+              <div className="package-contents">
+                {detail.contents.skills.map(skill => <span key={skill} className="badge">Skill · {skill}</span>)}
+                {detail.contents.mcp_files.map(file => <span key={file} className="badge">MCP · {file}</span>)}
+              </div>
+              <p className="small muted">包内技能随插件启停，无需在技能库中单独配置。</p>
             </>}
         </DetailSection>}</DetailLayout>}
     {uninstalling && entry && <Modal title="卸载插件包" onClose={() => { if (!busy) setUninstalling(false); }}>

@@ -1,14 +1,9 @@
+import { deferred } from "../test/deferred";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { createReadResource } from "./readResource";
 
 afterEach(cleanup);
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 
 it("restores the last snapshot on remount, keeps it after a failed refresh, and isolates object identities", async () => {
   const fresh = deferred<string>();

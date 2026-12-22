@@ -56,8 +56,6 @@ impl ScheduleCommand {
     }
 }
 
-type Prompt = Schedule<PromptDefinition>;
-
 // No appointment or project role is needed. Recheck the caller on the
 // mutation's own SQLite snapshot, even after waiting on the scheduler gate.
 pub(crate) fn require_active(conn: &Connection, session: &str) -> CliResult<()> {
@@ -68,10 +66,10 @@ pub(crate) fn require_active(conn: &Connection, session: &str) -> CliResult<()> 
     }
 }
 
-fn get(conn: &Connection, session: &str, id: &str) -> CliResult<Prompt> {
+fn get(conn: &Connection, session: &str, id: &str) -> CliResult<Schedule> {
     let mut q = conn.prepare(
         "SELECT id,template_id,definition,next_at,last_at,last_result,finished
-         FROM session_schedules WHERE session_id=? AND id=? AND json_extract(definition,'$.kind') IS NULL"
+         FROM session_schedules WHERE session_id=? AND id=?",
     )?;
     let mut rows = q.query(params![session, id])?;
     let row = rows
@@ -80,11 +78,11 @@ fn get(conn: &Connection, session: &str, id: &str) -> CliResult<Prompt> {
     Ok(read_schedule(row)?)
 }
 
-fn revision(row: &Prompt) -> CliResult<String> {
+fn revision(row: &Schedule) -> CliResult<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(row)?)))
 }
 
-fn view(row: &Prompt, detail: bool) -> CliResult<Value> {
+fn view(row: &Schedule, detail: bool) -> CliResult<Value> {
     let mut data = serde_json::to_value(row)?;
     data["revision"] = json!(revision(row)?);
     data["state"] = json!(if row.definition.frequency.is_none() {
@@ -105,7 +103,7 @@ fn view(row: &Prompt, detail: bool) -> CliResult<Value> {
     Ok(data)
 }
 
-fn checked(conn: &Connection, session: &str, id: &str, expected: &str) -> CliResult<Prompt> {
+fn checked(conn: &Connection, session: &str, id: &str, expected: &str) -> CliResult<Schedule> {
     let row = get(conn, session, id)?;
     if revision(&row)? != expected {
         return Err(CliError::new(
@@ -187,15 +185,7 @@ fn execute(
     require_active(&tx, session)?;
     let now = Utc::now().timestamp();
     let id = match op {
-        Create(definition) => write_schedule(
-            &tx,
-            session,
-            None,
-            None,
-            &Definition::Prompt(definition),
-            true,
-            now,
-        )?,
+        Create(definition) => write_schedule(&tx, session, None, None, &definition, true, now)?,
         Update(p) => {
             let row = checked(&tx, session, &p.id, &p.revision)?;
             let enabled = row.next_at.is_some() || row.definition.frequency.is_none();
@@ -204,7 +194,7 @@ fn execute(
                 session,
                 Some(&p.id),
                 row.template_id.as_deref(),
-                &Definition::Prompt(p.definition),
+                &p.definition,
                 enabled,
                 now,
             )?
@@ -248,19 +238,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompts_are_private_versioned_and_separate_from_heartbeats() {
+    fn prompts_are_private_and_versioned() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.sqlite")).unwrap();
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES ('s','codex','root','test','source'),('other','codex','other','test','other')", []).unwrap();
-        db.write()
-            .execute(
-                "INSERT INTO session_schedules(id,session_id,definition) VALUES ('beat','s',?)",
-                [
-                    json!({"kind":"heartbeat","frequency":{"kind":"interval","minutes":60}})
-                        .to_string(),
-                ],
-            )
-            .unwrap();
         let delivered = std::cell::Cell::new(0);
         let run = |session, op| {
             execute(
@@ -279,6 +260,9 @@ mod tests {
             description: "只显示在详情".into(),
             frequency: None,
         };
+        let mut invalid = json!(definition);
+        invalid["kind"] = json!("heartbeat");
+        assert!(serde_json::from_value::<PromptDefinition>(invalid).is_err());
         let manual = run("s", ScheduleCommand::Create(definition.clone())).unwrap();
         let id = manual["id"].as_str().unwrap().to_owned();
         let get = |id: &str| ScheduleCommand::Get { id: id.into() };
@@ -303,7 +287,7 @@ mod tests {
             run("other", ScheduleCommand::List).unwrap()["items"],
             json!([])
         );
-        for (session, target) in [("s", "beat"), ("other", id.as_str())] {
+        for (session, target) in [("s", "missing"), ("other", id.as_str())] {
             assert_eq!(run(session, get(target)).unwrap_err().code, "not_found");
             for action in [
                 Action::Pause,
@@ -391,12 +375,5 @@ mod tests {
         assert_eq!(enabled["state"], "enabled");
         run("s", control(&id, &enabled, Action::Delete)).unwrap();
         assert_eq!(run("s", get(&id)).unwrap_err().code, "not_found");
-        assert_eq!(
-            db.read()
-                .query_row("SELECT id FROM session_schedules", [], |r| r
-                    .get::<_, String>(0))
-                .unwrap(),
-            "beat"
-        );
     }
 }

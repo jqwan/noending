@@ -21,7 +21,6 @@ use noending::adapters::AgentToolCommand;
 use noending::domain::{AgentTool, Session};
 use noending::error::Result;
 use noending::launcher::{CwdSource, LaunchWorkspace, SessionLauncher};
-use noending::platform::exec_resolver::AgentToolInstallation;
 use noending::platform::launcher::LaunchOutcome;
 use noending::storage::workspace::insert_workspace_path_conn;
 use noending::storage::{new_id, now, Db};
@@ -29,6 +28,7 @@ use noending::workspace::session::move_session_to_path_conn;
 use noending::workspace::workstream::create_workstream;
 use noending::workspace::{normalize_path, WorkspaceAttaching};
 use noending_lib as noending;
+use support::seed_installation;
 
 const PROJECT: &str = "p-launcher-ws";
 
@@ -84,18 +84,6 @@ fn ws_with_paths(db: &Db, title: &str, dirs: &[String]) -> String {
         .unwrap()
         .id;
     id
-}
-
-fn seed_installation(db: &Db, agent: AgentTool) {
-    db.save_installation(&AgentToolInstallation {
-        agent,
-        executable_path: std::env::current_exe()
-            .unwrap()
-            .to_string_lossy()
-            .to_string(),
-        version: Some("test".into()),
-    })
-    .unwrap();
 }
 
 fn workspace(home_root: Option<&str>) -> LaunchWorkspace {
@@ -416,7 +404,7 @@ fn a_launch_creates_no_phantom_session_or_path_before_discovery() {
 /// every flow the New Session form can be opened from, and the directory the
 /// payload names is the directory the spawn receives (Preview-Launch Identity).
 #[test]
-fn the_prepared_payload_names_its_tier_for_every_flow() {
+fn standalone_launch_uses_the_explicit_directory_and_rechecks_it() {
     let db = open_db("payload");
     seed_installation(&db, AgentTool::Codex);
     let primary = real_dir("payload", "primary");
@@ -435,11 +423,14 @@ fn the_prepared_payload_names_its_tier_for_every_flow() {
     let prepared = launcher
         .prepare_new_in(&db, AgentTool::Codex, Some(&primary), &workspace)
         .unwrap();
+    assert_eq!(prepared.mode, "new");
+    assert!(prepared.runtime.is_default());
     assert_eq!(prepared.cwd_resolution.source, CwdSource::Explicit);
     assert_eq!(prepared.cwd.as_deref(), Some(primary.as_str()));
     let result = launcher
         .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
         .unwrap();
+    assert_eq!(result.launched_via, "test-spawn");
     assert!(result.command_line.ends_with(&primary));
     std::fs::remove_dir(&primary).unwrap();
     assert!(launcher

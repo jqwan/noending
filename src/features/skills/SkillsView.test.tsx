@@ -173,9 +173,18 @@ it("retains a linked Skill on failed removal and returns to the board after succ
 });
 
 it("shows user-level coverage and disables it by clearing the select-all scope", async () => {
-  const entry = "/home/test/.agents/skills/review/SKILL.md";
-  const skill = resource({ id: "review", name: "review", locations: ["shared"], entry_paths: [entry], entry_links: [true] });
-  inventory = { locations: [{ ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" }], resources: [skill], warnings: [] };
+  const locations: SkillLocation[] = [
+    { ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" },
+    { ...loc, id: "claude", agent: "claude_code", path: "/home/test/.claude/skills", label: "Claude Code Skills" },
+    { ...loc, id: "antigravity", agent: "antigravity", path: "/home/test/.gemini/antigravity-cli/skills", label: "Antigravity Skills" },
+  ];
+  const entries = [
+    "/home/test/.agents/skills/review/SKILL.md",
+    "/home/test/.claude/skills/review/SKILL.md",
+    "/home/test/.gemini/antigravity-cli/skills/review/SKILL.md",
+  ];
+  const skill = resource({ id: "review", name: "review", locations: locations.map(l => l.id), entry_paths: entries, entry_links: [true, true, true] });
+  inventory = { locations, resources: [skill], warnings: [] };
   vi.mocked(api.getSkillDetail).mockResolvedValue(bundle(skill, "# Review\n\nRead changes.", [projectScope(), projectScope({ project_id: "p2", project_name: "Beta" })]));
   vi.mocked(api.disableSkillAll).mockResolvedValue({ message: "Disabled" });
   render(<SkillDetailView resourceId="review" initialTitle="review" navigate={navigation} />);
@@ -390,21 +399,6 @@ it("keeps a disabled registered Skill listed and enables it from the detail", as
   await waitFor(() => expect(api.enableSkillAll).toHaveBeenCalledWith("review"));
 });
 
-it("enables a Skill at user level from its card", async () => {
-  const userLocation: SkillLocation = { ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" };
-  const skill = resource({ id: "review", name: "review", locations: [], entry_paths: [], entry_links: [] });
-  inventory = { locations: [userLocation], resources: [skill], warnings: [] };
-  vi.mocked(api.enableSkillAll).mockResolvedValue({ message: "Enabled" });
-  render(<SkillTestApp />);
-  const card = await screen.findByRole("button", { name: /review/ });
-  fireEvent.click(within(card).getByRole("button", { name: "配置" }));
-  const dialog = await screen.findByRole("dialog", { name: "配置技能" });
-  fireEvent.click(await within(dialog).findByRole("checkbox", { name: /全选/ }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(api.enableSkillAll).toHaveBeenCalledWith("review"));
-  expect(navigation).not.toHaveBeenCalled();
-});
-
 it("offers only the fill action for a physical user entry", async () => {
   const userLocation: SkillLocation = { ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" };
   const skill = resource({ id: "review", name: "review", locations: ["shared"], entry_paths: ["/home/test/.agents/skills/review/SKILL.md"], entry_links: [false] });
@@ -477,7 +471,7 @@ it("converts user level to the remaining projects when one is unchecked", async 
     .toBeLessThan(vi.mocked(api.enableSkillProjects).mock.invocationCallOrder[0]);
 });
 
-it("refreshes the board silently after saving a scope change", async () => {
+it("enables a user skill from its card and refreshes in place", async () => {
   const userLocation: SkillLocation = { ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" };
   const skill = resource({ id: "review", name: "review", locations: [], entry_paths: [], entry_links: [] });
   const other = resource({ id: "lint", name: "lint", locations: [], entry_paths: [], entry_links: [] });
@@ -493,6 +487,8 @@ it("refreshes the board silently after saving a scope change", async () => {
   const dialog = await screen.findByRole("dialog", { name: "配置技能" });
   fireEvent.click(await within(dialog).findByRole("checkbox", { name: /全选/ }));
   fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(api.enableSkillAll).toHaveBeenCalledWith("review"));
+  expect(navigation).not.toHaveBeenCalled();
   await waitFor(() => expect(api.listSkillCatalog).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("button", { name: /lint/ })).toBeTruthy();
   expect(within(dialog).getByRole("button", { name: "保存中…" })).toBeTruthy();
@@ -521,25 +517,6 @@ it("sorts by name by default and by enablement scope on request", async () => {
   fireEvent.click(screen.getByRole("button", { name: /^排序：/ }));
   fireEvent.click(screen.getByRole("option", { name: "启用范围" }));
   expect(names()).toEqual(["beta", "zeta", "alpha"]);
-});
-
-it("summarizes multiple user-level entries as one global enablement notice", async () => {
-  const locations: SkillLocation[] = [
-    { ...loc, id: "shared", agent: null, path: "/home/test/.agents/skills", label: "共享 Skills" },
-    { ...loc, id: "claude", agent: "claude_code", path: "/home/test/.claude/skills", label: "Claude Code Skills" },
-    { ...loc, id: "antigravity", agent: "antigravity", path: "/home/test/.gemini/antigravity-cli/skills", label: "Antigravity Skills" },
-  ];
-  const entries = [
-    "/home/test/.agents/skills/review/SKILL.md",
-    "/home/test/.claude/skills/review/SKILL.md",
-    "/home/test/.gemini/antigravity-cli/skills/review/SKILL.md",
-  ];
-  const skill = resource({ id: "review", name: "review", locations: locations.map(l => l.id), entry_paths: entries, entry_links: [true, true, true] });
-  inventory = { locations, resources: [skill], warnings: [] };
-  vi.mocked(api.getSkillDetail).mockResolvedValue(bundle(skill, "# Review\n\nRead changes."));
-  render(<SkillDetailView resourceId="review" initialTitle="review" navigate={navigation} />);
-  const section = await screen.findByLabelText("启用项目");
-  expect(within(section).getByText("已在用户级启用，对所有项目生效。")).toBeTruthy();
 });
 
 it("lists enabled projects with navigation and excludes disabled projects", async () => {

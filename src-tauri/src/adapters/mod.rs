@@ -121,8 +121,7 @@ impl DiscoveredMember {
     }
 }
 
-/// Options for a headless ("exec"/print-mode) invocation of the agent CLI.
-/// NoEnding uses these to run headless commands through the user's authenticated CLI.
+/// Options for starting or resuming an interactive agent session.
 #[derive(Debug, Clone, Default)]
 pub struct ExecOptions {
     pub model: Option<String>,
@@ -136,7 +135,7 @@ pub struct ExecOptions {
     pub root_session_id: Option<String>,
     /// NEW interactive sessions only: the user's first message. This is a
     /// user turn, never generated Context or a runtime override. Each adapter
-    /// owns its CLI's interactive prompt argument; Resume and exec ignore it.
+    /// owns its CLI's interactive prompt argument. Resume ignores it.
     pub initial_message: Option<String>,
 }
 
@@ -991,28 +990,6 @@ pub trait AgentAdapter: Send + Sync {
             _ => ResumeRoute::Refused("该会话来源格式不支持在桌面端打开".into()),
         }
     }
-
-    /// Non-interactive one-shot run (codex exec / claude -p / pi -p).
-    /// The returned command is executed by platform::exec_runner.
-    fn build_exec_command(
-        &self,
-        install: &AgentToolInstallation,
-        opts: &ExecOptions,
-        prompt: &str,
-    ) -> Result<AgentToolCommand>;
-
-    /// Build the isolated command used only for explicit Context extraction.
-    /// Adapters must opt in so an unsupported agent tool can never silently run an
-    /// ordinary headless command in the extraction runtime directory.
-    fn build_context_extraction_command(
-        &self,
-        _install: &AgentToolInstallation,
-        _opts: &ExecOptions,
-        _prompt: &str,
-        _runtime_dir: &Path,
-    ) -> Result<AgentToolCommand> {
-        Err(other("该 运行工具 不支持 Context 提取"))
-    }
 }
 
 pub fn all_adapters() -> Vec<Box<dyn AgentAdapter>> {
@@ -1170,6 +1147,42 @@ pub fn parsed_message(
 pub(crate) use str_field as json_str_field;
 
 #[cfg(test)]
+fn test_session(
+    id: &str,
+    agent: AgentTool,
+    root_native_session_id: &str,
+    source_kind: &str,
+    path: &Path,
+) -> Session {
+    Session {
+        id: id.into(),
+        agent,
+        root_native_session_id: root_native_session_id.into(),
+        title: None,
+        cwd: None,
+        workspace_path_id: None,
+        project_id: None,
+        forked_from_session_id: None,
+        started_at: None,
+        last_activity_at: None,
+        last_conversation_at: None,
+        archived_at: None,
+        source_kind: source_kind.into(),
+        source_path: path.to_string_lossy().into_owned(),
+        metadata: serde_json::json!({}),
+        source_file_identity: String::new(),
+        source_generation: 0,
+        source_byte_offset: 0,
+        source_last_seen_size: 0,
+        source_mtime: None,
+        source_prefix_hash: String::new(),
+        source_tail_hash: String::new(),
+        fact_generation: 0,
+        latest_message_seq: 0,
+    }
+}
+
+#[cfg(test)]
 mod jsonl_integrity_tests {
     use super::*;
 
@@ -1308,115 +1321,6 @@ mod jsonl_integrity_tests {
             assert!(source.validate().is_err());
         }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-    }
-}
-
-#[cfg(test)]
-mod context_extraction_command_tests {
-    use super::*;
-
-    #[test]
-    fn context_commands_use_isolated_cwd_ephemeral_flags_and_runtime_overrides() {
-        let install = |agent| AgentToolInstallation {
-            agent,
-            executable_path: "/usr/bin/agent-cli".into(),
-            version: None,
-        };
-        let cwd = Path::new("/custom/noending/runtime/context-extraction");
-        let prompt = "do not persist this prompt";
-
-        for (agent, opts, expected) in [
-            (
-                AgentTool::Codex,
-                ExecOptions {
-                    model: Some("model-codex".into()),
-                    effort: Some("high".into()),
-                    ..Default::default()
-                },
-                vec![
-                    "--ephemeral",
-                    "-s",
-                    "workspace-write",
-                    "-m",
-                    "model-codex",
-                    "model_reasoning_effort=\"high\"",
-                ],
-            ),
-            (
-                AgentTool::ClaudeCode,
-                ExecOptions {
-                    model: Some("model-claude".into()),
-                    effort: Some("high".into()),
-                    ..Default::default()
-                },
-                vec![
-                    "--no-session-persistence",
-                    "--tools",
-                    "Read,Write,Bash",
-                    "--allowedTools",
-                    "--",
-                    "--model",
-                    "model-claude",
-                    "--effort",
-                    "high",
-                ],
-            ),
-            (
-                AgentTool::Pi,
-                ExecOptions {
-                    model: Some("model-pi".into()),
-                    provider: Some("provider-pi".into()),
-                    effort: Some("high".into()),
-                    ..Default::default()
-                },
-                vec![
-                    "--no-session",
-                    "--no-tools",
-                    "--tools",
-                    "read,write,bash",
-                    "--provider",
-                    "provider-pi",
-                    "--model",
-                    "model-pi",
-                    "--thinking",
-                    "high",
-                ],
-            ),
-        ] {
-            let adapter = adapter_for(agent);
-            let installation = install(agent);
-            let extraction = adapter
-                .build_context_extraction_command(&installation, &opts, prompt, cwd)
-                .unwrap();
-            assert_eq!(extraction.cwd.as_deref(), Some(cwd));
-            assert_eq!(extraction.args.last().map(String::as_str), Some(prompt));
-            for arg in expected {
-                assert!(
-                    extraction.args.iter().any(|actual| actual == arg),
-                    "{agent:?} missing {arg}"
-                );
-            }
-
-            let ordinary = adapter
-                .build_exec_command(&installation, &opts, prompt)
-                .unwrap();
-            assert_eq!(
-                ordinary.cwd, None,
-                "ordinary headless execution keeps its old cwd policy"
-            );
-            match agent {
-                AgentTool::Codex => assert!(!ordinary.args.iter().any(|arg| arg == "--ephemeral")),
-                AgentTool::ClaudeCode => assert!(!ordinary
-                    .args
-                    .iter()
-                    .any(|arg| arg == "--no-session-persistence")),
-                AgentTool::Pi => {
-                    assert!(ordinary.args.iter().any(|arg| arg == "--no-session"));
-                    assert!(ordinary.args.iter().any(|arg| arg == "--no-tools"));
-                }
-                _ => unreachable!(),
-            }
-        }
     }
 }
 

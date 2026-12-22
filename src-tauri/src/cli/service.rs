@@ -196,7 +196,7 @@ impl Command {
     pub(crate) fn check_letter_id(&self) -> CliResult<()> {
         let id = match self {
             Self::MailboxRead(input) => &input.message_id,
-            Self::MailboxReply(input) => &input.message_id,
+            Self::MailboxReply(input) => &input.reply_to,
             Self::MailboxMark(input) => &input.message_id,
             Self::SubmitExtraction {
                 delegation: Some(id),
@@ -413,25 +413,7 @@ impl Service {
         } else {
             None
         };
-        // A task may have been detached while its summary was being built.
-        let check_task = match &command {
-            Command::Summary {
-                kind: Kind::Task,
-                id,
-                ..
-            }
-            | Command::Freshness {
-                kind: Some(Kind::Task),
-                id: Some(id),
-            } => Some(id.clone()),
-            _ => None,
-        };
-        let result = self.execute(command, snapshot.as_ref())?;
-        if let Some(id) = check_task {
-            let access = self.access()?;
-            access.require(access.task_details(&id))?;
-        }
-        Ok(result)
+        self.execute(command, snapshot.as_ref())
     }
 
     fn execute(self: &Arc<Self>, command: Command, terminals: Option<&Value>) -> CliResult<Value> {
@@ -711,14 +693,12 @@ impl Service {
                 if let Some(revision) = revision {
                     let number = context::items::resolve_number(
                         &self.db,
-                        kind.name(),
                         &id,
                         revision,
                         item,
                         item_id.as_deref(),
                     )?;
-                    let item =
-                        context::items::read_item(&self.db, kind.name(), &id, revision, number)?;
+                    let item = context::items::read_item(&self.db, &id, revision, number)?;
                     Ok(
                         json!({"kind":kind,"id":id,"revision":revision,"item_number":number,"item_id":item.id,"item":item}),
                     )
@@ -824,13 +804,7 @@ impl Service {
                 let view = context::session_context_view(&self.db, id)?;
                 json!({"kind":kind,"id":id,"summary":view.fields.map(|f|f.summary),"revision":view.revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"ingest_generation":view.ingest_generation,"processed_through_seq":view.processed_through_seq,"latest_message_seq":view.latest_message_seq})
             }
-            Kind::Task => {
-                let view = context::workstream_context_view(&self.db, id)?;
-                json!({"kind":kind,"id":id,"summary":view.summary,"revision":view.context_revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"pending_messages":view.pending_messages,"processed_through_seq":view.processed_through_seq})
-            }
-            Kind::Project => {
-                return Err(CliError::new("invalid_arguments", "摘要只支持会话和任务"))
-            }
+            _ => return Err(CliError::new("invalid_arguments", "摘要只支持会话")),
         })
     }
     fn object_query(

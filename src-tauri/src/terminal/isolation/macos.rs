@@ -2333,11 +2333,9 @@ pub(super) mod tests {
                 &db,
                 &home,
                 &crate::workspace::wiring::WorkspaceLayer::new(&home),
-                &workspace_launch::fixture_roots(&base),
-                crate::agent::AgentProfileInput {
+                crate::agent::AgentCreate {
                     template: None,
                     name: "Owner".into(),
-                    soul_md: None,
                 },
             )
             .unwrap()
