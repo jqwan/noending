@@ -720,6 +720,10 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "item_id",
                         "round",
                         "target_session_id",
+                        "automatic",
+                        "attempt",
+                        "accepted_at",
+                        "issue",
                         "delivery",
                         "feedback",
                         "active",
@@ -769,6 +773,89 @@ fn task_detail(db: &Db, id: &str, document: Option<(&str, Option<u32>)>) -> CliR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_dispatch_status_preserves_unassigned_rounds_and_excludes_private_data() {
+        use crate::workspace::{task_space, workstream::create_workstream};
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("noending.db")).unwrap();
+        let task = create_workstream(&db, "派工", "", &[]).unwrap().id;
+        let at = "2026-12-22T06:00:00Z";
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id,task_id,title,created_at,updated_at)
+                 VALUES('item',?1,'检查',?2,?2)",
+                rusqlite::params![task, at],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
+                    target_session_id,project_id,task_version,native_id,tool,path_id,instruction,
+                    message_id,proof,reason,active,created_at,updated_at)
+                 VALUES('old',?1,'item',1,'local','lead','target','p',1,'','','','','old-mail','','',0,?2,?2),
+                       ('auto',?1,'item',2,'local','lead','','p',1,'','','','私密原信','private-mail',
+                        '私密证明','私密原因',1,?2,?2)",
+                rusqlite::params![task, at],
+            )
+            .unwrap();
+        db.write()
+            .execute_batch(
+                "DELETE FROM dispatch_control WHERE dispatch_id='old';
+                 UPDATE dispatch_control SET automatic=1,attempt=2,issue='暂无可用会话'
+                 WHERE dispatch_id='auto';",
+            )
+            .unwrap();
+        let pending = task_detail(&db, &task, None).unwrap();
+        let rounds = pending["dispatches"].as_array().unwrap();
+        assert_eq!(rounds.len(), 2);
+        assert_eq!(rounds[0]["id"], "old");
+        assert_eq!(rounds[0]["automatic"], false);
+        assert_eq!(rounds[0]["attempt"], 1);
+        assert_eq!(rounds[0].get("accepted_at"), Some(&Value::Null));
+        assert_eq!(rounds[0]["issue"], "");
+        assert_eq!(
+            rounds[1],
+            json!({
+                "id":"auto", "item_id":"item", "round":2, "target_session_id":"",
+                "delivery":"queued", "feedback":"none", "active":true, "stop_verified":false,
+                "created_at":at, "updated_at":at, "automatic":true, "attempt":2,
+                "accepted_at":null, "issue":"暂无可用会话"
+            })
+        );
+
+        let accepted = "2026-12-22T06:02:00Z";
+        db.write()
+            .execute(
+                "UPDATE dispatches SET target_session_id='worker',delivery='delivered' WHERE id='auto'",
+                [],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatch_control SET accepted_at=?,issue='私密原信' WHERE dispatch_id='auto'",
+                [accepted],
+            )
+            .unwrap();
+        let local = task_space::read(
+            &db,
+            None,
+            "dispatch_get",
+            &json!({"task_id":task,"dispatch_id":"auto"}),
+        )
+        .unwrap();
+        assert_eq!(local["instruction"], "私密原信");
+        assert_eq!(local["message_id"], "private-mail");
+        assert_eq!(local["accepted_at"], accepted);
+        assert_eq!(local["automatic"], true);
+        assert_eq!(local["issue"], "派工异常");
+        let updated = task_detail(&db, &task, None).unwrap();
+        let round = &updated["dispatches"][1];
+        assert_eq!(round["accepted_at"], accepted);
+        assert_eq!(round["target_session_id"], "worker");
+        assert_eq!(round["issue"], "派工异常");
+        assert!(!updated.to_string().contains("私密"));
+    }
+
     #[test]
     fn task_documents_respect_the_visible_task_and_requested_version() {
         use crate::workspace::{task_space::write, workstream::create_workstream};

@@ -20,7 +20,6 @@ pub(super) fn assign(
     }
     let mut ids = std::collections::HashSet::new();
     for entry in list {
-        field(entry, "session_id")?;
         if !ids.insert(field(entry, "item_id")?) {
             return Err(other("invalid_arguments: 同一批不能重复指派同一事项"));
         }
@@ -50,6 +49,17 @@ fn queue(
     note: Option<&str>,
 ) -> Result<Value> {
     let item = field(entry, "item_id")?;
+    let session = entry.get("session_id").is_some_and(|v| !v.is_null());
+    let project = entry.get("project_id").is_some_and(|v| !v.is_null());
+    if session == project
+        || (session && !entry["tool"].is_null())
+        || (!entry["tool"].is_null() && !entry["tool"].is_string())
+    {
+        return Err(other(
+            "invalid_arguments: session_id 和 project_id 二选一，tool 仅用于项目自动派工",
+        ));
+    }
+    field(entry, if session { "session_id" } else { "project_id" })?;
     let revision = c
         .query_row(
             "SELECT revision FROM task_items WHERE task_id=? AND id=?",
@@ -75,7 +85,7 @@ fn queue(
         Some(lead),
         "dispatch_create",
         &json!({"task_id":task,"version":version,"workspace_id":workspace,
-        "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"instruction":note}),
+        "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],"instruction":note}),
     )
 }
 

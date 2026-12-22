@@ -8,7 +8,7 @@ import { DetailPanelProvider } from "../../components/DetailLayout";
 import Flow from "./TaskFlow";
 import TaskDocuments from "./TaskDocuments";
 import TaskSubpageTabs from "./TaskSubpageTabs";
-import type { DocumentView, FlowItem, Overview } from "./taskSpace";
+import type { Dispatch, DocumentView, FlowItem, Overview } from "./taskSpace";
 
 function TaskFlow(props: React.ComponentProps<typeof Flow>) {
   return <DetailPanelProvider kind="task" temporaryDrawer><Flow {...props} /></DetailPanelProvider>;
@@ -103,6 +103,47 @@ it("shows late replies in their own round and never offers to resend uncertain w
   expect(screen.getByText("第 2 轮").closest("li")?.textContent).not.toContain("旧轮次");
   screen.getByText(/送达情况不明/);
   expect(screen.queryByRole("button",{name:/重发/})).toBeNull();
+});
+
+it("follows automatic allocation, acceptance and exceptions until a reply or terminal state takes priority", () => {
+  const navigate = vi.fn();
+  const view = (changes: Partial<Dispatch>) => {
+    const round: Dispatch = {
+      id: "order", round: 1, item_id: "one", sender_session_id: "lead", target_session_id: "worker",
+      created_at, active: true, delivery: "delivered", feedback: "none", accepted_at: null,
+      automatic: true, attempt: 1, issue: "", ...changes,
+    };
+    return <TaskFlow task={{ ...task, dispatches: [round] }} initialItem="one" navigate={navigate} />;
+  };
+  const ui = render(view({ target_session_id: "", delivery: "queued" }));
+  const log = within(screen.getByText("第 1 轮").closest("li")!);
+  log.getByText(/自动分配中.*第 1 次尝试/);
+  expect(log.queryByRole("button", { name: "核实原会话" })).toBeNull();
+  expect(log.queryByText(/继续等待|目标 ·/)).toBeNull();
+
+  ui.rerender(view({}));
+  log.getByText(/已投递.*待接单.*自动派工/);
+  fireEvent.click(log.getByRole("button", { name: "核实原会话" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: "worker" });
+
+  const accepted = { accepted_at: "2026-12-21T10:30:00Z", attempt: 2 as const, issue: "执行会话离线" };
+  ui.rerender(view(accepted));
+  log.getByText(/已接单.*第 2 次尝试/);
+  log.getByText("异常 · 执行会话离线");
+  expect(log.queryByText(/继续等待/)).toBeNull();
+  fireEvent.click(log.getByText("指令与投递记录"));
+  expect(log.getByText(/接单时间/).getAttribute("datetime")).toBe(accepted.accepted_at);
+
+  ui.rerender(view({ ...accepted, feedback: "replied" }));
+  log.getByText(/已投递 · 已回复/);
+  expect(log.queryByText(/待接单|已接单|执行会话离线/)).toBeNull();
+  ui.rerender(view({ delivery: "failed", issue: "没有可用会话", target_session_id: null }));
+  log.getByText(/投递失败/);
+  log.getByText("异常 · 没有可用会话");
+  expect(log.queryByText(/自动分配中/)).toBeNull();
+  ui.rerender(view({ ...accepted, delivery: "revoked", active: false, target_session_id: null }));
+  log.getByText(/已撤销/);
+  expect(log.queryByText(/自动分配中|已接单|执行会话离线/)).toBeNull();
 });
 
 it("requires a verified stop even for a delivered round with feedback", () => {

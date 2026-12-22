@@ -23,7 +23,12 @@ export function reviewText(raw?: string) {
   } catch { /* An unstructured explanation is still readable. */ }
   return raw;
 }
-type DispatchState = {
+export type DispatchState = {
+  target_session_id: string | null;
+  accepted_at?: string | null;
+  automatic?: boolean;
+  attempt?: 1 | 2;
+  issue?: string;
   delivery: keyof typeof deliveries;
   feedback: keyof typeof feedback;
   active: boolean;
@@ -40,13 +45,39 @@ export function needsStopCheck(d: DispatchState) {
   return !d.active && d.delivery === "delivered" && !stopVerified(d);
 }
 
+function awaitingReply(d: DispatchState) {
+  return d.active && d.feedback === "none" && !stopVerified(d)
+    && d.delivery !== "failed" && d.delivery !== "revoked";
+}
+
+export function dispatchIssue(d: DispatchState) {
+  // A failed attempt may carry the only explanation for the failure.
+  if (awaitingReply(d) || (d.delivery === "failed" && d.feedback === "none")) return d.issue?.trim();
+}
+
 export function dispatchStatus(d: DispatchState) {
-  const parts = [deliveries[d.delivery]];
-  if (d.delivery === "delivered" || d.feedback !== "none") parts.push(feedback[d.feedback]);
+  const pending = awaitingReply(d);
+  const assigning = pending && !d.target_session_id && d.delivery !== "uncertain";
+  const parts = [assigning ? "自动分配中" : deliveries[d.delivery]];
+  if (d.feedback !== "none") parts.push(feedback[d.feedback]);
+  else if (pending && !assigning && d.accepted_at) parts.push("已接单");
+  else if (!assigning && d.delivery === "delivered") {
+    // Older projections have no acceptance information.
+    parts.push(pending && d.accepted_at === null ? "待接单" : feedback.none);
+  }
   if (needsStopCheck(d)) parts.push("须核实原执行已停止");
   else if (stopVerified(d)) parts.push("已核实停止");
+  if (d.automatic && !assigning) parts.push("自动派工");
+  if (d.attempt) parts.push(`第 ${d.attempt} 次尝试`);
   return parts.join(" · ");
 }
+
+export function dispatchRecord(d: DispatchState) {
+  const issue = dispatchIssue(d);
+  return [dispatchStatus(d), d.target_session_id && dispatchTarget(d.target_session_id), issue && "异常 · " + issue]
+    .filter(Boolean).join(" · ");
+}
+
 export function itemRank(item:{status?:string}) {
   return item.status==="blocked" ? 0 : item.status==="review" ? 1 :
     item.status==="completed" || item.status==="cancelled" ? 3 : 2;

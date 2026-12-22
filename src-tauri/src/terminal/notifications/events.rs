@@ -1,8 +1,8 @@
-//! Automatic events and work orders for a verified Windows Codex worker.
+//! Automatic events and work orders for verified native workers.
 //! Never retry as keystrokes after an uncertain ACK.
 use super::ReminderKind;
 use crate::{
-    adapters::codex::events::{Destination, Turn},
+    adapters::codex::events::{Destination, Outcome, Turn},
     domain::AgentTool,
     error::{other, Result},
     storage::Db,
@@ -26,9 +26,57 @@ pub(super) enum Route {
     Pi(TcpStream, String),
 }
 
+// Selection only inspects the pinned endpoint. Route::prepare checks the
+// actual server, loaded thread, idle status and rollout before claiming.
+pub(super) fn bound_codex(r: &TerminalRecord) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        r.identity_bridge.is_some()
+            && r.restricted_identity
+                .as_ref()
+                .is_some_and(|i| i.events.is_some())
+    }
+    #[cfg(windows)]
+    {
+        r.windows_binding
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .is_some_and(|b| b.matches(r) && b.events.is_some() && b.native_root().is_some())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn authorized(record: &Mutex<TerminalRecord>) -> bool {
+    // Authorization reads the database. Release the terminal lock first.
+    let binding = record
+        .lock()
+        .ok()
+        .and_then(|r| r.windows_binding.as_ref()?.upgrade());
+    binding.is_some_and(|b| b.authorized())
+}
+
+pub(super) fn still_ready(
+    record: &Mutex<TerminalRecord>,
+    summary: &TerminalSummary,
+    kind: ReminderKind<'_>,
+    input_revision: u64,
+) -> bool {
+    #[cfg(windows)]
+    if !authorized(record) {
+        return false;
+    }
+    record.lock().is_ok_and(|r| {
+        r.notification.writing
+            && r.notification.input_revision == input_revision + 1
+            && r.summary.activity.revision == summary.activity.revision
+            && kind.matches_work(&r)
+    })
+}
+
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool {
     matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
-        || (windows && agent == AgentTool::Codex && matches!(kind, ReminderKind::Work(..)))
+        || (agent == AgentTool::Codex
+            && matches!(kind, ReminderKind::Work(_, d) if windows || d.automatic))
 }
 
 pub(super) enum Receipt {
@@ -217,13 +265,24 @@ fn watch_completion(
                 ) else {
                     continue;
                 };
-                if !client.completed(&turn) {
+                let Some(status) = client.outcome(&turn) else {
                     return;
+                };
+                if status == Outcome::Limited && current(&record.lock().unwrap(), &expected) {
+                    let _ = crate::workspace::dispatch::automatic::limited(
+                        &state.db,
+                        &session,
+                        &expected.terminal_id,
+                    );
                 }
                 let mut r = record.lock().unwrap();
                 if !current(&r, &expected)
                     || !r.summary.activity.apply(&ActivitySignal {
-                        state: ActivityState::Completed,
+                        state: match status {
+                            Outcome::Completed => ActivityState::Completed,
+                            Outcome::Interrupted => ActivityState::Interrupted,
+                            _ => ActivityState::Failed,
+                        },
                         turn_id: Some(turn),
                         starts_turn: false,
                     })
@@ -244,14 +303,22 @@ fn watch_completion(
 }
 
 #[test]
-fn windows_codex_work_uses_events_but_manual_input_and_other_tools_keep_their_editor() {
+fn automatic_codex_work_uses_events_on_both_platforms_without_changing_explicit_routes() {
     let (_dir, db, args) = crate::workspace::dispatch::tests::fixture();
     db.tx(|c| crate::workspace::dispatch::change(c, "s", "dispatch_create", &args))
         .unwrap();
-    let d = crate::workspace::dispatch::next(&db).unwrap().unwrap();
+    let mut d = crate::workspace::dispatch::next(&db).unwrap().unwrap();
     let work = ReminderKind::Work(1, &d);
     assert!(uses_events(work, AgentTool::Codex, true));
     assert!(!uses_events(work, AgentTool::Codex, false));
     assert!(!uses_events(work, AgentTool::Pi, true));
     assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
+    d.automatic = true;
+    for windows in [false, true] {
+        assert!(uses_events(
+            ReminderKind::Work(1, &d),
+            AgentTool::Codex,
+            windows
+        ));
+    }
 }

@@ -31,8 +31,13 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
 }
 
 fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
-    if dispatch::confirm(db)? {
+    let planned = dispatch::automatic::plan(app, db)?;
+    let monitored = dispatch::automatic::monitor(db, &app.state::<TerminalRegistry>())?;
+    if dispatch::confirm(db)? | planned | monitored {
         let _ = app.emit("tasks-changed", ());
+    }
+    if dispatch::alerts::sweep(db)? {
+        crate::commands::notify_mailbox_changed(app);
     }
     // One head per destination. Independent cold launches must not delay the
     // schedule clock or monopolize every other work order.
@@ -59,7 +64,15 @@ fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
 fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
     let _permit = crate::background::begin_terminal(Some(app))?;
     match dispatch::eligible(db, d) {
+        Ok(false) if d.automatic => {
+            dispatch::automatic::unsubmitted(db, &d.id)?;
+            return Ok(true);
+        }
         Ok(false) => return dispatch::waiting(db, &d.id, "用户已退出托管，等待手动恢复"),
+        Err(_) if d.automatic => {
+            dispatch::automatic::unsubmitted(db, &d.id)?;
+            return Ok(true);
+        }
         Err(e) if e.to_string().contains("permission_denied") => {
             dispatch::finish(db, &d.id, "revoked", "发前复核未通过，身份或归属变化")?;
             return Ok(true);
@@ -91,9 +104,22 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
             // Transport explicitly refused before touching input. This is different
             // from a partial write or a queue timeout.
             dispatch::release_unwritten(db, &d.id)?;
+            if d.automatic {
+                dispatch::automatic::unsubmitted(db, &d.id)?;
+            }
+        }
+        Err(AppError::DirectoryConfirmationRequired | AppError::SessionOccupied(_))
+            if claimed && d.automatic =>
+        {
+            dispatch::release_unwritten(db, &d.id)?;
+            dispatch::automatic::unsubmitted(db, &d.id)?;
         }
         Err(_) if claimed => {
             dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
+        }
+        Ok(None) | Err(_) if d.automatic => {
+            dispatch::automatic::unsubmitted(db, &d.id)?;
+            return Ok(true);
         }
         Ok(None) | Err(AppError::TerminalAwaitingIdentity) | Err(AppError::SessionOccupied(_)) => {
             let registry = app.state::<TerminalRegistry>();
@@ -117,19 +143,42 @@ fn deliver(
     app: &AppHandle,
     db: &Db,
     d: &Delivery,
-    claim: impl FnOnce() -> Result<()>,
+    mut claim: impl FnMut() -> Result<()>,
 ) -> Result<Option<WorkReceipt>> {
     let session = &d.target_session_id;
     let registry = app.state::<TerminalRegistry>();
     if let Some(terminal) = registry.for_session(session) {
+        if d.automatic && !registry.automatic_idle(session) {
+            return Ok(None);
+        }
+        db.write().execute(
+            "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
+            rusqlite::params![d.id, terminal.terminal_id],
+        )?;
         return registry.submit_work(db, &terminal, d, claim);
     }
     let home = noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?;
     if let Some(sent) = registry.external_delivery(db, &home, session, |writer| {
-        writer.schedule_when_idle(db, session, &d.instruction, claim)
+        if d.automatic {
+            return Ok(false);
+        }
+        writer.schedule_when_idle(db, session, &d.instruction, &mut claim)
     })? {
         return Ok(sent.then_some(WorkReceipt::Queued(
             "已进入原生队列，等待原生转录或原信回报",
+        )));
+    }
+    if d.automatic && d.tool == "codex" {
+        require_terminal(db, session)?;
+        claim()?;
+        dispatch::verify_submission(db, d)?;
+        let terminal = resume_in_background(app, session, Some(&d.instruction))?;
+        db.write().execute(
+            "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
+            rusqlite::params![d.id, terminal],
+        )?;
+        return Ok(Some(WorkReceipt::Queued(
+            "已携工作指令续接，等待原会话接单",
         )));
     }
     if d.resumed {

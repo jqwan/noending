@@ -1,5 +1,6 @@
 //! Personal devices advertise only ordinary projects and opaque session bindings.
 //! A Git match is a discovery hint. Only an explicit task link permits dispatch.
+mod progress;
 mod sync;
 use crate::{
     error::{other, Result},
@@ -52,6 +53,8 @@ fn origin(raw: &str) -> Option<String> {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Directory {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
     projects: BTreeMap<String, Project>,
     sessions: BTreeMap<String, Candidate>,
 }
@@ -120,7 +123,11 @@ fn directory(c: &Connection) -> Result<Directory> {
             );
         }
     }
-    Ok(Directory { projects, sessions })
+    Ok(Directory {
+        projects,
+        sessions,
+        automatic: false,
+    })
 }
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
     let (name,dir):(String,String)=c.query_row("SELECT name,directory FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15",[link],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(denied)?;
@@ -208,4 +215,14 @@ pub(crate) fn reply_route(
         return Ok(false);
     }
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE task_id IS NOT NULL AND message_id=? AND target_session_id=? AND sender_session_id=? AND attempted_at IS NOT NULL)",params![id,from,to],|r|r.get(0))?)
+}
+
+pub(crate) fn automatic_project(c: &Connection, task: &str, project: &str) -> Result<()> {
+    linked(c, task, project)?;
+    let (link, id) = parts(project)?;
+    let (_, d) = online(c, link)?;
+    if !d.automatic || !d.projects.contains_key(id) {
+        return Err(other("unsupported_target: 请升级并连接对端后再自动派工"));
+    }
+    Ok(())
 }

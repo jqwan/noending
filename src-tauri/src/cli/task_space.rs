@@ -44,7 +44,9 @@ macro_rules! operations {
 #[allow(dead_code)]
 struct Assignment {
     item_id: String,
-    session_id: String,
+    project_id: Option<String>,
+    tool: Option<String>,
+    session_id: Option<String>,
     revision: Option<i64>,
 }
 
@@ -54,7 +56,7 @@ operations! {
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_projects","Discover online personal projects. Select the intended workspace and matching_project_ids; include the returned project id in project_ids before dispatch.",false,true,TaskProjects {};
-    "task_targets","List candidate session IDs for a linked local or personal project. Only local projects include launch paths. Active task lead only. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:String,after:Option<u64>,limit:Option<u32>};
+    "task_targets","For an explicit session choice, list candidate IDs in a linked local or personal project. For random assignment, pass project_id directly to task_assign. Only local projects include launch paths. Active task lead only. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:String,after:Option<u64>,limit:Option<u32>};
     "task_get","Read a task, shared items, current versions, activity and dispatch status. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<crate::workspace::task_items::CreateItem>>,
@@ -94,7 +96,7 @@ operations! {
     "document_restore","Restore a historical document version as a new version using the current base_version.",true,false,DocumentRestore {
         task_id:String,id:String,base_version:i64,version:i64
     };
-    "task_assign","As current lead, assign items to eligible local or personal sessions. The system mails each item's description and delivers only a short notice. Inspect each result for errors.",true,true,TaskAssign {
+    "task_assign","As lead, send item_id and a linked project_id directly for random assignment, optionally filtered by tool. For an exact target, send item_id and session_id only. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
     "task_review","Confirm the latest reply ends the round, then approve or return it to the original session with public feedback. For self-completed work provide revision, result_version and evidence.",true,true,TaskReview {

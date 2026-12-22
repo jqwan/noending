@@ -429,6 +429,12 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
             }
             _ => return Err(invalid()),
         }
+        let changed = if let Some(work) = work {
+            linked_tasks::accept(db, &device.id, &c.link.id, &device.name, work)?
+        } else {
+            linked_tasks::invalidate(db, Some(&device.id))?;
+            false
+        };
         let last = c.link.last_seen;
         let fresh = c.link.apply_frame(
             db,
@@ -447,12 +453,6 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         c.link
             .shared
             .retain(|id, _| c.link.received.iter().any(|r| r.to == *id));
-        let changed = if let Some(work) = work {
-            linked_tasks::accept(db, &device.id, &c.link.id, &device.name, work)?
-        } else {
-            linked_tasks::invalidate(db, Some(&device.id))?;
-            false
-        };
         Ok(fresh || changed)
     })
 }
@@ -492,7 +492,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .map(|c| c.detail_revision.as_str())
                 .unwrap_or_default();
             let revision:String=db.read().query_row("SELECT revision FROM task_peer_cache WHERE grant_id=? AND unixepoch()-seen BETWEEN 0 AND 15",[&grant],|r|r.get(0)).optional()?.unwrap_or_default();
-            Ok((path, format!("{CONTACTS_PREFIX}w1:{revision}:{details}")))
+            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.{revision}:{details}")))
         })
     })
     .await

@@ -2,7 +2,7 @@ import type { Route } from "../../app/routes";
 import { projectLabel, TaskSession } from "./taskPeers";
 import MailId from "../../components/MailId";
 import { taskDate } from "../../taskDate";
-import { peerAddress, dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
+import { peerAddress, dispatchIssue, dispatchStatus, itemStatus, reviewText, stopVerified } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
 import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
 
@@ -10,26 +10,32 @@ type Navigate = (route: Route) => void;
 
 function Round({d,task,navigate,focused}: {d:Dispatch; task:Overview; navigate:Navigate; focused:boolean}) {
   const check = d.delivery==="uncertain" && !stopVerified(d);
-  const target = peerAddress(d.target_session_id);
+  const sessionId = d.target_session_id;
+  const target = sessionId && peerAddress(sessionId);
+  const issue = dispatchIssue(d);
   const project = task.projects.find(p => p.id===d.project_id);
-  const projectName = project ? projectLabel(project).name : target ? "远程执行" : d.project_id || "本工作区";
+  const projectName = project ? projectLabel(project) : undefined;
   return <li tabIndex={focused ? -1 : undefined} data-round={d.id}>
     <div className="flow-meta"><b>第 {d.round} 轮</b><span>{dispatchStatus(d)}</span>
       {!unresolved(d) && <span>历史轮次</span>}<time>{taskDate(d.created_at)}</time></div>
-    <div className="flow-wrap small muted" title={d.target_session_id}>{projectName} · {target
-      ? <TaskSession projects={task.projects} address={d.target_session_id} /> : d.target_session_id.slice(0,8)}</div>
+    {sessionId ? <div className="flow-wrap small muted" title={sessionId}>
+      {projectName?.name || (target ? "远程执行" : d.project_id || "本工作区")} · {target
+        ? <TaskSession projects={task.projects} address={sessionId} /> : sessionId.slice(0,8)}
+    </div> : projectName && <div className="flow-wrap small muted">{projectName.label}</div>}
+    {issue && <strong className="flow-wrap flow-warn">异常 · {issue}</strong>}
     {d.confirmed_at && <time>确认投递 · {taskDate(d.confirmed_at)}</time>}
     {d.verified_stop && <div className="flow-wrap">核实依据 · {d.verified_stop}</div>}
-    {d.reason && <div className="flow-wrap">{d.reason}</div>}
+    {d.reason && d.reason !== issue && <div className="flow-wrap">{d.reason}</div>}
     {check ? <strong className="flow-warn">送达情况不明，请核实原会话，勿重复发送。</strong>
       : !d.active ? null : d.delivery==="failed" || d.delivery==="revoked" ? <span>请由负责会话核实后重新调度</span>
-      : d.feedback==="none" && <span>继续等待，尚未收到反馈</span>}
+      : sessionId && !issue && d.feedback==="none" && !stopVerified(d) && <span>继续等待，尚未收到反馈</span>}
     {d.delivery === "delivered" && !stopVerified(d) &&
       <span className="flow-warn">改派前须由负责会话核实原执行已停止，收到回信也需核实。</span>}
-    {!target && <button className="btn small" onClick={() => navigate({view:"session",sessionId:d.target_session_id})}>核实原会话</button>}
+    {sessionId && !target && <button className="btn small" onClick={() => navigate({view:"session",sessionId})}>核实原会话</button>}
     <details><summary>指令与投递记录</summary>
       <div className="flow-wrap">来源 · {d.sender_session_id}</div>
-      <div className="flow-wrap">目标 · {d.target_session_id}</div>
+      {sessionId && <div className="flow-wrap">目标 · {sessionId}</div>}
+      {d.accepted_at && <time dateTime={d.accepted_at}>接单时间 · {taskDate(d.accepted_at)}</time>}
       {d.message_id && <MailId id={d.message_id} label="原信 ID"/>}
       <div className="flow-wrap">{[d.instruction,d.proof,d.id].filter(Boolean).join("\n")}</div>
     </details>

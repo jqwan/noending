@@ -102,7 +102,24 @@ pub(crate) fn read_with_context(
     message_id: &str,
 ) -> CliResult<serde_json::Value> {
     use serde_json::json;
-    let mut message = db.mailbox_read_with_sender(session, message_id)?;
+    // A first-turn tool call may race the dispatch worker binding its terminal.
+    // Never infer identity from the number in the prompt; retry the same scoped
+    // inbox read briefly, only for an in-flight automatic launch.
+    let mut message = match db.mailbox_read_with_sender(session, message_id) {
+        Ok(mail) => mail,
+        Err(error) => {
+            if !db.read().query_row("SELECT EXISTS(SELECT 1 FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id WHERE d.message_id=? AND d.active=1 AND d.target_session_id='' AND d.delivery='sending' AND k.automatic=1)",[message_id],|r|r.get::<_,bool>(0))?{return Err(error.into())}
+            let mut found = None;
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if let Ok(mail) = db.mailbox_read_with_sender(session, message_id) {
+                    found = Some(mail);
+                    break;
+                }
+            }
+            found.ok_or(error)?
+        }
+    };
     let mut authority = match message.sender_session_id.as_deref() {
         // A remote origin is asserted by the authenticated transport, never
         // inferred from a message ID, title or body.
@@ -128,6 +145,9 @@ pub(crate) fn read_with_context(
                 (None, None) if message.origin == "remote_user" => json!({"kind":"remote_user"}),
                 _ => json!({"kind":"unavailable"}),
             }
+        }
+        Some("noending:dispatch") if message.origin == "local" => {
+            json!({"kind":"workspace","message_kind":"dispatch_alert"})
         }
         None => json!({"kind":"workspace"}),
         Some(id) => {
@@ -172,6 +192,11 @@ pub(crate) fn read_with_context(
                 authority["message_kind"] = json!("feedback");
             }
         }
+    }
+    if authority["actionable"] == true && authority["message_kind"] == "instruction" {
+        authority["actionable"] = json!(crate::workspace::dispatch::automatic::acknowledge(
+            db, session, message_id
+        )?);
     }
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message

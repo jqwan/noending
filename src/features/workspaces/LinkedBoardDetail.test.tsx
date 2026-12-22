@@ -60,7 +60,9 @@ it.each([false, true])("shows pending stop checks on collapsed linked items (sto
   call.mockResolvedValueOnce({
     id: "t", title: "检查", description: "", items: [{ id: "i", title: "验收互联", description: "" }],
     dispatches: [{ id: "old", item_id: "i", round: 3, target_session_id: "target", active: false,
-      delivery: "delivered", feedback: "superseded", stop_verified }],
+      delivery: "delivered", feedback: "superseded", stop_verified },
+      { id: "new", item_id: "i", round: 4, target_session_id: "", active: true, automatic: true,
+        attempt: 2, issue: "暂无可用会话", delivery: "queued", feedback: "none" }],
   });
   render(element({ kind: "task", id: "t" }));
   const item = await screen.findByRole("button", { name: "验收互联" });
@@ -69,6 +71,7 @@ it.each([false, true])("shows pending stop checks on collapsed linked items (sto
   expect(Boolean(notice)).toBe(!stop_verified);
   expect(notice?.closest("[hidden]")).toBeFalsy();
   fireEvent.click(item);
+  screen.getByText(/第 4 轮 · 自动分配中.*第 2 次尝试 · 异常 · 暂无可用会话/);
   const state = stop_verified ? "已核实停止" : "须核实原执行已停止";
   expect(screen.getByText("第 3 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
 });

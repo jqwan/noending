@@ -1,5 +1,7 @@
 //! Local, addressed work orders. The sender transaction freezes both representations.
 //! Only the runtime may claim a pending order, immediately before touching the writer.
+pub(crate) mod alerts;
+pub(crate) mod automatic;
 use crate::{
     error::{other, Result},
     storage::{mailbox::insert_message, new_id, now, Db},
@@ -37,6 +39,22 @@ CREATE TABLE IF NOT EXISTS dispatches (
        (task_id IS NULL AND item_id IS NULL AND sender_session_id LIKE 'peer:%')),
  UNIQUE(item_id,round)
 );
+CREATE TABLE IF NOT EXISTS dispatch_control (
+ dispatch_id TEXT PRIMARY KEY REFERENCES dispatches(id) ON DELETE CASCADE,
+ automatic INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1)),
+ attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt IN (1,2)),
+ scope TEXT NOT NULL DEFAULT '', requested_tool TEXT NOT NULL DEFAULT '',
+ accepted_at TEXT, issue TEXT NOT NULL DEFAULT '', notified TEXT NOT NULL DEFAULT '',
+ launch_terminal TEXT, observed_terminal TEXT, model TEXT NOT NULL DEFAULT '',
+ last_progress TEXT,last_seq INTEGER NOT NULL DEFAULT -1
+);
+CREATE TRIGGER IF NOT EXISTS dispatch_control_init AFTER INSERT ON dispatches BEGIN
+ INSERT INTO dispatch_control(dispatch_id,scope) VALUES(new.id,coalesce(new.task_id,''));
+END;
+CREATE TABLE IF NOT EXISTS dispatch_exclusions (
+ scope TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('session','model','tool')),
+ subject TEXT NOT NULL, expires INTEGER, PRIMARY KEY(scope,kind,subject)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS dispatch_active ON dispatches(item_id) WHERE active=1;
 CREATE INDEX IF NOT EXISTS dispatch_task ON dispatches(task_id,created_at);
 CREATE INDEX IF NOT EXISTS dispatch_pending ON dispatches(target_session_id,created_at) WHERE active=1;
@@ -71,6 +89,14 @@ CREATE TABLE IF NOT EXISTS dispatch_originals (
 CREATE TRIGGER IF NOT EXISTS dispatch_mark_original AFTER INSERT ON dispatches BEGIN
  INSERT INTO dispatch_originals SELECT id FROM mailbox_messages WHERE id=new.message_id;
 END;
+CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON dispatches
+ WHEN new.delivery IN ('failed','revoked') AND new.attempted_at IS NULL AND new.confirmed_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=new.id AND accepted_at IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM dispatch_replies WHERE dispatch_id=new.id)
+ BEGIN
+ DELETE FROM mailbox_messages WHERE id=new.message_id AND recipient_session_id=new.target_session_id
+ AND read_at IS NULL AND EXISTS(SELECT 1 FROM dispatch_originals WHERE message_id=new.message_id);
+ END;
 CREATE TABLE IF NOT EXISTS dispatch_silent_mail (message_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
@@ -207,9 +233,12 @@ fn letter(
         ))
     })? {
         let (title, doc, version, content) = doc?;
-        if args["target_session_id"]
+        if args["project_id"]
             .as_str()
             .is_some_and(|s| s.starts_with("peer:"))
+            || args["target_session_id"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("peer:"))
         {
             body.push_str(&format!(
                 "\n\n参考《{title}》第 {version} 版（个人互联只读副本）\n{content}"
@@ -287,8 +316,26 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     }
     let item = field(args, "item_id")?;
     let workspace = field(args, "workspace_id")?;
-    let to = field(args, "target_session_id")?;
-    let (project, tool, native, path) = target(tx, task, item, session, to, workspace)?;
+    let auto = args["project_id"].as_str();
+    let to = args["target_session_id"].as_str().unwrap_or_default();
+    let (project, tool, native, path) = if let Some(project) = auto {
+        automatic::validate(tx, task, item, session, project, args["tool"].as_str())?;
+        (
+            project.to_owned(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    } else {
+        target(
+            tx,
+            task,
+            item,
+            session,
+            field(args, "target_session_id")?,
+            workspace,
+        )?
+    };
     let (version, revision, round, active): (i64, i64, i64, bool) = tx.query_row(
         "SELECT t.version,i.revision,
  (SELECT coalesce(max(round),0)+1 FROM dispatches WHERE item_id=i.id),
@@ -306,14 +353,20 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let id = new_id();
     let mid = new_id();
     let input = letter(tx, task, item, args, &mid, round)?;
-    if !to.starts_with("peer:") {
+    if auto.is_none() && !to.starts_with("peer:") {
         insert_message(tx, &mid, to, Some(session), &input)?;
     }
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12,?13,?14,?15)",
  params![id,task,item,round,session,to,project,version,input,mid,at,workspace,tool,native,path])?;
+    if auto.is_some() {
+        tx.execute(
+            "UPDATE dispatch_control SET automatic=1,requested_tool=?2 WHERE dispatch_id=?1",
+            params![id, args["tool"].as_str().unwrap_or_default()],
+        )?;
+    }
     Ok(
-        json!({"dispatch_id":id,"item_id":item,"message_id":mid,"round":round,"target_session_id":to,"delivery":"queued","feedback":"none","active":true}),
+        json!({"automatic":auto.is_some(),"dispatch_id":id,"item_id":item,"message_id":mid,"round":round,"target_session_id":to,"delivery":"queued","feedback":"none","active":true}),
     )
 }
 
@@ -326,13 +379,15 @@ pub(crate) struct Delivery {
     pub native_id: String,
     pub tool: String,
     pub resumed: bool,
+    pub automatic: bool,
 }
 
 // Inspect without consuming. A busy destination must not starve another target.
 pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
     let c = db.read();
-    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed
- FROM dispatches d WHERE d.active=1 AND d.target_session_id NOT LIKE 'peer:%'
+    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed,coalesce(k.automatic,0)
+ FROM dispatches d LEFT JOIN dispatch_control k ON k.dispatch_id=d.id
+ WHERE d.active=1 AND d.target_session_id!='' AND d.target_session_id NOT LIKE 'peer:%'
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND d.delivery='queued' AND d.attempted_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=d.target_session_id
@@ -347,6 +402,7 @@ pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
             native_id: r.get(3)?,
             tool: r.get(4)?,
             resumed: r.get(5)?,
+            automatic: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -444,7 +500,7 @@ pub(crate) fn await_readiness(db: &Db, id: &str) -> Result<bool> {
     })
 }
 
-fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
+pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
     if c.query_row(
         "SELECT task_id IS NULL FROM dispatches WHERE id=?",
         [id],
@@ -532,6 +588,7 @@ pub(crate) fn confirm(db: &Db) -> Result<bool> {
             "UPDATE dispatches SET delivery='uncertain',updated_at=?1,
                 reason='已提交但 2 分钟内未收到原生记录或回信，请检查原会话，禁止自动重发'
              WHERE active=1 AND delivery='queued' AND attempted_at IS NOT NULL AND confirmed_at IS NULL
+             AND NOT (proof='peer_waiting' AND EXISTS(SELECT 1 FROM task_peer_cache p WHERE dispatches.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15))
              AND julianday(updated_at)<=julianday(?1,'-120 seconds') RETURNING id",
             [&ts],
         )?;
@@ -654,7 +711,7 @@ pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
 
 // A native tool can read the UUID before the ingestion worker confirms
 // the transcript. Only the addressed, attempted, still-authorized round
-// can be opened early. Reading alone never confirms delivery.
+// can be opened early. Only an authenticated mailbox_read acknowledges it.
 pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result<bool> {
     let round=c.query_row(
         "SELECT coalesce(d.task_id,''),coalesce(d.item_id,''),d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id

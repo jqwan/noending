@@ -16,7 +16,7 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
-import { remoteOrigin } from "./mailboxOrigin";
+import { dispatchNoticeLabel, remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
@@ -54,6 +54,7 @@ function LocalUserLabel() {
 }
 
 function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
+  const notice = dispatchNoticeLabel(message);
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
   const mail = useWorkspaceMail();
@@ -66,7 +67,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
   };
   return <span className="mailbox-history-meta">
     <span className="mailbox-history-sender">
-      {origin && personal ? <>
+      {notice ? <bdi className="mailbox-sender-name">{notice}</bdi> : origin && personal ? <>
         <bdi className="mailbox-sender-name" title={contactLabel(personal) + "\n" + personal.address}>
           {origin === "远程用户" ? "用户" : personal.agent_name || sessionDisplayTitle(personal.title)}
         </bdi>
@@ -131,7 +132,7 @@ function DispatchLink({id,navigate}: {id:string;navigate:(route:Route)=>void}) {
 export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
   const [replying, setReplying] = useState(false);
-  const address = message.sender_session_id;
+  const address = dispatchNoticeLabel(message) ? null : message.sender_session_id;
   const mail = useWorkspaceMail(!!remote && !!address && !linked && !replying);
   const contact = mail?.data?.contacts.find(item => item.address === address);
   return <div className="mailbox-message-detail">
@@ -145,10 +146,9 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
         : "请在收件会话中按此原信回报，普通发信不会关联本轮调度。"}</p>}
       {!linked && !remote && <button className="btn small" onClick={()=>navigate({view:"session",sessionId:message.recipient_session_id,entry:"conversation"})}>前往收件会话</button>}
     </div>}
-    <div className="mailbox-message-ids small muted">
-      {address && <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>}
-
-    </div>
+    {address && <div className="mailbox-message-ids small muted">
+      <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>
+    </div>}
     {remote && address && !linked && <div className="mailbox-reply">
       {mail?.session !== message.recipient_session_id ? <span className="small muted">收件会话尚未确认，暂时无法回信。</span>
         : mail.error ? <Notice>{mail.error}</Notice> : !mail.data ? <span className="small muted">正在核对回信地址…</span>

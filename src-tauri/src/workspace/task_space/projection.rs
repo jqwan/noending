@@ -88,12 +88,53 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
 }
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",instruction,message_id,proof,verified_stop,reason"
+        ",d.instruction,d.message_id,d.proof,d.verified_stop,d.reason"
     } else {
         ""
     };
-    let mut rounds=rows(c,&format!("SELECT id,task_id,item_id,round,sender_session_id,target_session_id,project_id,task_version,delivery,feedback,active,verified_stop!='' AS stop_verified,created_at,updated_at,attempted_at,confirmed_at{private} FROM dispatches WHERE task_id=?1 AND (?2 IS NULL OR id=?2) ORDER BY created_at,round"),params![id,only])?;
+    let mut rounds = rows(
+        c,
+        &format!(
+            "SELECT d.id,d.task_id,d.item_id,d.round,d.sender_session_id,d.target_session_id,
+                    d.project_id,d.task_version,d.delivery,d.feedback,d.active,
+                    d.verified_stop!='' AS stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
+                    coalesce(dc.automatic,0) AS automatic,coalesce(dc.attempt,1) AS attempt,
+                    dc.accepted_at,coalesce(dc.issue,'') AS issue{private}
+             FROM dispatches d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
+             WHERE d.task_id=?1 AND (?2 IS NULL OR d.id=?2) ORDER BY d.created_at,d.round"
+        ),
+        params![id, only],
+    )?;
     for d in &mut rounds {
+        d["automatic"] = json!(d["automatic"] == 1);
+        // Never forward free-form diagnostics or a private delivery reason as an issue.
+        if !matches!(
+            d["issue"].as_str(),
+            Some(
+                "" | "暂无可用会话"
+                    | "投递失败"
+                    | "投递存疑"
+                    | "送达 5 分钟未接单"
+                    | "进程退出"
+                    | "长时间未反馈"
+                    | "工具不可用"
+                    | "执行终端已退出，先核实工作进度"
+                    | "执行中断，先核实工作进度"
+                    | "执行会话等待确认"
+                    | "长时间未观察到进展，请核实"
+                    | "模型限流，等待恢复"
+                    | "对端暂时离线，等待恢复"
+                    | "对端新建会话失败"
+                    | "对端暂无可用工具或安全目录"
+                    | "对端无法安全投递"
+                    | "对端执行异常，请核实"
+                    | "新建会话失败，未绑定接收方"
+                    | "没有可用的工具或安全项目目录"
+                    | "无法向候选会话安全投递"
+            )
+        ) {
+            d["issue"] = json!("派工异常");
+        }
         let fields = if user { ",r.message_id,m.body" } else { "" };
         let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY r.created_at");
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);

@@ -33,6 +33,56 @@ pub(crate) enum Destination {
     Ready(Box<Turn>),
 }
 
+#[derive(PartialEq, Debug)]
+pub(crate) enum Outcome {
+    Completed,
+    Interrupted,
+    Failed,
+    Limited,
+}
+fn outcome(turn: &Value, expected: &str) -> Option<Outcome> {
+    if turn["id"] != expected {
+        return None;
+    }
+    match turn["status"].as_str()? {
+        "completed" => Some(Outcome::Completed),
+        "interrupted" => Some(Outcome::Interrupted),
+        "failed" => {
+            let e = &turn["error"];
+            let info = &e["codexErrorInfo"];
+            let limited = matches!(
+                info.as_str(),
+                Some("usageLimitExceeded" | "serverOverloaded" | "rateLimitExceeded")
+            ) || e["statusCode"] == 429
+                || info["httpConnectionFailed"]["httpStatusCode"] == 429
+                || matches!(
+                    e["code"].as_str(),
+                    Some("rate_limit_exceeded" | "usage_limit_reached")
+                );
+            Some(if limited {
+                Outcome::Limited
+            } else {
+                Outcome::Failed
+            })
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
+    let row = json!({"id":"a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
+    assert_eq!(outcome(&row, "a"), Some(Outcome::Limited));
+    assert_eq!(outcome(&row, "b"), None);
+    assert_eq!(
+        outcome(
+            &json!({"id":"a","status":"failed","error":{"message":"429"}}),
+            "a"
+        ),
+        Some(Outcome::Failed)
+    );
+}
+
 fn event(thread: Uuid, text: &str) -> Value {
     json!({"threadId":thread,"input":[],"toolOutput":{
         "namespace":"noending","name":"event","output":text,"retain":false
@@ -165,16 +215,13 @@ impl Turn {
     }
     /// After prepare rechecked the loaded, idle thread, confirm the most
     /// recent turn without fetching its messages. Idle alone is insufficient.
-    pub(crate) fn completed(mut self, turn_id: &str) -> bool {
-        self.rpc(
-            3,
-            "thread/turns/list",
-            json!({"threadId": self.thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
-        )
-        .is_ok_and(|page| {
-            let latest = &page["data"][0];
-            latest["id"] == turn_id && latest["status"] == "completed"
-        })
+    pub(crate) fn outcome(mut self, turn_id: &str) -> Option<Outcome> {
+        let page=self.rpc(3,"thread/turns/list",json!({"threadId":self.thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})).ok()?;
+        outcome(&page["data"][0], turn_id)
+    }
+    #[cfg(test)]
+    fn completed(self, turn_id: &str) -> bool {
+        matches!(self.outcome(turn_id), Some(Outcome::Completed))
     }
 
     // Past this boundary even a timeout can mean the turn already ran.

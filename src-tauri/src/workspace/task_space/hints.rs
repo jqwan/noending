@@ -33,10 +33,10 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
 pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
     let count = |key: &str| task["counts"][key].as_u64().unwrap_or_default();
     if reconcile {
-        return "核对 task_get.reconcile_pending，用 task_update 的 reconcile_message_id 逐封关联回信。";
+        return "用 task_update 的 reconcile_message_id 逐封关联待核对回信。";
     }
     if count("checks") > 0 {
-        return "先核实原会话，禁止自动重发，确认停止后用 task_stop 记录依据。";
+        return "禁止自动重发，核实原会话已停止后用 task_stop 记录依据。";
     }
     match task["status"].as_str() {
         Some("paused") => return "任务已暂停，确认继续后用 task_update 恢复。",
@@ -46,7 +46,7 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("replies") > 0 {
-        return "核对本轮最新回信和成果，确认收尾后用 task_review 传 reply_id 验收或打回。";
+        return "核对成果并确认收尾后，用 task_review 传最新 reply_id 验收或打回。";
     }
     if count("review") > 0 {
         return "核对送验版本和证据后用 item_review 验收。";
@@ -59,16 +59,16 @@ pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
     }
     let pending = task["pending_count"].as_u64().unwrap_or_default();
     if pending > 0 && pending >= count("pending") + count("active") {
-        return "用 task_get 核对投递并等待原信反馈，勿重复派工。";
+        return "用 task_get 核对投递和接单，等待原信反馈，勿重复派工。";
     }
     if count("pending") > 0 {
         if task["project_ids"].as_array().is_some_and(Vec::is_empty) {
-            return "用 task_update 关联项目后再查 task_targets，跨设备先用 task_projects 选项目。";
+            return "用 task_update 关联项目，跨设备先用 task_projects 选项目。";
         }
-        return "派工先用 task_targets 核对再用 task_assign，跨设备先用 task_projects 选项目并用 task_update 关联。";
+        return "直接用 task_assign 传关联的 project_id 随机派工，指定会话时才查 task_targets。";
     }
     if count("active") > 0 {
-        return "自办完成后用 task_review 提交版本和证据，需派工先用 task_targets 核对再用 task_assign。";
+        return "自办完成用 task_review 验收，需派工用 task_assign 传关联的 project_id 随机分配。";
     }
     if count("completed") > 0 {
         return "整体验收通过后用 task_close 提交交付结论。";
@@ -88,14 +88,14 @@ mod tests {
         let created = create();
         let hint = created["hint"].as_str().unwrap();
         assert!(hint.contains("1 个候选会话"));
-        assert!(hint.find("task_targets").unwrap() < hint.find("task_assign").unwrap());
-        assert!(hint.contains("task_projects"));
+        assert!(hint.contains("project_id"));
+        assert!(hint.find("task_assign").unwrap() < hint.find("task_targets").unwrap());
         let id = &created["task_id"];
         let get = |s| read(&db, s, "task_get", &json!({"task_id":id})).unwrap();
         assert!(get(Some("x"))["hint"]
             .as_str()
             .unwrap()
-            .contains("task_targets"));
+            .contains("project_id"));
         for viewer in [None, Some("y"), Some("s")] {
             assert!(get(viewer).get("hint").is_none());
         }
@@ -151,8 +151,12 @@ mod tests {
         task["counts"]["replies"] = 0.into();
         assert!(next(&task, false).contains("item_review"));
         task["counts"]["review"] = 0.into();
-        assert!(next(&task, false).contains("task_targets"));
+        assert!(next(&task, false).contains("task_assign"));
         task["status"] = "paused".into();
         assert!(!next(&task, false).contains("task_assign"));
+        task["status"] = "active".into();
+        task["project_ids"] = json!([]);
+        assert!(next(&task, false).contains("task_projects"));
+        assert!(next(&task, false).contains("task_update"));
     }
 }

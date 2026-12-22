@@ -64,9 +64,8 @@ impl NotificationState {
         false
     }
 
-    #[cfg(target_os = "macos")]
     fn delivery_queue_clear(&self) -> bool {
-        !self.writing && !self.manual_check && self.pending.is_empty() && self.queued_inputs == 0
+        !self.manual_check && self.pending.is_empty() && self.queued_inputs == 0
     }
     pub(super) fn turn_started(&mut self) {
         self.queued_inputs = self.queued_inputs.saturating_sub(1);
@@ -164,6 +163,7 @@ impl ReminderKind<'_> {
             && !r.session_access.is_empty()
             && r.notification.agy_paste_prefix.is_none()
             && r.notification.queued_inputs == 0
+            && (!d.automatic || automatic_ready(r, &d.target_session_id))
     }
 
     #[cfg(target_os = "macos")]
@@ -183,6 +183,7 @@ impl ReminderKind<'_> {
             && self.matches_work(r)
             && self.input_available(&r.notification)
             && r.notification.input_revision == 0
+            && !r.notification.writing
             && r.notification.delivery_queue_clear()
     }
 
@@ -215,6 +216,45 @@ pub(crate) fn allows_cold_wake(
                 Err(_) => false,
             }
     })
+}
+
+// The final check runs while this submission owns the writer. Callers
+// acquiring it must also check notification.writing under the same lock.
+fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> bool {
+    let n = &r.notification;
+    r.summary.live
+        && r.summary.agent == crate::domain::AgentTool::Codex
+        && r.summary.session_id.as_deref() == Some(session)
+        && !session.is_empty()
+        && !r.session_access.is_empty()
+        && r.root_native_session_id
+            .as_deref()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        && r.writer.is_some()
+        && matches!(
+            r.summary.activity.state,
+            ActivityState::Idle | ActivityState::Completed
+        )
+        && n.managed
+        && !n.manual_input
+        && n.awaiting_input_hook.is_none()
+        && n.error.is_none()
+        && n.agy_paste_prefix.is_none()
+        && n.delivery_queue_clear()
+}
+
+fn automatic_ready(r: &super::TerminalRecord, session: &str) -> bool {
+    if !automatic_candidate(r, session) {
+        return false;
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        events::bound_codex(r)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
 }
 
 fn untouched_agy(r: &super::TerminalRecord, session: &str) -> bool {
@@ -821,6 +861,27 @@ impl TerminalRegistry {
         result
     }
 
+    pub(crate) fn automatic_idle(&self, session: &str) -> bool {
+        let Some(terminal) = self.for_session(session) else {
+            return false;
+        };
+        let Some(record) = self
+            .records
+            .lock()
+            .ok()
+            .and_then(|records| records.get(&terminal.terminal_id).cloned())
+        else {
+            return false;
+        };
+        #[cfg(windows)]
+        if !events::authorized(&record) {
+            return false;
+        }
+        record
+            .lock()
+            .is_ok_and(|r| !r.notification.writing && automatic_ready(&r, session))
+    }
+
     /// A known pause has its own recovery action. Absence of a reliable
     /// signal instead uses the scheduler's bounded readiness wait.
     pub(crate) fn work_pause(&self, session: &str) -> Option<&'static str> {
@@ -855,7 +916,8 @@ impl TerminalRegistry {
             return Err(other("运行工具已变化"));
         }
         #[cfg(target_os = "macos")]
-        if d.resumed
+        if !d.automatic
+            && d.resumed
             && terminal.agent == crate::domain::AgentTool::Codex
             && terminal.activity.state == ActivityState::Unknown
         {
@@ -1072,6 +1134,14 @@ impl TerminalRegistry {
         }
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
+        // Automatic work may never fall back to a paste, even when the
+        // platform normally allows one for an explicit target.
+        #[cfg(any(target_os = "macos", windows))]
+        if matches!(kind, ReminderKind::Work(_, d) if d.automatic)
+            && !matches!(route, events::Route::Codex(_))
+        {
+            return Ok(None);
+        }
         #[cfg(any(target_os = "macos", windows))]
         if matches!(route, events::Route::Wait) {
             self.retry_event_mail(kind);
@@ -1136,6 +1206,11 @@ impl TerminalRegistry {
                 if let ReminderKind::Work(_, d) = kind {
                     crate::workspace::dispatch::verify_submission(db, d)
                         .map_err(std::io::Error::other)?;
+                    if d.automatic && !events::still_ready(&record, &summary, kind, input_revision)
+                    {
+                        deferred = true;
+                        return Ok(());
+                    }
                 }
                 match route.submit(prompt, &record, &summary, self.app.as_ref())? {
                     events::Receipt::Deferred => deferred = true,
@@ -1424,6 +1499,97 @@ impl TerminalRegistry {
 mod dispatch_startup_tests {
     use super::*;
     use crate::domain::AgentTool;
+
+    #[test]
+    fn automatic_work_requires_an_idle_managed_binding_with_no_pending_input() {
+        use ActivityState::*;
+        let registry = TerminalRegistry::new(None);
+        let native = uuid::Uuid::new_v4().to_string();
+        let id = super::super::tests::identity_terminal(
+            &registry,
+            AgentTool::Codex,
+            Some(&native),
+            Some("s"),
+        );
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let mut r = record.lock().unwrap();
+        r.notification.managed = true;
+        for state in [
+            Unknown,
+            Working,
+            Waiting,
+            Interrupted,
+            Failed,
+            Idle,
+            Completed,
+        ] {
+            r.summary.activity.state = state;
+            assert_eq!(
+                automatic_candidate(&r, "s"),
+                matches!(state, Idle | Completed)
+            );
+        }
+        assert!(!automatic_candidate(&r, "other"));
+        r.summary.agent = AgentTool::Pi;
+        assert!(!automatic_candidate(&r, "s"));
+        r.summary.agent = AgentTool::Codex;
+        r.notification.managed = false;
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.managed = true;
+        r.notification.manual_check = true;
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.manual_check = false;
+        r.notification.pending.push("letter".into());
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.pending.clear();
+        r.notification.queued_inputs = 1;
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.turn_started();
+        assert!(automatic_candidate(&r, "s"));
+        r.notification.mark_manual_input(None);
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.manual_input = false;
+        r.notification.awaiting_input_hook = Some(0);
+        assert!(!automatic_candidate(&r, "s"));
+        r.notification.awaiting_input_hook = None;
+        assert!(automatic_candidate(&r, "s"));
+        r.session_access.clear();
+        assert!(!automatic_candidate(&r, "s"));
+    }
+
+    #[test]
+    fn automatic_work_without_a_bound_event_channel_never_claims_or_pastes() {
+        let (registry, db, id, session, bytes) =
+            super::super::tests::mailbox_terminal(AgentTool::Codex);
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let native = uuid::Uuid::new_v4().to_string();
+        let terminal = {
+            let mut r = record.lock().unwrap();
+            r.root_native_session_id = Some(native.clone());
+            r.notification.managed = true;
+            assert!(automatic_candidate(&r, &session));
+            r.summary.clone()
+        };
+        let mut d = crate::workspace::dispatch::Delivery {
+            id: "order".into(),
+            target_session_id: session.clone(),
+            native_id: native,
+            tool: "codex".into(),
+            message_id: "letter".into(),
+            instruction: "work".into(),
+            resumed: false,
+            automatic: false,
+        };
+        assert!(ReminderKind::Work(terminal.identity_revision, &d)
+            .matches_work(&record.lock().unwrap()));
+        d.automatic = true;
+        assert!(!registry.automatic_idle(&session));
+        assert!(registry
+            .submit_work(&db, &terminal, &d, || panic!("unsafe claim"))
+            .unwrap()
+            .is_none());
+        assert!(bytes.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn dispatch_external_occupancy_and_known_pauses_do_not_use_startup_timeout() {

@@ -1,6 +1,6 @@
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {dispatchTarget,attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,dispatchStatus,reviewText} from "../taskLabels";
+import {dispatchRecord,attention,taskOwnerKey,needsStopCheck,itemRows,itemStatus,taskStatus,reviewText} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -10,7 +10,7 @@ import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
 import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
-import { remoteOrigin } from "../features/sessions/mailboxOrigin";
+import { dispatchNoticeLabel, remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Agent, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
@@ -183,7 +183,7 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
       <details><summary>成果与调度</summary>
       {item.evidence && <p>证据 · {item.evidence}</p>}
       {item.review && <p>验收 · {reviewText(item.review)}</p>}
-      {history.map(d=><p key={d.id} title={d.target_session_id}>第 {d.round} 轮 · {dispatchStatus(d)} · {dispatchTarget(d.target_session_id)}</p>)}
+      {history.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
       {item.description && <p>{item.description}</p>}
       </details>
     </article>)}
@@ -200,6 +200,16 @@ function TaskDetail({ api, id, epoch, onError }: ViewProps & { id: string }) {
     </>}
   </>;
 }
+function mailSender(letter: Letter) {
+  const notice = dispatchNoticeLabel(letter);
+  if (notice) return notice;
+  const remote = remoteOrigin(letter);
+  const sender = letter.remote_contact?.personal && remote === "远程会话"
+    ? letter.remote_contact.agent_name || letter.remote_contact.title
+    : remote ?? (letter.origin === "user" ? "用户" : letter.origin === "local" ? "会话" : "未知来源");
+  return sender + "来信";
+}
+
 function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }) {
   // Re-read the visible window from the newest page on every invalidation.
   // This keeps earlier read_at edits current and avoids gaps when many new
@@ -227,9 +237,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {data && !letters.length && <EmptyState title="暂无来信" />}
     {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封待查阅</p>}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
-      <div className="mobile-message-meta"><strong>{letter.remote_contact?.personal && remoteOrigin(letter) === "远程会话"
-          ? letter.remote_contact.agent_name || letter.remote_contact.title
-          : remoteOrigin(letter) ?? (letter.origin==="user" ? "用户" : letter.origin==="local" ? "会话" : "未知来源")}来信</strong>
+      <div className="mobile-message-meta"><strong>{mailSender(letter)}</strong>
         <MailId id={letter.id}/>
         {letter.dispatch_answered && <span>已反馈</span>}
         {letter.read_at ? <span>已查阅</span> : !letter.dispatch_answered && <span>未查阅</span>}

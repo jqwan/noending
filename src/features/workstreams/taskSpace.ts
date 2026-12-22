@@ -7,7 +7,7 @@ import { notifyDataChanged } from "../../app/routes";
 import { useRefreshSignal } from "../../components/common";
 import { createReadResource } from "../../hooks/readResource";
 
-import { taskStatus, itemStatus, priorityLabels, deliveries, feedback, stopVerified } from "../../taskLabels";
+import { taskStatus, itemStatus, priorityLabels, type DispatchState, stopVerified } from "../../taskLabels";
 export { taskStatus, itemStatus, priorityLabels };
 export type TaskStatus = keyof typeof taskStatus;
 export type Priority = keyof typeof priorityLabels;
@@ -19,10 +19,10 @@ export interface Activity {
     dispatch_id?: string; delivery?: Dispatch["delivery"]; feedback?: Dispatch["feedback"];
     text?: string; result_version?: string; evidence?: string; status?: string; progress?: string; title?: string};
 }
-export interface Dispatch {
-  id:string; item_id:string; round:number; sender_session_id:string; target_session_id:string;
-  project_id?:string; instruction?:string; message_id?:string; delivery:keyof typeof deliveries;
-  feedback:keyof typeof feedback; reason?:string; proof?:string; verified_stop?:string; stop_verified?:boolean; confirmed_at?:string; active:boolean; created_at:string;
+export interface Dispatch extends DispatchState {
+  id:string; item_id:string; round:number; sender_session_id:string;
+  project_id?:string; instruction?:string; message_id?:string;
+  reason?:string; proof?:string; confirmed_at?:string; created_at:string;
   replies?: {message_id:string; late:boolean; created_at:string; body?:string}[];
 }
 export function unresolved(d: Dispatch) {

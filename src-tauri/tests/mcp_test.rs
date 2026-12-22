@@ -2067,6 +2067,26 @@ fn project_unlink_revokes_discovery_receipts_search_and_both_write_routes() {
         manager.call("task_update", checked)["error"]["code"],
         "version_conflict"
     );
+    let spec = manager.ok("workspace_tools", json!({"name":"task_assign"}));
+    let schema = &spec["tool"]["arguments_schema"];
+    let entry = &schema["properties"]["assignments"]["items"];
+    let assignment = entry["$ref"].as_str().map_or(entry, |reference| {
+        schema
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap()
+    });
+    assert_eq!(assignment["required"], json!(["item_id"]));
+    for key in ["project_id", "tool", "session_id", "revision"] {
+        assert!(assignment["properties"][key].is_object(), "{key}");
+    }
+    // Reach the domain version check without relying on a live pool of idle sessions.
+    let automatic = json!({"task_id":task,"version":0,"assignments":[{
+        "item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"]
+    }]});
+    assert_eq!(
+        manager.call("task_assign", automatic)["error"]["code"],
+        "version_conflict"
+    );
     let mut issue = json!({"task_id":task,"assignments":[{"item_id":item["item_id"],"session_id":"worker"}],"request_id":"dispatch"});
     let batch = manager.ok("task_assign", issue.clone());
     let queued = &batch["assignments"][0];

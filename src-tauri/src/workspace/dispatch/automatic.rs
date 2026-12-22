@@ -1,0 +1,581 @@
+//! The receiving workspace alone resolves project orders to local sessions.
+//! An unbound order has no mailbox recipient and cannot be claimed by guessing its ID.
+use super::*;
+use crate::workspace::{linked_tasks, task_space};
+use crate::{domain::AgentTool, terminal::TerminalRegistry};
+use tauri::{AppHandle, Manager};
+
+mod monitor;
+pub(crate) use monitor::{limited, monitor, public_issue};
+
+fn denied() -> crate::error::AppError {
+    other("permission_denied: 项目未关联、设备离线或会话已变化")
+}
+fn ordinary(c: &Connection, project: &str) -> Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=? AND p.visibility='normal' AND p.id!='noending-system'
+ AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id))",[project],|r|r.get(0))?)
+}
+pub(super) fn validate(
+    c: &Connection,
+    task: &str,
+    item: &str,
+    lead: &str,
+    project: &str,
+    tool: Option<&str>,
+) -> Result<()> {
+    if tool.is_some_and(|t| !matches!(t, "codex" | "claude_code" | "pi" | "antigravity")) {
+        return Err(other("unsupported_target: 此工具不支持自动派工"));
+    }
+    if !task_space::can_manage_task_conn(c,lead,task)? || !c.query_row(
+ "SELECT EXISTS(SELECT 1 FROM workstreams w JOIN task_items i ON w.id=i.task_id WHERE w.id=? AND w.status='active' AND w.visibility='normal' AND i.id=? AND i.status IN ('pending','active'))",params![task,item],|r|r.get::<_,bool>(0))?{return Err(denied())}
+    if project.starts_with("peer:") {
+        return linked_tasks::automatic_project(c, task, project);
+    }
+    if !ordinary(c,project)?|| !c.query_row("SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",params![task,project],|r|r.get::<_,bool>(0))?{return Err(denied())}
+    Ok(())
+}
+struct Order {
+    id: String,
+    project: String,
+    task: Option<String>,
+    item: Option<String>,
+    lead: String,
+    link: String,
+    scope: String,
+    tool: String,
+    mid: String,
+    body: String,
+}
+impl Order {
+    fn load(c: &Connection, id: &str) -> Result<Self> {
+        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,k.scope,k.requested_tool,d.message_id,d.instruction
+ FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+ WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.automatic=1 AND d.project_id NOT LIKE 'peer:%'",
+ [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,tool:r.get(6)?,mid:r.get(7)?,body:r.get(8)?})).optional()?.ok_or_else(denied)
+    }
+    fn valid(&self, c: &Connection) -> Result<()> {
+        if let (Some(task),Some(item))=(&self.task,&self.item){
+ validate(c,task,item,&self.lead,&self.project,None)?;
+ let row=Db::get_session_conn(c,&self.lead)?.ok_or_else(denied)?;
+ if !crate::packages::official::enabled_conn(c,row.agent)?{return Err(denied())}
+ }else if !ordinary(c,&self.project)? || !c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",[&self.link],|r|r.get::<_,bool>(0))?{return Err(denied())}
+        Ok(())
+    }
+    fn candidates(&self, c: &Connection) -> Result<Vec<String>> {
+        // SQL random order is intentionally independent of past completion, tool usage and titles.
+        let mut q=c.prepare("SELECT s.id FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
+ WHERE w.project_id=?1 AND s.id!=?2 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
+ AND s.agent_tool='codex' AND (?3='' OR s.agent_tool=?3)
+ AND NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)
+ AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND
+ (x.active=1 OR (x.delivery IN ('uncertain','delivered') AND x.verified_stop='' AND x.feedback!='superseded')))
+ AND NOT EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
+ AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch()))
+ ORDER BY random()")?;
+        let rows = q.query_map(
+            params![self.project, self.lead, self.tool, self.scope],
+            |r| r.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    fn bind(
+        &self,
+        c: &Connection,
+        session: &str,
+        terminal: Option<&str>,
+        model: &str,
+    ) -> Result<()> {
+        self.valid(c)?;
+        let fresh = terminal.is_some();
+        if !fresh && !self.candidates(c)?.iter().any(|s| s == session) {
+            return Err(denied());
+        }
+        let row = Db::get_session_conn(c, session)?.ok_or_else(denied)?;
+        let tool = row.agent.as_str();
+        let path = row.workspace_path_id.as_deref().ok_or_else(denied)?;
+        if row.is_archived()
+            || row.root_native_session_id.is_empty()
+            || session == self.lead
+            || (!self.tool.is_empty() && self.tool != tool)
+            || unmanaged(c, session)?
+            || !crate::packages::official::enabled_conn(c, row.agent)?
+            || !c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workspace_paths WHERE id=? AND project_id=?)",
+                params![path, self.project],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(denied());
+        }
+        let n=c.execute("UPDATE dispatches SET target_session_id=?2,tool=?3,native_id=?4,path_id=?5,updated_at=?6,reason='',
+ delivery='queued',frontier=CASE WHEN ?7 IS NULL THEN NULL ELSE 0 END
+ WHERE id=?1 AND active=1 AND target_session_id='' AND message_id=?8
+ AND ((?7 IS NULL AND attempted_at IS NULL AND delivery='queued') OR
+ (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND (SELECT launch_terminal FROM dispatch_control WHERE dispatch_id=?1)=?7))
+ AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=?2)",
+ params![self.id,session,tool,row.root_native_session_id,path,now(),terminal,self.mid])?;
+        if n != 1 {
+            return Err(denied());
+        }
+        if self.task.is_none() {
+            c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,peer_id,remote_id)
+ VALUES(?1,?2,?3,?4,?5,'remote_session',?6,?1)",params![self.mid,session,self.lead,self.body,now(),self.link])?;
+        } else {
+            insert_message(c, &self.mid, session, Some(&self.lead), &self.body)?;
+        }
+        c.execute(
+            "INSERT INTO dispatch_originals(message_id) VALUES(?)",
+            [&self.mid],
+        )?;
+        c.execute("UPDATE dispatch_control SET launch_terminal=NULL,observed_terminal=?2,model=?3,issue='' WHERE dispatch_id=?1",params![self.id,terminal,model])?;
+        record(c, &self.id, "dispatch_bound")
+    }
+}
+fn blocked(c: &Connection, kind: &str, subject: &str) -> Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE kind=? AND subject=? AND scope='' AND expires>unixepoch())",params![kind,subject],|r|r.get(0))?)
+}
+fn model(db: &Db, tool: AgentTool) -> Result<String> {
+    let opts = crate::agent_runtime::runtime_overrides_for_launch(db, tool)?;
+    Ok(format!(
+        "{}:{}:{}",
+        tool.as_str(),
+        opts.provider.unwrap_or_default(),
+        opts.model.unwrap_or_default()
+    ))
+}
+
+fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
+    let registry = app.state::<TerminalRegistry>();
+    let candidates = {
+        let c = db.read();
+        order.valid(&c)?;
+        order.candidates(&c)?
+    };
+    if !candidates.is_empty() {
+        let key = model(db, AgentTool::Codex)?;
+        if !blocked(&db.read(), "model", &key)?
+            && !blocked(&db.read(), "tool", "codex")?
+            && crate::packages::official::enabled(db, AgentTool::Codex)
+        {
+            for id in candidates {
+                if registry.has_live(&id) {
+                    if !registry.automatic_idle(&id) {
+                        continue;
+                    }
+                } else {
+                    let Some(s) = db.get_session(&id)? else {
+                        continue;
+                    };
+                    if uuid::Uuid::parse_str(&s.root_native_session_id).is_err()
+                        || !matches!(crate::adapters::codex::inbox::loaded(&s), Ok(None))
+                        || crate::schedules::require_terminal(db, &id).is_err()
+                    {
+                        continue;
+                    }
+                }
+                db.tx(|c| order.bind(c, &id, None, &key))?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
+    let agent = if o.tool.is_empty() {
+        crate::commands::default_tool_of(db)?
+    } else {
+        AgentTool::parse(&o.tool)
+    }
+    .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
+    .ok_or_else(|| other("unsupported_target: 无可用工具"))?;
+    let tool = agent.as_str();
+    let key = model(db, agent)?;
+    let installed = db
+        .get_installation(agent)?
+        .is_some_and(|i| std::path::Path::new(&i.executable_path).is_file());
+    if installed {
+        db.write().execute(
+            "DELETE FROM dispatch_exclusions WHERE scope='' AND kind='tool' AND subject=?",
+            [tool],
+        )?;
+    } else if !blocked(&db.read(), "tool", tool)?
+        && crate::platform::exec_resolver::resolve(agent).is_err()
+    {
+        db.write().execute(
+            "INSERT OR REPLACE INTO dispatch_exclusions VALUES('','tool',?,unixepoch()+60)",
+            [tool],
+        )?;
+    }
+    if !crate::packages::official::enabled(db, agent)
+        || blocked(&db.read(), "tool", tool)?
+        || blocked(&db.read(), "model", &key)?
+    {
+        return Err(other("工具或模型暂不可用"));
+    }
+    let paths = db.list_workspace_paths_for_project(&o.project)?;
+    let home = crate::commands::noending_home(app).ok_or_else(denied)?;
+    let lead = if o.task.is_some() {
+        db.get_session(&o.lead)?.and_then(|s| s.workspace_path_id)
+    } else {
+        None
+    };
+    let mut usable: Vec<_> = paths
+        .into_iter()
+        .filter(|p| {
+            std::path::Path::new(&p.canonical_path).is_dir()
+                && crate::session_control::require_ordinary_launch(&home, &p.canonical_path).is_ok()
+        })
+        .collect();
+    usable.sort_by_key(|p| {
+        (
+            Some(&p.id) != lead.as_ref(),
+            p.canonical_path.len(),
+            p.id.clone(),
+        )
+    });
+    let path = usable.first().ok_or_else(|| other("没有可用项目目录"))?;
+    db.tx(|c|{
+ o.valid(c)?;
+ let n=c.execute("UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,tool=?3,path_id=?4,
+ reason='等待启动及身份绑定' WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
+ AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",params![o.id,now(),tool,path.id,path.canonical_path])?;
+ if n!=1{return Err(denied())}
+ c.execute("UPDATE dispatch_control SET model=?2 WHERE dispatch_id=?1",params![o.id,key])?;
+ Ok(())
+ })?;
+    let result = crate::commands::launch_embedded_new_with_origin(
+        app.clone(),
+        app.state(),
+        app.state(),
+        tool.into(),
+        Some(path.canonical_path.clone()),
+        Some(prompt(&o.mid)),
+        None,
+        false,
+    );
+    match result {
+        Ok(launch) => {
+            let id = launch.terminal_id.ok_or_else(|| other("无法确认启动"))?;
+            db.write().execute(
+                "UPDATE dispatch_control SET launch_terminal=?2 WHERE dispatch_id=?1",
+                params![o.id, id],
+            )?;
+            Ok(())
+        }
+        Err(_) => {
+            // No terminal identity was bound. Even if an orphan process saw
+            // the opaque ID it has no recipient row and cannot claim work.
+            db.tx(|c| reject(c, &o.id, "新建会话失败，未绑定接收方", true))?;
+
+            Ok(())
+        }
+    }
+}
+
+/// Only the workspace owning the destination can certify a pre-submit failure.
+/// Changing an unclaimed target never makes an attempted letter executable twice.
+fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
+    let row=c.query_row("SELECT k.scope,k.attempt,d.target_session_id,d.message_id FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+ WHERE d.id=?1 AND d.active=1 AND k.automatic=1 AND k.accepted_at IS NULL AND d.feedback='none'
+ AND d.project_id NOT LIKE 'peer:%' AND ((d.delivery='queued' AND d.attempted_at IS NULL)
+ OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.launch_terminal IS NULL))",params![id,unbound],
+ |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
+    let Some((scope, attempt, to, mid)) = row else {
+        return Ok(());
+    };
+    if !to.is_empty() {
+        c.execute(
+            "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject) VALUES(?,'session',?)",
+            params![scope, to],
+        )?;
+    }
+    if attempt == 1 {
+        if !to.is_empty() {
+            c.execute("DELETE FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND id IN(SELECT message_id FROM dispatch_originals)",params![mid,to])?;
+        }
+        c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,frontier=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
+        c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
+        record(c, id, "dispatch_retry")
+    } else {
+        c.execute(
+            "UPDATE dispatch_control SET issue=?2 WHERE dispatch_id=?1",
+            params![id, issue],
+        )?;
+        c.execute(
+            "UPDATE dispatches SET active=0,delivery='failed',reason=?2,updated_at=?3 WHERE id=?1",
+            params![id, issue, now()],
+        )?;
+        record(c, id, "dispatch_delivery")
+    }
+}
+
+pub(crate) fn unsubmitted(db: &Db, id: &str) -> Result<()> {
+    db.tx(|c| reject(c, id, "无法向候选会话安全投递", false))
+}
+
+pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
+    let registry = app.state::<TerminalRegistry>();
+    let terminals = registry.list();
+    let ids = {
+        let c = db.read();
+        let mut stmt=c.prepare("SELECT d.id,k.launch_terminal,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
+ WHERE k.automatic=1 AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
+ AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
+ AND (d.delivery='sending' OR (d.delivery='queued' AND d.attempted_at IS NULL))
+ ORDER BY d.delivery DESC,d.updated_at,d.rowid LIMIT 32")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut changed = false;
+    let mut launches = 0;
+    for (id, terminal, expired) in ids {
+        let o = match Order::load(&db.read(), &id) {
+            Ok(o) => o,
+            Err(_) => continue,
+        };
+        if let Some(tid) = terminal {
+            let current = terminals.iter().find(|t| t.terminal_id == tid);
+            if let Some(t) = current.filter(|t| t.live) {
+                if let Some(session) = &t.session_id {
+                    let key = model(db, t.agent).unwrap_or_default();
+                    if db.tx(|c| o.bind(c, session, Some(&tid), &key)).is_ok() {
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            if current.is_some_and(|t| !t.live && t.session_id.is_none()) {
+                // A stopped, never-bound process had no recipient row.
+                db.tx(|c|{
+                    c.execute("UPDATE dispatch_control SET launch_terminal=NULL WHERE dispatch_id=? AND launch_terminal=?",params![id,tid])?;
+                    reject(c,&id,"新建会话失败，未绑定接收方",true)
+                })?;
+                changed = true;
+            } else if expired || current.is_some_and(|t| !t.live) {
+                dispatch_uncertain(db, &id)?;
+                changed = true;
+            }
+            continue;
+        }
+        if launches >= 4 {
+            continue;
+        }
+        let _permit = crate::background::begin_terminal(Some(app))?;
+        match select(app, db, &o) {
+            Ok(true) => changed = true,
+            Err(_) => {
+                unsubmitted(db, &id)?;
+                changed = true
+            }
+            Ok(false) => {
+                launches += 1;
+                if start(app, db, &o).is_err() {
+                    let pending: bool = db
+                        .read()
+                        .query_row(
+                            "SELECT delivery='sending' FROM dispatches WHERE id=?",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .unwrap_or(false);
+                    if pending {
+                        dispatch_uncertain(db, &id)?
+                    } else {
+                        db.tx(|c| reject(c, &id, "没有可用的工具或安全项目目录", false))?;
+                    }
+                }
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn dispatch_uncertain(db: &Db, id: &str) -> Result<()> {
+    db.tx(|c|{
+ transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='无法核实新会话身份，请检查启动和绑定',updated_at=?2 WHERE id=?1 AND active=1 AND delivery='sending' RETURNING id",params![id,now()])?;
+ Ok(())
+ })
+}
+
+/// A read by the authenticated recipient is the acknowledgement. Desktop
+/// previews and list/wait calls never use this path.
+pub(crate) fn acknowledge(db: &Db, session: &str, mid: &str) -> Result<bool> {
+    db.tx(|c|{
+ if !super::actionable(c,session,mid)?{return Ok(false)}
+ let id:String=c.query_row("SELECT id FROM dispatches WHERE message_id=?",[mid],|r|r.get(0))?;
+ let at=now();
+ let changed=c.execute("UPDATE dispatch_control SET accepted_at=?2,last_progress=?2,issue='' WHERE dispatch_id=?1 AND accepted_at IS NULL",params![id,at])?;
+ if changed!=0{
+ c.execute("UPDATE dispatches SET delivery='delivered',updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信' WHERE id=?1",params![id,at])?;
+ record(c,&id,"dispatch_accepted")?;
+ }
+ Ok(true)
+ })
+}
+
+#[cfg(test)]
+pub(crate) fn test_bind(db: &Db, mid: &str, to: &str) -> Result<()> {
+    db.tx(|c| {
+        let id: String =
+            c.query_row("SELECT id FROM dispatches WHERE message_id=?", [mid], |r| {
+                r.get(0)
+            })?;
+        Order::load(c, &id)?.bind(c, to, None, "codex:test")
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{dispatch, task_space};
+    fn send(db: &Db, item: &str) -> Value {
+        let args = json!({"task_id":"t","assignments":[{"item_id":item,"project_id":"p"}]});
+        let r = task_space::write(db, Some("s"), "task_assign", &args, &new_id()).unwrap();
+        let order = r["assignments"][0].clone();
+        assert_eq!(order["automatic"], true, "{r}");
+        order
+    }
+    fn mid(order: &Value) -> &str {
+        order["message_id"].as_str().unwrap()
+    }
+    fn mails(db: &Db, order: &Value) -> i64 {
+        db.read()
+            .query_row(
+                "SELECT count(*) FROM mailbox_messages WHERE id=?",
+                [mid(order)],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+    #[test]
+    fn project_assignment_validates_each_target_and_reserves_before_delivery() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        for invalid in [
+            json!({"project_id":"q"}),
+            json!({"session_id":"x","project_id":"p"}),
+            json!({"session_id":"x","tool":"codex"}),
+            json!({"project_id":"p","tool":"bad"}),
+            json!({}),
+        ] {
+            let mut x = invalid;
+            x["item_id"] = json!("i");
+            let res = task_space::write(
+                &db,
+                Some("s"),
+                "task_assign",
+                &json!({"task_id":"t","assignments":[x]}),
+                &new_id(),
+            )
+            .unwrap();
+            assert!(res["assignments"][0]["error"].is_string(), "{res}")
+        }
+        let o = send(&db, "i");
+        let j = send(&db, "j");
+        assert!(dispatch::pending(&db).unwrap().is_empty());
+        assert!(test_bind(&db, mid(&o), "y").is_err());
+        test_bind(&db, mid(&o), "x").unwrap();
+        assert!(test_bind(&db, mid(&j), "x").is_err());
+        assert_eq!(dispatch::pending(&db).unwrap().len(), 1);
+        assert_eq!(mails(&db, &o), 1);
+        assert!(db.mailbox_arrivals(0).unwrap().is_empty());
+    }
+    #[test]
+    fn definite_failure_removes_original_and_retries_once_with_task_local_exclusion() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('z','codex','nz','p','test','/z')",[]).unwrap();
+        let o = send(&db, "i");
+        let id = o["dispatch_id"].as_str().unwrap();
+        test_bind(&db, mid(&o), "x").unwrap();
+        unsubmitted(&db, id).unwrap();
+        assert_eq!(mails(&db, &o), 0);
+        assert!(test_bind(&db, mid(&o), "x").is_err());
+        test_bind(&db, mid(&o), "z").unwrap();
+        unsubmitted(&db, id).unwrap();
+        assert_eq!(mails(&db, &o), 0);
+        assert_eq!(
+            db.read()
+                .query_row(
+                    "SELECT count(*) FROM dispatch_exclusions WHERE scope='t' AND kind='session'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
+        let t = task_space::read(&db, Some("s"), "task_get", &json!({"task_id":"t"})).unwrap();
+        let d = &t["dispatches"][0];
+        assert_eq!(d["delivery"], "failed");
+        assert_eq!(d["attempt"], 2);
+        assert_eq!(d["active"], false);
+        assert_eq!(t["dispatches"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn only_verified_original_read_acknowledges_and_uncertainty_never_retries() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let o = send(&db, "i");
+        test_bind(&db, mid(&o), "x").unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::finish(&db, &d.id, "uncertain", "test").unwrap();
+        unsubmitted(&db, &d.id).unwrap();
+        assert_eq!(mails(&db, &o), 1);
+        assert!(!acknowledge(&db, "y", mid(&o)).unwrap());
+        let stamp = || {
+            db.read()
+                .query_row(
+                    "SELECT accepted_at FROM dispatch_control WHERE dispatch_id=?",
+                    [&d.id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .unwrap()
+        };
+        db.mailbox_read("x", mid(&o)).unwrap();
+        assert!(stamp().is_none());
+        let home =
+            crate::workspace::home::NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+        let mail = crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).unwrap();
+        assert_eq!(mail["sender_authority"]["actionable"], true);
+        let accepted = stamp().unwrap();
+        assert!(acknowledge(&db, "x", mid(&o)).unwrap());
+        assert_eq!(stamp(), Some(accepted));
+        assert!(dispatch::pending(&db).unwrap().is_empty());
+        assert_eq!(
+            db.read()
+                .query_row("SELECT delivery FROM dispatches WHERE id=?", [&d.id], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "delivered"
+        );
+    }
+    #[test]
+    fn new_work_requires_the_exact_terminal_and_path_before_any_read() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let o = send(&db, "i");
+        let id = o["dispatch_id"].as_str().unwrap();
+        db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET launch_terminal='a'").unwrap();
+        let order = Order::load(&db.read(), id).unwrap();
+        assert!(db
+            .tx(|c| order.bind(c, "x", Some("b"), "codex:test"))
+            .is_err());
+        assert!(db
+            .tx(|c| order.bind(c, "y", Some("a"), "codex:test"))
+            .is_err());
+        assert_eq!(mails(&db, &o), 0);
+        db.tx(|c| order.bind(c, "x", Some("a"), "codex:test"))
+            .unwrap();
+        assert!(acknowledge(&db, "x", mid(&o)).unwrap());
+        limited(&db, "x", "another").unwrap();
+        assert!(!blocked(&db.read(), "model", "codex:test").unwrap());
+        limited(&db, "x", "a").unwrap();
+        assert!(blocked(&db.read(), "model", "codex:test").unwrap());
+        assert!(!blocked(&db.read(), "model", "codex:other").unwrap());
+    }
+}

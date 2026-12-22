@@ -43,7 +43,7 @@ impl Site {
             &other.device.id,
             Some(&self.device.id),
             None,
-            Some((&format!("w1:{revision}:"), vec![])),
+            Some((&format!("w1:auto.{revision}:"), vec![])),
         )
         .unwrap();
         assert!(!raw.to_string().contains("/private"));
@@ -217,4 +217,70 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
     )
     .unwrap();
     assert_eq!(info["dispatches"][0]["delivery"], "failed");
+}
+#[test]
+fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    b.project("https://example.org/demo");
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let task = a.change(
+        "task_create",
+        json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
+    );
+    let req = json!({"task_id":task["id"],"assignments":[{"item_id":task["items"][0]["id"],"project_id":remote,"tool":"codex"}]});
+    let info = || {
+        task_space::read(
+            &a.db,
+            Some(&a.session),
+            "task_get",
+            &json!({"task_id":task["id"]}),
+        )
+        .unwrap()["dispatches"][0]
+            .clone()
+    };
+    let order = a.change("task_assign", req);
+    let mid = order["assignments"][0]["message_id"].as_str().unwrap();
+    assert!(dispatch::pending(&a.db).unwrap().is_empty());
+    b.work(&a);
+    a.work(&b);
+    assert_eq!(info()["target_session_id"], "");
+    a.db.write()
+        .execute(
+            "UPDATE dispatches SET updated_at='2000-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    dispatch::confirm(&a.db).unwrap();
+    assert_eq!(info()["delivery"], "queued");
+    dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
+    let d = dispatch::next(&b.db).unwrap().unwrap();
+    assert!(d.automatic);
+    dispatch::claim(&b.db, &d, false).unwrap();
+    dispatch::finish(&b.db, &d.id, "delivered", "mock").unwrap();
+    assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
+    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    b.reply(mid, "done");
+    a.work(&b);
+    a.work(&b);
+    let result = info();
+    assert_eq!(
+        result["target_session_id"],
+        a.routes()["contacts"][0]["address"]
+    );
+    assert!(result["accepted_at"].is_string(), "{result}");
+    assert_eq!(result["feedback"], "replied");
+    let reply = a.read();
+    assert_eq!(reply["body"], "done");
+    let review=a.change("task_review",json!({"task_id":task["id"],"item_id":task["items"][0]["id"],"approved":false,"reply_id":reply["id"],"text":"more"}));
+    assert_eq!(
+        review["assignment"]["target_session_id"],
+        result["target_session_id"]
+    );
+    b.work(&a);
+    assert_eq!(dispatch::pending(&b.db).unwrap().len(), 1);
 }

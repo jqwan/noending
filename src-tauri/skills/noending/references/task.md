@@ -24,20 +24,24 @@
 
 只有当前负责会话可以指派。目标为关联普通项目的会话或本人在本工作区的其他分身。其他智能体由其自主决定是否协作，经授权向具体会话[发信协商](mailbox.md#日常通信)。
 
-1. 续办、返工、复测先查原轮次，原会话可安全续接就优先复用。
+1. 续办、复测先查原轮次，原会话可安全续接就优先复用。验收打回由系统发给原会话，无需自行派工。
 2. 个人互联跨工作区派工前，负责会话用 `workspace_read {"name":"task_projects","arguments":{}}`（CLI 用 `ne task projects`）查 `items`。按 `workspace` 核对目标设备，用 `matching_project_ids` 中的本机同仓库项目 ID 精确匹配。自行选择所需项目，无需用户勾选。`name` 仅供辨认，不批量关联同名项目。将选中项目的 `id` 原样加入 `task_create` 或 `task_update` 的 `project_ids`。
-3. 用已关联项目的完整 ID 作为 `project_id` 调用 `task_targets {task_id,project_id,after?,limit?}` 查进行中任务的关联普通项目，按 `next_cursor` 续页。`paths` 给出启动目录，`items` 给出候选会话 ID、工具、目录 ID。跨项目不开放历史或私信。核对执行对象，不按名称、排序或在线状态猜选。
-4. 本地无合适会话或需独立视角时，按[身份与权限](identity.md#档案与分身)新建，绑定真实会话 ID 后再调度。
+3. 需要指定会话时用 `task_targets {task_id,project_id,after?,limit?}` 查关联项目的候选会话和工具，按 `next_cursor` 续页。仅本地返回启动目录和目录 ID。跨项目不开放历史或私信。
 
-本地使用原 ID。互联项目 ID 为 `peer:<连接ID>:<项目ID>`，第二段是稳定连接 ID，勿用设备名称替换。将选中候选的完整会话 ID `peer:<连接ID>:<会话ID>` 原样传给 `task_assign` 的 `assignments[].session_id`。
+`task_assign` 的每项必填 `item_id`，以下两种方式必须二选一。本地用原 ID，个人互联保留完整前缀，第二段是稳定连接 ID。
+
+- `session_id` 指定会话，互联用 `peer:<连接ID>:<会话ID>`。目标不可用时不自动换人。
+- `project_id` 直接自动派工，无需先查候选。互联用 `peer:<连接ID>:<项目ID>`。仅此方式可选填 `tool`（如 `codex`）。系统只在该关联普通项目的合格可用会话中随机选择，不查历史。优先安全复用，需启动时仅在受信条件下启动。
 
 事项描述即工作要求，写明限制、验收标准和允许改动的文档。任务通用文档及关联本事项的文档按当时版本附引用。`task_assign` 一次可指派 1 至 100 个不同事项。
 
 ```json
-{"task_id":"任务ID","assignments":[{"item_id":"事项ID","session_id":"peer:<连接ID>:<会话ID>"}]}
+{"task_id":"任务ID","assignments":[{"item_id":"事项甲","session_id":"peer:<连接ID>:<会话ID>"},{"item_id":"事项乙","project_id":"项目ID","tool":"codex"}]}
 ```
 
-逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。系统只向执行会话投递短指令，不再发来信提醒。不要另发同一封信。用 `task_get` 的 `dispatches` 核对投递和反馈。排队不等于送达，待核实时禁止自动重发。尊重手动接管和草稿。
+逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行会话[读取并核验本轮原信](mailbox.md)才算接单，勿另发提醒。
+
+自动派工时，系统仅在确认未发出后才会在原项目内重试，最多一次。仅在故障影响的最小范围内临时排除候选，验收打回不触发排除。收到异常提示时，负责人查 `task_get` 的 `dispatches`，核对投递、接单、反馈和原会话状态。可能已发出时勿重投。尊重手动接管和草稿。
 
 负责会话检查 `task_get` 的 `reconcile_pending`。若回信已到但关联失败，逐条用 `task_update {task_id,version,reconcile_message_id}`，传待核对条目的完整 `message_id`。此操作仅补原轮次的关联，不发新信。已失效轮次的反馈仅留历史，已送达的事实和停止核实要求仍保留。
 

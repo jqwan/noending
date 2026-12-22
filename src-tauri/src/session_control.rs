@@ -275,7 +275,7 @@ pub(crate) fn request(
     request_as(home, command, request_id, sender_terminal, &mut false)
 }
 
-fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
+pub(crate) fn require_ordinary_launch(home: &NoEndingHome, cwd: &str) -> CliResult<()> {
     use crate::workspace::is_within;
     let cwd = std::path::Path::new(cwd);
     let archives = crate::agent::directory(home);

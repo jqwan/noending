@@ -17,10 +17,14 @@ struct Snapshot {
     directory: Directory,
     orders: Vec<Order>,
     receipts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    progress: BTreeMap<String, super::progress::Progress>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Order {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto: Option<Auto>,
     message: String,
     from: String,
     to: String,
@@ -28,6 +32,12 @@ struct Order {
     binding: String,
     round: i64,
     body: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Auto {
+    scope: String,
+    tool: String,
 }
 pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
     db.write().execute(
@@ -41,9 +51,12 @@ pub(crate) fn export(db: &Db, link: &str, known: &str) -> Result<Update> {
     db.tx(|c| export_conn(c, link, known))
 }
 fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
+    let modern = known.starts_with("auto.");
+    let known = known.strip_prefix("auto.").unwrap_or(known);
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id FROM dispatches
- WHERE active=1 AND task_id IS NOT NULL AND target_session_id LIKE ? AND delivery IN ('queued','delivered','uncertain') ORDER BY message_id")?;
+    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id,coalesce(k.automatic,0),k.requested_tool FROM dispatches d
+ LEFT JOIN dispatch_control k ON d.id=k.dispatch_id
+ WHERE active=1 AND task_id IS NOT NULL AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain') ORDER BY message_id")?;
     let mut rows = stmt.query([format!("peer:{link}:%")])?;
     while let Some(r) = rows.next()? {
         let from: String = r.get(1)?;
@@ -58,12 +71,28 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
         {
             continue;
         }
-        let (l, to) = parts(&target)?;
+        let automatic: bool = r.get(8)?;
+        if automatic && !modern {
+            continue;
+        }
+        let (l, to) = if automatic {
+            (link, "")
+        } else {
+            parts(&target)?
+        };
         let (pl, p) = parts(&project)?;
         if l != link || pl != link || !uuid(&from) {
             continue;
         }
         orders.push(Order {
+            auto: if automatic {
+                Some(Auto {
+                    scope: task,
+                    tool: r.get(9)?,
+                })
+            } else {
+                None
+            },
             message: r.get(0)?,
             from,
             to: to.into(),
@@ -77,12 +106,19 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
     for order in &orders {
         c.execute("UPDATE dispatches SET attempted_at=?2,updated_at=?2,reason='已交给个人互联，等待对端确认' WHERE message_id=?1 AND attempted_at IS NULL",params![order.message,now()])?;
     }
-    let mut stmt=c.prepare("SELECT message_id,delivery FROM dispatches WHERE task_id IS NULL AND workspace_id=? AND feedback!='superseded' AND delivery IN ('delivered','failed','revoked','uncertain')")?;
+    let mut stmt=c.prepare("SELECT message_id,delivery FROM dispatches WHERE task_id IS NULL AND workspace_id=? AND feedback NOT IN ('ended','superseded') AND delivery IN ('delivered','failed','revoked','uncertain')")?;
     let receipts = stmt
         .query_map([link], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut directory = directory(c)?;
+    directory.automatic = modern;
     let data = Snapshot {
-        directory: directory(c)?,
+        directory,
+        progress: if modern {
+            super::progress::export(c, link)?
+        } else {
+            BTreeMap::new()
+        },
         orders,
         receipts,
     };
@@ -95,6 +131,7 @@ fn export_conn(c: &Connection, link: &str, known: &str) -> Result<Update> {
 
 fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Result<bool> {
     let Order {
+        auto,
         message,
         from,
         to,
@@ -103,7 +140,8 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         round,
         body,
     } = order;
-    if ![message, from, to, project].iter().all(|id| uuid(id))
+    if ![message, from, project].iter().all(|id| uuid(id))
+        || (auto.is_none() && !uuid(to))
         || *round <= 0
         || body.trim().is_empty()
         || body.len() > 65536
@@ -117,6 +155,23 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     // tombstone is never overwritten. This also preserves an answered round.
     if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE message_id=?1 UNION ALL SELECT 1 FROM mailbox_messages WHERE id=?1)",[message],|r|r.get::<_,bool>(0))?{return Ok(false)}
     let sender = format!("peer:{link}:{from}");
+    if let Some(auto) = auto {
+        if !to.is_empty()
+            || !uuid(&auto.scope)
+            || !matches!(
+                auto.tool.as_str(),
+                "" | "codex" | "claude_code" | "pi" | "antigravity"
+            )
+        {
+            return Err(denied());
+        }
+        let id = new_id();
+        let valid = local.projects.contains_key(project);
+        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,task_version,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,'',?5,0,'','','',?6,?7,?8,?9,?10,?10)", params![id,round,link,sender,project,body,message,if valid{"queued"}else{"failed"},valid,now()])?;
+        c.execute("UPDATE dispatch_control SET automatic=1,requested_tool=?2,scope=?3 WHERE dispatch_id=?1",params![id,auto.tool,format!("peer:{link}:{}",auto.scope)])?;
+        return Ok(true);
+    }
     let target = local
         .sessions
         .get(to)
@@ -187,15 +242,18 @@ fn accept_conn(
     let mut changed = false;
     let active: Vec<_> = data.orders.iter().map(|o| &o.message).collect();
     // Revoke absent orders in the same transaction that admits the next round.
-    changed|=c.execute("UPDATE dispatches SET active=0,feedback='superseded',updated_at=?3,
+    changed|=c.execute("UPDATE dispatches SET active=0,feedback=CASE WHEN feedback='replied' THEN 'ended' ELSE 'superseded' END,updated_at=?3,
  delivery=CASE WHEN attempted_at IS NULL THEN 'revoked' WHEN delivery='delivered' THEN delivery ELSE 'uncertain' END
- WHERE task_id IS NULL AND workspace_id=?1 AND feedback!='superseded' AND message_id NOT IN (SELECT value FROM json_each(?2))",
+ WHERE task_id IS NULL AND workspace_id=?1 AND feedback NOT IN ('ended','superseded') AND message_id NOT IN (SELECT value FROM json_each(?2))",
  params![link,serde_json::to_string(&active)?,now()])?>0;
     if !data.orders.is_empty() {
         let local = directory(c)?;
         for order in &data.orders {
             changed |= receive(c, link, order, &local)?
         }
+    }
+    for (mid, p) in data.progress {
+        changed |= super::progress::apply(c, link, &mid, p, dir)?;
     }
     for (mid, state) in data.receipts {
         if !uuid(&mid)
@@ -210,7 +268,7 @@ fn accept_conn(
  reason=CASE ?2 WHEN 'delivered' THEN '' WHEN 'uncertain' THEN '对端需核实，禁止自动重发' ELSE '对端未能投递，请核对会话和项目' END,
  proof='个人互联对端投递回执',confirmed_at=CASE WHEN ?2='delivered' THEN ?3 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
- WHERE message_id=?1 AND task_id IS NOT NULL AND target_session_id LIKE ?4 AND active=1 AND attempted_at IS NOT NULL
+ WHERE message_id=?1 AND task_id IS NOT NULL AND project_id LIKE ?4 AND active=1 AND attempted_at IS NOT NULL
  AND delivery IN ('queued','uncertain') AND delivery!=?2 RETURNING id",params![mid,state,now(),format!("peer:{link}:%")])?;
     }
     Ok(changed)

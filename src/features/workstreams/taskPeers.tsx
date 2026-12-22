@@ -12,7 +12,8 @@ export function projectLabel(project: WorkstreamProject) {
   return { name, workspace, label: workspace ? name + " · " + workspace : name };
 }
 
-export function TaskSession({ address, projects }: { address: string; projects: WorkstreamProject[] }) {
+export function TaskSession({ address, projects }: { address: string | null; projects: WorkstreamProject[] }) {
+  if (!address) return <>未指定会话</>;
   const ref = peerAddress(address);
   if (!ref) return <>{address}</>;
   const workspace = projects.find(p => peerAddress(p.id)?.peer === ref.peer)?.workspace;

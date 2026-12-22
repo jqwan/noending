@@ -11,7 +11,7 @@
 //! An agent tool that must outlive the app belongs in the external terminal,
 //! which keeps working exactly as before.
 
-mod activity;
+pub(crate) mod activity;
 #[cfg(windows)]
 mod windows_acl;
 #[cfg(windows)]

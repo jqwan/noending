@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import MobileApp from "./MobileApp";
 import { MobileError, type MobileApi, type Session, type Status, type HistoryPage } from "./contracts";
@@ -222,9 +222,10 @@ it("pops a connection dialog only once if authorization resolves before browser 
 it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
   const { api } = mock();
   const base = { body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
-  vi.mocked(api.mailbox).mockResolvedValue({ unread: 4, next_cursor: null, items: [
+  vi.mocked(api.mailbox).mockResolvedValue({ unread: 5, next_cursor: null, items: [
     { ...base, id: "a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70",origin:"remote_user" },
     { ...base, id: "a6c5d2ff-144f-4035-8084-dbaa40cc5b47",origin:"remote_session" },
+    { ...base, id: "alert", origin:"local", sender_session_id: "noending:dispatch" },
     { ...base, id: "local", origin:"local", sender_session_id: "local-session" }, { ...base, id: "user", origin:"user", sender_session_id: null },
   ] });
   render(<MobileApp api={api} />);
@@ -244,7 +245,7 @@ it("labels remote workspace users and sessions separately from local senders wit
     if(original) Object.defineProperty(navigator,"clipboard",original);
     else Reflect.deleteProperty(navigator,"clipboard");
   }
-  for (const label of ["远程会话来信", "会话来信", "用户来信"]) expect(screen.getByText(label)).toBeTruthy();
+  for (const label of ["远程会话来信", "会话来信", "用户来信", "NoEnding 调度"]) expect(screen.getByText(label)).toBeTruthy();
   expect(api.send).not.toHaveBeenCalled();
   expect(api.sendMessage).not.toHaveBeenCalled();
   expect(api.resume).not.toHaveBeenCalled();
@@ -493,7 +494,7 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   vi.mocked(api.task).mockResolvedValue({
     ...target,
     items: [{id:"one",title:"有新反馈的事项",description:""}, {id:"two",title:"等待中事项",description:""}],
-    dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none"}],
+    dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none", accepted_at:"2026-12-21T10:30:00Z"}],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name:"任务"}));
@@ -501,7 +502,10 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   fireEvent.click(screen.getByRole("button", {name:"需关注"}));
   expect(screen.queryByText("等待执行")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name:/联测反馈/ }));
-  await screen.findByText("等待中事项");
+  const waiting = await screen.findByText("等待中事项");
+  const record = within(waiting.closest("article")!);
+  fireEvent.click(record.getByText("成果与调度"));
+  record.getByText(/已投递 · 已接单 · target/);
   fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
   expect(screen.queryByText("等待中事项")).toBeNull();
   expect(screen.getByText("有新反馈的事项")).toBeTruthy();

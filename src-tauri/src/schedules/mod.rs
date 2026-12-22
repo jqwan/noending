@@ -375,7 +375,7 @@ fn active_session(conn: &Connection, session: &str) -> Result<bool> {
     Ok(active)
 }
 
-fn require_terminal(db: &Db, session_id: &str) -> Result<()> {
+pub(crate) fn require_terminal(db: &Db, session_id: &str) -> Result<()> {
     let states =
         crate::launcher::availability::terminal_resume_states(db, &[session_id.to_owned()])?;
     let state = &states[session_id];

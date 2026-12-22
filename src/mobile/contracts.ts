@@ -15,8 +15,7 @@ export type Task = {
 };
 export type TaskDetail = Task & {
   documents?: {id:string; title:string; version:number}[];
-  dispatches?: {id:string;item_id:string;round:number;target_session_id:string;active:boolean;stop_verified?:boolean;
-    delivery:keyof typeof import("../taskLabels").deliveries; feedback:keyof typeof import("../taskLabels").feedback}[];
+  dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number})[];
   items: {id:string;title:string;description:string;status?:keyof typeof import("../taskLabels").itemStatus;
     progress?:string;next_step?:string;blocker?:string;result_version?:string;review?:string;evidence?:string}[];
 };
