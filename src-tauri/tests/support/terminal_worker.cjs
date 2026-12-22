@@ -81,7 +81,7 @@ process.stdin.once("data", async bytes => {
   const nested = spawnSync(process.execPath, ["-e", "try {require('fs').readFileSync(process.argv[1]);process.exit(1)} catch(e) {if(!['EPERM','EACCES'].includes(e.code))throw e}", path.join(home, credential)])
   assert.equal(nested.status, 0)
   assert.equal(cli("session","identity").session_id, "chief")
-  cli("mailbox","send","--session","target","--message","fixture","--request-id","job-mail")
+  cli("mailbox","send","--to","target","--message","fixture","--request-id","job-mail")
   await verifyMcp()
   fs.writeFileSync("done", "ok")
   process.exit(0)
