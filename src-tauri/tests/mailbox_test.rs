@@ -27,7 +27,7 @@ fn messages_survive_reopen_and_reads_do_not_mark_them_read() {
     let db = f.db();
     let m = db.mailbox_read("b", &id).unwrap();
     assert_eq!(m.body, "message\n正文");
-    assert_eq!(m.sender_session_id.as_deref(), Some("a"));
+    assert_eq!(m.sender_session_id, "a");
     assert!(m.read_at.is_none());
     assert!(chrono::DateTime::parse_from_rfc3339(&m.created_at).is_ok());
     let marked = db.mailbox_mark("b", &id, m.revision, true).unwrap();
@@ -114,23 +114,23 @@ fn editing_preserves_sender_time_and_unread_but_stale_read_cannot_consume_new_co
     assert!(db.mailbox_read("b", &m.id).is_err());
 }
 #[test]
-fn self_mail_is_rejected_without_persisting_but_user_and_other_session_mail_survive_reopen() {
+fn self_mail_is_rejected_without_persisting_but_system_and_other_session_mail_survive_reopen() {
     let f = Fixture::new();
     {
         let db = f.db();
         let error = db.mailbox_send("a", Some("a"), "self mail").unwrap_err();
         assert!(error.to_string().contains("不能给自己发送信箱消息"));
-        let user = db.mailbox_send("a", None, "user mail").unwrap();
-        assert!(user.sender_session_id.is_none());
+        let notice = db.mailbox_send("a", None, "system mail").unwrap();
+        assert_eq!(notice.sender_session_id, "system");
         db.mailbox_send("a", Some("b"), "other session mail")
             .unwrap();
     }
     let db = f.db();
     let page = db.mailbox_list("a", "all", None, 50).unwrap();
     assert_eq!((page.total, page.unread), (2, 2));
-    assert_eq!(page.items[0].body, "user mail");
+    assert_eq!(page.items[0].body, "system mail");
     assert_eq!(page.items[1].body, "other session mail");
-    assert_eq!(page.items[1].sender_session_id.as_deref(), Some("b"));
+    assert_eq!(page.items[1].sender_session_id, "b");
 }
 
 #[test]
@@ -144,13 +144,7 @@ fn recipient_deletion_removes_mail_while_sender_deletion_preserves_other_inboxes
     db.write()
         .execute("DELETE FROM sessions WHERE id='a'", [])
         .unwrap();
-    assert_eq!(
-        db.mailbox_read("b", &m.id)
-            .unwrap()
-            .sender_session_id
-            .as_deref(),
-        Some("a")
-    );
+    assert_eq!(db.mailbox_read("b", &m.id).unwrap().sender_session_id, "a");
     db.write()
         .execute("DELETE FROM sessions WHERE id='b'", [])
         .unwrap();
@@ -248,9 +242,9 @@ fn desktop_sender_metadata_tracks_session_changes_without_changing_message_prove
         .execute("UPDATE sessions SET title='协作助手' WHERE id='a'", [])
         .unwrap();
     let mail = db.mailbox_send("b", Some("a"), "progress").unwrap();
-    let user = db.mailbox_send("b", None, "user message").unwrap();
+    let notice = db.mailbox_send("b", None, "system message").unwrap();
     let page = db.mailbox_list_latest("b", "all", None, 50).unwrap();
-    assert_eq!(page.items[0].id, user.id);
+    assert_eq!(page.items[0].id, notice.id);
     assert!(page.items[0].sender.is_none());
     let sender = page.items[1].sender.as_ref().unwrap();
     assert_eq!(sender.title.as_deref(), Some("协作助手"));
@@ -272,7 +266,7 @@ fn desktop_sender_metadata_tracks_session_changes_without_changing_message_prove
     let page = db.mailbox_list_latest("b", "all", None, 50).unwrap();
     let retained = &page.items[1];
     assert_eq!(retained.id, mail.id);
-    assert_eq!(retained.sender_session_id.as_deref(), Some("a"));
+    assert_eq!(retained.sender_session_id, "a");
     assert!(retained.sender.is_none());
     assert_eq!(retained.body, "progress");
 }
@@ -292,10 +286,10 @@ fn mail_identity_is_independent_of_origin_and_short_codes_cannot_address_mail() 
     assert!(db.mailbox_read("b", a).unwrap().read_at.is_none());
     assert!(db.mailbox_read("b", b).unwrap().read_at.is_some());
     let local = db.mailbox_send("b", Some("a"), "local").unwrap();
-    let user = db.mailbox_send("b", None, "user").unwrap();
-    for id in [&local.id, &user.id] {
+    let notice = db.mailbox_send("b", None, "notice").unwrap();
+    for id in [&local.id, &notice.id] {
         assert_eq!(uuid::Uuid::parse_str(id).unwrap().to_string(), *id);
     }
-    assert_eq!(serde_json::to_value(local).unwrap()["origin"], "local");
-    assert_eq!(serde_json::to_value(user).unwrap()["origin"], "user");
+    assert_eq!(local.sender_session_id, "a");
+    assert_eq!(notice.sender_session_id, "system");
 }

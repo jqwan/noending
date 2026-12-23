@@ -73,6 +73,7 @@ impl Site {
             &self.home,
             &self.session,
             crate::mailbox::Reply {
+                reply_required: false,
                 feedback,
                 reply_to: id.into(),
                 message: body.into(),
@@ -131,14 +132,14 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let work = receive(&b, "first");
     assert_eq!(work.as_array().unwrap().len(), 1);
     assert_eq!(work[0]["id"], d.message_id);
-    assert_eq!(work[0]["type"], "instruction");
+    assert_eq!(work[0]["reply_required"], true);
     assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
     assert_eq!(receive(&b, "first"), work);
     assert_eq!(receive(&b, "after"), json!([]));
     let letter =
         crate::mailbox::read_with_context(&b.db, &b.home, &b.session, &d.message_id).unwrap();
     assert_eq!(letter["sender_authority"]["actionable"], true);
-    assert_eq!(letter["kind"], "instruction");
+    assert!(letter["dispatch_id"].is_string());
     assert!(letter["body"].as_str().unwrap().contains("verify-build"));
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     a.work(&b);
@@ -162,7 +163,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(receive(&a, "replies-after-sync"), json!([]));
     let feedback = a.read();
     assert_eq!(replies[0]["id"], feedback["id"]);
-    assert_eq!(feedback["kind"], "normal");
+    assert!(feedback["reply_to"].is_string());
     assert_eq!(feedback["feedback"], "blocked");
     assert_eq!(feedback["body"], "first");
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
@@ -267,7 +268,7 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         );
         a.work(&b);
         let feedback = a.read();
-        assert_eq!(feedback["kind"], "normal");
+        assert!(feedback["reply_to"].is_string());
         assert_eq!(feedback["feedback"], "review");
         let accepted = a.change(
             "task_review",
@@ -312,7 +313,9 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
         &a.session,
         &address,
         "【NoEnding 工作指令】",
-        false,
+        crate::remote::peers::Outgoing::Instruction {
+            reply_required: true,
+        },
     )
     .unwrap();
     b.work(&a);
@@ -387,7 +390,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert!(result["accepted_at"].is_string(), "{result}");
     assert_eq!(result["feedback"], "replied");
     let reply = a.read();
-    assert_eq!(reply["kind"], "normal");
+    assert!(reply["reply_to"].is_string());
     assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
     assert_eq!(detail()["items"][0]["status"], "review");
@@ -492,7 +495,7 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     worker.reply(&mid, "done", Some(crate::mailbox::Feedback::Review));
     lead.work(&worker);
     let reply = lead.read();
-    assert_eq!(reply["kind"], "normal");
+    assert!(reply["reply_to"].is_string());
     assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
 

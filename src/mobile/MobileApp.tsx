@@ -10,7 +10,7 @@ import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
 import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
-import { noEndingSender, mailKindLabel, remoteOrigin } from "../features/sessions/mailboxOrigin";
+import { noEndingSender, mailLabel, mailState, remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
@@ -209,7 +209,7 @@ function mailSender(letter: Letter) {
   const remote = remoteOrigin(letter);
   const sender = letter.remote_contact?.personal && remote === "远程会话"
     ? letter.remote_contact.agent_name || letter.remote_contact.title
-    : remote ?? (letter.origin === "user" ? "用户" : letter.origin === "local" ? "会话" : "未知来源");
+    : remote ?? "会话";
   return sender + "来信";
 }
 
@@ -242,23 +242,21 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
       <div className="mobile-message-meta"><strong>{mailSender(letter)}</strong>
         <MailId id={letter.id}/>
-        {letter.dispatch_answered && <span>已反馈</span>}
-        {letter.read_at ? <span>已查阅</span> : !letter.dispatch_answered && <span>未查阅</span>}
+        <span>{mailState(letter)}</span>
       </div>
-      {mailKindLabel(letter) && <span className="badge">{mailKindLabel(letter)}</span>}
+      {mailLabel(letter) && <span className="badge">{mailLabel(letter)}</span>}
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
   </div>;
 }
-function Composer({ disabled, onSend, completed, mode, hidden, drafts, draftKey, sent }: {
+function Composer({ disabled, onSend, completed, hidden, drafts, draftKey, sent }: {
   sent: Map<string, string>;
   drafts: Map<string, string>;
   draftKey: string;
   disabled: boolean;
   onSend: (text: string, delivery: TerminalMessageDelivery) => boolean;
   completed?: string;
-  mode: "mail" | "message";
   hidden: boolean;
 }) {
   const [text, setText] = useState(() => drafts.get(draftKey) ?? "");
@@ -285,30 +283,23 @@ function Composer({ disabled, onSend, completed, mode, hidden, drafts, draftKey,
     field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
   }, [text, hidden]);
   const oversize = new TextEncoder().encode(text).length > 16384;
-  const mail = mode === "mail";
-  return <form hidden={hidden} autoComplete="off" className={mail ? "mobile-composer" : "terminal-message-composer"} onSubmit={e => {
+  return <form hidden={hidden} autoComplete="off" className="terminal-message-composer" onSubmit={e => {
     e.preventDefault();
     if (!hidden && text.trim() && !disabled && !oversize && onSend(text, delivery)) {
       sent.set(draftKey, text);
     }
   }}>
-    <label className="mobile-sr-only" htmlFor={`mobile-composer-${mode}`}>{mail ? "信件正文" : "消息内容"}</label>
-    <textarea ref={input} id={`mobile-composer-${mode}`} rows={1} autoComplete="off" placeholder={mail ? "给当前会话写信…" : "给终端发消息…"} value={text} onChange={e => setText(e.target.value)} />
-    {mail ? <button className="btn accent" type="submit" disabled={disabled || oversize || !text.trim()}><Icon name="send" />发信</button> :
+    <label className="mobile-sr-only" htmlFor="mobile-composer-message">消息内容</label>
+    <textarea ref={input} id="mobile-composer-message" rows={1} autoComplete="off" placeholder="给终端发消息…" value={text} onChange={e => setText(e.target.value)} />
       <TerminalMessageActions delivery={delivery} onDeliveryChange={setDelivery}
-        disableMode={disabled} disableSend={disabled || oversize || !text.trim()} manualInput />}
-    {oversize && <p className="danger small" role="alert">{mail ? "来信" : "消息"}不得超过 16 KiB，请缩短正文。</p>}
+        disableMode={disabled} disableSend={disabled || oversize || !text.trim()} manualInput />
+    {oversize && <p className="danger small" role="alert">消息不得超过 16 KiB，请缩短正文。</p>}
   </form>;
 }
 type Intents = ReturnType<typeof useIntent>;
 function SessionDetail({ api, id, epoch, onError, online, intents, memory }: ViewProps & { id: string; intents: Intents; memory: WorkspaceMemory }) {
   const { data: session, error } = useRead(() => api.session(id), epoch, onError);
   const [tab, setTab] = useState<"history" | "mailbox">("history");
-  const [writing, setWriting] = useState(false);
-  const mailCompleted = intents.completed?.target === id && intents.completed.action === "send" ? intents.completed.request_id : undefined;
-  const priorMail = useRef(mailCompleted);
-  useEffect(() => { if (mailCompleted && mailCompleted !== priorMail.current) setWriting(false); priorMail.current = mailCompleted; }, [mailCompleted]);
-  const writingMail = tab === "mailbox" && writing;
   const locked = !online || !session || !!session.archived_at || !!intents.record;
   const navigation = <div className="mobile-segment" role="group" aria-label="会话内容">
     {(["history", "mailbox"] as const).map(key => {
@@ -326,19 +317,14 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
       {!session.live && session.can_resume && !session.archived_at && <button className="btn small primary" disabled={locked} onClick={() => intents.start(id, "resume")}>接续原会话</button>}
       {!session.live && !session.can_resume && session.resume_reason && <span className="muted small">{session.resume_reason}</span>}
       {session.activity?.state === "waiting" && <span className="muted small">请到电脑处理授权或确认。</span>}
-      {tab === "mailbox" && !session.archived_at && <button className="btn small ghost mobile-mail-action"
-        aria-label={writing ? "收起写信" : "写信"} aria-expanded={writing} disabled={!writing && locked}
-        onClick={() => setWriting(value => !value)}><Icon name="chatPlus" />{writing ? "收起" : "写信"}</button>}
     </div>}
     {navigation}
     <History api={api} id={id} epoch={epoch} onError={onError} online={online} hidden={tab !== "history"} />
     {tab === "mailbox" && <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
-    {session && !writingMail && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
-      {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行，可在信箱中写信。"}
+    {session && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
+      {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行。"}
     </p>}
-    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"mail:" + id} mode="mail" hidden={!writingMail} completed={mailCompleted} disabled={locked}
-      onSend={text => intents.start(id, "send", text)} />
-    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"message:" + id} mode="message" hidden={writingMail || !!session?.archived_at}
+    <Composer sent={memory.sent} drafts={memory.drafts} draftKey={"message:" + id} hidden={!!session?.archived_at}
       completed={intents.completed?.target === id && intents.completed.action === "message" ? intents.completed.request_id : undefined}
       disabled={locked || !session?.live || session.activity?.state === "waiting"} onSend={(text, delivery) => {
       const accepted = intents.start(id, "message", text, delivery);
@@ -441,7 +427,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   useEffect(() => {
     const done = intents.completed;
     if (!done || done.action === "resume") return;
-    const key = (done.action === "send" ? "mail:" : "message:") + done.target;
+    const key = "message:" + done.target;
     if (memory.drafts.get(key) === memory.sent.get(key)) memory.drafts.delete(key);
     memory.sent.delete(key);
   }, [intents.completed, memory]);

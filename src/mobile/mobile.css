@@ -332,10 +332,8 @@
 }
 .mobile-older { width: 100%; margin-bottom: var(--space-sm); }
 .mobile-jump-latest { position: sticky; bottom: 0; width: 100%; }
-.mobile-shell .mobile-mail-action.btn { margin-inline-start: auto; color: var(--accent); }
 .mobile-shell .terminal-message-composer { grid-template-columns: minmax(0, 1fr); }
-.mobile-shell .terminal-message-composer textarea,
-.mobile-composer textarea {
+.mobile-shell .terminal-message-composer textarea {
   field-sizing: content;
   min-width: 0;
   min-height: var(--mobile-target);
@@ -343,21 +341,6 @@
   resize: none;
   font-size: var(--font-size-page);
 }
-.mobile-composer {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  align-items: flex-end;
-  padding-top: var(--space-sm);
-  border-top: 1px solid var(--border-subtle);
-}
-.mobile-shell .mobile-composer textarea {
-  flex: 1;
-  background: var(--bg-surface);
-  padding-block: var(--space-sm);
-}
-.mobile-composer > [role="alert"] { flex: 0 0 100%; margin: 0; }
 .mobile-composer-hint { margin: 0; }
 .mobile-install-guide {
   color: var(--text-secondary);
@@ -463,7 +446,6 @@
   .mobile-session { gap: var(--space-xs); }
   .mobile-history, .mobile-mailbox { min-height: min(3lh, 15cqh); }
   .mobile-session > form { position: sticky; bottom: 0; }
-  .mobile-composer { background: var(--bg-canvas); }
   .mobile-shell .terminal-message-composer {
     grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--space-xs);

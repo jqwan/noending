@@ -888,7 +888,7 @@ fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
     let letter = f.db().mailbox_send(&actor, None, "new mail").unwrap();
     assert_eq!(pull("pull-1").unwrap(), first);
     let next = pull("pull-2").unwrap();
-    assert_eq!(next["items"][0]["type"], "normal");
+    assert_eq!(next["items"][0]["from"], "system");
     assert_eq!(next["items"][0]["id"], letter.id);
     assert_eq!(next["items"][0]["body"], "new mail");
     assert_eq!(f.db().mailbox_unread(&actor).unwrap(), 0);

@@ -263,9 +263,6 @@ export const api = {
     invoke<import("./types").WorkspaceCard[]>("workspace_link_candidates", { query }),
   workspaceMailbox: (session: string) =>
     invoke<import("./types").WorkspaceMailbox>("workspace_mailbox", { session }),
-  workspaceSend: (session: string, address: string, message: string) =>
-    invoke<import("./types").WorkspaceQueued>("workspace_send", { session, address, message }),
-  /** 界面按最新消息优先分页；MCP 的查收顺序独立保留。 */
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
@@ -273,7 +270,6 @@ export const api = {
     invoke<void>("send_summary_delegation", { target, mode, recipient, requestId }),
   latestSummaryDelegation: (target: string) =>
     invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { target }),
-  mailboxSend: (session: string, body: string, requestId:string, expectedAgentId?: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, expectedAgentId }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),

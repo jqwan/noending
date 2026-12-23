@@ -328,7 +328,7 @@ fn mailbox(
             let new = to.root.join(rel);
             tx.execute(
                 "UPDATE mailbox_messages SET body=replace(body,?1,?2)
-                WHERE recipient_session_id=?3 AND kind!='instruction' AND instr(body,?1)>0",
+                WHERE recipient_session_id=?3 AND NOT EXISTS(SELECT 1 FROM dispatches WHERE message_id=mailbox_messages.id) AND instr(body,?1)>0",
                 params![
                     old.to_string_lossy(),
                     new.to_string_lossy(),

@@ -327,9 +327,9 @@ fn validate(conn: &Connection) -> Result<()> {
                 "created_at",
                 "read_at",
                 "revision",
-                "kind",
+                "reply_required",
                 "feedback",
-                "origin",
+                "remote_reply_id",
                 "reply_to",
                 "peer_id",
                 "remote_id",
@@ -747,30 +747,28 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
       AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
       AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
-  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','schedule','system')),
+  reply_required INTEGER NOT NULL DEFAULT 0 CHECK(reply_required IN (0,1)),
   feedback TEXT CHECK(feedback IN ('review','blocked')),
-  origin TEXT NOT NULL DEFAULT 'local' CHECK(origin IN ('local','user','remote_session','remote_user')),
   reply_to TEXT,
   peer_id TEXT,
   remote_id TEXT,
   remote_seq INTEGER,
   event_key TEXT,
   recipient_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-  sender_session_id TEXT,
+  sender_session_id TEXT NOT NULL CHECK(length(trim(sender_session_id))>0),
+  remote_reply_id TEXT,
   body TEXT NOT NULL CHECK(length(trim(body)) > 0),
   created_at TEXT NOT NULL,
   read_at TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  CHECK(recipient_session_id IS NOT NULL OR kind='instruction'),
-  CHECK(feedback IS NULL OR (kind='normal' AND reply_to IS NOT NULL AND sender_session_id IS NOT NULL
-        AND origin IN ('local','remote_session'))),
-  CHECK(kind='normal' OR (kind='instruction' AND sender_session_id IS NOT NULL
-        AND origin IN ('local','remote_session') AND reply_to IS NULL)
-        OR (origin='local' AND sender_session_id IS NOT NULL AND reply_to IS NULL
-          AND peer_id IS NULL AND remote_id IS NULL AND remote_seq IS NULL
-          AND event_key IS NOT NULL AND length(trim(event_key))>0
-          AND ((kind='schedule' AND sender_session_id='noending:schedule')
-            OR (kind='system' AND sender_session_id IN ('noending:system','noending:dispatch')))))
+  CHECK(recipient_session_id IS NOT NULL OR (reply_to IS NULL AND reply_required=1)),
+  CHECK(feedback IS NULL OR reply_to IS NOT NULL),
+  CHECK(reply_to IS NULL OR (length(reply_to)=36 AND reply_to!=id)),
+  CHECK(sender_session_id!='system' OR (reply_to IS NULL AND reply_required=0 AND peer_id IS NULL)),
+  CHECK((peer_id IS NULL AND remote_id IS NULL AND remote_seq IS NULL AND remote_reply_id IS NULL
+          AND sender_session_id NOT LIKE 'peer:%')
+        OR (peer_id IS NOT NULL AND remote_id IS NOT NULL AND length(peer_id)=36
+          AND length(sender_session_id)=78 AND substr(sender_session_id,1,42)='peer:'||peer_id||':'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);

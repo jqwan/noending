@@ -97,7 +97,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
     if (completed.action === "resume") {
       showToast("原会话接续请求已确认");
     } else {
-      const key = (completed.action === "send" ? "mail:" : "message:") + completed.target;
+      const key = "message:" + completed.target;
       if (memory.drafts.get(key) === memory.sent.get(key)) memory.drafts.delete(key);
       memory.sent.delete(key);
       showToast(completed.action === "message" ? "消息已提交" : "已保存至信箱");

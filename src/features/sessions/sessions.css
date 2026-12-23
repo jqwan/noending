@@ -571,26 +571,18 @@ button.btn.ghost.terminal-exited,
 .mailbox-item { border-bottom: 1px solid var(--border-subtle); padding-block: var(--space-xs); min-width: 0; }
 .mailbox-item:last-child { border-bottom: 0; }
 .mailbox-body { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; }
-.mailbox-compose { display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; overflow-wrap: anywhere; }
 .mailbox-history { display: flex; flex-direction: column; }
-.mailbox-history-compose textarea, .mailbox-item textarea {
+.mailbox-item textarea {
   padding: var(--space-md);
   line-height: var(--line-height-body);
   min-height: 7lh;
   background: var(--bg-surface);
   border-color: var(--border-default);
 }
-.mailbox-compose textarea:focus, .mailbox-item textarea:focus {
+.mailbox-item textarea:focus {
   border-color: var(--accent);
   box-shadow: var(--selection-ring);
 }
-.mailbox-compose-actions { display: flex; justify-content: flex-end; }
-.mailbox-compose p { margin: 0; }
-.mailbox-return-route {
-  display: grid; gap: var(--space-xs); padding: var(--space-md); overflow-wrap: anywhere;
-  background: var(--bg-panel); border-radius: var(--radius-md);
-}
-.mailbox-reply { margin-top: var(--space-md); }
 .mailbox-history-list, .mailbox-unread-list { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .mailbox-history-list { display: flex; flex-direction: column; max-height: var(--detail-list-max-height); }
 .mailbox-unread-list { max-height: min(300px, 40vh); }

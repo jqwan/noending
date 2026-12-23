@@ -931,7 +931,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
     assert!(received
         .items
         .iter()
-        .all(|m| m.sender_session_id.as_deref() == Some("bound-session")));
+        .all(|m| m.sender_session_id == "bound-session"));
     for args in [
         vec!["session", "identity", "--from-session", "forged"],
         vec!["session", "identity", "--request-id", "not-a-write"],

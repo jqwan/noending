@@ -1,4 +1,3 @@
-import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,7 +13,6 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
-    mailboxSend: vi.fn(),
     listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
@@ -279,7 +277,7 @@ describe("ProjectDetail", () => {
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1" });
   });
 
-  it("lets users write to eligible agent sessions, checks the ID on refresh, and keeps drafts if a session moves", async () => {
+  it("shows agent sessions without user mail actions", async () => {
     const detail = agentProject();
     const session = detail.sessions[1];
     detail.sessions.push(
@@ -287,31 +285,9 @@ describe("ProjectDetail", () => {
       { ...session, id: "same-title" },
     );
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    vi.mocked(api.mailboxSend).mockClear();
     render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
     const list = within(await screen.findByRole("region", { name: "会话" }));
-    expect(list.getAllByRole("button", { name: "给档案会话写信" })).toHaveLength(2);
-    expect(list.queryByRole("button", { name: /给已归档会话写信|给Session 1写信/ })).toBeNull();
-    fireEvent.click(list.getByTitle("给档案会话写信 · same-title"));
-    const compose = within(screen.getByRole("dialog", { name: "写信" }));
-    expect(compose.getByText("same-title")).toBeTruthy();
-    fireEvent.change(compose.getByLabelText("信件正文"), { target: { value: "请复测" } });
-    fireEvent.click(compose.getByRole("button", { name: "发信" }));
-    await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("same-title", "请复测", expect.any(String), detail.agent.id));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
-
-    fireEvent.click(list.getByTitle("给档案会话写信 · archive-session"));
-    const draft = within(screen.getByRole("dialog", { name: "写信" }));
-    fireEvent.change(draft.getByLabelText("信件正文"), { target: { value: "保留正文" } });
-    const send = draft.getByRole("button", { name: "发信" });
-    expect(send).toHaveProperty("disabled", false);
-    vi.mocked(api.getProjectDetail).mockResolvedValue({
-      ...detail, sessions: detail.sessions.map(s => s === session ? { ...s, workspace_path_id: "wp-main" } : s),
-    });
-    act(() => notifyDataChanged([]));
-    await waitFor(() => expect(send).toHaveProperty("disabled", true));
-    expect(draft.getByLabelText("信件正文")).toHaveProperty("value", "保留正文");
-    expect(api.mailboxSend).toHaveBeenCalledTimes(1);
+    expect(list.queryByRole("button",{ name:/写信/ })).toBeNull();
   });
 
   it("allows creating a missing guide and clears its repair prompt after saving", async () => {

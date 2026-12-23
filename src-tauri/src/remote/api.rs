@@ -10,7 +10,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use super::auth::digest;
 
@@ -27,12 +27,6 @@ fn rejected() -> CliError {
     err("operation_rejected", "当前状态不允许此操作，请在桌面检查。")
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mail {
-    request_id: String,
-    body: String,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TerminalMessage {
@@ -137,7 +131,7 @@ fn session_page(
         })
         .collect::<Vec<_>>()))
 }
-fn validate_mail(body: &str) -> CliResult<()> {
+fn validate_message(body: &str) -> CliResult<()> {
     if body.trim().is_empty() || body.len() > 16_384 {
         Err(err("invalid_arguments", "来信正文需非空且不超过 16 KiB。"))
     } else {
@@ -161,31 +155,8 @@ fn visible_project(db: &Db, id: &str) -> CliResult<crate::domain::Project> {
         .filter(|p| p.visibility == "normal")
         .ok_or_else(missing)
 }
-fn mobile_event(device: &str, request: &str) -> String {
-    format!("mobile:{device}:{request}")
-}
-
-// The delivery receipt commits with the letter, before the request file is
-// completed. Only the originating device may recover this acknowledgement.
-fn mail_receipt(db: &Db, device: &str, request: &str) -> CliResult<Option<Value>> {
-    use rusqlite::OptionalExtension;
-    db.read()
-        .query_row(
-            "SELECT message_id,created_at FROM mailbox_delivery_receipts WHERE k=?1",
-            [mobile_event(device, request)],
-            |r| Ok(json!({"message_id":r.get::<_,String>(0)?,"created_at":r.get::<_,String>(1)?})),
-        )
-        .optional()
-        .map_err(|_| rejected())
-}
-
-fn safe_receipt(db: &Db, home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
+fn safe_receipt(home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
     let path = request_path(home, device, id)?;
-    if let Some(saved) = mail_receipt(db, device, id)? {
-        return Ok(
-            json!({"request_id":id,"status":"completed","response":{"ok":true,"data":saved}}),
-        );
-    }
     let mut receipt = match receipts::show_at(id, &path) {
         Ok(receipt) => receipt,
         Err(e) if e.code == "request_interrupted" => {
@@ -228,12 +199,6 @@ fn read_history(
     )
 }
 
-fn resume_prompt(db: &Db, id: &str) -> CliResult<Option<&'static str>> {
-    Ok(db
-        .has_unread_user_mail(id)
-        .map_err(|_| rejected())?
-        .then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER))
-}
 fn resume_existing(
     app: &AppHandle,
     db: &Db,
@@ -259,14 +224,14 @@ fn resume_existing(
     }
     let launcher = crate::launcher::SessionLauncher;
     let workspace = commands::launch_workspace(app);
-    let mut prepared = launcher
+    let prepared = launcher
         .prepare_resume_in(db, id, &workspace)
         .map_err(|_| rejected())?;
     // Revalidate the prepared route, never force a desktop-only format to PTY.
     if prepared.desktop_open.is_some() {
         return Err(rejected());
     }
-    prepared.initial_message = resume_prompt(db, id)?.map(str::to_owned);
+
     let embedded = crate::launcher::EmbeddedSpawn {
         user_initiated: true,
         registry,
@@ -292,53 +257,6 @@ fn resume_existing(
         crate::commands::ingestion::IngestScope::RefreshSession(id.to_string()),
     );
     Ok(json!({"session_id":id,"already_live":false}))
-}
-
-fn send_session_mail(
-    db: &Db,
-    home: &NoEndingHome,
-    device: &str,
-    id: &str,
-    mail: &Mail,
-    notify: impl FnOnce(),
-) -> CliResult<Value> {
-    let event = mobile_event(device, &mail.request_id);
-    let persist = || {
-        db.mailbox_send_remote_user(id, &mail.body, &event)
-            .map_err(|e| {
-                if matches!(&e, crate::error::AppError::Other(reason) if reason.starts_with("request_conflict:")) {
-                    err("request_conflict", "此请求编号已用于其他信件")
-                } else {
-                    rejected()
-                }
-            })
-    };
-    let result = write_once(
-        home,
-        device,
-        &mail.request_id,
-        &json!(["session_mail", id, mail.body]),
-        || {
-            active_session(db, id)?;
-            let (message_id, created_at, fresh) = persist()?;
-            if fresh {
-                notify();
-            }
-            Ok(json!({"message_id":message_id,"created_at":created_at}))
-        },
-    );
-    if matches!(&result,Err(e) if matches!(e.code.as_str(),"request_interrupted"|"request_running"))
-    {
-        if let Some(saved) = mail_receipt(db, device, &mail.request_id)? {
-            // The immutable delivery key exists. Reusing the mailbox operation
-            // checks its original recipient and payload, even after edits.
-            let (id, _, fresh) = persist()?;
-            if !fresh && saved["message_id"] == id {
-                return Ok(saved);
-            }
-        }
-    }
-    result
 }
 
 fn send_terminal_message(
@@ -532,19 +450,10 @@ pub(super) fn dispatch(
             super::peers::personal::label_inbox(home, &mut value);
             Ok(value)
         }
-        ("POST", ["sessions", id, "mailbox"]) => {
-            query_allowed(q, &[])?;
-            let mail: Mail = decode(body)?;
-            validate_mail(&mail.body)?;
-            send_session_mail(db, home, device, id, &mail, || {
-                let _ = app.emit("mailbox-changed", ());
-                registry.kick_notifications("");
-            })
-        }
         ("POST", ["sessions", id, "terminal-message"]) => {
             query_allowed(q, &[])?;
             let message: TerminalMessage = decode(body)?;
-            validate_mail(&message.body)?;
+            validate_message(&message.body)?;
             send_terminal_message(db, &registry, home, device, id, &message)
         }
         ("POST", ["sessions", id, "resume"]) => {
@@ -588,7 +497,7 @@ pub(super) fn dispatch(
         }
         ("GET", ["requests", id]) => {
             query_allowed(q, &[])?;
-            safe_receipt(db, home, device, id)
+            safe_receipt(home, device, id)
         }
         _ => Err(missing()),
     }
@@ -761,8 +670,8 @@ mod tests {
             .unwrap();
         db.write()
             .execute_batch(
-                "INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
-                 VALUES('00000000-0000-4000-8000-000000000002','instruction','lead','私密原信','now');
+                "INSERT INTO mailbox_messages(id,reply_required,sender_session_id,body,created_at)
+                 VALUES('00000000-0000-4000-8000-000000000002',1,'lead','私密原信','now');
                  DELETE FROM dispatch_control WHERE dispatch_id='old';
                  UPDATE dispatch_control SET automatic=1,attempt=2,issue='暂无可用会话'
                  WHERE dispatch_id='auto';",
@@ -855,8 +764,8 @@ mod tests {
         db.write().execute_batch(
             "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
              VALUES('sender','codex','native','test','test');
-             INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
-             VALUES('00000000-0000-4000-8000-000000000002','instruction','sender','私密工作指令','now');
+             INSERT INTO mailbox_messages(id,reply_required,sender_session_id,body,created_at)
+             VALUES('00000000-0000-4000-8000-000000000002',1,'sender','私密工作指令','now');
              INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,feedback,reply_to,sender_session_id)
              VALUES('00000000-0000-4000-8000-000000000001','sender','硬件缺失','now','blocked','00000000-0000-4000-8000-000000000002','target');
              INSERT INTO dispatch_replies SELECT id,'dispatch',created_at,0 FROM mailbox_messages WHERE recipient_session_id='sender';
@@ -1016,139 +925,6 @@ mod tests {
     }
 
     #[test]
-    fn session_mail_retry_persists_once_and_receipt_is_device_scoped() {
-        use crate::domain::AgentTool;
-        let root =
-            std::env::temp_dir().join(format!("noending-remote-mail-{}", uuid::Uuid::new_v4()));
-        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
-        home.ensure_dirs().unwrap();
-        let db = Db::open(&home.db_path).unwrap();
-        let (id, _) = db
-            .upsert_logical_session_unchecked(
-                AgentTool::Codex,
-                "synthetic-native",
-                Some("合成会话"),
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        let device = uuid::Uuid::new_v4().to_string();
-        let other_device = uuid::Uuid::new_v4().to_string();
-        let request = uuid::Uuid::new_v4().to_string();
-        let mail = Mail {
-            request_id: request.clone(),
-            body: "合成来信".into(),
-        };
-        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
-        let (sender, _) = db
-            .upsert_logical_session_unchecked(
-                AgentTool::Codex,
-                "synthetic-sender",
-                Some("另一会话"),
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        let session_mail = db.mailbox_send(&id, Some(&sender), "会话来信").unwrap();
-        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
-        db.mailbox_delete(&id, &session_mail.id, session_mail.revision)
-            .unwrap();
-
-        let sent = send_session_mail(&db, &home, &device, &id, &mail, || {}).unwrap();
-        assert_eq!(
-            resume_prompt(&db, &id).unwrap(),
-            Some(crate::terminal::notifications::INCOMING_MAIL_REMINDER)
-        );
-        let stored = db
-            .mailbox_read(&id, sent["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(
-            uuid::Uuid::parse_str(&stored.id).unwrap().to_string(),
-            stored.id
-        );
-        assert_ne!(stored.id, request);
-        assert_eq!(json!(stored)["origin"], "remote_user");
-        db.mailbox_mark(&id, &stored.id, stored.revision, true)
-            .unwrap();
-        assert_eq!(resume_prompt(&db, &id).unwrap(), None);
-
-        let replay = send_session_mail(&db, &home, &device, &id, &mail, || {
-            panic!("a repeated send must not notify again")
-        })
-        .unwrap();
-        assert_eq!(sent, replay);
-        assert_eq!(
-            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
-            1
-        );
-        assert!(db
-            .mailbox_read(&id, sent["message_id"].as_str().unwrap())
-            .unwrap()
-            .sender_session_id
-            .is_none());
-        let different = Mail {
-            request_id: request.clone(),
-            body: "不同正文".into(),
-        };
-        assert_eq!(
-            send_session_mail(&db, &home, &device, &id, &different, || {})
-                .unwrap_err()
-                .code,
-            "request_conflict"
-        );
-        assert_eq!(
-            safe_receipt(&db, &home, &other_device, &request)
-                .unwrap_err()
-                .code,
-            "not_found"
-        );
-        drop(db);
-        let db = Db::open(&home.db_path).unwrap();
-        let receipt = safe_receipt(&db, &home, &device, &request).unwrap();
-        assert_eq!(receipt["status"], "completed");
-        assert_eq!(receipt["response"]["data"], sent);
-        let path = request_path(&home, &device, &request).unwrap();
-        std::fs::write(&path, b"{").unwrap();
-        assert_eq!(
-            safe_receipt(&db, &home, &device, &request).unwrap()["response"]["data"],
-            sent
-        );
-        assert_eq!(
-            send_session_mail(&db, &home, &device, &id, &different, || panic!(
-                "no duplicate"
-            ))
-            .unwrap_err()
-            .code,
-            "request_conflict"
-        );
-        assert_eq!(
-            send_session_mail(&db, &home, &device, &id, &mail, || panic!(
-                "persisted replay must not notify"
-            ))
-            .unwrap(),
-            sent
-        );
-        assert_eq!(
-            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
-            1
-        );
-        let other = send_session_mail(&db, &home, &other_device, &id, &mail, || {}).unwrap();
-        assert_ne!(other["message_id"], sent["message_id"]);
-        assert_eq!(
-            db.mailbox_list_latest(&id, "all", None, 50).unwrap().total,
-            2
-        );
-        drop(db);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn remote_direct_message_does_not_create_mail_when_terminal_is_not_live() {
         use crate::domain::AgentTool;
         let root =
@@ -1178,26 +954,9 @@ mod tests {
         let result = send_terminal_message(&db, &registry, &home, &device, &id, &message);
         assert_eq!(result.unwrap_err().code, "operation_rejected");
         assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
-        let receipt = safe_receipt(&db, &home, &device, &message.request_id).unwrap();
+        let receipt = safe_receipt(&home, &device, &message.request_id).unwrap();
         assert_eq!(receipt["status"], "completed");
         assert_eq!(receipt["response"]["ok"], false);
-        assert_eq!(
-            send_session_mail(
-                &db,
-                &home,
-                &device,
-                &id,
-                &Mail {
-                    request_id: message.request_id.clone(),
-                    body: message.body.clone()
-                },
-                || {}
-            )
-            .unwrap_err()
-            .code,
-            "request_conflict"
-        );
-        assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
         let changed = TerminalMessage {
             delivery: MessageDelivery::Steer,
             ..message
@@ -1230,7 +989,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.code, "delivery_uncertain");
         assert_eq!(
-            safe_receipt(&db, &home, &device, &first).unwrap()["status"],
+            safe_receipt(&home, &device, &first).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(
@@ -1246,7 +1005,7 @@ mod tests {
         let path = request_path(&home, &device, &second).unwrap();
         std::fs::write(path, b"{").unwrap(); // synthetic interrupted receipt
         assert_eq!(
-            safe_receipt(&db, &home, &device, &second).unwrap()["status"],
+            safe_receipt(&home, &device, &second).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(
@@ -1263,9 +1022,9 @@ mod tests {
 
     #[test]
     fn validated_request_ids_and_body() {
-        assert!(validate_mail(" ").is_err());
-        assert!(validate_mail("a").is_ok());
-        assert!(validate_mail(&"a".repeat(16385)).is_err());
+        assert!(validate_message(" ").is_err());
+        assert!(validate_message("a").is_ok());
+        assert!(validate_message(&"a".repeat(16385)).is_err());
         assert!(query_number(
             &HashMap::from([("limit".into(), "1000".into())]),
             "limit",

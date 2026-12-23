@@ -141,7 +141,7 @@ fn inbox_search_matches_old_and_unread_mail_within_the_recipient() {
         hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
         [newer.id.as_str(), older.id.as_str()]
     );
-    assert_eq!(hits[0].title.as_deref(), Some("用户"));
+    assert_eq!(hits[0].title.as_deref(), Some("NoEnding"));
     assert!(hits[0].snippet.contains("「部署」"));
     assert!(mailbox(&db, &recipient.id, &other.id)
         .unwrap()
@@ -166,17 +166,14 @@ fn inbox_search_uses_authoritative_origin_and_full_ids_even_when_quoted() {
     let (recipient, _) = support::seed_conversation(&db, AgentTool::Codex, "recipient", &[]);
     let first = "abcd1234-0000-4000-a000-000000000001";
     let second = "abcd1234-0000-4000-a000-000000000002";
-    for (id, origin, body) in [
-        (first, "remote_session", "部署安排"),
-        (second, "remote_user", first),
-    ] {
+    for (id, body) in [(first, "部署安排"), (second, first)] {
         db.write().execute(
-            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin)
-             VALUES(?1,?2,'address',?3,?4,?5)",
-            rusqlite::params![id,recipient.id,body,noending::storage::now(),origin],
+            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id)
+             VALUES(?1,?2,'peer:'||?5||':'||?6,?3,?4,?5,?6)",
+            rusqlite::params![id,recipient.id,body,noending::storage::now(),noending::storage::new_id(),noending::storage::new_id()],
         ).unwrap();
     }
-    for (id, title) in [(first, "远程会话"), (second, "远程用户")] {
+    for (id, title) in [(first, "远程会话"), (second, "远程会话")] {
         let hits = mailbox(&db, &recipient.id, id).unwrap().items;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, id);
@@ -1049,8 +1046,8 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
         .unwrap();
     db.write()
         .execute(
-            "INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
-        VALUES('00000000-0000-4000-8000-000000000003','instruction','s','私有指令','t')",
+            "INSERT INTO mailbox_messages(id,reply_required,sender_session_id,body,created_at)
+        VALUES('00000000-0000-4000-8000-000000000003',1,'s','私有指令','t')",
             [],
         )
         .unwrap();

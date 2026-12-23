@@ -13,14 +13,14 @@ function load(key: string): IntentRecord | null {
       if (x.delivery === undefined) return { ...x, delivery: "steer" };
       return x.delivery === "queue" || x.delivery === "steer" ? x : null;
     }
-    return x.action === "send" || x.action === "resume" ? x : null;
+    return x.action === "resume" ? x : null;
   } catch { return null; }
 }
 function store(key: string, record: IntentRecord | null) {
   try { if (record) localStorage.setItem(key, JSON.stringify(record)); else localStorage.removeItem(key); } catch { /* storage may be disabled */ }
 }
 export function clearIntent(scope?: string) { store(intentKey(scope), null); }
-const successNotice = (action: IntentRecord["action"]) => action === "send" ? "已保存至信箱，等待会话查阅。" : action === "message" ? "已提交到终端；请查看会话运行情况。" : "原会话接续请求已确认。";
+const successNotice = (action: IntentRecord["action"]) => action === "message" ? "已提交到终端；请查看会话运行情况。" : "原会话接续请求已确认。";
 type Phase = "checking" | "unknown" | "running" | "missing" | "interrupted" | "sending";
 export function useIntent(api: MobileApi, epoch: number, online: boolean, onError: (e: unknown) => void, onSuccess: () => void) {
   const key = intentKey(api.workspaceKey);
@@ -70,8 +70,7 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
     if (busy.current || !authorized.current || !alive.current) return;
     busy.current = true; setPhase("sending"); setNotice("正在提交…");
     try {
-      if (current.action === "send") await api.send(current, body.current!);
-      else if (current.action === "message") await api.sendMessage(current, body.current!);
+      if (current.action === "message") await api.sendMessage(current, body.current!);
       else await api.resume(current);
       if (!alive.current) return;
       setCompleted(current); clear();

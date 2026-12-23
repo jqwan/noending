@@ -65,7 +65,7 @@ export default function WorkspaceSharing({ link, busy, error, edit, close }: {
           <strong>本机共享的会话</strong>
           <button className="btn small" disabled={busy} onClick={() => setScreen("choose")}><Icon name="plus" />添加共享会话</button>
         </div>
-        <p className="muted small">双方各自选择共享会话后，即可在会话信箱里互相写信。仅公开会话 ID、标题和项目名，不开放历史、文件或命令。</p>
+        <p className="muted small">双方各自选择共享会话后，共享会话即可互发消息。仅公开会话 ID、标题和项目名，不开放历史、文件或命令。</p>
         {link.shared.length ? <>
           <p className="muted small">允许来信唤醒后，收到远程信件可启动本机内嵌终端。已托管的终端沿用现有提醒规则。</p>
           <DetailList label="本机共享的会话" compact>

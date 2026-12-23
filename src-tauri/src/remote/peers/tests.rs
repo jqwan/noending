@@ -82,10 +82,20 @@ impl Site {
         let (response, _) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
         finish(&self.db, &self.home, &job, response.as_bytes()).unwrap();
     }
-    fn send(&self, text: &str, user: bool) -> Value {
+    fn send(&self, text: &str, notification: bool) -> Value {
         let routes = self.routes();
         let to = routes["contacts"][0]["address"].as_str().unwrap();
-        enqueue(&self.db, &self.home, &self.id, to, text, user).unwrap()
+        enqueue(
+            &self.db,
+            &self.home,
+            &self.id,
+            to,
+            text,
+            Outgoing::Instruction {
+                reply_required: !notification,
+            },
+        )
+        .unwrap()
     }
     fn inbox(&self) -> Vec<crate::storage::mailbox::MailboxMessage> {
         self.db
@@ -172,9 +182,8 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert_eq!(a.inbox().len(), 1);
     let msg = &a.inbox()[0];
     assert_eq!(msg.body, "hello 世界");
-    assert_eq!(msg.sender_session_id, Some(format!("peer:{}:{}", id, b.id)));
+    assert_eq!(msg.sender_session_id, format!("peer:{}:{}", id, b.id));
     assert!(!can_wake(&a.home, &a.id, &msg.id));
-    assert!(!a.db.has_unread_user_mail(&a.id).unwrap());
     assert_eq!(
         crate::mailbox::read_with_context(&a.db, &a.home, &a.id, &msg.id).unwrap()
             ["sender_authority"]["kind"],
@@ -188,7 +197,6 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     let reply = &b.inbox()[0];
     assert!(uuid(&reply.id));
     assert_eq!(reply.body, "reply");
-    assert!(!b.db.has_unread_user_mail(&b.id).unwrap());
     use crate::terminal::notifications::allows_cold_wake;
     let cold =
         |msg: &String| allows_cold_wake(&b.db, Some(&b.home), &b.id, std::slice::from_ref(msg));
@@ -203,8 +211,9 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert!(!cold(&reply.id));
     b.allow(&id, true);
     assert!(!cold(&reply.id));
-    let mail = crate::mailbox::receive::batch(&b.db, &b.id, "remote-user").unwrap();
-    assert_eq!(mail["items"][0]["from"], "remote_user");
+    let mail = crate::mailbox::receive::batch(&b.db, &b.id, "peer-notification").unwrap();
+    assert_eq!(mail["items"][0]["from"], format!("peer:{}:{}", id, a.id));
+    assert_eq!(mail["items"][0]["reply_required"], false);
     assert_eq!(mail["items"][0]["id"], reply.id);
     b.exchange(&a);
     assert_eq!(a.status(), "read");
@@ -215,7 +224,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert_eq!(
         crate::mailbox::read_with_context(&b.db, &b.home, &b.id, &reply.id).unwrap()
             ["sender_authority"]["kind"],
-        "remote_user"
+        "remote_session"
     );
     let local = b.db.mailbox_send(&b.id, None, "local").unwrap();
     assert!(cold(&local.id));
@@ -234,8 +243,28 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
 fn withdrawal_rotation_revoke_and_late_response() {
     let (a, b, id) = paired();
     let address = format!("peer:{id}:{}", a.id);
-    assert!(enqueue(&b.db, &b.home, &new_id(), &address, "not shared", false).is_err());
-    assert!(enqueue(&b.db, &b.home, &b.id, &address, &"x".repeat(16385), false).is_err());
+    assert!(enqueue(
+        &b.db,
+        &b.home,
+        &new_id(),
+        &address,
+        "not shared",
+        Outgoing::Instruction {
+            reply_required: true
+        }
+    )
+    .is_err());
+    assert!(enqueue(
+        &b.db,
+        &b.home,
+        &b.id,
+        &address,
+        &"x".repeat(16385),
+        Outgoing::Instruction {
+            reply_required: true
+        }
+    )
+    .is_err());
     b.send("stale", false);
     a.edit(json!({"type":"unshare","id":id,"session":a.id}));
     a.allow(&id, true);
@@ -249,7 +278,17 @@ fn withdrawal_rotation_revoke_and_late_response() {
     assert!(!arrived);
     finish(&b.db, &b.home, &job, response.as_bytes()).unwrap();
     assert_eq!(b.state()["links"], json!([]));
-    assert!(enqueue(&b.db, &b.home, &b.id, &address, "replay", false).is_err());
+    assert!(enqueue(
+        &b.db,
+        &b.home,
+        &b.id,
+        &address,
+        "replay",
+        Outgoing::Instruction {
+            reply_required: true
+        }
+    )
+    .is_err());
     let (a, b, id) = paired();
     a.send("delayed", false);
     let poll = b.outbound();
@@ -313,13 +352,33 @@ fn concurrent_writers_queue_limits_and_local_withdrawal() {
             scope.spawn(|| {
                 start.wait();
                 for _ in 0..QUEUE / 4 {
-                    enqueue(&b.db, &b.home, &b.id, &address, "concurrent", false).unwrap();
+                    enqueue(
+                        &b.db,
+                        &b.home,
+                        &b.id,
+                        &address,
+                        "concurrent",
+                        Outgoing::Instruction {
+                            reply_required: true,
+                        },
+                    )
+                    .unwrap();
                 }
             });
         }
     });
     assert_eq!(b.state()["links"][0]["queued"], QUEUE);
-    assert!(enqueue(&b.db, &b.home, &b.id, &address, "overflow", false).is_err());
+    assert!(enqueue(
+        &b.db,
+        &b.home,
+        &b.id,
+        &address,
+        "overflow",
+        Outgoing::Instruction {
+            reply_required: true
+        }
+    )
+    .is_err());
     b.edit(json!({"type":"unshare","id":id,"session":b.id}));
     b.exchange(&a);
     assert!(a.inbox().is_empty());
@@ -488,6 +547,7 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
             &b.home,
             &b.id,
             crate::mailbox::Send {
+                reply_required: true,
                 to: address.clone(),
                 message: "request receipt".into(),
             },
@@ -536,7 +596,17 @@ fn blocked_link_does_not_consume_another_links_round_or_address() {
     b.allow(&second, false);
     poll_c();
     let address = format!("peer:{first}:{}", c.id);
-    assert!(enqueue(&b.db, &b.home, &b.id, &address, "wrong link", false).is_err());
+    assert!(enqueue(
+        &b.db,
+        &b.home,
+        &b.id,
+        &address,
+        "wrong link",
+        Outgoing::Instruction {
+            reply_required: true
+        }
+    )
+    .is_err());
     let delayed = prepare(&b.db, &b.home, |id| id == first).unwrap().remove(0);
     let (reply, _) = incoming(&a.db, &a.home, HOST, &delayed.body).unwrap();
     enqueue(
@@ -545,7 +615,9 @@ fn blocked_link_does_not_consume_another_links_round_or_address() {
         &b.id,
         &format!("peer:{second}:{}", c.id),
         "ready",
-        false,
+        Outgoing::Instruction {
+            reply_required: true,
+        },
     )
     .unwrap();
     poll_c();
@@ -705,7 +777,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     assert_ne!(received.id, source);
     assert_eq!(received.remote_id.as_deref(), Some(source));
     assert_eq!(received.peer_id.as_deref(), Some(pair.as_str()));
-    assert_eq!(received.origin, "remote_session");
+    assert!(received.reply_required);
     assert!(can_wake(&a.home, &a.id, &received.id));
     assert!(!can_wake(&a.home, &a.id, source));
     let reopened = Db::open(&a.home.db_path).unwrap();
@@ -714,7 +786,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     assert!(incoming(&reopened, &a.home, HOST, &job.body).is_err());
     for (key, value) in [
         ("body", json!("replacement")),
-        ("user", json!(true)),
+        ("reply_required", json!(false)),
         ("to", json!(new_id())),
         ("id", json!(new_id())),
         ("seq", json!(2)),
@@ -742,14 +814,13 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     assert_eq!(b.status(), "queued");
     b.exchange(&a);
     let reply = || {
-        enqueue_reply(
+        enqueue(
             &a.db,
             &a.home,
             &a.id,
-            received.sender_session_id.as_ref().unwrap(),
+            &received.sender_session_id,
             "same reply",
-            source,
-            None,
+            Outgoing::Reply(source, None, false),
         )
         .unwrap()
     };
@@ -765,14 +836,13 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     assert!(replies
         .iter()
         .all(|r| uuid(&r.id) && r.reply_to.as_deref() == Some(source) && r.body == "same reply"));
-    assert!(enqueue_reply(
+    assert!(enqueue(
         &a.db,
         &a.home,
         &a.id,
-        received.sender_session_id.as_ref().unwrap(),
+        &received.sender_session_id,
         "bad",
-        &received.id,
-        None
+        Outgoing::Reply(&received.id, None, false)
     )
     .is_err());
     a.allow(&pair, false);

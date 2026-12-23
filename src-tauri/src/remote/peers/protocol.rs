@@ -106,6 +106,7 @@ pub(super) fn join(code: &str, name: String) -> CliResult<Link> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Letter {
+    reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<crate::mailbox::Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,7 +116,6 @@ pub(super) struct Letter {
     from: String,
     to: String,
     generation: String,
-    user: bool,
     body: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -179,6 +179,7 @@ impl Link {
             .iter()
             .find(|m| m.status == Status::Queued)
             .map(|m| Letter {
+                reply_required: m.reply_required,
                 reply_to: m.reply_to.clone(),
                 feedback: m.feedback,
                 id: m.id.clone(),
@@ -186,7 +187,6 @@ impl Link {
                 from: m.from.clone(),
                 to: m.to.clone(),
                 generation: m.generation.clone(),
-                user: m.user,
                 body: m.body.clone().unwrap_or_default(),
             });
         let mut receipts = vec![];
@@ -280,6 +280,22 @@ impl Link {
                         if (m.status == Status::Queued && r.status != Status::Queued)
                             || (m.status == Status::Delivered && r.status == Status::Read)
                         {
+                            if matches!(r.status, Status::Delivered | Status::Read) {
+                                if let Some(original) = &m.reply_to {
+                                    db.write().execute(
+                                        "UPDATE mailbox_messages SET remote_reply_id=?1
+                                     WHERE peer_id=?2 AND remote_id=?3 AND recipient_session_id=?4
+                                     AND sender_session_id=?5 AND remote_reply_id IS NULL",
+                                        rusqlite::params![
+                                            m.id,
+                                            self.id,
+                                            original,
+                                            m.from,
+                                            format!("peer:{}:{}", self.id, m.to)
+                                        ],
+                                    )?;
+                                }
+                            }
                             m.status = r.status;
                             m.body = None;
                         }
@@ -336,10 +352,8 @@ impl Link {
                             generation: id.to_owned(),
                             wake: true,
                         });
-                        let work_reply = if let Some(id) = m
-                            .reply_to
-                            .as_deref()
-                            .filter(|_| !m.user && personal_grant.is_some())
+                        let work_reply = if let Some(id) =
+                            m.reply_to.as_deref().filter(|_| personal_grant.is_some())
                         {
                             crate::workspace::linked_tasks::reply_route(
                                 &db.read(),
@@ -376,7 +390,7 @@ impl Link {
                                 &m.to,
                                 &self.address(&m.from),
                                 &m.body,
-                                m.user,
+                                m.reply_required,
                                 m.reply_to.as_deref(),
                                 m.feedback,
                             )? {

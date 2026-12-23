@@ -14,6 +14,7 @@ pub struct List {
     /// Optional assertion. Must match the verified session if supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// unread, read, pending_reply (read but awaiting your reply), or all.
     #[serde(default = "unread")]
     pub state: String,
     pub cursor: Option<i64>,
@@ -34,7 +35,7 @@ pub struct Read {
     pub session: Option<String>,
     pub message_id: String,
 }
-/// Optional disposition on a normal reply to an authorized work order.
+/// Optional disposition on a reply to an authorized work order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Feedback {
@@ -54,6 +55,9 @@ impl Feedback {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
+    /// Require another response only when asking a follow-up question.
+    #[serde(default)]
+    pub reply_required: bool,
     /// ID of a letter in the verified session's own inbox.
     pub reply_to: String,
     #[serde(default)]
@@ -66,6 +70,12 @@ pub struct Send {
     /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub to: String,
     pub message: String,
+    /// Request a reply (default true). Set false for a notification.
+    #[serde(default = "require_reply")]
+    pub reply_required: bool,
+}
+fn require_reply() -> bool {
+    true
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -92,9 +102,15 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
     Ok(())
 }
 
-/// Resolve appointments at read time so recipients can evaluate a request against
-/// the current division of work. Local mail includes user letters and room invites.
-/// Single-message reads also resolve current sender authority.
+/// Render once per read, never in the stored body or a delivery receipt.
+fn reply_hint(dispatch: bool) -> &'static str {
+    if dispatch {
+        "按已有授权处理。reply_required=true 时用 mailbox_reply 回复本封 id，说明结果或阻碍。派工按 guide=execution 执行，不转派，送验填 feedback=review，受阻填 blocked。"
+    } else {
+        "按已有授权处理。reply_required=true 时用 mailbox_reply 回复本封 id，说明结果或阻碍。需要对方继续答复才设 reply_required=true。"
+    }
+}
+
 /// Lists and blocking waits return headers only. Desktop inboxes use a separate API.
 pub(crate) fn list_headers(db: &Db, session: &str, input: List) -> CliResult<serde_json::Value> {
     Ok(serde_json::to_value(db.mailbox_headers(
@@ -113,40 +129,27 @@ pub(crate) fn read_with_context(
 ) -> CliResult<serde_json::Value> {
     use serde_json::json;
     let mut message = db.mailbox_read_with_sender(session, message_id)?;
-    let mut authority = match message.sender_session_id.as_deref() {
-        // A remote origin is asserted by the authenticated transport, never
-        // inferred from a message ID, title or body.
-        address if matches!(message.origin.as_str(), "remote_user" | "remote_session") => {
+    let address = message.sender_session_id.as_str();
+    let mut authority = match (message.peer_id.as_deref(), address) {
+        (Some(peer), address) => {
             message.sender = None;
-            match (message.peer_id.as_deref(), address) {
-                (Some(peer), Some(address)) => {
-                    match address
-                        .strip_prefix("peer:")
-                        .and_then(|s| s.split_once(':'))
-                    {
-                        Some((link, remote))
-                            if link == peer
-                                && [link, remote]
-                                    .iter()
-                                    .all(|s| crate::storage::mailbox::require_id(s).is_ok()) =>
-                        {
-                            json!({"kind":message.origin,"link_id":link,"remote_session_id":remote,"address":address})
-                        }
-                        _ => json!({"kind":"unavailable"}),
-                    }
+            match address
+                .strip_prefix("peer:")
+                .and_then(|s| s.split_once(':'))
+            {
+                Some((link, remote))
+                    if link == peer
+                        && [link, remote]
+                            .iter()
+                            .all(|id| crate::storage::mailbox::require_id(id).is_ok()) =>
+                {
+                    json!({"kind":"remote_session","link_id":link,"remote_session_id":remote,"address":address})
                 }
-                (None, None) if message.origin == "remote_user" => json!({"kind":"remote_user"}),
                 _ => json!({"kind":"unavailable"}),
             }
         }
-        Some("noending:dispatch") if message.origin == "local" && message.kind == "system" => {
-            json!({"kind":"workspace","message_kind":"dispatch_alert"})
-        }
-        Some("noending:system" | "noending:schedule") if message.origin == "local" => {
-            json!({"kind":"workspace","message_kind":message.kind})
-        }
-        None => json!({"kind":"workspace"}),
-        Some(id) => {
+        (None, "system") => json!({"kind":"workspace"}),
+        (None, id) => {
             let access = crate::cli::access::Access::load(db, home, session);
             if !access.as_ref().is_ok_and(|scope| scope.session_read(id)) {
                 message.sender = None;
@@ -163,9 +166,9 @@ pub(crate) fn read_with_context(
         Some("session" | "agent" | "remote_session")
     );
     let instruction =
-        verified_sender && message.dispatch_id.is_some() && message.kind == "instruction";
+        verified_sender && message.dispatch_id.is_some() && message.reply_to.is_none();
     let actionable = db.confirm_mailbox_read(&mut message, instruction)?;
-    if message.kind == "system" {
+    if message.sender_session_id == "system" {
         crate::background::recovery::delivered(db, home, session);
     }
     if verified_sender {
@@ -178,12 +181,14 @@ pub(crate) fn read_with_context(
     }
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message
-        .sender_session_id
-        .as_deref()
-        .filter(|_| message.peer_id.is_some())
-        .and_then(|s| crate::remote::peers::sender_contact(home, s))
+        .peer_id
+        .as_ref()
+        .and_then(|_| crate::remote::peers::sender_contact(home, &message.sender_session_id))
     {
         value["remote_contact"] = contact;
+    }
+    if message.reply_required && !message.replied && (!instruction || actionable) {
+        value["hint"] = json!(reply_hint(instruction));
     }
     value["sender_authority"] = authority;
     Ok(value)
@@ -210,7 +215,18 @@ pub(crate) fn send_as(
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
     if p.to.starts_with("peer:") {
-        let send = || crate::remote::peers::enqueue(db, home, sender, &p.to, &p.message, false);
+        let send = || {
+            crate::remote::peers::enqueue(
+                db,
+                home,
+                sender,
+                &p.to,
+                &p.message,
+                crate::remote::peers::Outgoing::Instruction {
+                    reply_required: p.reply_required,
+                },
+            )
+        };
         return match request_id {
             Some(id) => receipts::execute_for(home, id, Some(sender), &payload, send),
             None => send(),
@@ -218,7 +234,12 @@ pub(crate) fn send_as(
     }
     let send = |event: Option<&str>| {
         local_sent(
-            db.mailbox_local(sender, LocalTarget::Session(&p.to), &p.message, event),
+            db.mailbox_local(
+                sender,
+                LocalTarget::Session(&p.to, p.reply_required),
+                &p.message,
+                event,
+            ),
             on_sent,
         )
     };
@@ -246,19 +267,22 @@ pub(crate) fn reply_as(
             let original = db.mailbox_read(current, &p.reply_to)?;
             let invalid = || CliError::new("invalid_arguments", "原信没有有效的互联回信地址");
             let peer = original.peer_id.as_deref().ok_or_else(invalid)?;
-            let address = original
-                .sender_session_id
-                .as_deref()
-                .filter(|address| {
-                    address
-                        .strip_prefix("peer:")
-                        .and_then(|s| s.split_once(':'))
-                        .is_some_and(|(link, _)| link == peer)
-                })
-                .ok_or_else(invalid)?;
+            let address = original.sender_session_id.as_str();
+            if !address
+                .strip_prefix("peer:")
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(link, _)| link == peer)
+            {
+                return Err(invalid());
+            }
             let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
-            let receipt = crate::remote::peers::enqueue_reply(
-                db, home, current, address, &p.message, remote, p.feedback,
+            let receipt = crate::remote::peers::enqueue(
+                db,
+                home,
+                current,
+                address,
+                &p.message,
+                crate::remote::peers::Outgoing::Reply(remote, p.feedback, p.reply_required),
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
                 db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
@@ -274,7 +298,7 @@ pub(crate) fn reply_as(
         local_sent(
             db.mailbox_local(
                 current,
-                LocalTarget::Reply(&p.reply_to, p.feedback),
+                LocalTarget::Reply(&p.reply_to, p.feedback, p.reply_required),
                 &p.message,
                 event,
             ),
@@ -423,11 +447,13 @@ mod wait_tests {
         let home = NoEndingHome::new(t.0.canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         t.db().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('b','codex','nb','jsonl','/b')").unwrap();
         let send = Send {
+            reply_required: true,
             to: "b".into(),
             message: "body".into(),
         };
         let original = send_as(t.db(), &home, "a", send.clone(), Some("test"), || {}).unwrap();
         let reply = Reply {
+            reply_required: false,
             feedback: None,
             reply_to: original["message_id"].as_str().unwrap().into(),
             message: "feedback".into(),

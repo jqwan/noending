@@ -177,7 +177,7 @@ impl Order {
         }
         if c.execute(
             "UPDATE mailbox_messages SET recipient_session_id=?1
-             WHERE id=?2 AND kind='instruction' AND sender_session_id=?3
+             WHERE id=?2 AND reply_to IS NULL AND sender_session_id=?3
                AND recipient_session_id IS NULL AND read_at IS NULL",
             params![session, self.mid, self.lead],
         )? != 1
@@ -439,7 +439,7 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
     }
     if attempt == 1 {
         if !to.is_empty() {
-            c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND kind='instruction' AND read_at IS NULL",params![mid,to])?;
+            c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",params![mid,to])?;
         }
         c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
         c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
@@ -851,7 +851,7 @@ mod tests {
         let letter = || {
             db.read()
                 .query_row(
-                    "SELECT seq,body FROM mailbox_messages WHERE id=? AND kind='instruction'",
+                    "SELECT seq,body FROM mailbox_messages WHERE id=? AND reply_to IS NULL",
                     [mid(&o)],
                     |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
                 )

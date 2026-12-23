@@ -158,12 +158,11 @@ pub fn mailbox(db: &Db, session_id: &str, query: &str) -> Result<MessageSearchRe
     let conn = db.read();
     let mut statement = conn.prepare(
         "SELECT m.id,m.recipient_session_id,
-                CASE m.origin WHEN 'remote_user' THEN '远程用户'
-                     WHEN 'remote_session' THEN '远程会话'
-                     WHEN 'user' THEN '用户'
-                     WHEN 'local' THEN CASE WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END END,
+                CASE WHEN m.peer_id IS NOT NULL THEN '远程会话'
+                     WHEN m.sender_session_id='system' THEN 'NoEnding'
+                     WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END,
                 m.created_at,m.body
-         FROM visible_mailbox_messages m LEFT JOIN sessions s ON m.origin='local' AND s.id=m.sender_session_id
+         FROM visible_mailbox_messages m LEFT JOIN sessions s ON m.peer_id IS NULL AND s.id=m.sender_session_id
          WHERE m.recipient_session_id=?1 AND (m.id=?2 OR (?4=0 AND instr(lower(m.body),lower(?2))>0))
          ORDER BY m.seq DESC LIMIT ?3",
     )?;

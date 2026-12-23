@@ -3816,7 +3816,6 @@ mod tests {
                     c,
                     &session,
                     &crate::storage::new_id(),
-                    "noending:schedule",
                     "核对任务",
                 )
             })
@@ -3913,13 +3912,7 @@ mod tests {
             assert!(registry.write(&id, "人工输入").is_err());
             db.mailbox_send(&session.id, None, "来信").unwrap();
             db.tx(|c| {
-                crate::storage::mailbox::insert_notice(
-                    c,
-                    &session.id,
-                    "schedule:1",
-                    "noending:schedule",
-                    "核对任务",
-                )
+                crate::storage::mailbox::insert_notice(c, &session.id, "schedule:1", "核对任务")
             })
             .unwrap();
             registry.check_mailboxes(&db).unwrap();
@@ -4067,16 +4060,8 @@ mod tests {
         let session = &d.target_session_id;
         dispatch::claim(&db, &d, false).unwrap();
         db.mailbox_send(session, None, "during dispatch").unwrap();
-        db.tx(|tx| {
-            crate::storage::mailbox::insert_notice(
-                tx,
-                session,
-                "schedule:test",
-                "noending:schedule",
-                "timer",
-            )
-        })
-        .unwrap();
+        db.tx(|tx| crate::storage::mailbox::insert_notice(tx, session, "schedule:test", "timer"))
+            .unwrap();
         registry.check_mailboxes(&db).unwrap();
         assert!(notifications::hint_candidates(&db, session)
             .unwrap()
@@ -4634,7 +4619,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(edited.body, "new");
-        assert_eq!(edited.sender_session_id, Some(sender.id));
+        assert_eq!(edited.sender_session_id, sender.id);
         registry.records.lock().unwrap()[&id].lock().unwrap().writer = Some(std::sync::Arc::new(
             Mutex::new(Box::new(ReminderWriter(bytes, true))),
         ));

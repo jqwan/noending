@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 // Use a non-routable address, never the lead or the worker's identity.
-const SYSTEM: &str = "noending:dispatch";
 
 struct Alert {
     task: String,
@@ -99,7 +98,7 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                 ));
             }
             let event = format!("dispatch-alert:{:x}", digest.finalize());
-            let (mail, fresh) = insert_notice(c, &lead, &event, SYSTEM, &body)?;
+            let (mail, fresh) = insert_notice(c, &lead, &event, &body)?;
             sent |= fresh;
             for mut alert in alerts {
                 for (key, _) in alert.pending {
@@ -151,17 +150,16 @@ mod tests {
         let (_, lead, id) = &arrivals[0];
         assert_eq!(lead, "s");
         let mail = db.mailbox_read(lead, id).unwrap();
-        assert_eq!(mail.origin, "local");
+        assert_eq!(mail.sender_session_id, "system");
         assert!(db
             .mailbox_edit(lead, id, mail.revision, "replacement")
             .is_err());
         assert!(db.mailbox_delete(lead, id, mail.revision).is_err());
         let letters = crate::mailbox::receive::batch(&db, lead, "issues").unwrap();
-        assert_eq!(letters["items"][0]["type"], "system");
-        assert_eq!(letters["items"][0]["from"], "NoEnding");
+        assert_eq!(letters["items"][0]["from"], "system");
         assert_eq!(letters["items"][0]["id"], *id);
         assert!(!sweep(&db).unwrap());
-        assert!(!db.has_unread_user_mail(lead).unwrap());
+
         assert!(mail.dispatch_id.is_none() && mail.reply_to.is_none());
         assert!(mail.body.contains("投递失败") && mail.body.contains("投递存疑"));
         assert!(mail.body.contains(&failed) && mail.body.contains(&uncertain));

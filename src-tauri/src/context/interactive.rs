@@ -545,7 +545,15 @@ mod tests {
         let current = delegation::latest(db, &f.home(), &target).unwrap().unwrap();
         assert_ne!(current.message_id, event);
         assert_eq!(db.mailbox_unread(&recipient).unwrap(), 1);
-        db.mailbox_delete(&recipient, &current.message_id, 1)
+        assert!(db
+            .mailbox_delete(&recipient, &current.message_id, 1)
+            .is_err());
+        // Simulate removal outside the protected desktop edit path.
+        db.write()
+            .execute(
+                "DELETE FROM mailbox_messages WHERE id=?",
+                [&current.message_id],
+            )
             .unwrap();
         assert!(!send(&recipient).unwrap());
         assert_eq!(db.mailbox_unread(&recipient).unwrap(), 0);

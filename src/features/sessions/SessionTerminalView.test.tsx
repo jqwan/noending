@@ -23,7 +23,7 @@ vi.mock("../../api", () => ({
     terminalList: vi.fn().mockResolvedValue([]),
     terminalNotifications: vi.fn(async (terminalId: string) => ({ terminal_id: terminalId, session_id: "s", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, draft_revision: null, waiting: false, identity_revision: 0, managed: false, writing:false, error:null })),
     terminalSetManaged: vi.fn(),
-    mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}), mailboxSend: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(), mailboxEdit: vi.fn(),
+    mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(), mailboxEdit: vi.fn(),
     getToolStatus: vi.fn().mockResolvedValue({ codex: { terminal_cli: true } }),
     getSessionDetail: vi.fn().mockResolvedValue({
       session: { agent: "codex", source_kind: "codex", archived_at: null, title: "会话" },
@@ -974,7 +974,7 @@ it("collapses the status sidebar without changing ownership or losing a composer
   const input = await screen.findByRole("textbox", { name: "发送消息" });
   const sidebar = screen.getByRole("complementary", { name: "终端详情栏" });
   expect(within(sidebar).queryByRole("textbox", { name: "发送消息" })).toBeNull();
-  expect(within(sidebar).getByRole("button", { name: "写信" })).toBeTruthy();
+  expect(within(sidebar).queryByRole("button", { name: "写信" })).toBeNull();
   fireEvent.change(input, { target: { value: "keep this draft" } });
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.queryByRole("complementary", { name: "终端详情栏" })).toBeNull();
@@ -1170,7 +1170,7 @@ it("preserves an unsent terminal draft when its Session gets a replacement termi
 it("keeps the unread mailbox and its focus when returning before notification state arrives", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ id: "mail-1", kind:"normal", origin: "user", recipient_session_id: "s1", sender_session_id: null, body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
+    items: [{ id: "mail-1", reply_required:false, replied:false, recipient_session_id: "s1", sender_session_id: "system", body: "待处理消息", created_at: "2026-11-11T00:00:00Z", read_at: null, revision: 1 }],
     total: 1, unread: 1, next_cursor: null,
   });
   const first = renderView();
@@ -1186,14 +1186,14 @@ it("keeps the unread mailbox and its focus when returning before notification st
   expect(screen.getByRole("button", { name: "查看来信：待处理消息" })).toBeTruthy();
   expect(screen.queryByText("对话就绪后可以使用信箱。")).toBeNull();
   expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
-  expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
   const title = screen.getByRole("button", { name: "信箱（1）" });
   title.focus();
 
   await act(async () => { pending.resolve(confirmed); });
   expect(document.activeElement).toBe(title);
   expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
-  expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", false);
+  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
 
   // A real unbind clears the old mailbox immediately and waits for confirmation.
   pushIdentity(null, 2);

@@ -749,24 +749,16 @@ export interface WorkspaceMailbox {
   contacts: WorkspaceContact[];
   sent: WorkspaceReceipt[];
 }
-export interface WorkspaceQueued {
-  message_id: string;
-  session: string;
-  created_at: string;
-  status: "queued";
-}
-
 export interface MailboxMessage {
-  dispatch_answered?: boolean;
-  kind: import("./features/sessions/mailboxOrigin").MailKind;
+  replied: boolean;
+  reply_required: boolean;
   feedback?: import("./features/sessions/mailboxOrigin").MailFeedback | null;
-  origin: import("./features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?: string | null;
   reply_to?: string | null;
   remote_contact?: WorkspaceContact;
   id: string;
   recipient_session_id: string;
-  sender_session_id: string | null;
+  sender_session_id: string;
   /** 本机发件会话的当前信息。peer: 地址只能在该收件会话的工作区联系人中解析。 */
   sender?: { title: string | null; agent: AgentTool };
   body: string;

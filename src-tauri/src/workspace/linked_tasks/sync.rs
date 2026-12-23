@@ -122,7 +122,7 @@ fn export_conn(
     let exclusions = modern && exclusions;
     let mut orders = vec![];
     let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.automatic,k.requested_tool FROM dispatches d
- JOIN mailbox_messages m ON m.id=d.message_id AND m.kind='instruction'
+ JOIN mailbox_messages m ON m.id=d.message_id AND m.reply_to IS NULL
  JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
  AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')

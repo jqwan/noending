@@ -829,13 +829,11 @@ fn mailbox_peers_preserve_remote_scope_without_local_authority() {
     let empty = local.ok("mailbox_peers", json!({}));
     assert_eq!(empty, json!({"contacts":[],"sent":[]}));
     // Even an identical UUID in both Homes is never a local sender.
-    for (seq, kind, label) in [
-        (1, "remote_session", "远程会话"),
-        (2, "remote_user", "远程用户"),
-    ] {
+    {
+        let (seq, kind, label) = (1, "remote_session", "远程会话");
         let mid = noending_lib::storage::new_id();
-        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,origin,peer_id,remote_id,remote_seq)
-            VALUES(?1,?2,?3,'远程来信','2026-01-01T00:00:00Z',?4,?5,?6,?7)",rusqlite::params![mid,actor,address,kind,peer,noending_lib::storage::new_id(),seq]).unwrap();
+        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id,remote_seq)
+            VALUES(?1,?2,?3,'远程来信','2026-01-01T00:00:00Z',?4,?5,?6)",rusqlite::params![mid,actor,address,peer,noending_lib::storage::new_id(),seq]).unwrap();
         let mail = local.ok("mailbox_read", json!({"session":actor,"message_id":mid}));
         assert_eq!(mail["sender_authority"]["kind"], kind);
         assert!(mail["sender_authority"].get("current_positions").is_none());
@@ -845,7 +843,7 @@ fn mailbox_peers_preserve_remote_scope_without_local_authority() {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title.as_deref(), Some(label));
         assert_eq!(mail["sender_authority"]["link_id"], peer);
-        // Neither ordinary nor user mail may fall back to an identical local UUID.
+        // Remote mail must not fall back to an identical local UUID.
         assert_eq!(
             local.call(
                 "mailbox_reply",
@@ -1012,7 +1010,9 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     assert_eq!(mail["sender_authority"]["kind"], "session");
     assert_eq!(mail["sender_authority"]["session_id"], "sender");
     assert_eq!(mail["body"], "persisted text");
-    assert_eq!(mail["kind"], "normal");
+    assert!(mail.get("kind").is_none() && mail.get("origin").is_none());
+    assert_eq!(mail["reply_required"], true);
+    assert!(mail.get("dispatch_id").is_none());
     for feedback in ["review", "blocked", "normal", "invalid"] {
         assert_eq!(
             recipient.call(
@@ -1089,6 +1089,59 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     );
     assert!(recipient.ok("mailbox_read", read)["read_at"].is_string());
     assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 1);
+    let pending = json!({"state":"pending_reply"});
+    assert_eq!(
+        recipient.ok("mailbox_list", pending.clone())["items"],
+        json!([])
+    );
+    let mut send = |required: bool, request: &str| {
+        sender.ok("mailbox_send",json!({"to":"target","message":"question","reply_required":required,"request_id":request}))
+    };
+    let question = send(true, "question-1");
+    let note = send(false, "notice-1");
+    let batch = recipient.ok("mailbox_receive", json!({"request_id":"questions"}));
+    assert_eq!(batch["items"][0]["id"], question["message_id"]);
+    assert!(batch["hint"].as_str().unwrap().contains("mailbox_reply"));
+    assert_eq!(batch["items"][0]["body"], "question");
+    assert_eq!(batch["items"][1]["id"], note["message_id"]);
+    assert_eq!(batch["items"][1]["reply_required"], false);
+    assert!(batch["items"][0].get("type").is_none());
+    let owed = recipient.ok("mailbox_list", pending.clone());
+    assert_eq!(owed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(owed["items"][0]["id"], question["message_id"]);
+    let follow = recipient.ok(
+        "mailbox_reply",
+        json!({"reply_to":question["message_id"],"message":"clarify","reply_required":true}),
+    );
+    assert_eq!(
+        recipient.ok("mailbox_list", pending.clone())["items"],
+        json!([])
+    );
+    let follow_id = &follow["message_id"];
+    let received = sender.ok("mailbox_receive", json!({"request_id":"follow-up"}));
+    assert_eq!(received["items"][0]["reply_to"], question["message_id"]);
+    assert_eq!(
+        sender.ok("mailbox_list", pending.clone())["items"][0]["id"],
+        *follow_id
+    );
+    sender.ok(
+        "mailbox_reply",
+        json!({"reply_to":follow_id,"message":"done"}),
+    );
+    let end = recipient.ok("mailbox_receive", json!({"request_id":"last"}));
+    assert_eq!(end["items"][0]["reply_to"], *follow_id);
+    assert_eq!(end["items"][0]["reply_required"], false);
+    assert!(end.get("hint").is_none());
+    for client in [&mut sender, &mut recipient] {
+        assert_eq!(
+            client.ok("mailbox_list", pending.clone())["items"],
+            json!([])
+        );
+    }
+    assert_eq!(
+        recipient.ok("mailbox_receive", json!({"request_id":"questions"})),
+        batch
+    );
     let notice = db.mailbox_send("target", None, "请转给 sender").unwrap();
     assert_eq!(
         recipient.call(
@@ -1796,7 +1849,10 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
             for (name, term) in [
                 ("mailbox_read", "mailbox_reply"),
                 ("mailbox_send", "mailbox_peers"),
-                ("mailbox_read", "mark it read"),
+                ("mailbox_read", "标读"),
+                ("mailbox_list", "pending_reply"),
+                ("mailbox_send", "reply_required"),
+                ("mailbox_reply", "reply_required"),
                 ("workspace_tools", "session permissions"),
             ] {
                 let tool = tools.iter().find(|t| t["name"] == name).unwrap();
@@ -2043,7 +2099,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     let letters = pull(&mut next, "pull-handoff");
     assert_eq!(letters.as_array().unwrap().len(), 1);
     let notice = &letters[0];
-    assert_eq!(notice["type"], "normal");
+    assert_eq!(notice["reply_required"], false);
     assert_eq!(notice["from"], "lead");
     assert_eq!(next.ok("mailbox_list", json!({}))["unread"], 0);
     let body = notice["body"].as_str().unwrap();

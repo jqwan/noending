@@ -1574,6 +1574,7 @@ mod tests {
         );
         let send = || {
             Command::MailboxSend(mailbox::Send {
+                reply_required: true,
                 to: other.clone(),
                 message: "desktop delivery".into(),
             })
@@ -1589,6 +1590,7 @@ mod tests {
         assert_eq!(items["items"][0]["id"], result["message_id"]);
         let reply = || {
             Command::MailboxReply(mailbox::Reply {
+                reply_required: false,
                 feedback: None,
                 reply_to: result["message_id"].as_str().unwrap().into(),
                 message: "desktop reply".into(),

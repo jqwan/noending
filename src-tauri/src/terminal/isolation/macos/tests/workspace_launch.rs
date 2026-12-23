@@ -748,21 +748,14 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                     c,
                     &stored.id,
                     "schedule:1",
-                    "noending:schedule",
                     "private-schedule-body",
                 )
             })
             .unwrap();
         }
         if matches!(case, "mail" | "external-mail") {
-            db.mailbox_send_user(
-                &home,
-                None,
-                &stored.id,
-                "unread body, not an event",
-                &crate::storage::new_id(),
-            )
-            .unwrap();
+            db.mailbox_send(&stored.id, None, "unread body, not an event")
+                .unwrap();
         }
         let lead = lead.get_or_insert_with(|| stored.id.clone());
         let work = case.ends_with("work").then(|| {
@@ -886,7 +879,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             let received =
                 crate::mailbox::receive::batch(&db, &stored.id, "receive-order").unwrap();
             assert_eq!(received["items"][0]["id"], d.message_id);
-            assert_eq!(received["items"][0]["type"], "instruction");
+            assert!(received["items"][0]["dispatch_id"].is_string());
             assert_eq!(
                 crate::mailbox::receive::batch(&db, &stored.id, "again").unwrap()["items"],
                 json!([])

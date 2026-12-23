@@ -118,7 +118,7 @@ it("shows message statistics and access to history and mail", async () => {
     message_stats: { user_messages: 5, assistant_messages: 8 },
   }));
 
-  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
   expect(screen.getByText("助手回复 8")).toBeTruthy();

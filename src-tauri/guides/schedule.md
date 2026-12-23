@@ -1,6 +1,6 @@
 # 本会话指令
 
-到期时 NoEnding 生成不可修改的定时信。用 `mailbox_receive {request_id}` 查收，按 `type=schedule` 的 `body` 执行。手动触发直接发送原文。用户委托管理 NoEnding 指令时才写入或触发。ChatGPT 自动化独立，勿两边重复创建。仅限当前核验会话的普通指令，无需会话 ID。`own_schedules` 不含其他会话和全局模板。
+到期时 NoEnding 生成不可修改的定时信。用 `mailbox_receive {request_id}` 查收，按 系统发来的 `body` 执行。手动触发直接发送原文。用户委托管理 NoEnding 指令时才写入或触发。ChatGPT 自动化独立，勿两边重复创建。仅限当前核验会话的普通指令，无需会话 ID。`own_schedules` 不含其他会话和全局模板。
 
 ## 操作
 

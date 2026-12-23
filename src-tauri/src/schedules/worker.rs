@@ -189,7 +189,6 @@ pub(crate) fn deliver_due(c: &Connection, session: &str, now: i64) -> Result<usi
             c,
             session,
             &format!("schedule:{id}:{due_at}"),
-            "noending:schedule",
             &definition.description,
         )?;
         super::require_row(c.execute(
@@ -266,7 +265,7 @@ mod tests {
         db.read()
             .prepare(
                 "SELECT body FROM mailbox_messages WHERE recipient_session_id='s'
-            AND sender_session_id='noending:schedule' AND kind='schedule' ORDER BY seq",
+            AND sender_session_id='system' AND event_key LIKE 'schedule:%' ORDER BY seq",
             )
             .unwrap()
             .query_map([], |row| row.get(0))

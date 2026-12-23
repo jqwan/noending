@@ -141,6 +141,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<crate::mailbox::Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,7 +153,6 @@ struct Sent {
     to: String,
     generation: String,
     created_at: String,
-    user: bool,
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
@@ -313,7 +314,7 @@ impl Link {
             .map(str::to_owned)
             .unwrap_or_else(|| receipt_placeholder(&msg.to));
         json!({"message_id":msg.id,"address":self.address(&msg.to),"workspace":self.name,
-            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to,"kind":"normal","feedback":msg.feedback})
+            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to,"reply_required":msg.reply_required,"feedback":msg.feedback})
     }
 
     fn unshare(&mut self, id: &str) {
@@ -485,48 +486,18 @@ pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<V
     Ok(result)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Outgoing<'a> {
+    Instruction { reply_required: bool },
+    Reply(&'a str, Option<crate::mailbox::Feedback>, bool),
+}
 pub(crate) fn enqueue(
     db: &Db,
     home: &NoEndingHome,
     session: &str,
     address: &str,
     message: &str,
-    user: bool,
-) -> CliResult<Value> {
-    enqueue_message(db, home, session, address, message, user, None)
-}
-
-pub(crate) fn enqueue_reply(
-    db: &Db,
-    home: &NoEndingHome,
-    session: &str,
-    address: &str,
-    message: &str,
-    remote_id: &str,
-    feedback: Option<crate::mailbox::Feedback>,
-) -> CliResult<Value> {
-    if !uuid(remote_id) {
-        return Err(invalid());
-    }
-    enqueue_message(
-        db,
-        home,
-        session,
-        address,
-        message,
-        false,
-        Some((remote_id, feedback)),
-    )
-}
-
-fn enqueue_message(
-    db: &Db,
-    home: &NoEndingHome,
-    session: &str,
-    address: &str,
-    message: &str,
-    user: bool,
-    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
+    outgoing: Outgoing<'_>,
 ) -> CliResult<Value> {
     let (pair, to) = address
         .strip_prefix("peer:")
@@ -536,23 +507,26 @@ fn enqueue_message(
     if !body_ok(message) {
         return Err(invalid());
     }
-    if let Some((id, feedback)) = reply_to {
+    if let Outgoing::Reply(id, feedback, _) = outgoing {
+        if !uuid(id) {
+            return Err(invalid());
+        }
         if feedback.is_some() && !crate::workspace::dispatch::can_report(&db.read(), session, id)? {
             return Err(CliError::new(
                 "invalid_state",
                 "送验或受阻必须回复本人当前有效的工作指令",
             ));
         }
-        let known:bool=db.read().query_row("SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=? AND origin IN ('remote_user','remote_session'))",
+        let known:bool=db.read().query_row("SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=?)",
             [pair,id,session,address],|r|r.get(0))?;
         if !known {
             return Err(denied());
         }
     }
-    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user, reply_to)? {
+    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, outgoing)? {
         return Ok(result);
     }
-    if reply_to.is_some_and(|(_, feedback)| feedback.is_some()) {
+    if matches!(outgoing, Outgoing::Reply(_, Some(_), _)) {
         return Err(denied());
     }
     store(home, true, |s| {
@@ -561,7 +535,7 @@ fn enqueue_message(
             .iter_mut()
             .find(|l| l.id == pair && l.linked && l.shared.contains_key(session))
             .ok_or_else(denied)?;
-        queue(db, link, session, to, message, user, reply_to)
+        queue(db, link, session, to, message, outgoing)
     })
 }
 
@@ -575,8 +549,7 @@ fn queue(
     session: &str,
     to: &str,
     message: &str,
-    user: bool,
-    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
+    outgoing: Outgoing<'_>,
 ) -> CliResult<Value> {
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
@@ -597,16 +570,20 @@ fn queue(
             .ok_or_else(full)?;
         link.sent.remove(idx);
     }
+    let (reply_required, reply_to, feedback) = match outgoing {
+        Outgoing::Instruction { reply_required } => (reply_required, None, None),
+        Outgoing::Reply(id, feedback, required) => (required, Some(id.to_owned()), feedback),
+    };
     link.sent.push(Sent {
-        reply_to: reply_to.map(|(id, _)| id.to_owned()),
-        feedback: reply_to.and_then(|(_, feedback)| feedback),
+        reply_required,
+        reply_to,
+        feedback,
         id: id.clone(),
         seq: link.next,
         from: session.into(),
         to: to.into(),
         generation: contact.generation.clone(),
         created_at: created_at.clone(),
-        user,
         status: Status::Queued,
         body: Some(message.into()),
     });
@@ -807,18 +784,4 @@ pub(crate) async fn workspace_mailbox(
 ) -> Result<Value, String> {
     let db = state.db.clone();
     desktop_work(remote, move |r| routes(&db, &r.home, &session)).await
-}
-#[tauri::command]
-pub(crate) async fn workspace_send(
-    state: State<'_, AppState>,
-    remote: State<'_, RemoteState>,
-    session: String,
-    address: String,
-    message: String,
-) -> Result<Value, String> {
-    let db = state.db.clone();
-    desktop_work(remote, move |r| {
-        enqueue(&db, &r.home, &session, &address, &message, true)
-    })
-    .await
 }

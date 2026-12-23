@@ -120,12 +120,10 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "updated_at",
         ]
     );
-    let kind: (String, bool, String) = db.read().query_row(
-        "SELECT type, [notnull], dflt_value FROM pragma_table_info('mailbox_messages') WHERE name='kind'",
-        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-    ).unwrap();
-    assert_eq!(kind, ("TEXT".into(), true, "'normal'".into()));
     for (table, column) in [
+        ("mailbox_messages", "kind"),
+        ("mailbox_messages", "origin"),
+        ("mailbox_messages", "thread_id"),
         ("dispatches", "instruction"),
         ("mailbox_receive_receipts", "result"),
     ] {
@@ -598,42 +596,19 @@ fn generated_letters_require_a_local_source_and_a_unique_event_per_recipient() {
          VALUES ('a','codex','a','test','a'),('b','codex','b','test','b')",
     )
     .unwrap();
-    let insert = |recipient: &str, kind: &str, sender: Option<&str>, event: Option<&str>| {
+    let insert = |recipient: &str, sender: Option<&str>, key: &str| {
         c.execute(
-            "INSERT INTO mailbox_messages(id,recipient_session_id,kind,sender_session_id,event_key,body,created_at)
-             VALUES(?,?,?,?,?,'letter','stamp')",
-            rusqlite::params![noending::storage::new_id(), recipient, kind, sender, event],
-        )
+        "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,event_key,body,created_at)
+         VALUES(?,?,?,?, 'letter','stamp')",rusqlite::params![noending::storage::new_id(),recipient,sender,key])
     };
-    for invalid in ["review", "blocked"] {
-        assert!(insert("a", invalid, Some("sender"), Some(invalid)).is_err());
-    }
-    assert!(c.execute("INSERT INTO mailbox_messages(id,kind,feedback,sender_session_id,recipient_session_id,body,created_at)
-                        VALUES(?,'normal','review','sender','a','body','now')", [noending::storage::new_id()]).is_err());
-    for (kind, sender) in [
-        ("system", "noending:system"),
-        ("system", "noending:dispatch"),
-        ("schedule", "noending:schedule"),
-    ] {
-        let event = Some(sender);
-        insert("a", kind, Some(sender), event).unwrap();
-        assert!(insert("a", kind, Some(sender), event).is_err());
-        insert("b", kind, Some(sender), event).unwrap();
-        assert!(insert("a", kind, Some(sender), None).is_err());
-        assert!(insert("a", kind, Some(sender), Some(" ")).is_err());
-        assert!(insert("a", kind, None, Some("fresh")).is_err());
-        assert!(insert("a", kind, Some("a"), Some("fresh")).is_err());
-        let wrong_kind = if kind == "schedule" {
-            "system"
-        } else {
-            "schedule"
-        };
-        assert!(insert("a", wrong_kind, Some(sender), Some("fresh")).is_err());
-    }
+    assert!(insert("a", None, "missing").is_err());
+    assert!(insert("a", Some("peer:fake:sender"), "fake").is_err());
+    insert("a", Some("system"), "schedule:1").unwrap();
+    assert!(insert("a", Some("system"), "schedule:1").is_err());
+    insert("b", Some("system"), "schedule:1").unwrap();
     for assignment in [
         "feedback='review'",
-        "origin='remote_session'",
-        "origin='user'",
+        "reply_required=1",
         "reply_to='x'",
         "peer_id='peer'",
         "remote_id='id'",

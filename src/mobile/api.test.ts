@@ -13,12 +13,9 @@ it("uses the independent same-origin API paths, no cache and no reusable token",
   expect(fetcher.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
   await mobileApi.history("session/id", { after_ordinal: 60 });
   expect(fetcher.mock.calls[1][0]).toBe("/api/v1/sessions/session%2Fid/messages?after_ordinal=60&limit=60");
-  await mobileApi.send({ request_id: "req", kind: "session", target: "session/id", action: "send" }, "来信");
-  expect(fetcher.mock.calls[2][0]).toBe("/api/v1/sessions/session%2Fid/mailbox");
-  expect(fetcher.mock.calls[2][1]).toMatchObject({
-    method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { "Content-Type": "application/json" }, body: '{"request_id":"req","body":"来信"}',
-  });
+  await mobileApi.mailbox("session/id");
+  expect(fetcher.mock.calls[2][0]).toBe("/api/v1/sessions/session%2Fid/mailbox?limit=50");
+  expect(fetcher.mock.calls[2][1].method).toBe("GET");
   await mobileApi.sendMessage({ request_id: "direct", kind: "session", target: "session/id", action: "message", delivery: "steer" }, "直接消息");
   expect(fetcher.mock.calls[3][0]).toBe("/api/v1/sessions/session%2Fid/terminal-message");
   expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ request_id: "direct", body: "直接消息", delivery: "steer" });

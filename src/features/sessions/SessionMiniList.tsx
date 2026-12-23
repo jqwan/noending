@@ -2,7 +2,6 @@ import { recentFirst } from "../../components/detailOrder";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import { timeAgo } from "../../components/common";
 import AgentToolIcon from "../../components/AgentToolIcon";
-import Icon from "../../components/Icon";
 import { sessionDisplayTitle, UNTITLED_SESSION, SessionResumeButton } from "./SessionTable";
 import { continueSessionDesktopWithToast, resolveSessionContinueMode, useToolStatus } from "./continueDesktop";
 import { AGENT_TOOL_LABELS, type SessionListItem, type TerminalSummary } from "../../types";
@@ -15,11 +14,10 @@ import type { Route } from "../../app/routes";
  * 主入口打开会话详情，时间是补充信息，继续会话是独立操作；
  * 按最近活动倒序，在固定上限的内容区浏览完整列表。
  */
-export default function SessionMiniList({ sessions, emptyText, navigate, onWrite, terminals: externalTerminals }: {
+export default function SessionMiniList({ sessions, emptyText, navigate, terminals: externalTerminals }: {
   sessions: SessionListItem[];
   emptyText: string;
   navigate: (r: Route) => void;
-  onWrite?: (session: SessionListItem) => void;
   terminals?: TerminalSummary[];
 }) {
   const toolStatus = useToolStatus();
@@ -40,9 +38,6 @@ export default function SessionMiniList({ sessions, emptyText, navigate, onWrite
           meta={<span title={s.last_activity_at ?? s.started_at ?? undefined}>{timeAgo(s.last_activity_at ?? s.started_at)}</span>}
           onOpen={() => navigate({ view: "session", sessionId: s.id, initialTitle: sessionDisplayTitle(s.title), initialTool: s.agent })}
           actions={<>
-            {onWrite && !s.archived_at && <button type="button" className="btn small ghost icon-button"
-              title={`给${sessionDisplayTitle(s.title)}写信 · ${s.id}`} aria-label={`给${sessionDisplayTitle(s.title)}写信`}
-              onClick={() => onWrite(s)}><Icon name="chatPlus" /></button>}
             <SessionResumeButton
               session={s}
               resumeState={resumeStates[s.id]}

@@ -624,13 +624,13 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(db.mailbox_unread_ids("technical").unwrap().is_empty());
     assert!(db.mailbox_arrivals(0).unwrap().is_empty());
     let ordinary = db
-        .mailbox_send("technical", Some(&lead), "【工作指令】普通信件")
+        .mailbox_send("technical", Some(&lead), "【工作指令】伪装成派工的指令")
         .unwrap();
     assert_eq!(
         db.mailbox_unread_ids("technical").unwrap(),
         [ordinary.id.clone()]
     );
-    assert_eq!(ordinary.kind, "normal");
+    assert!(ordinary.reply_required && ordinary.dispatch_id.is_none());
     assert!(db
         .reply_feedback(
             "technical",
@@ -686,7 +686,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
             Some(crate::mailbox::Feedback::Review),
         )
         .unwrap();
-    assert_eq!(more.kind, "normal");
+    assert!(!more.reply_required && more.reply_to.is_some());
     assert_eq!(more.feedback.as_deref(), Some("review"));
     let revision = phase("review");
     assert_eq!(blocked(), false);
@@ -1067,7 +1067,7 @@ fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_acc
     let mail = f.db.mailbox_unread_ids("quality").unwrap();
     assert_eq!(mail.len(), 1);
     let notice = f.db.mailbox_read("quality", &mail[0]).unwrap();
-    assert!(notice.sender_session_id.is_none());
+    assert_eq!(notice.sender_session_id, "system");
     assert!(notice.body.contains("请复核"));
 }
 

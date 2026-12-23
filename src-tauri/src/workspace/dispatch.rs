@@ -86,15 +86,16 @@ CREATE INDEX IF NOT EXISTS dispatch_feedback ON dispatch_replies(dispatch_id,cre
 CREATE TABLE IF NOT EXISTS dispatch_reconcile (
  message_id TEXT PRIMARY KEY, original_id TEXT NOT NULL,created_at TEXT NOT NULL
 );
-CREATE TRIGGER IF NOT EXISTS instruction_immutable BEFORE UPDATE OF body,kind,sender_session_id ON mailbox_messages
- WHEN old.kind='instruction' OR new.kind='instruction' BEGIN
+CREATE TRIGGER IF NOT EXISTS instruction_immutable BEFORE UPDATE OF body,reply_to,sender_session_id,reply_required ON mailbox_messages
+ WHEN EXISTS(SELECT 1 FROM dispatches WHERE message_id=old.id) BEGIN
  SELECT RAISE(ABORT,'immutable instruction');
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_delete_letter AFTER DELETE ON dispatches BEGIN
- DELETE FROM mailbox_messages WHERE id=old.message_id AND kind='instruction';
+ DELETE FROM mailbox_messages WHERE id=old.message_id AND reply_to IS NULL;
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_detach_session BEFORE DELETE ON sessions BEGIN
- UPDATE mailbox_messages SET recipient_session_id=NULL WHERE recipient_session_id=old.id AND kind='instruction';
+ UPDATE mailbox_messages SET recipient_session_id=NULL WHERE recipient_session_id=old.id AND reply_to IS NULL
+ AND EXISTS(SELECT 1 FROM dispatches WHERE message_id=mailbox_messages.id);
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON dispatches
  WHEN new.delivery IN ('failed','revoked') AND new.attempted_at IS NULL AND new.confirmed_at IS NULL
@@ -102,7 +103,7 @@ CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON 
  AND NOT EXISTS(SELECT 1 FROM dispatch_replies WHERE dispatch_id=new.id)
  BEGIN
  UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=new.message_id AND recipient_session_id=new.target_session_id
- AND read_at IS NULL AND kind='instruction';
+ AND read_at IS NULL AND reply_to IS NULL;
  END;
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
@@ -110,10 +111,17 @@ CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
  recipient_session_id TEXT
 );
 CREATE VIEW IF NOT EXISTS visible_mailbox_messages AS
- SELECT m.*,coalesce(d.id,r.dispatch_id) AS dispatch_id
+ SELECT m.*,coalesce(d.id,r.dispatch_id) AS dispatch_id,
+   (m.remote_reply_id IS NOT NULL OR
+    EXISTS(SELECT 1 FROM mailbox_messages a WHERE a.reply_to=m.id AND a.peer_id IS NULL
+           AND a.sender_session_id=m.recipient_session_id AND a.recipient_session_id=m.sender_session_id) OR
+    (d.id IS NOT NULL AND (
+      EXISTS(SELECT 1 FROM dispatch_replies a WHERE a.dispatch_id=d.id) OR
+      EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=m.id)
+    ))) AS replied
  FROM mailbox_messages m LEFT JOIN dispatches d ON d.message_id=m.id
  LEFT JOIN dispatch_replies r ON r.message_id=m.id
- WHERE m.recipient_session_id IS NOT NULL AND ((d.id IS NULL AND m.kind!='instruction')
+ WHERE m.recipient_session_id IS NOT NULL AND (d.id IS NULL
  OR d.delivery='delivered' OR d.confirmed_at IS NOT NULL);
 "#;
 
@@ -262,20 +270,10 @@ pub(super) fn insert_instruction(
     body: &str,
     link: Option<&str>,
 ) -> Result<()> {
-    c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,kind,origin,peer_id,remote_id)
-       VALUES(?1,?2,?3,?4,?5,'instruction',?6,?7,?8)",
-       params![id,to,from,body,now(),if link.is_some() {"remote_session"} else {"local"},link,link.map(|_|id)])?;
-    Ok(())
+    crate::storage::mailbox::insert_order(c, id, to, from, body, link)
 }
 
-fn letter(
-    c: &Connection,
-    task: &str,
-    item: &str,
-    args: &Value,
-    id: &str,
-    round: i64,
-) -> Result<String> {
+fn letter(c: &Connection, task: &str, item: &str, args: &Value, round: i64) -> Result<String> {
     let (name,title,description):(String,String,String)=c.query_row(
         "SELECT t.title,i.title,i.description FROM workstreams t JOIN task_items i ON i.task_id=t.id WHERE t.id=? AND i.id=?",
         params![task,item],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -290,7 +288,6 @@ fn letter(
             body.push_str(&format!("\n\n{label}\n{}", content.trim()));
         }
     }
-    body.push_str(&format!("\n\n用 workspace_tools guide=execution 查本轮执行指南。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请调用 mailbox_reply，传 reply_to={id}、message 和唯一 request_id。交付加 feedback=review，写明改动、已验证和未验证项。受阻加 feedback=blocked 并说明原因。普通反馈省略 feedback。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
     let text = body.replace("\r\n", "\n");
     if text.len() > 65536
         || text
@@ -419,7 +416,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     }
     let id = new_id();
     let mid = new_id();
-    let input = letter(tx, task, item, args, &mid, round)?;
+    let input = letter(tx, task, item, args, round)?;
     // An unassigned order or an outgoing peer order has no local inbox yet.
     let recipient = (auto.is_none() && !to.starts_with("peer:")).then_some(to);
     insert_instruction(tx, &mid, recipient, session, &input, None)?;
@@ -521,7 +518,7 @@ fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
  "SELECT coalesce(task_id,''),coalesce(item_id,''),sender_session_id,workspace_id,project_id,path_id FROM dispatches
  WHERE id=?1 AND message_id=?2 AND target_session_id=?3 AND active=1
  AND ((?4 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?4 AND delivery='queued' AND attempted_at IS NULL))
- AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.kind='instruction' AND m.sender_session_id=dispatches.sender_session_id)",
+ AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.reply_to IS NULL AND m.sender_session_id=dispatches.sender_session_id)",
  params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
     check_selection(c, &d.message_id, &d.target_session_id)?;
     if task.is_empty() {
@@ -750,8 +747,8 @@ fn attach(
  AND t.lead_session_id IS d.sender_session_id AND i.status IN ('pending','active'))
  FROM dispatches d JOIN workstreams t ON t.id=d.task_id JOIN task_items i ON i.id=d.item_id
  JOIN mailbox_messages m ON m.id=?2 AND m.sender_session_id=?3 AND m.recipient_session_id=?4
- WHERE m.reply_to=?1 AND ((m.origin='local' AND m.peer_id IS NULL) OR
- (m.origin='remote_session' AND d.target_session_id LIKE 'peer:'||m.peer_id||':%' AND m.remote_id IS NOT NULL))
+ WHERE m.reply_to=?1 AND ((m.peer_id IS NULL) OR
+ (d.target_session_id LIKE 'peer:'||m.peer_id||':%' AND m.remote_id IS NOT NULL))
  AND d.workspace_id=(SELECT value FROM settings WHERE key='dispatch.workspace_id')
  AND d.message_id=?1 AND d.sender_session_id=?4 AND d.target_session_id=?3 AND d.attempted_at IS NOT NULL",
  params![original,reply,sender,recipient])?;
@@ -790,7 +787,7 @@ pub(crate) fn reconcile(
         .query_row(
             "SELECT d.message_id,d.target_session_id,d.sender_session_id,r.message_id IS NOT NULL
          FROM dispatches d JOIN mailbox_messages m ON m.id=?3 AND m.reply_to=d.message_id
-           AND ((m.origin='local' AND m.peer_id IS NULL) OR (m.origin='remote_session' AND d.target_session_id LIKE 'peer:'||m.peer_id||':%' AND m.remote_id IS NOT NULL)) AND m.sender_session_id=d.target_session_id
+           AND ((m.peer_id IS NULL) OR (d.target_session_id LIKE 'peer:'||m.peer_id||':%' AND m.remote_id IS NOT NULL)) AND m.sender_session_id=d.target_session_id
            AND m.recipient_session_id=d.sender_session_id
          LEFT JOIN dispatch_replies r ON r.message_id=m.id AND r.dispatch_id=d.id
          LEFT JOIN dispatch_reconcile q ON q.message_id=m.id AND q.original_id=d.message_id
@@ -843,7 +840,7 @@ fn valid_instruction(
          FROM dispatches d JOIN mailbox_messages m ON m.id=d.message_id
          WHERE d.message_id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL
          AND d.delivery IN ('sending','queued','uncertain','delivered') AND (d.feedback='none' OR (?3 AND d.feedback='replied'))
-         AND m.kind='instruction' AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id
+         AND m.reply_to IS NULL AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id
          AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=m.id)",
          params![message,session,follow_up], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
             (r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?)))).optional()?;
@@ -1158,10 +1155,10 @@ pub(crate) mod tests {
         let all = db.mailbox_list("x", "all", None, 10).unwrap();
         assert_eq!((all.total, all.unread, all.items.len()), (1, 0, 1));
         assert_eq!(all.items[0].id, d.message_id);
-        assert!(all.items[0].dispatch_answered);
+        assert!(all.items[0].replied);
         let headers =
             serde_json::to_value(db.mailbox_headers("x", "all", None, 10).unwrap()).unwrap();
-        assert_eq!(headers["items"][0]["dispatch_answered"], true);
+        assert_eq!(headers["items"][0]["replied"], true);
         let hits = crate::search::messages::mailbox(db, "x", &d.message_id).unwrap();
         assert_eq!(hits.items.len(), 1);
         assert_eq!(hits.items[0].id, d.message_id);
@@ -1172,7 +1169,7 @@ pub(crate) mod tests {
         let original = db.mailbox_read("x", &d.message_id).unwrap();
         assert_ne!(original.body, d.instruction);
         assert!(original.body.contains("核对 \"原文\""));
-        assert!(original.dispatch_answered);
+        assert!(original.replied);
         assert_eq!((original.read_at, original.revision), (None, 1));
         assert!(db
             .mailbox_list("x", "read", None, 10)
@@ -1218,11 +1215,7 @@ pub(crate) mod tests {
             claim(&db, &d, false).unwrap();
             finish(&db, &d.id, "delivered", "native input").unwrap();
             assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
-            assert!(
-                !db.mailbox_read("x", &d.message_id)
-                    .unwrap()
-                    .dispatch_answered
-            );
+            assert!(!db.mailbox_read("x", &d.message_id).unwrap().replied);
             if link_fails {
                 db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'temporary'); END;").unwrap();
             }
@@ -1233,7 +1226,7 @@ pub(crate) mod tests {
                 db.write().execute_batch("DROP TRIGGER fail_link").unwrap();
                 assert_eq!(state(&db, &d.id).1, "none");
             }
-            assert!(!first.dispatch_answered);
+            assert!(!first.replied);
             check_feedback_inbox(&db, &d);
             assert_eq!(db.mailbox_unread_ids("s").unwrap(), [first.id.clone()]);
             assert_eq!(db.mailbox_wait_probe("s").unwrap(), (true, 1));
@@ -1248,7 +1241,7 @@ pub(crate) mod tests {
             }
             let marked = db.mailbox_mark("x", &d.message_id, 1, true).unwrap();
             assert!(marked.read_at.is_some());
-            assert!(marked.dispatch_answered);
+            assert!(marked.replied);
             assert_eq!(
                 db.mailbox_list("x", "read", None, 1).unwrap().items.len(),
                 1
@@ -1263,7 +1256,7 @@ pub(crate) mod tests {
             assert_eq!(page["status"], "messages");
             assert_eq!(page["items"][0]["id"], fresh.id);
             assert!(page["items"][0].get("body").is_none());
-            assert_eq!(page["items"][0]["dispatch_answered"], false);
+            assert_eq!(page["items"][0]["replied"], false);
             assert_eq!(
                 (page["total"].as_i64(), page["unread"].as_i64()),
                 (Some(2), Some(1))

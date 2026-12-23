@@ -24,7 +24,7 @@ function source(origin: string) {
     if (path === "/sessions/same") return session;
     if (path === "/sessions/same/resume") { session.live = true; return { session_id: "same", already_live: false }; }
     if (path.startsWith("/sessions/same/mailbox")) return body ? { message_id: "letter" }
-      : { items: [{ id: "letter", origin: "local", kind: "schedule", sender_session_id: "noending:schedule", body: "信件预览", created_at: "", read_at: null }],
+      : { items: [{ id: "letter", reply_required:false,replied:false,sender_session_id:"system", body: "信件预览", created_at: "", read_at: null }],
         total: 1, unread: 1, next_cursor: null };
     if (path.startsWith("/history-search?")) return { items: [
       { id: "found", title: "同名会话", session_id: "same", ordinal: 103, snippet: "早期记录" },
@@ -350,19 +350,9 @@ it("keeps the desktop history and mailbox separate, and resumes old peers withou
   expect(within(screen.getByRole("dialog")).getByText("信件预览")).toBeTruthy();
   const letter = within(screen.getByRole("dialog"));
   letter.getByText("NoEnding");
-  letter.getByText("定时指令");
   expect(letter.queryByText(/发件会话 ID|noending:/)).toBeNull();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭弹窗" }));
-  fireEvent.click(button("写信"));
-  fireEvent.change(screen.getByLabelText("信件正文"), { target: { value: "信件草稿" } });
-  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭弹窗" }));
-  fireEvent.click(button(/同名会话.*beta/));
-  await screen.findByText("历史 " + beta);
-  fireEvent.click(button(/同名会话.*alpha/));
-  fireEvent.click(await screen.findByRole("button", { name: "写信" }));
-  expect(screen.getByLabelText("信件正文")).toHaveProperty("value", "信件草稿");
-  fireEvent.click(button("发信"));
-  await waitFor(() => expect(a.call).toHaveBeenCalledWith("/sessions/same/mailbox", expect.objectContaining({ body: "信件草稿" }), "device1"));
+  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
   expect(b.call.mock.calls.every(([,body]) => !body)).toBe(true);
   fireEvent.click(button("历史消息"));
   await screen.findByText("历史 " + alpha);

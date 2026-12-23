@@ -3,7 +3,7 @@ use crate::{
     cli::{CliError, CliResult},
     error::Result,
     schedules,
-    storage::{now, Db},
+    storage::{mailbox::REMINDABLE, now, Db},
     workspace::dispatch,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -23,10 +23,7 @@ pub(crate) fn pending(db: &Db, session: &str) -> Result<bool> {
     )",[session],|r|r.get(0))?)
 }
 
-const LETTER_COLUMNS: &str = "m.id,m.kind,CASE
-    WHEN m.kind IN ('system','schedule') THEN 'NoEnding'
-    WHEN m.origin IN ('user','remote_user') THEN m.origin
-    ELSE coalesce(m.sender_session_id,'user') END,m.body,m.created_at,m.reply_to,m.feedback,m.seq";
+const LETTER_COLUMNS: &str = "m.id,m.sender_session_id,m.body,m.created_at,m.reply_to,m.feedback,m.seq,m.reply_required,d.id";
 
 struct Batch {
     items: Vec<Letter>,
@@ -37,6 +34,11 @@ struct Batch {
 impl Batch {
     fn value(&self) -> Value {
         let mut result = json!({"items":self.items,"more":self.more});
+        if self.items.iter().any(|m| m.reply_required) {
+            result["hint"] = json!(super::reply_hint(
+                self.items.iter().any(|m| m.dispatch_id.is_some())
+            ));
+        }
         if let Some(ms) = self.retry_after_ms {
             result["retry_after_ms"] = json!(ms);
         }
@@ -96,7 +98,7 @@ pub(crate) fn receipt(c: &Connection, session: &str, id: &str) -> CliResult<Opti
     if let Some(refs) = refs {
         let mut stmt = c.prepare_cached(&format!(
             "SELECT {LETTER_COLUMNS} FROM json_each(?1) refs
-             JOIN mailbox_messages m ON m.seq=refs.value
+             JOIN mailbox_messages m ON m.seq=refs.value LEFT JOIN dispatches d ON d.message_id=m.id
              WHERE m.recipient_session_id=?2 ORDER BY refs.key"
         ))?;
         page.items = stmt
@@ -155,8 +157,9 @@ struct Letter {
     #[serde(skip)]
     seq: i64,
     id: String,
-    #[serde(rename = "type")]
-    kind: String,
+    reply_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_id: Option<String>,
     from: String,
     body: String,
     created_at: String,
@@ -168,14 +171,15 @@ struct Letter {
 
 fn letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<Letter> {
     Ok(Letter {
-        seq: row.get(7)?,
+        seq: row.get(6)?,
+        reply_required: row.get(7)?,
+        dispatch_id: row.get(8)?,
         id: row.get(0)?,
-        kind: row.get(1)?,
-        from: row.get(2)?,
-        body: row.get(3)?,
-        created_at: row.get(4)?,
-        reply_to: row.get(5)?,
-        feedback: row.get(6)?,
+        from: row.get(1)?,
+        body: row.get(2)?,
+        created_at: row.get(3)?,
+        reply_to: row.get(4)?,
+        feedback: row.get(5)?,
     })
 }
 
@@ -192,11 +196,11 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
         FROM mailbox_messages m LEFT JOIN dispatches d ON d.message_id=m.id
         LEFT JOIN dispatch_control k ON k.dispatch_id=d.id
         WHERE m.recipient_session_id=?1 AND (
-        (m.kind!='instruction' AND m.read_at IS NULL) OR
-        (m.kind='instruction' AND d.target_session_id=?1 AND d.active=1
+        (d.id IS NULL AND m.read_at IS NULL AND {REMINDABLE}) OR
+        (m.reply_to IS NULL AND d.target_session_id=?1 AND d.active=1
          AND d.attempted_at IS NOT NULL AND k.accepted_at IS NULL AND d.feedback='none'))
-        ORDER BY CASE WHEN m.kind='system' AND m.event_key LIKE 'recovery:%' THEN 0
-        WHEN m.kind='instruction' THEN 1 ELSE 2 END,m.seq",
+        ORDER BY CASE WHEN m.sender_session_id='system' AND m.event_key LIKE 'recovery:%' THEN 0
+        WHEN d.id IS NOT NULL THEN 1 ELSE 2 END,m.seq",
     ))?;
     let mut items = Vec::new();
     let mut bytes = 0;
@@ -204,7 +208,7 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
     for row in stmt.query_map([session], letter)? {
         let item = row?;
         let id = &item.id;
-        if item.kind == "instruction" && !dispatch::actionable(c, session, id)? {
+        if item.dispatch_id.is_some() && !dispatch::actionable(c, session, id)? {
             continue;
         }
         bytes += serde_json::to_vec(&item)?.len();
@@ -218,7 +222,7 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
     let stamp = now();
     for item in &items {
         let id = &item.id;
-        if item.kind == "instruction" && !dispatch::automatic::acknowledge_in(c, session, id)? {
+        if item.dispatch_id.is_some() && !dispatch::automatic::acknowledge_in(c, session, id)? {
             return Err(crate::error::other("工作指令已变更，请重新收信"));
         }
         c.execute("UPDATE mailbox_messages SET read_at=?,revision=revision+1 WHERE recipient_session_id=? AND id=? AND read_at IS NULL",params![stamp,session,id])?;
@@ -235,6 +239,21 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
 mod tests {
     use super::*;
     use crate::workspace::dispatch::tests::fixture;
+    #[test]
+    fn replying_from_a_header_removes_the_original_from_both_reminder_and_receive_queues() {
+        let (_dir, db, _) = fixture();
+        let original = db.mailbox_send("x", Some("s"), "question").unwrap();
+        assert_eq!(db.mailbox_unread_ids("x").unwrap(), [original.id.clone()]);
+        db.mailbox_reply_local("x", &original.id, "done").unwrap();
+        assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
+        assert_eq!(
+            db.tx(|c| collect(c, "x", 120)).unwrap().value()["items"],
+            json!([])
+        );
+        let saved = db.mailbox_read("x", &original.id).unwrap();
+        assert!(saved.replied && saved.read_at.is_none());
+    }
+
     #[test]
     fn receive_verifies_orders_and_returns_each_letter_once() {
         let (_dir, db, args) = fixture();
@@ -256,12 +275,18 @@ mod tests {
         let a = page["items"].as_array().unwrap();
         assert_eq!(a.len(), 3, "{page}");
         assert_eq!(a[0]["id"], d.message_id);
-        assert_eq!(a[0]["type"], "instruction");
+        assert!(page["hint"].as_str().unwrap().contains("feedback=review"));
+        assert!(!a[0]["body"].as_str().unwrap().contains("mailbox_reply"));
+
         assert_eq!(a[1]["id"], mail.id);
-        assert_eq!(a[1]["type"], "normal");
-        assert_eq!(a[1]["from"], "user");
-        assert_eq!(a[2]["type"], "schedule");
-        assert_eq!(a[2]["from"], "NoEnding");
+        assert_eq!(a[0]["reply_required"], true);
+        assert_eq!(a[0]["dispatch_id"], d.id);
+
+        assert_eq!(a[1]["reply_required"], false);
+        assert!(a[1].get("dispatch_id").is_none());
+        assert_eq!(a[1]["from"], "system");
+
+        assert_eq!(a[2]["from"], "system");
         assert_eq!(a[2]["body"], "定时内容");
         dispatch::finish(&db, &d.id, "queued", "late").unwrap();
         assert!(!pending(&db, "x").unwrap());
@@ -296,7 +321,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert_eq!(poll("x")["items"][0]["type"], "instruction");
+        assert!(poll("x")["items"][0]["dispatch_id"].is_string());
         assert_eq!(poll("x")["more"], false);
     }
 

@@ -112,7 +112,7 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
 fn seen(c: &rusqlite::Connection, session: &str, id: &str) -> Result<bool> {
     Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM mailbox_messages
-         WHERE recipient_session_id=? AND event_key=? AND kind='system' AND read_at IS NOT NULL)",
+         WHERE recipient_session_id=? AND event_key=? AND sender_session_id='system' AND read_at IS NOT NULL)",
         rusqlite::params![session, format!("recovery:{id}")],
         |r| r.get(0),
     )?)
@@ -144,14 +144,8 @@ fn enqueue(db: &crate::storage::Db, session: &str, e: &Entry) -> Result<Option<S
         return Ok(None);
     };
     db.tx(|c| {
-        crate::storage::mailbox::insert_notice(
-            c,
-            session,
-            &format!("recovery:{}", e.id),
-            "noending:system",
-            &text,
-        )
-        .map(|(id, _)| Some(id))
+        crate::storage::mailbox::insert_notice(c, session, &format!("recovery:{}", e.id), &text)
+            .map(|(id, _)| Some(id))
     })
 }
 
@@ -382,7 +376,6 @@ mod tests {
         let pull = |s, id| crate::mailbox::receive::batch(&db, s, id).unwrap();
         assert_eq!(pull("x", "other")["items"], json!([]));
         let first = pull("s", "first");
-        assert_eq!(first["items"][0]["type"], "system");
         assert_eq!(first["items"][0]["id"], id);
         assert_eq!(first["items"].as_array().unwrap().len(), 1);
         assert_eq!(first, pull("s", "first"));

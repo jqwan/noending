@@ -31,14 +31,13 @@ export type HistoryPage = {
   tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
 };
 export type Letter = {
-  dispatch_answered?: boolean;
-  kind: import("../features/sessions/mailboxOrigin").MailKind;
+  replied: boolean;
+  reply_required: boolean;
   feedback?: import("../features/sessions/mailboxOrigin").MailFeedback | null;
-  origin: import("../features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;
   id: string; body: string; created_at: string; read_at: string | null;
-  sender_session_id: string | null; revision: number;
+  sender_session_id: string; revision: number;
 };
 export type LettersPage = { items: Letter[]; next_cursor: number | null; unread: number; total?: number };
 export type Status = {
@@ -49,7 +48,7 @@ export type Status = {
   device_id?: string | null;
 };
 export type IntentRecord = { request_id: string; kind: "session"; target: string } & (
-  { action: "send" | "resume" } | { action: "message"; delivery: TerminalMessageDelivery }
+  { action: "resume" } | { action: "message"; delivery: TerminalMessageDelivery }
 );
 export type Receipt = {
   status: "running" | "completed" | "interrupted";
@@ -70,7 +69,6 @@ export interface MobileApi {
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
   mailbox(id: string, cursor?: number): Promise<LettersPage>;
-  send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
   sendMessage(intent: Extract<IntentRecord, { action: "message" }>, body: string): Promise<{ session_id: string }>;
   resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;
   receipt(requestId: string): Promise<Receipt>;

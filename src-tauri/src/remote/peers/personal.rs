@@ -179,8 +179,7 @@ pub(super) fn enqueue(
     pair: &str,
     to: &str,
     message: &str,
-    user: bool,
-    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
+    outgoing: Outgoing<'_>,
 ) -> CliResult<Option<Value>> {
     if !exists(home) {
         return Ok(None);
@@ -192,7 +191,7 @@ pub(super) fn enqueue(
         if !c.link.online() {
             return Err(denied());
         }
-        queue(db, &mut c.link, session, to, message, user, reply_to).map(Some)
+        queue(db, &mut c.link, session, to, message, outgoing).map(Some)
     })
 }
 
@@ -214,16 +213,20 @@ pub(in crate::remote) fn label_inbox(home: &NoEndingHome, page: &mut Value) {
     let Some(items) = page["items"].as_array_mut() else {
         return;
     };
-    if !items
-        .iter()
-        .any(|m| matches!(m["origin"].as_str(), Some("remote_user" | "remote_session")))
-        || !exists(home)
+    if !items.iter().any(|m| {
+        m["sender_session_id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("peer:"))
+    }) || !exists(home)
     {
         return;
     }
     let _ = channels(home, false, |all| {
         for m in items {
-            if !matches!(m["origin"].as_str(), Some("remote_user" | "remote_session")) {
+            if !m["sender_session_id"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("peer:"))
+            {
                 continue;
             }
             if let Some(c) = m["sender_session_id"]
@@ -686,8 +689,17 @@ mod tests {
         fn routes(&self) -> Value {
             super::super::routes(&self.db, &self.home, &self.session).unwrap()
         }
-        fn send(&self, address: &str, user: bool) -> CliResult<Value> {
-            super::super::enqueue(&self.db, &self.home, &self.session, address, "test", user)
+        fn send(&self, address: &str, notification: bool) -> CliResult<Value> {
+            super::super::enqueue(
+                &self.db,
+                &self.home,
+                &self.session,
+                address,
+                "test",
+                Outgoing::Instruction {
+                    reply_required: !notification,
+                },
+            )
         }
         fn read(&self) -> Value {
             let page = self
@@ -735,6 +747,7 @@ mod tests {
                 &b.home,
                 &b.session,
                 crate::mailbox::Reply {
+                    reply_required: true,
                     feedback: None,
                     reply_to: msg["id"].as_str().unwrap().into(),
                     message: "reply".into(),
@@ -757,9 +770,33 @@ mod tests {
         assert_eq!(a.read()["sender_session_id"], address);
         assert_eq!(a.routes()["sent"][0]["message_id"], sent["message_id"]);
         assert_eq!(a.routes()["sent"][0]["status"], "read");
+        b.pull(&a);
+        assert!(b.read()["replied"].as_bool().unwrap());
+        let follow = a.read();
+        assert_eq!(follow["reply_required"], true);
+        crate::mailbox::reply_as(
+            &a.db,
+            &a.home,
+            &a.session,
+            crate::mailbox::Reply {
+                feedback: None,
+                reply_to: follow["id"].as_str().unwrap().into(),
+                message: "answer".into(),
+                reply_required: false,
+            },
+            Some("follow-answer"),
+            || panic!("remote"),
+        )
+        .unwrap();
+        assert!(b.pull(&a));
+        let answer = b.read();
+        assert_eq!(answer["reply_to"], receipt["message_id"]);
+        assert_eq!(answer["reply_required"], false);
+        a.pull(&b);
+        assert_eq!(a.read()["replied"], true);
         a.send(&address, true).unwrap();
         assert!(b.pull(&a));
-        assert_eq!(b.read()["sender_authority"]["kind"], "remote_user");
+        assert_eq!(b.read()["reply_required"], false);
         assert!(!a.home.runtime_dir.join("remote/peers.json").is_file());
     }
     #[test]

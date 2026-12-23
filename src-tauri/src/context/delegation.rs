@@ -23,7 +23,7 @@ pub(super) fn matches(db: &Db, mail: &str, target: &str, mode: Mode) -> Result<b
         "SELECT EXISTS(SELECT 1 FROM summary_delegations d
         JOIN visible_mailbox_messages m ON m.id=d.message_id AND m.event_key=d.event_key
           AND m.recipient_session_id=d.recipient_session_id
-        WHERE m.origin='user' AND d.message_id=?1 AND d.target_id=?2 AND d.mode=?3)",
+        WHERE m.sender_session_id='system' AND m.peer_id IS NULL AND d.message_id=?1 AND d.target_id=?2 AND d.mode=?3)",
         params![mail, target, mode_name(mode)],
         |r| r.get(0),
     )?)
@@ -115,7 +115,7 @@ pub(crate) fn latest(db: &Db, home: &NoEndingHome, target: &str) -> Result<Optio
          FROM visible_mailbox_messages m JOIN sessions s ON s.id = m.recipient_session_id
          JOIN summary_delegations d ON d.message_id=m.id AND d.event_key=m.event_key
             AND d.recipient_session_id=m.recipient_session_id
-         WHERE d.target_id=?1 AND m.origin='user'
+         WHERE d.target_id=?1 AND m.sender_session_id='system' AND m.peer_id IS NULL
          ORDER BY m.seq DESC LIMIT 1",
             [target],
             |row| {
@@ -175,7 +175,7 @@ pub(crate) fn verify_recipient(db: &Db, mail: &str, actor: &str) -> CliResult<()
         "SELECT EXISTS(SELECT 1 FROM visible_mailbox_messages m
          JOIN summary_delegations d ON d.message_id=m.id AND d.event_key=m.event_key
             AND d.recipient_session_id=m.recipient_session_id
-         WHERE m.id=?1 AND m.recipient_session_id=?2 AND m.origin='user')",
+         WHERE m.id=?1 AND m.recipient_session_id=?2 AND m.sender_session_id='system' AND m.peer_id IS NULL)",
         params![mail, actor],
         |row| row.get(0),
     )?;
