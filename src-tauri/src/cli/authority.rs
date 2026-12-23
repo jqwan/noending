@@ -141,7 +141,7 @@ impl Service {
                 require(access.active_agent && uuid::Uuid::parse_str(id).ok() == access.agent_id)
             }
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
-            WakePull {}
+            MailboxReceive {}
             | SessionControl {
                 command: ControlCommand::Schedule { .. } | ControlCommand::UpgradeInstall { .. },
             } => require(access.active_session),

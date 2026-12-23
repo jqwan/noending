@@ -201,7 +201,7 @@ impl PreparedIdentityBridge {
                 let mut config = server;
                 config["exposure"] = serde_json::json!("deferred");
                 config["toolExposure"] = serde_json::json!({
-                    "wake_pull":"direct", "workspace_tools":"direct"
+                    "mailbox_receive":"direct", "workspace_tools":"direct"
                 });
                 let script = format!(
                     "export default function(pi) {{ pi.registerMcpServer({}, {}); }}\n",
@@ -1676,7 +1676,7 @@ extension({on:(k,h)=>handlers.set(k,h),
       const current={role:"custom",...message};
       const messages=previous ? [previous,current] : [current];
       const visible=(await run("context",{messages})).messages;
-      if(visible.length!==1 || visible[0].role!=="system" || visible[0].content!=="【唤醒】")throw Error("invalid event context");
+      if(visible.length!==1 || visible[0].role!=="system" || visible[0].content!=="📩")throw Error("invalid event context");
       state="switched";
       if((await run("context",{messages})).messages.length)throw Error("wrong session");
       state="ready";
@@ -1732,7 +1732,7 @@ process.stdin.on("data",async bytes=>{
         assert!(!submit_pi_event(inbox(), "other").unwrap());
         for packet in [
             serde_json::json!({"session":"target","text":"private command"}),
-            serde_json::json!({"session":"target","text":"【唤醒】","extra":"private"}),
+            serde_json::json!({"session":"target","text":"📩","extra":"private"}),
             serde_json::json!({"session":"target","message_id":crate::storage::new_id()}),
         ] {
             assert!(!submit_pi_packet(inbox(), packet).unwrap());
@@ -1762,7 +1762,7 @@ process.stdin.on("data",async bytes=>{
                 let id = packet["id"].as_str().unwrap();
                 assert_eq!(
                     packet,
-                    serde_json::json!({"id":id,"session":"target","text":"【唤醒】"})
+                    serde_json::json!({"id":id,"session":"target","text":"📩"})
                 );
                 match status {
                     "mismatched" => {

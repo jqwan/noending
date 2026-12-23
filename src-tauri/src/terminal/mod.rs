@@ -260,7 +260,6 @@ pub struct TerminalRegistry {
     notification_actions: Mutex<()>,
     notification_worker: std::sync::atomic::AtomicBool,
     notification_dirty: std::sync::atomic::AtomicBool,
-    #[cfg(any(target_os = "macos", windows))]
     notification_retry: std::sync::atomic::AtomicBool,
     app: Option<AppHandle>,
 }
@@ -324,7 +323,6 @@ impl TerminalRegistry {
             notification_actions: Mutex::new(()),
             notification_worker: std::sync::atomic::AtomicBool::new(false),
             notification_dirty: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(target_os = "macos", windows))]
             notification_retry: std::sync::atomic::AtomicBool::new(false),
             app,
         }
@@ -3812,10 +3810,18 @@ mod tests {
         use activity::ActivityState::*;
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let terminal = registry.for_session(&session).unwrap();
-        let scheduled_prompt = "【定时指令】\n\n核对任务";
-        assert!(!registry
-            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
-            .unwrap());
+        let schedule = || {
+            db.tx(|c| {
+                crate::storage::mailbox::insert_notice(
+                    c,
+                    &session,
+                    &crate::storage::new_id(),
+                    "noending:schedule",
+                    "核对任务",
+                )
+            })
+            .unwrap()
+        };
         registry
             .set_managed(&db, &id, terminal.identity_revision, true)
             .unwrap();
@@ -3830,22 +3836,13 @@ mod tests {
             });
             registry.report_native_identity(&db, &id, &event);
             db.mailbox_send(&session, None, "来信").unwrap();
+            schedule();
             bytes.lock().unwrap().clear();
             registry.check_mailboxes(&db).unwrap();
+            registry.check_mailboxes(&db).unwrap();
             let eligible = matches!(state, Unknown | Idle | Completed);
-            assert_eq!(
-                registry
-                    .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
-                    .unwrap(),
-                eligible
-            );
             let expected = if eligible {
-                let scheduled_prompt = if cfg!(windows) {
-                    "【定时指令】\r\r核对任务"
-                } else {
-                    scheduled_prompt
-                };
-                format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t\x1b[200~{scheduled_prompt}\x1b[201~\t")
+                format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t")
             } else {
                 String::new()
             };
@@ -3855,12 +3852,13 @@ mod tests {
             .set_managed(&db, &id, terminal.identity_revision, false)
             .unwrap();
         assert!(registry.write(&id, "人工输入").is_ok());
-        assert!(!registry
-            .submit_scheduled_prompt(&db, &terminal, scheduled_prompt, || Ok(()))
-            .unwrap());
+        bytes.lock().unwrap().clear();
+        schedule();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
     }
 
-    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "【唤醒】";
+    const EXPECTED_INCOMING_MAIL_REMINDER: &str = "📩";
 
     /// Observe the input at the child end of ConPTY, including control keys
     /// which a successful write to the master alone cannot verify.
@@ -3880,10 +3878,7 @@ mod tests {
             let mut target = target(&registry, &session.id);
             target.agent = agent;
             target.root_native_session_id = Some("managed");
-            let scheduled = "核对任务";
-            let expected = format!(
-                "\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{submit}\x1b[200~{scheduled}\x1b[201~{submit}"
-            );
+            let expected = format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{submit}");
             let cmd = AgentToolCommand {
                 program: "node".into(),
                 args: vec![
@@ -3917,11 +3912,17 @@ mod tests {
             });
             assert!(registry.write(&id, "人工输入").is_err());
             db.mailbox_send(&session.id, None, "来信").unwrap();
+            db.tx(|c| {
+                crate::storage::mailbox::insert_notice(
+                    c,
+                    &session.id,
+                    "schedule:1",
+                    "noending:schedule",
+                    "核对任务",
+                )
+            })
+            .unwrap();
             registry.check_mailboxes(&db).unwrap();
-            let terminal = registry.for_session(&session.id).unwrap();
-            assert!(registry
-                .submit_scheduled_prompt(&db, &terminal, scheduled, || Ok(()))
-                .unwrap());
             let exit = until("managed child exit", || {
                 registry.attach(&id).ok()?.summary.exit_code
             });
@@ -4048,6 +4049,54 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_order_and_mail_share_one_reminder_with_a_bounded_hold() {
+        use crate::workspace::dispatch;
+        let (_dir, db, args) = dispatch::tests::fixture();
+        let registry = registry();
+        registry.initialize_mailboxes(&db).unwrap();
+        db.tx(|tx| dispatch::change(tx, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        let session = &d.target_session_id;
+        dispatch::claim(&db, &d, false).unwrap();
+        db.mailbox_send(session, None, "during dispatch").unwrap();
+        db.tx(|tx| {
+            crate::storage::mailbox::insert_notice(
+                tx,
+                session,
+                "schedule:test",
+                "noending:schedule",
+                "timer",
+            )
+        })
+        .unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(notifications::hint_candidates(&db, session)
+            .unwrap()
+            .is_empty());
+        db.write()
+            .execute(
+                "UPDATE dispatches SET attempted_at=datetime('now','-61 seconds') WHERE id=?",
+                [&d.id],
+            )
+            .unwrap();
+        assert_eq!(
+            notifications::hint_candidates(&db, session).unwrap().len(),
+            2
+        );
+        let result = crate::mailbox::receive::batch(&db, session, "one").unwrap();
+        assert_eq!(result["items"].as_array().unwrap().len(), 3);
+        registry.check_mailboxes(&db).unwrap();
+        assert!(notifications::hint_candidates(&db, session)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            crate::mailbox::receive::batch(&db, session, "next").unwrap()["items"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
     fn agy_resume_keeps_early_mail_until_bracketed_paste_is_ready() {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Antigravity);
         let revision = registry.attach(&id).unwrap().summary.identity_revision;
@@ -4156,8 +4205,16 @@ mod tests {
             assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
             registry.check_mailboxes(&db).unwrap();
             assert!(bytes.lock().unwrap().is_empty());
-            db.mailbox_mark(&session, &first.id, first.revision, true)
-                .unwrap();
+            let receive = |request| crate::mailbox::receive::batch(&db, &session, request).unwrap();
+            let mail = receive("hook");
+            assert_eq!(mail["items"][0]["id"], first.id);
+            assert_eq!(mail["items"][0]["body"], "must stay private");
+            assert_eq!(mail, receive("hook"));
+            assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
+            assert!(!hook("Stop", Completed, false));
+            registry.check_mailboxes(&db).unwrap();
+            assert!(bytes.lock().unwrap().is_empty());
+            assert!(!hook(source, Working, true));
             if agent == AgentTool::Pi {
                 assert!(!hook("mailbox_context_continue", Working, false));
             }
@@ -4279,7 +4336,7 @@ mod tests {
         let registry = registry();
         let db = binding_db();
         let session = ingested_native(&db, AgentTool::ZCode, "desktop-only").id;
-        db.mailbox_send(&session, None, "old").unwrap();
+        let early = db.mailbox_send(&session, None, "early").unwrap();
         registry.initialize_mailboxes(&db).unwrap();
         let m = db.mailbox_send(&session, None, "new").unwrap();
         registry.check_mailboxes(&db).unwrap();
@@ -4288,8 +4345,10 @@ mod tests {
         registry.initialize_mailboxes(&db).unwrap();
         assert_eq!(
             notifications::hint_candidates(&db, &session).unwrap(),
-            HashSet::from([m.id.clone(), later.id.clone()])
+            HashSet::from([early.id.clone(), m.id.clone(), later.id.clone()])
         );
+        db.mailbox_mark(&session, &early.id, early.revision, true)
+            .unwrap();
         db.mailbox_mark(&session, &later.id, later.revision, true)
             .unwrap();
         registry.check_mailboxes(&db).unwrap();
@@ -4313,9 +4372,13 @@ mod tests {
         use notifications::Delivery;
         let db = binding_db();
         let session = ingested_native(&db, AgentTool::Codex, "delivery").id;
-        db.mailbox_send(&session, None, "old unread").unwrap();
+        let early = db
+            .mailbox_send(&session, None, "before first startup")
+            .unwrap();
         let mut state = Delivery::open(&db).unwrap();
-        assert!(state.collect(&db).unwrap().is_empty());
+        let startup = state.collect(&db).unwrap().remove(&session).unwrap();
+        assert_eq!(startup, [early.id]);
+        state.finish(&db, &session, &startup).unwrap();
         let a = db.mailbox_send(&session, None, "first").unwrap();
         let batch = state.collect(&db).unwrap().remove(&session).unwrap();
         assert_eq!(batch, [a.id.clone()]);

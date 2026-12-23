@@ -104,7 +104,7 @@ pub(super) fn still_ready(
 }
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool {
-    matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
+    matches!(kind, ReminderKind::Automatic)
         || (agent == AgentTool::Pi && matches!(kind, ReminderKind::Work(..)))
         || (agent == AgentTool::Codex
             && matches!(kind, ReminderKind::Work(_, d) if windows || d.automatic))
@@ -171,12 +171,10 @@ impl Route {
             if summary.agent == AgentTool::Pi {
                 return Ok(b.pi_inbox(&id).map_or(Self::Wait, |s| Self::Pi(s, id)));
             }
-            let Some(server) = b.events.clone() else {
-                if matches!(kind, ReminderKind::Work(..)) {
-                    return Err(other("unsupported_target: 当前 Windows Codex 不支持原生工作指令，请检查运行工具版本"));
-                }
-                return Ok(Self::Keyboard);
-            };
+            let server = b
+                .events
+                .clone()
+                .ok_or_else(|| other("Codex 本地事件服务不可用，请重新启动内嵌终端。"))?;
             let Some(root) = b.native_root() else {
                 return Ok(Self::Wait);
             };
@@ -206,9 +204,8 @@ impl Route {
                 id,
             )
         };
-        let Some((socket, root)) = binding else {
-            return Ok(Self::Keyboard);
-        };
+        let (socket, root) =
+            binding.ok_or_else(|| other("Codex 本地事件服务不可用，请重新启动内嵌终端。"))?;
         let row = db
             .get_session(session)?
             .ok_or_else(|| other("会话已移除"))?;

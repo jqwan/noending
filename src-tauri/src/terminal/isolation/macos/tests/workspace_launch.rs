@@ -692,8 +692,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             "external-mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
         ),
-        ("external-schedule", "【唤醒】"),
-        ("schedule", "【唤醒】"),
+        ("external-schedule", "📩"),
+        ("schedule", "📩"),
         ("work", order.as_str()),
     ] {
         // Keep the provider port, control socket, trust and client caches
@@ -738,7 +738,19 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             Some(&stored.id),
         );
         registry.initialize_mailboxes(&db).unwrap();
-        if case == "mail" {
+        if matches!(case, "schedule" | "external-schedule") {
+            db.tx(|c| {
+                crate::storage::mailbox::insert_notice(
+                    c,
+                    &stored.id,
+                    "schedule:1",
+                    "noending:schedule",
+                    "private-schedule-body",
+                )
+            })
+            .unwrap();
+        }
+        if matches!(case, "mail" | "external-mail") {
             db.mailbox_send_user(
                 &home,
                 None,
@@ -756,14 +768,9 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             };
             if case.starts_with("external-") {
                 return writer
-                    .automatic_when_idle(
-                        &db,
-                        &stored.id,
-                        // An automatic delivery must never put private schedule text in the turn.
-                        (case != "external-mail").then_some("private-schedule-body"),
-                        || true,
-                        || Ok(()),
-                    )
+                    .remind_when_idle(&db, &stored.id, || {
+                        db.mailbox_unread(&stored.id).unwrap() == 1
+                    })
                     .unwrap();
             }
             if case == "work" {
@@ -792,21 +799,10 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                     r.notification.managed = true;
                 }
             }
-            if case == "mail" {
-                registry.check_mailboxes(&db).unwrap();
-                assert_eq!(db.mailbox_unread(&stored.id).unwrap(), 1);
-                registry.for_session(&stored.id).unwrap().activity.state
-                    == crate::terminal::activity::ActivityState::Working
-            } else {
-                registry
-                    .submit_scheduled_prompt(
-                        &db,
-                        &registry.for_session(&stored.id).unwrap(),
-                        prompt,
-                        || Ok(()),
-                    )
-                    .unwrap()
-            }
+            registry.check_mailboxes(&db).unwrap();
+            assert_eq!(db.mailbox_unread(&stored.id).unwrap(), 1);
+            registry.for_session(&stored.id).unwrap().activity.state
+                == crate::terminal::activity::ActivityState::Working
         };
         if case == "work" || case.starts_with("external-") {
             db.write()

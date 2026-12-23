@@ -84,7 +84,7 @@ pub(crate) enum Command {
     Receipt {
         id: String,
     },
-    WakePull {},
+    MailboxReceive {},
     MailboxPeers,
     MailboxList(crate::mailbox::List),
     MailboxRead(crate::mailbox::Read),
@@ -211,7 +211,7 @@ impl Command {
             self,
             Status
                 | RuntimeList
-                | WakePull {}
+                | MailboxReceive {}
                 | AgentList { .. }
                 | AgentGet { .. }
                 | AgentHealth { .. }
@@ -243,7 +243,7 @@ impl Command {
         }
         matches!(
             self,
-            Self::WakePull {}
+            Self::MailboxReceive {}
                 | Self::MailboxSend(_)
                 | Self::MailboxReply(_)
                 | Self::TaskSpaceWrite { .. }
@@ -433,7 +433,9 @@ impl Service {
                 }
                 crate::session_control::request(&self.home, command, None)
             }
-            Command::WakePull {} => Err(CliError::new("invalid_arguments", "唤醒收件需要请求编号")),
+            Command::MailboxReceive {} => {
+                Err(CliError::new("invalid_arguments", "查收信件需要请求编号"))
+            }
             Command::MailboxPeers => {
                 let session = self.verified_session(None)?;
                 crate::remote::peers::routes(&self.db, &self.home, &session)
@@ -769,8 +771,8 @@ impl Service {
                 &self.home, &self.db, &session, id, &payload, &name, &args,
             );
         }
-        if matches!(command, Command::WakePull {}) {
-            return super::receipts::execute_wake(
+        if matches!(command, Command::MailboxReceive {}) {
+            return super::receipts::execute_receive(
                 super::receipts::Request {
                     db: &self.db,
                     home: &self.home,

@@ -8,7 +8,7 @@ import Icon from "../../components/Icon";
 import { useViewState, viewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, MailboxWriteButton, useMailboxMessages } from "./MailboxMessages";
 import { WorkspaceMailProvider } from "./WorkspaceMail";
-import { remoteOrigin } from "./mailboxOrigin";
+import { noEndingSender } from "./mailboxOrigin";
 import type { Route } from "../../app/routes";
 
 type TerminalProps = {
@@ -70,7 +70,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
         <textarea aria-label="编辑来信" value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} disabled={busy} />
         <div className="mailbox-actions"><button className="btn small" disabled={busy || !editing.text.trim()} onClick={() => void edit(editing.message, editing.text)}>保存</button><button className="btn small ghost" onClick={() => setEditing(null)}>取消</button></div>
       </div> : <MailboxMessagePreview message={m} navigate={navigate} />}
-      {mutable && (m.origin==="local" || m.origin==="user") && !m.dispatch_id && !m.reply_to && !remoteOrigin(m) && <div className="mailbox-actions">
+      {mutable && (m.origin==="local" || m.origin==="user") && !m.dispatch_id && !m.reply_to && m.kind==="normal" && !noEndingSender(m) && <div className="mailbox-actions">
           <button className="btn ghost icon-button small" aria-label="编辑消息" disabled={busy} onClick={() => { setDeleting(null); setEditing({ message: m, text: m.body }); }}><Icon name="edit" /></button>
           {deleting === m.id ? <><button className="btn small danger" disabled={busy} onClick={() => void edit(m, null)}>确认永久删除</button><button className="btn small ghost" onClick={() => setDeleting(null)}>取消</button></>
             : <button className="btn ghost icon-button small" aria-label="删除消息" disabled={busy} onClick={() => { setEditing(null); setDeleting(m.id); }}><Icon name="trash" /></button>}

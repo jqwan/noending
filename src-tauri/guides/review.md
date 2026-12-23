@@ -8,7 +8,7 @@
 
 ## 验收
 
-- 用 `mailbox_read {message_id}` 查阅回信，用 `sender_authority.dispatch_id` 对照本轮。最新有效回信指定 `kind=review` 时，事项显示 `review`。指定 `kind=blocked` 时，事项仍为 `active`，另有 `blocked:true`，先协调解决。两者均由回信决定，勿手动设置。`counts.blocked` 统计受阻事项，`counts.replies` 统计已有回信的有效轮次。
+- 用 `mailbox_receive {request_id}` 收取回信，按 `reply_to` 对照原信。`type=normal` 的 `feedback` 标明送验或受阻。最新有效回信指定 `kind=review` 时，事项显示 `review`。指定 `kind=blocked` 时，事项仍为 `active`，另有 `blocked:true`，先协调解决。两者均由回信决定，勿手动设置。`counts.blocked` 统计受阻事项，`counts.replies` 统计已有回信的有效轮次。
 - 派工验收用 `task_review {task_id,item_id,reply_id,approved}`。核实收尾后传本轮最新有效回信 ID。通过只传 `approved:true`。打回传 `approved:false` 并加 `text` 写补做要求，系统向原会话发新一轮工作信。原目标失效时整次回滚。各轮结果见 `dispatches[].approved`。
 - 自办完成用 `task_review {task_id,item_id,revision,approved:true,text}`，传当前事项版本，结论写在 `text`。事项的 `conclusion` 仅记录自办结论或取消原因。重开后需要派工时另用 `task_assign`。
 - 全部事项通过或注明取消原因，至少一项通过，未决轮次处理完，整体验收后用 `task_close {task_id,version,conclusion}` 交付。

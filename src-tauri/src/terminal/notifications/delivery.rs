@@ -74,11 +74,9 @@ impl Delivery {
         if let Some(state) = Self::load(db)? {
             return Ok(state);
         }
-        // On upgrade old unread mail must not start dozens of sessions.
-        let mut state = Self {
-            through: db.mailbox_frontier()?,
-            ..Default::default()
-        };
+        // The first writer can be a connector before the desktop watcher
+        // starts. Only a durable checkpoint can prove an arrival was seen.
+        let mut state = Self::default();
         state.save(db)?;
         Ok(state)
     }
@@ -128,7 +126,7 @@ impl Delivery {
         unread: &HashSet<String>,
     ) {
         // Pending arrivals have strictly newer sequence numbers. Prune old
-        // IDs against the current recipient, never import an upgrade backlog.
+        // IDs against the current recipient, only retain outstanding deliveries.
         let saved = self.passive.entry(session.to_owned()).or_default();
         saved.retain(|id| unread.contains(id));
         saved.extend(ids);
@@ -200,7 +198,7 @@ impl Delivery {
 }
 
 impl TerminalRegistry {
-    pub(super) fn finish_mail(&self, db: &Db, session: &str, ids: &[String]) -> Result<()> {
+    pub(crate) fn finish_mail(&self, db: &Db, session: &str, ids: &[String]) -> Result<()> {
         self.delivery.lock().unwrap().finish(db, session, ids)
     }
 
@@ -260,10 +258,10 @@ impl TerminalRegistry {
 }
 
 /// A connector can race the arrival watcher. Include both persisted pending
-/// IDs and later arrivals, never the unread backlog from before the upgrade.
+/// IDs and later arrivals, excluding already submitted IDs.
 pub(crate) fn hint_candidates(db: &Db, session: &str) -> Result<HashSet<String>> {
     let unread: HashSet<_> = db.mailbox_unread_ids(session)?.into_iter().collect();
-    if unread.is_empty() {
+    if unread.is_empty() || crate::mailbox::receive::pending(db, session)? {
         return Ok(Default::default());
     }
     let Some(mut saved) = Delivery::load(db)? else {

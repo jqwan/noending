@@ -48,12 +48,17 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
   }
   useEffect(() => {
     let active = true;
-    const subscription = listen<string>("session-schedules-changed", (event) => {
-      if (active && event.payload === sessionId) void sessionSchedules.refresh(sessionId).catch(() => {});
-    }).catch(() => {});
+    const reload = () => {
+      if (active) void sessionSchedules.refresh(sessionId).catch(() => {});
+    };
+    // Receiving mail can also deliver a due instruction before the timer ticks.
+    const subscriptions = [
+      listen<string>("session-schedules-changed", ({ payload }) => { if (payload === sessionId) reload(); }),
+      listen("cli-data-changed", reload),
+    ].map(subscription => subscription.catch(() => {}));
     return () => {
       active = false;
-      void subscription.then((stop) => stop?.());
+      for (const subscription of subscriptions) void subscription.then(stop => stop?.());
     };
   }, [sessionId]);
   return (<>

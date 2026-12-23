@@ -75,8 +75,7 @@ const INBOX: &str = "(SELECT m.*, (m.dispatch_id IS NOT NULL AND EXISTS (
 )) AS dispatch_answered FROM visible_mailbox_messages m) AS inbox";
 // Reopening a session and processing new arrivals must use the same filter.
 // Replies are normal arrivals even though they have a dispatch_id.
-const REMINDABLE: &str = "m.kind!='instruction'
-    AND m.wake_seen=0";
+const REMINDABLE: &str = "m.kind!='instruction'";
 const UNREAD: &str = "read_at IS NULL AND NOT dispatch_answered";
 
 struct Projection<T> {
@@ -310,6 +309,34 @@ impl<'a> Incoming<'a> {
     }
 }
 
+/// Trusted notices are immutable. The occurrence key survives retries even
+/// when the receiving process has already read the letter.
+pub(crate) fn insert_notice(
+    c: &Connection,
+    session: &str,
+    event_key: &str,
+    sender: &str,
+    body: &str,
+) -> Result<(String, bool)> {
+    let kind = match sender {
+        "noending:schedule" => "schedule",
+        "noending:system" | "noending:dispatch" => "system",
+        _ => return Err(other("无效的系统发件人")),
+    };
+    if body.trim().is_empty() || event_key.trim().is_empty() {
+        return Err(other("信件内容或投递编号为空"));
+    }
+    let id = new_id();
+    let inserted=c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,kind,origin,event_key,body,created_at)
+    VALUES(?,?,?,?,'local',?,?,?) ON CONFLICT(recipient_session_id,event_key) DO NOTHING",
+        params![id,session,sender,kind,event_key,body,now()])?;
+    if inserted == 1 {
+        return Ok((id, true));
+    }
+    let existing=c.query_row("SELECT id FROM mailbox_messages WHERE recipient_session_id=? AND event_key=? AND sender_session_id=? AND kind=?",params![session,event_key,sender,kind],|r|r.get(0))?;
+    Ok((existing, false))
+}
+
 pub(crate) fn insert_event_with_id(
     c: &Connection,
     id: &str,
@@ -340,7 +367,7 @@ pub(crate) fn insert_event(
     insert_event_with_id(c, &new_id(), event_key, session, sender, body)
 }
 
-fn active_recipient(c: &Connection, session: &str) -> Result<bool> {
+pub(crate) fn active_recipient(c: &Connection, session: &str) -> Result<bool> {
     Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions s
              LEFT JOIN project_session_membership m ON s.id=m.session_id
@@ -420,7 +447,7 @@ impl Db {
             AND d.target_session_id=?2 AND d.sender_session_id=m.sender_session_id
             AND d.workspace_id=(SELECT value FROM settings WHERE key='dispatch.workspace_id')))",
           params![original,current],|r|r.get::<_,Option<String>>(0))?
-            .filter(|s| s != current && !s.starts_with("peer:"))
+            .filter(|s| s != current && !s.starts_with("peer:") && !s.starts_with("noending:"))
             .ok_or_else(|| other("原信没有可回复的发件会话"))?;
                 if !active_recipient(&tx, &to)? {
                     return Err(other("原发件会话已不可用"));
@@ -878,7 +905,7 @@ impl Db {
             return Err(other("消息已变化，请重新读取"));
         }
         if old.read_at.is_some() != read {
-            tx.execute("UPDATE mailbox_messages SET read_at=?3,wake_seen=CASE WHEN ?3 IS NULL THEN 0 ELSE wake_seen END,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,read.then(now)])?;
+            tx.execute("UPDATE mailbox_messages SET read_at=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,read.then(now)])?;
         }
         let result = message(&tx, session, id)?;
         tx.commit()?;
@@ -898,6 +925,9 @@ impl Db {
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
+        if matches!(old.kind.as_str(), "system" | "schedule") {
+            return Err(other("系统信件和定时指令不可修改或删除"));
+        }
         if old.dispatch_id.is_some()
             || tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM dispatch_reconcile WHERE message_id=?)",
@@ -910,7 +940,7 @@ impl Db {
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));
         }
-        tx.execute("UPDATE mailbox_messages SET body=?3,wake_seen=0,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,body])?;
+        tx.execute("UPDATE mailbox_messages SET body=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,body])?;
         let result = message(&tx, session, id)?;
         tx.commit()?;
         Ok(result)
@@ -919,6 +949,9 @@ impl Db {
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
+        if matches!(old.kind.as_str(), "system" | "schedule") {
+            return Err(other("系统信件和定时指令不可修改或删除"));
+        }
         if old.dispatch_id.is_some()
             || tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM dispatch_reconcile WHERE message_id=?)",
@@ -980,7 +1013,7 @@ mod tests {
                 insert_message(tx, id, "a", None, "body")?;
             }
             tx.execute(
-                "UPDATE mailbox_messages SET wake_seen=1 WHERE id IN (?,?)",
+                "UPDATE mailbox_messages SET read_at=CURRENT_TIMESTAMP WHERE id IN (?,?)",
                 params![silent1, silent2],
             )?;
             insert_message(tx, &foreign, "b", None, "body")
@@ -988,7 +1021,7 @@ mod tests {
         .unwrap();
         db.mailbox_mark("a", &read, 1, true).unwrap();
         assert_eq!(db.mailbox_unread_ids("a").unwrap(), [first.clone(), last]);
-        assert_eq!(db.mailbox_unread("a").unwrap(), 4);
+        assert_eq!(db.mailbox_unread("a").unwrap(), 2);
         let receipts = [first.clone(), read, new_id(), foreign.clone()].into();
         assert_eq!(
             db.mailbox_still_unread(&receipts).unwrap(),

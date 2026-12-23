@@ -1,5 +1,5 @@
-//! One restart journal per Home. Only the desktop writes the plan. A wake
-//! receipt is the durable acknowledgement, including after a lost MCP reply.
+//! One restart journal per Home. Only the desktop writes the plan. The read mark on its
+//! system letter is the durable acknowledgement, including after a lost MCP reply.
 use super::*;
 use crate::terminal::{activity::ActivityState, TerminalRegistry};
 use serde::{Deserialize, Serialize};
@@ -109,15 +109,20 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
     })
 }
 
-fn seen(c: &rusqlite::Connection, session: &str, event: &str) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM wake_receipts WHERE session_id=?1 AND json_extract(result,'$.recovery_id')=?2)",rusqlite::params![session,event],|r|r.get(0))?)
+fn seen(c: &rusqlite::Connection, session: &str, id: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_messages
+         WHERE recipient_session_id=? AND event_key=? AND kind='system' AND read_at IS NOT NULL)",
+        rusqlite::params![session, format!("recovery:{id}")],
+        |r| r.get(0),
+    )?)
 }
 
-fn event(reason: &Reason, build: &str) -> Option<Value> {
+fn body(reason: &Reason, build: &str) -> Option<String> {
     match reason {
         Reason::Waiting => None,
         Reason::Working => Some(
-            json!({"type":"recovery","text":"后台重启中断了原工作。先核对原任务和已产生的结果，再继续未完成部分。不要重复执行已完成或结果不明的操作。"}),
+            "后台重启中断了原工作。先核对原任务和已产生的结果，再继续未完成部分。不要重复执行已完成或结果不明的操作。".into(),
         ),
         Reason::Upgrade { expected, previous } => {
             let status = if expected == build {
@@ -127,36 +132,40 @@ fn event(reason: &Reason, build: &str) -> Option<Value> {
             } else {
                 "unverified"
             };
-            Some(
-                json!({"type":"upgrade","status":status,"build_id":build,"expected_build_id":expected,"text":"这是升级后的原会话。核对安装结果、工作区和互联状态，向原委托会话回信。失败时报告原因，不重复安装。"}),
-            )
+            Some(format!(
+                "升级结果 {status}，当前构建 {build}，目标构建 {expected}。核对安装结果、工作区和互联状态，向原委托会话回信。失败时报告原因，不重复安装。"
+            ))
         }
     }
 }
 
-pub(crate) fn append(
-    home: &NoEndingHome,
-    c: &rusqlite::Connection,
-    session: &str,
-    batch: &mut Value,
-) -> Result<()> {
-    let entry = journal(home, |p| Ok((p.get(session).cloned(), false)))?;
-    if let Some(e) = entry.filter(|e| e.attempted) {
-        if let Some(value) = event(&e.reason, service::build_id()) {
-            if !seen(c, session, &e.id)? {
-                batch["recovery_id"] = json!(e.id);
-                batch["events"]
-                    .as_array_mut()
-                    .ok_or_else(|| other("无效唤醒事件"))?
-                    .insert(0, value);
-            }
-        }
-    }
-    Ok(())
+fn enqueue(db: &crate::storage::Db, session: &str, e: &Entry) -> Result<Option<String>> {
+    let Some(text) = body(&e.reason, service::build_id()) else {
+        return Ok(None);
+    };
+    db.tx(|c| {
+        crate::storage::mailbox::insert_notice(
+            c,
+            session,
+            &format!("recovery:{}", e.id),
+            "noending:system",
+            &text,
+        )
+        .map(|(id, _)| Some(id))
+    })
 }
-pub(crate) fn delivered(home: &NoEndingHome, session: &str, batch: &Value) {
-    if let Some(id) = batch["recovery_id"].as_str() {
-        let _ = update(home, session, id, None);
+
+pub(crate) fn delivered(db: &crate::storage::Db, home: &NoEndingHome, session: &str) {
+    let Ok(Some(id)) = journal(home, |p| {
+        Ok((
+            p.get(session).filter(|e| e.attempted).map(|e| e.id.clone()),
+            false,
+        ))
+    }) else {
+        return;
+    };
+    if seen(&db.read(), session, &id).unwrap_or(false) {
+        let _ = update(home, session, &id, None);
     }
 }
 
@@ -212,11 +221,25 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
         return Err(other("原会话身份或状态已变化"));
     }
     if app.state::<TerminalRegistry>().has_live(session) {
-        return Err(other("原会话已打开，请在原终端查收恢复事件。"));
+        return Err(other("原会话已打开，请在原终端查收恢复信件。"));
     }
-    let prompt = (!matches!(e.reason, Reason::Waiting))
-        .then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER);
+    // Snapshot before starting the terminal. A racing arrival after this
+    // snapshot must still be eligible for its own notification.
+    let notice = enqueue(db, session, e)?;
+    let batch = if notice.is_some() {
+        db.mailbox_unread_ids(session)?
+    } else {
+        Vec::new()
+    };
+    let prompt = notice
+        .as_ref()
+        .map(|_| crate::terminal::notifications::INCOMING_MAIL_REMINDER);
     let terminal = crate::commands::resume_in_background(app, session, prompt)?;
+    if !batch.is_empty() {
+        let registry = app.state::<TerminalRegistry>();
+        registry.record_initial_reminder(&terminal, session, &batch);
+        registry.finish_mail(db, session, &batch)?;
+    }
     crate::workspace::dispatch::automatic::follow_recovery(
         db,
         session,
@@ -299,6 +322,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
                         let notify = app.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_secs(90));
+                            delivered(&notify.state::<AppState>().db, &h, &s);
                             let _ = update(
                                 &h,
                                 &s,
@@ -315,6 +339,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
                 if let Some(pending) = guard.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     pending.remove(&session);
                 }
+                crate::commands::notify_mailbox_changed(&app);
             }
             let _ = app.emit(crate::terminal::EVENT_CHANGED, ());
         })?;
@@ -333,7 +358,7 @@ pub(crate) fn background_retry_recovery(app: AppHandle, session: String) -> Resu
 mod tests {
     use super::*;
     #[test]
-    fn wake_is_session_bound_and_consumed_once_even_after_a_lost_reply() {
+    fn recovery_letter_is_session_bound_and_consumed_once_even_after_a_lost_reply() {
         let (dir, db, _) = crate::workspace::dispatch::tests::fixture();
         let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
@@ -347,18 +372,22 @@ mod tests {
             attempted: true,
             error: None,
         };
+        let id = enqueue(&db, "s", &pending).unwrap().unwrap();
+        assert_eq!(enqueue(&db, "s", &pending).unwrap(), Some(id.clone()));
         journal(&home, |p| {
             p.insert("s".into(), pending);
             Ok(((), true))
         })
         .unwrap();
-        let pull = |s, id| crate::wake::pull_for(&db, s, id, Some(&home)).unwrap();
-        assert_eq!(pull("x", "other")["events"], json!([]));
+        let pull = |s, id| crate::mailbox::receive::batch(&db, s, id).unwrap();
+        assert_eq!(pull("x", "other")["items"], json!([]));
         let first = pull("s", "first");
-        assert_eq!(first["events"][0]["type"], "recovery");
+        assert_eq!(first["items"][0]["type"], "system");
+        assert_eq!(first["items"][0]["id"], id);
+        assert_eq!(first["items"].as_array().unwrap().len(), 1);
         assert_eq!(first, pull("s", "first"));
-        assert_eq!(pull("s", "next")["events"], json!([]));
-        delivered(&home, "s", &first);
+        assert_eq!(pull("s", "next")["items"], json!([]));
+        delivered(&db, &home, "s");
         assert!(journal(&home, |p| Ok((p.is_empty(), false))).unwrap());
     }
     #[test]
@@ -368,7 +397,7 @@ mod tests {
             assert_eq!(select(state, None), None);
         }
         assert_eq!(select(Working, None), Some(Reason::Working));
-        assert_eq!(event(&select(Waiting, None).unwrap(), "b"), None);
+        assert_eq!(body(&select(Waiting, None).unwrap(), "b"), None);
         let r = Reason::Upgrade {
             expected: "new".into(),
             previous: "old".into(),
@@ -376,8 +405,8 @@ mod tests {
         for state in [Unknown, Waiting, Idle, Working] {
             assert_eq!(select(state, Some(r.clone())), Some(r.clone()));
         }
-        assert_eq!(event(&r, "new").unwrap()["status"], "installed");
-        assert_eq!(event(&r, "old").unwrap()["status"], "rolled_back");
-        assert_eq!(event(&r, "other").unwrap()["status"], "unverified");
+        assert!(body(&r, "new").unwrap().contains("installed"));
+        assert!(body(&r, "old").unwrap().contains("rolled_back"));
+        assert!(body(&r, "other").unwrap().contains("unverified"));
     }
 }

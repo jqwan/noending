@@ -32,19 +32,20 @@ pub(super) fn launch_args(
     state: &NativeState,
     profile: &mut String,
     exe: &Path,
-) -> Result<Option<Vec<OsString>>> {
-    let Some(store) = state.store.as_ref() else {
-        return Ok(None);
-    };
-    let mut server = store.args.clone();
-    let mut tui = store.args.clone();
+) -> Result<Vec<OsString>> {
+    let mut server = state
+        .store
+        .as_ref()
+        .map(|s| s.args.clone())
+        .unwrap_or_default();
+    let mut tui = server.clone();
     let mut iter = cmd.args.iter();
     let mut embedded = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-c" => {
                 let Some(value) = iter.next() else {
-                    return Ok(None);
+                    return Err(other("Codex 本地事件服务启动参数无效。"));
                 };
                 server.extend([arg.clone(), value.clone()]);
                 if value.starts_with("check_for_update_on_startup=") {
@@ -53,7 +54,7 @@ pub(super) fn launch_args(
             }
             "-m" | "--model" => {
                 let Some(value) = iter.next() else {
-                    return Ok(None);
+                    return Err(other("Codex 本地事件服务启动参数无效。"));
                 };
                 tui.extend([arg.clone(), value.clone()]);
             }
@@ -64,11 +65,11 @@ pub(super) fn launch_args(
                 break;
             }
             _ if arg == "resume" || uuid::Uuid::parse_str(arg).is_ok() => tui.push(arg.clone()),
-            _ => return Ok(None),
+            _ => return Err(other("Codex 本地事件服务启动参数无效。")),
         }
     }
     if !embedded {
-        return Ok(None);
+        return Err(other("Codex 本地事件服务启动参数无效。"));
     }
     server.extend([
         "-c".into(),
@@ -87,7 +88,7 @@ pub(super) fn launch_args(
     use std::os::unix::fs::MetadataExt;
     let meta = dir.symlink_metadata()?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-        return Ok(None);
+        return Err(other("Codex 本地事件服务的套接字目录不安全，已停止启动。"));
     }
     rule(profile, "allow file-read-metadata", "literal", dir)?;
     for path in [&socket, &socket.with_extension("lock")] {
@@ -123,7 +124,7 @@ pub(super) fn launch_args(
         .events
         .set(link)
         .map_err(|_| other("不能重复启动同一个 Codex 终端"))?;
-    Ok(Some(args))
+    Ok(args)
 }
 
 // Reap only the randomized path allocated by this terminal. Never follow

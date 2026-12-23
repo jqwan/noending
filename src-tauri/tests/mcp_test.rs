@@ -258,7 +258,11 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
                 "{name}"
             );
         }
-        for name in ["wake_pull", "mailbox_reply"] {
+        assert_eq!(
+            entry("mailbox_receive")["annotations"]["destructiveHint"],
+            false
+        );
+        for name in ["mailbox_receive", "mailbox_reply"] {
             assert_eq!(entry(name)["annotations"]["readOnlyHint"], false);
         }
         assert!(deferred
@@ -1497,7 +1501,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
         "workspace_write",
         "session_permissions",
         "mailbox_reply",
-        "wake_pull",
+        "mailbox_receive",
     ] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
     }
@@ -2025,17 +2029,14 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
         "permission_denied"
     );
     let pull = |recipient: &mut Client, request: &str| {
-        recipient.ok("wake_pull", json!({"request_id":request}))["events"].clone()
+        recipient.ok("mailbox_receive", json!({"request_id":request}))["items"].clone()
     };
-    let events = pull(&mut next, "pull-handoff");
-    assert_eq!(events.as_array().unwrap().len(), 1);
-    assert_eq!(events[0]["type"], "mail");
-    let notice = next.ok(
-        "mailbox_read",
-        json!({"message_id":events[0]["message_id"]}),
-    );
-    assert_eq!(notice["sender_session_id"], "lead");
-    assert_eq!(notice["kind"], "normal");
+    let letters = pull(&mut next, "pull-handoff");
+    assert_eq!(letters.as_array().unwrap().len(), 1);
+    let notice = &letters[0];
+    assert_eq!(notice["type"], "normal");
+    assert_eq!(notice["from"], "lead");
+    assert_eq!(next.ok("mailbox_list", json!({}))["unread"], 0);
     let body = notice["body"].as_str().unwrap();
     assert!(
         body.contains(id) && body.contains("No profile") && body.contains("finish verification")
@@ -2044,13 +2045,10 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(pull(&mut worker, "pull-other"), json!([]));
 
     next.ok("task_transfer",json!({"task_id":id,"lead_session_id":"worker","version":current["version"],"text":"back to project"}));
-    let events = pull(&mut worker, "pull-return-handoff");
-    assert_eq!(events.as_array().unwrap().len(), 1);
-    let letter = worker.ok(
-        "mailbox_read",
-        json!({"message_id":events[0]["message_id"]}),
-    );
-    assert_eq!(letter["sender_session_id"], "next");
+    let letters = pull(&mut worker, "pull-return-handoff");
+    assert_eq!(letters.as_array().unwrap().len(), 1);
+    let letter = &letters[0];
+    assert_eq!(letter["from"], "next");
     assert!(letter["body"].as_str().unwrap().contains("back to project"));
     assert_eq!(worker.ok("task_get", by_id)["can_manage"], true);
     assert_eq!(next.ok("task_list", json!({}))["items"], json!([]));

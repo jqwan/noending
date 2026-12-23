@@ -1,7 +1,17 @@
 export type MailOrigin = "local" | "user" | "remote_session" | "remote_user";
 
-export function dispatchNoticeLabel(message: { origin: MailOrigin; sender_session_id: string | null }) {
-  return message.origin === "local" && message.sender_session_id === "noending:dispatch" ? "NoEnding 调度" : null;
+export type MailKind = "normal" | "instruction" | "review" | "blocked" | "schedule" | "system";
+
+type MailSource = { kind: MailKind; origin?: MailOrigin; sender_session_id?: string | null };
+
+export function noEndingSender(message: MailSource) {
+  if (message.origin !== "local") return null;
+  switch (message.sender_session_id) {
+    case "noending:dispatch": return message.kind === "system" ? "NoEnding 调度" : null;
+    case "noending:schedule": return message.kind === "schedule" ? "NoEnding" : null;
+    case "noending:system": return message.kind === "system" ? "NoEnding" : null;
+    default: return null;
+  }
 }
 
 // An address may outlive its contact. Only the verified channel identifies the sender.
@@ -11,10 +21,10 @@ export function remoteOrigin(message: {origin: MailOrigin}) {
   return null;
 }
 
-export type MailKind = "normal" | "instruction" | "review" | "blocked";
-
-export function mailKindLabel(message: { kind: MailKind; dispatch_id?: string | null }) {
+export function mailKindLabel(message: MailSource & { dispatch_id?: string | null }) {
   switch (message.kind) {
+    case "schedule": return noEndingSender(message) ? "定时指令" : null;
+    case "system": return noEndingSender(message) ? "系统通知" : null;
     case "instruction": return "工作指令";
     case "review": return "送验";
     case "blocked": return "受阻";

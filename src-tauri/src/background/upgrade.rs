@@ -360,7 +360,7 @@ pub(crate) fn submit(
             owner.exit(0);
         })?;
     Ok(
-        json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":"结束本轮。恢复后用 wake_pull 核对升级结果并回复原委托会话。"}),
+        json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":"结束本轮。恢复后用 mailbox_receive 核对升级结果并回复原委托会话。"}),
     )
 }
 

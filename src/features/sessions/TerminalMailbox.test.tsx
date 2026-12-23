@@ -192,7 +192,7 @@ it("keeps deleted sender provenance copyable and distinguishes user mail", async
 });
 
 it("labels only local dispatch alerts as system mail without a sender session", async () => {
-  const alert = { ...message, sender: undefined, sender_session_id: "noending:dispatch", body: "调度异常提醒" };
+  const alert = { ...message, kind: "system" as const, sender: undefined, sender_session_id: "noending:dispatch", body: "调度异常提醒" };
   vi.mocked(api.mailboxList).mockResolvedValue({
     items: [alert, { ...alert, id: "remote", origin: "remote_session", body: "远程消息" }],
     total: 2, unread: 2, next_cursor: null,
@@ -207,6 +207,23 @@ it("labels only local dispatch alerts as system mail without a sender session", 
   dialog.getByText("NoEnding 调度");
   expect(dialog.queryByText(/发件会话 ID|noending:dispatch/)).toBeNull();
   expect(navigate).not.toHaveBeenCalled();
+});
+
+it.each([["schedule", "定时指令"], ["system", "系统通知"]] as const)("displays immutable local %s mail without a session address", async (kind, label) => {
+  const notice = { ...message, kind, sender: undefined, sender_session_id: `noending:${kind}`, body: "通知正文" };
+  vi.mocked(api.mailboxList).mockResolvedValue({
+    items: [notice, { ...notice, id: "remote", origin: "remote_session", body: "远程消息" }],
+    total: 2, unread: 2, next_cursor: null,
+  });
+  mount();
+  await screen.findByText("NoEnding");
+  screen.getByText(label);
+  screen.getByText("远程会话");
+  expect(screen.queryByRole("button", { name: /编辑消息|删除消息|复制发件会话 ID/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看来信：通知正文" }));
+  const dialog = within(screen.getByRole("dialog", { name: "来信" }));
+  dialog.getByText(label);
+  expect(dialog.queryByText(/发件会话 ID|noending:/)).toBeNull();
 });
 
 it("keeps latest unread arrivals first when the terminal sidebar loads older messages", async () => {

@@ -51,7 +51,7 @@ test("DSH renders the separate mail hint only on the query that received it", as
     const value = await tool.execute({}, { agent: { session: { id: "fixture" } } });
     return JSON.parse(tool.output.render({}, value)[0].text);
   }
-  expect(await query()).toEqual({ ...data, noending_mail_notice: expect.stringContaining("noending_wake_pull") });
+  expect(await query()).toEqual({ ...data, noending_mail_notice: expect.stringContaining("noending_mailbox_receive") });
   expect(await query()).toEqual(data);
   expect(calls.map(c => c._meta.sessionId)).toEqual(["fixture", "fixture"]);
 });
@@ -73,15 +73,15 @@ test.each(["mailbox_list","mailbox_read"])("DSH uses the host identity for %s wi
 });
 
 
-test("DSH forwards only the host session and preserves the wake request ID", async () => {
-  const calls = mockConnector([{ name: "wake_pull", inputSchema: { type: "object" } }], { events: [] });
+test("DSH forwards only the host session and preserves the mailbox receive request ID", async () => {
+  const calls = mockConnector([{ name: "mailbox_receive", inputSchema: { type: "object" } }], { items: [], more: false });
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
-  expect(tool.name).toBe("noending_wake_pull");
+  expect(tool.name).toBe("noending_mailbox_receive");
   const input = { request_id: "wake-1" };
   await expect(tool.execute(input, {})).rejects.toThrow("session ID");
   expect(calls).toHaveLength(0);
-  await expect(tool.execute(input, { agent: { session: { id: "host" } } })).resolves.toEqual({ events: [] });
-  expect(calls).toEqual([{ name: "wake_pull", arguments: input, _meta: { sessionId: "host" } }]);
+  await expect(tool.execute(input, { agent: { session: { id: "host" } } })).resolves.toEqual({ items: [], more: false });
+  expect(calls).toEqual([{ name: "mailbox_receive", arguments: input, _meta: { sessionId: "host" } }]);
 });

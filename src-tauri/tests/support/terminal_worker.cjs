@@ -61,7 +61,7 @@ denied(credential)
 process.stdin.setRawMode(true)
 if (process.argv[4] === "listen") {
   let received = ""
-  const expected = "\x1b[200~【唤醒】\x1b[201~\t"
+  const expected = "\x1b[200~📩\x1b[201~\t"
   process.stdin.setEncoding("utf8")
   process.stdin.on("data", bytes => {
     received += bytes

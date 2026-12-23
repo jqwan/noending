@@ -92,7 +92,7 @@ it("keeps an overdue instruction pausable and clears its waiting message on paus
   let next: number | null = 1700000000;
   vi.mocked(api.listSessionSchedules).mockImplementation(async () => [{
     id: "waiting", template_id: null, definition: { ...draft, frequency: { kind: "once", at: 1700000000 } },
-    next_at: next, last_at: 1700000001, last_result: "等待投递：外部会话暂时无法接收指令", finished: false,
+    next_at: next, last_at: 1700000001, last_result: "等待投递：该工具的 NoEnding 官方插件已停用", finished: false,
   }]);
   vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async () => { next = null; });
   render(<SessionSchedules sessionId="s" />);

@@ -198,7 +198,7 @@ fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
     assert!(guide("index").unwrap()["body"]
         .as_str()
         .unwrap()
-        .contains("wake_pull"));
+        .contains("mailbox_receive"));
     let index = guide("tasks").unwrap();
     assert_eq!(index["name"], "ne-task");
     assert!(index["body"].as_str().unwrap().contains("task_list"));

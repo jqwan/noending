@@ -24,4 +24,4 @@
 
 ## 升级与接续
 
-本机内嵌会话可通过 `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 请求安装 NoEndingReleases 下的本机构建。收到 `staged` 后结束本轮，不能把交接当成安装成功。重启后用 `wake_pull` 查收。遇到 `recovery` 先检查上轮执行结果再继续。遇到 `upgrade` 核实 `status`、`build_id`、原会话和互联，再向原委托方回复结果。失败或状态不明时勿重复安装。
+本机内嵌会话可通过 `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 请求安装 NoEndingReleases 下的本机构建。收到 `staged` 后结束本轮，不能把交接当成安装成功。重启后用 `mailbox_receive {request_id}` 查收 `type=system` 的通知。恢复工作前先检查上轮执行结果。收到升级结果时，将正文中的预期构建和实际构建与 `service_status` 返回的 `build_id` 对照，核实原会话和互联，再向原委托方回复结果。失败或状态不明时勿重复安装。

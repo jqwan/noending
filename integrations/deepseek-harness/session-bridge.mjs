@@ -48,8 +48,8 @@ export async function apply(ctx) {
             // The first MCP block mirrors structuredContent. Only the
             // connector's separate notice can add a hint, never tool data.
             const notice = reply.content?.[1];
-            if (notice?.type === "text" && notice.text?.startsWith("【唤醒】")) {
-              const hint = notice.text.replace(/\bwake_pull\b/g, "noending_wake_pull");
+            if (notice?.type === "text" && notice.text?.startsWith("📩")) {
+              const hint = notice.text.replace(/\bmailbox_receive\b/g, "noending_mailbox_receive");
               const data = result.data;
               return data && typeof data === "object" && !Array.isArray(data)
                 ? { ...data, noending_mail_notice: hint }

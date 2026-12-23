@@ -203,6 +203,15 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert!(!cold(&reply.id));
     b.allow(&id, true);
     assert!(!cold(&reply.id));
+    let mail = crate::mailbox::receive::batch(&b.db, &b.id, "remote-user").unwrap();
+    assert_eq!(mail["items"][0]["from"], "remote_user");
+    assert_eq!(mail["items"][0]["id"], reply.id);
+    b.exchange(&a);
+    assert_eq!(a.status(), "read");
+    assert_eq!(
+        crate::mailbox::receive::batch(&b.db, &b.id, "reconnected").unwrap()["items"],
+        json!([])
+    );
     assert_eq!(
         crate::mailbox::read_with_context(&b.db, &b.home, &b.id, &reply.id).unwrap()
             ["sender_authority"]["kind"],

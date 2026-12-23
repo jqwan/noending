@@ -137,19 +137,6 @@ pub(super) fn wrap(
 // Keep the original marker, parent, ACL checks, policy and environment untouched.
 const SCRIPT: usize = 4;
 
-pub(super) fn replace_script(
-    cmd: &mut portable_pty::CommandBuilder,
-    paired: &portable_pty::CommandBuilder,
-) -> io::Result<()> {
-    let argv = cmd.get_argv_mut();
-    let other = paired.get_argv();
-    if argv.len() != SCRIPT + 2 || other.len() != SCRIPT + 1 || argv[..SCRIPT] != other[..SCRIPT] {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    argv[SCRIPT] = other[SCRIPT].clone();
-    Ok(())
-}
-
 /// Run only help in a separate instance of the same restricted worker. Even a
 /// project-local codex.exe must never be probed with the desktop token.
 pub(super) fn supports_codex_pair(cmd: &portable_pty::CommandBuilder, binary: &Path) -> bool {

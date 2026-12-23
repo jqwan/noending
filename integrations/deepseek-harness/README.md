@@ -6,7 +6,7 @@ NoEnding 在桌面 profile 中安装 `session-bridge.mjs`，并在 `profiles/des
 
 Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEnding 核验官方桌面应用、后台进程、连接器及其通信两端，再按当前会话的权限执行操作。查阅直接使用当前会话。发信只需提供收件人的 NoEnding 会话 ID 和正文。旧版曾关闭的桌面会话授权会自动启用，已单独撤权的会话仍会被拒绝。
 
-当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示为 `【唤醒】`，请用 `noending_wake_pull` 和新的 `request_id` 领取。提示不含信件正文，也不会自动标记已读。
+当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示为 `📩`，请用 `noending_mailbox_receive` 和新的 `request_id` 查收。提示本身不含正文，查收后返回正文并标读。
 
 | 工具 | 用法 |
 | --- | --- |
@@ -14,7 +14,7 @@ Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEn
 | `noending_mailbox_list` | 列出当前会话的信头 |
 | `noending_mailbox_read` | 打开正文并自动标读 |
 | `noending_mailbox_reply` | 使用原信 ID 回信 |
-| `noending_wake_pull` | 领取唤醒事件 |
+| `noending_mailbox_receive` | 批量查收信件并标读 |
 | `noending_mailbox_send` | 向 NoEnding 会话发信 |
 | `noending_request_get` | 查看本会话的写入回执 |
 | `noending_workspace_tools` | 查询按需工具和参数 |

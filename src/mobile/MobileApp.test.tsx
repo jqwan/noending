@@ -222,16 +222,22 @@ it("pops a connection dialog only once if authorization resolves before browser 
 it("labels remote workspace users and sessions separately from local senders without issuing a command", async () => {
   const { api } = mock();
   const base = { kind: "normal" as const, body: "信件", created_at: "2026-01-01", read_at: null, sender_session_id: "peer:pair:remote", revision: 1 };
-  vi.mocked(api.mailbox).mockResolvedValue({ unread: 5, next_cursor: null, items: [
+  vi.mocked(api.mailbox).mockResolvedValue({ unread: 7, next_cursor: null, items: [
+    { ...base, id: "schedule", origin: "local", kind: "schedule", sender_session_id: "noending:schedule" },
+    { ...base, id: "system", origin: "local", kind: "system", sender_session_id: "noending:system" },
     { ...base, id: "a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70",origin:"remote_user" },
     { ...base, id: "a6c5d2ff-144f-4035-8084-dbaa40cc5b47",origin:"remote_session" },
-    { ...base, id: "alert", origin:"local", sender_session_id: "noending:dispatch" },
+    { ...base, id: "alert", origin:"local", kind:"system", sender_session_id: "noending:dispatch" },
     { ...base, id: "local", origin:"local", sender_session_id: "local-session" }, { ...base, id: "user", origin:"user", sender_session_id: null },
   ] });
   render(<MobileApp api={api} />);
   await openSession();
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("远程用户来信");
+  const mailbox = within(screen.getByLabelText("来信列表"));
+  expect(mailbox.getAllByText("NoEnding")).toHaveLength(2);
+  mailbox.getByText("定时指令");
+  expect(mailbox.getAllByText("系统通知")).toHaveLength(2);
   const write = vi.fn().mockResolvedValue(undefined);
   const original = Object.getOwnPropertyDescriptor(navigator,"clipboard");
   Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:write}});

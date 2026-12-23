@@ -16,7 +16,7 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
-import { dispatchNoticeLabel, mailKindLabel, remoteOrigin } from "./mailboxOrigin";
+import { noEndingSender, mailKindLabel, remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, recipientOptions, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
@@ -54,7 +54,7 @@ function LocalUserLabel() {
 }
 
 function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
-  const notice = dispatchNoticeLabel(message);
+  const notice = noEndingSender(message);
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
   const mail = useWorkspaceMail();
@@ -134,7 +134,7 @@ function DispatchLink({id,navigate}: {id:string;navigate:(route:Route)=>void}) {
 export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
   const [replying, setReplying] = useState(false);
-  const address = dispatchNoticeLabel(message) ? null : message.sender_session_id;
+  const address = noEndingSender(message) ? null : message.sender_session_id;
   const mail = useWorkspaceMail(!!remote && !!address && !linked && !replying);
   const contact = mail?.data?.contacts.find(item => item.address === address);
   return <div className="mailbox-message-detail">

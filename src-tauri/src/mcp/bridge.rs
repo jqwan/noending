@@ -130,9 +130,10 @@ impl BridgeRequest {
             if !scope.allows(name) {
                 return Err(crate::cli::access::denied());
             }
-            // Already loaded wake/assignment instructions can use the same
+            // Receiving and replying may also use the same
             // verified write envelope. Never list these direct tools twice.
-            if !tools::on_demand(spec) && !(write && matches!(name, "mailbox_reply" | "wake_pull"))
+            if !tools::on_demand(spec)
+                && !(write && matches!(name, "mailbox_reply" | "mailbox_receive"))
             {
                 return Err(CliError::new("direct_tool_required", "此工具请直接调用"));
             }
@@ -373,20 +374,20 @@ mod tests {
     }
 
     #[test]
-    fn wake_pull_accepts_only_empty_arguments_and_an_outer_write_id() {
+    fn mailbox_receive_accepts_only_empty_arguments_and_an_outer_write_id() {
         let scope = Scope::default();
         let direct = catalog()
             .iter()
-            .find(|s| s.tool.name == "wake_pull")
+            .find(|s| s.tool.name == "mailbox_receive")
             .unwrap();
         assert!(direct.command(json!({})).is_err());
         assert!(direct
             .command(json!({"request_id":"batch","session":"other"}))
             .is_err());
         let (command, id) = direct.command(json!({"request_id":"batch"})).unwrap();
-        assert!(matches!(command, Command::WakePull {}));
+        assert!(matches!(command, Command::MailboxReceive {}));
         assert_eq!(id.as_deref(), Some("batch"));
-        let pull = json!({"name":"wake_pull","arguments":{}});
+        let pull = json!({"name":"mailbox_receive","arguments":{}});
         assert_eq!(
             resolve("workspace_read", pull.clone(), scope)
                 .err()
@@ -402,7 +403,7 @@ mod tests {
             resolve(
                 "workspace_write",
                 json!({
-                    "name":"wake_pull","arguments":args,"request_id":"pull-1"
+                    "name":"mailbox_receive","arguments":args,"request_id":"pull-1"
                 }),
                 scope,
             )
@@ -417,7 +418,7 @@ mod tests {
         let Resolution::Operation(command) = write(json!({})).unwrap() else {
             panic!()
         };
-        assert!(matches!(command, Command::WakePull {}));
+        assert!(matches!(command, Command::MailboxReceive {}));
         assert!(command.is_write() && command.available_to_external_session());
     }
 

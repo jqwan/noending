@@ -25,7 +25,7 @@ struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mail_event: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    wake: bool,
+    receive: bool,
     result: Option<CliResult<Value>>,
 }
 fn path(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<PathBuf> {
@@ -99,8 +99,8 @@ fn recover(
     id: &str,
     receipt: &Receipt,
 ) -> CliResult<Option<Value>> {
-    if receipt.wake {
-        return Ok(crate::wake::receipt(&db.read(), session, id)?);
+    if receipt.receive {
+        return Ok(crate::mailbox::receive::receipt(&db.read(), session, id)?);
     }
     if let Some(event) = &receipt.mail_event {
         if event != &mail_event(session, id)? {
@@ -243,7 +243,7 @@ pub(super) struct Request<'a> {
 }
 
 enum Recovery<'a> {
-    Wake,
+    Receive,
     Task {
         digest: String,
         task_id: Option<&'a str>,
@@ -251,7 +251,7 @@ enum Recovery<'a> {
     Mail(&'a str),
 }
 
-pub(super) fn execute_wake(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
+pub(super) fn execute_receive(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
     let Request {
         db,
         home,
@@ -262,10 +262,10 @@ pub(super) fn execute_wake(request: Request<'_>, command: &[u8]) -> CliResult<Va
         &path(home, id, Some(session))?,
         command,
         None,
-        Some((request, Recovery::Wake)),
-        || crate::wake::pull_for(db, session, id, Some(home)),
+        Some((request, Recovery::Receive)),
+        || crate::mailbox::receive::batch(db, session, id),
     )?;
-    crate::background::recovery::delivered(home, session, &batch);
+    crate::background::recovery::delivered(db, home, session);
     Ok(batch)
 }
 
@@ -360,14 +360,14 @@ fn execute_record(
         task_id: None,
         task_digest: None,
         mail_event: None,
-        wake: false,
+        receive: false,
     };
     match recovery {
         Some((_, Recovery::Task { digest, task_id })) => {
             receipt.task_digest = Some(digest);
             receipt.task_id = task_id.map(str::to_owned);
         }
-        Some((_, Recovery::Wake)) => receipt.wake = true,
+        Some((_, Recovery::Receive)) => receipt.receive = true,
         Some((_, Recovery::Mail(event))) => receipt.mail_event = Some(event.to_owned()),
         None => {}
     }
@@ -378,9 +378,9 @@ fn execute_record(
             "操作异常终止，请查询业务状态",
         ))
     });
-    // The wake result was committed atomically with its events. Keep only
+    // The receipt was committed atomically with the read marks. Keep only
     // the request identity in the file, including across a post-commit crash.
-    if receipt.wake && result.is_ok() {
+    if receipt.receive && result.is_ok() {
         return result;
     }
     receipt.result = Some(result.clone());

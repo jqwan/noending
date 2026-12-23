@@ -302,6 +302,10 @@ impl NativeState {
         &self.tool_home
     }
 
+    fn codex_home(&self) -> &Path {
+        self.store.as_ref().map_or(&self.tool_home, |s| &s.root)
+    }
+
     pub(in crate::terminal) fn configure(&self, command: &mut CommandBuilder) {
         // Preserve the user's normal shell, caches, proxy and development
         // tools. Only AGY has no separate home override for its CLI store.
@@ -322,13 +326,7 @@ impl NativeState {
                         .unwrap_or_else(|| self.tool_home.join("sessions")),
                 );
             }
-            AgentTool::Codex => command.env(
-                "CODEX_HOME",
-                self.store
-                    .as_ref()
-                    .map(|s| &s.root)
-                    .unwrap_or(&self.tool_home),
-            ),
+            AgentTool::Codex => command.env("CODEX_HOME", self.codex_home()),
             AgentTool::ClaudeCode => {
                 command.env("CLAUDE_CONFIG_DIR", &self.tool_home);
                 command.env("CLAUDE_CODE_TMPDIR", self.base.join("tmp"));
@@ -743,8 +741,7 @@ impl RestrictedIdentity {
             events: state
                 .events
                 .get()
-                .zip(state.store.as_ref())
-                .map(|(p, s)| (p.clone(), s.root.clone())),
+                .map(|p| (p.clone(), state.codex_home().to_owned())),
             base: state.base.clone(),
             tool_home: state.tool_home.clone(),
             cwd: scope.cwd.clone(),
@@ -1452,15 +1449,24 @@ impl Prepared {
         }
         // sandbox-exec reports profile/OS failures before the CLI can execute.
         let path = std::env::join_paths(path).map_err(other)?;
-        let (no_daemon, remote) = if state.agent == AgentTool::Codex {
-            codex_capabilities(&executable, state, &path, node_bin.as_deref())
-        } else {
-            (false, false)
-        };
-        let events = if no_daemon && remote && hook.is_some() {
-            codex_events::launch_args(cmd, state, &mut profile, &executable)?
-        } else {
-            None
+        let events = match (state.agent, hook) {
+            // Raw sandbox tests run unrelated probe commands without a terminal bridge.
+            #[cfg(test)]
+            (AgentTool::Codex, None) => None,
+            (AgentTool::Codex, _) => {
+                if !supports_codex_events(&executable, state, &path, node_bin.as_deref()) {
+                    return Err(other(
+                        "无法确认 Codex 支持本地事件服务，请检查安装或升级 Codex CLI。",
+                    ));
+                }
+                Some(codex_events::launch_args(
+                    cmd,
+                    state,
+                    &mut profile,
+                    &executable,
+                )?)
+            }
+            _ => None,
         };
         let capability = Command::new(SANDBOX)
             .args(["-p", &profile, "/usr/bin/true"])
@@ -1483,11 +1489,6 @@ impl Prepared {
             command.args(args);
         } else {
             command.arg(executable.into_os_string());
-            if no_daemon {
-                // Codex's daemon inspects the process table via ps. A supported
-                // foreground app-server stays inside the terminal's OS session.
-                command.arg("--no-daemon");
-            }
             if let Some(store) = &state.store {
                 command.args(&store.args);
             }
@@ -1535,20 +1536,20 @@ impl Prepared {
     }
 }
 
-type CodexCapabilities = HashMap<PathBuf, (SystemTime, u64, (bool, bool))>;
+type CodexCapabilities = HashMap<PathBuf, (SystemTime, u64, bool)>;
 
-fn codex_capabilities(
+fn supports_codex_events(
     executable: &Path,
     state: &NativeState,
     path: &std::ffi::OsStr,
     node_bin: Option<&Path>,
-) -> (bool, bool) {
+) -> bool {
     static CACHE: OnceLock<Mutex<CodexCapabilities>> = OnceLock::new();
     let Ok(metadata) = executable.metadata() else {
-        return (false, false);
+        return false;
     };
     let Ok(modified) = metadata.modified() else {
-        return (false, false);
+        return false;
     };
     let cache = CACHE.get_or_init(Mutex::default);
     if let Ok(cache) = cache.lock() {
@@ -1560,7 +1561,7 @@ fn codex_capabilities(
         }
     }
     let Ok(supported) = probe_codex_capabilities(executable, state, path, node_bin) else {
-        return (false, false);
+        return false;
     };
     if let Ok(mut cache) = cache.lock() {
         cache.insert(executable.into(), (modified, metadata.len(), supported));
@@ -1573,7 +1574,7 @@ fn probe_codex_capabilities(
     state: &NativeState,
     path: &std::ffi::OsStr,
     node_bin: Option<&Path>,
-) -> std::io::Result<(bool, bool)> {
+) -> std::io::Result<bool> {
     let temp = state.base.join("tmp");
     let stdout_path = temp.join(crate::storage::new_id());
     let mut stdout = fs::OpenOptions::new()
@@ -1654,10 +1655,7 @@ fn probe_codex_capabilities(
         help.lines()
             .any(|line| line.split_whitespace().next() == Some(flag))
     };
-    Ok((
-        supports("--no-daemon"),
-        supports("--remote") && supports("app-server") && supports("queue"),
-    ))
+    Ok(supports("--remote") && supports("app-server"))
 }
 
 #[derive(Clone, Debug)]
@@ -2801,7 +2799,7 @@ setInterval(()=>{},1000);
     }
 
     #[test]
-    fn codex_restricts_help_probe_and_only_adds_a_supported_flag() {
+    fn codex_requires_event_support_under_the_restricted_probe() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let cwd = root.join("project");
@@ -2817,30 +2815,33 @@ setInterval(()=>{},1000);
             own_archives: BTreeSet::new(),
         };
         let state = state_under(&root, AgentTool::Codex);
-        for (name, help, expected) in [
-            ("older-codex", "Usage: codex", false),
-            ("newer-codex", "      --no-daemon", true),
-        ] {
-            let executable = cwd.join(name);
-            fs::write(&executable, format!("#!/bin/sh\nif [ \"$1\" = --help ]; then                 ( : > '{}' ) 2>/dev/null; printf '%s\\n' '{}'; fi\n",
-                forbidden_write.display(), help)).unwrap();
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-            let command = AgentToolCommand {
-                program: executable.to_str().unwrap().into(),
-                args: vec!["resume".into()],
-                cwd: Some(cwd.clone()),
-            };
-            let prepared = Prepared::prepare(&command, &scope, &state).unwrap();
-            assert_eq!(
-                prepared
-                    .command
-                    .get_argv()
-                    .iter()
-                    .any(|arg| arg == "--no-daemon"),
-                expected
-            );
-            assert!(!forbidden_write.exists());
-        }
+        let hook = root.join("hook");
+        fs::create_dir(&hook).unwrap();
+        let executable = cwd.join("codex");
+        fs::write(
+            &executable,
+            format!(
+                r#"#!/bin/sh
+if [ "$1" = --help ]; then
+    ( : > '{}' ) 2>/dev/null
+    echo '--remote <URL>'
+fi
+"#,
+                forbidden_write.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let command = AgentToolCommand {
+            program: executable.to_str().unwrap().into(),
+            args: vec!["--dangerously-bypass-approvals-and-sandbox".into()],
+            cwd: Some(cwd),
+        };
+        let err = Prepared::with_resources(&command, &scope, &state, Some(&hook), &[])
+            .err()
+            .expect("missing app-server must block launch");
+        assert!(err.to_string().contains("升级 Codex CLI"), "{err}");
+        assert!(!forbidden_write.exists());
     }
 
     #[test]

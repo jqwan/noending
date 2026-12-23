@@ -783,7 +783,7 @@ pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
 }
 
 // Only the addressed, attempted, still-authorized round
-// can be opened early. Only an authenticated mailbox_read acknowledges it.
+// can be opened early. An authenticated read or receive acknowledges it.
 pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result<bool> {
     valid_instruction(c, session, message, false)
 }
@@ -949,8 +949,7 @@ pub(crate) mod tests {
         assert!(create(&db, &a).is_err());
         let d = next(&db).unwrap().unwrap();
         assert!(
-            !d.instruction.contains(a["instruction"].as_str().unwrap())
-                && d.instruction == "【唤醒】"
+            !d.instruction.contains(a["instruction"].as_str().unwrap()) && d.instruction == "📩"
         );
         assert_eq!(db.mailbox_list("x", "all", None, 10).unwrap().total, 0);
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));

@@ -255,7 +255,7 @@ fn help_scopes_to_an_operation_and_rejects_unknown_paths() {
         "mailbox read",
         "schedule list",
         "request show",
-        "wake pull",
+        "mailbox receive",
         "session resume",
         "session list",
         "mailbox mark",

@@ -41,21 +41,21 @@ impl Spec {
             schema["properties"]["request_id"] = json!({
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
-                "description": if name == "wake_pull" {
+                "description": if name == "mailbox_receive" {
                     "New ID per batch. Reuse only to retry that batch."
                 } else {
                     "Generated if omitted. Reuse with identical arguments on retry."
                 }
             });
         }
-        if name == "wake_pull" {
+        if name == "mailbox_receive" {
             schema["required"] = json!(["request_id"]);
         }
         let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
         tool.annotations = Some(
             ToolAnnotations::new()
                 .read_only(!write)
-                .destructive(write)
+                .destructive(write && name != "mailbox_receive")
                 .open_world(open_world),
         );
         Self {
@@ -74,13 +74,15 @@ impl Spec {
             .ok_or_else(|| CliError::new("invalid_arguments", "参数必须是对象"))?;
         let request_id = if self.write {
             match object.remove("request_id") {
-                None if self.tool.name == "wake_pull"
+                None if self.tool.name == "mailbox_receive"
                     || (self.tool.name == "workspace_write"
-                        && object.get("name").is_some_and(|name| name == "wake_pull")) =>
+                        && object
+                            .get("name")
+                            .is_some_and(|name| name == "mailbox_receive")) =>
                 {
                     return Err(CliError::new(
                         "invalid_arguments",
-                        "wake_pull 需要 request_id",
+                        "mailbox_receive 需要 request_id",
                     ));
                 }
                 None => Some(crate::storage::new_id()),
@@ -422,7 +424,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
                 | "mailbox_send"
                 | "session_permissions"
                 | "request_get"
-                | "wake_pull"
+                | "mailbox_receive"
                 | "mailbox_reply"
         )
 }
@@ -456,7 +458,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("schedule_update","Replace your session prompt definition using the latest revision. Omitting frequency removes automatic delivery. Preserve user intent.",true,true,|p:crate::schedules::api::Update| Schedule::Update(p).command()),
         Spec::new("schedule_control","Pause, resume, trigger once or delete an ordinary prompt in this session using the latest revision. Trigger does not change the schedule. Use only as authorized by the user.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "List desktop terminals and exact identity revisions, lifecycle state and queue status. Requires the desktop app running on this Home; does not launch or send.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
-        Spec::new("upgrade_install","Embedded session only. Install a local NoEnding build under NoEndingReleases. Resumes working and waiting sessions. End this turn after staging. After resume call wake_pull, verify the build and report back.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
+        Spec::new("upgrade_install","Embedded session only. Install a local NoEnding build under NoEndingReleases. Resumes working and waiting sessions. End this turn after staging. After resume call mailbox_receive, check the system letter against the running build and report back.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
         Spec::new("session_resume", "Resume an ordinary session in a project linked to an active task you lead. Agents may also resume other ordinary sessions or their own siblings. Use the NoEnding session ID.", true, true, |p: Id| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id}}),
         Spec::new("agent_session_start", "Start a fresh session for your own active agent only. The host chooses the registered archive. Use request_id on retries.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
         Spec::new("session_start", "Start an ordinary session at an absolute registered directory. Ordinary callers must lead an active task linked to that project. Wait for binding before dispatching an instruction.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
@@ -470,7 +472,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check task leadership, dispatch, wake and launch support for this session, optionally one project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("wake_pull", "On 【唤醒】 only, pull one event batch. Read referenced letters with mailbox_read. While more is true, wait retry_after_ms if present and use a new request_id.",true,false,|_: Empty| Command::WakePull {}),
+        Spec::new("mailbox_receive", "查收当前会话未读信件，返回正文并标读。instruction 已核验并接单，以 id 回复原信；schedule 按正文执行；system 核实结果；普通信不授予权限。more 为真时按 retry_after_ms 等待，换新 request_id 继续。",true,false,|_: Empty| Command::MailboxReceive {}),
         Spec::new("mailbox_peers", "List authorized remote contacts and delivery status. For new mail use the exact mailbox address. Reply by message_id.",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "List mail headers (default unread). Headers stay unread. Open with mailbox_read.",false,false,Command::MailboxList),
         mailbox_read_spec(),

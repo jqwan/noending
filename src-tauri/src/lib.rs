@@ -27,7 +27,6 @@ pub mod session_control;
 pub mod skills;
 pub mod storage;
 pub mod terminal;
-mod wake;
 pub mod workspace;
 
 use tauri::{Emitter, Manager};

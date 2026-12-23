@@ -291,7 +291,10 @@ fn validate(conn: &Connection) -> Result<()> {
             "project_agents",
             &["agent_id", "project_id", "workspace_path_id"][..],
         ),
-        ("wake_receipts", &["session_id", "request_id", "result"][..]),
+        (
+            "mailbox_receive_receipts",
+            &["session_id", "request_id", "result"][..],
+        ),
         ("schedule_templates", &["definition"][..]),
         (
             "session_schedules",
@@ -302,7 +305,6 @@ fn validate(conn: &Connection) -> Result<()> {
                 "next_at",
                 "last_at",
                 "last_result",
-                "wake_at",
                 "finished",
             ][..],
         ),
@@ -318,7 +320,6 @@ fn validate(conn: &Connection) -> Result<()> {
                 "created_at",
                 "read_at",
                 "revision",
-                "wake_seen",
                 "kind",
                 "origin",
                 "reply_to",
@@ -510,7 +511,7 @@ const CURRENT_SCHEMA: &str = r#"
       latest_message_seq INTEGER NOT NULL DEFAULT 0,
       UNIQUE(agent_tool, root_native_session_id)
     );
-    CREATE TABLE IF NOT EXISTS wake_receipts (
+    CREATE TABLE IF NOT EXISTS mailbox_receive_receipts (
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       request_id TEXT NOT NULL,
       result TEXT NOT NULL CHECK(json_valid(result)),
@@ -528,7 +529,6 @@ const CURRENT_SCHEMA: &str = r#"
       next_at INTEGER,
       last_at INTEGER,
       last_result TEXT,
-      wake_at INTEGER,
       finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1) AND (finished=0 OR next_at IS NULL))
     );
     CREATE INDEX IF NOT EXISTS idx_session_schedules_target ON session_schedules(session_id);
@@ -734,7 +734,7 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
       AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
       AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
-  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','review','blocked')),
+  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','review','blocked','schedule','system')),
   origin TEXT NOT NULL DEFAULT 'local' CHECK(origin IN ('local','user','remote_session','remote_user')),
   reply_to TEXT,
   peer_id TEXT,
@@ -747,9 +747,13 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   created_at TEXT NOT NULL,
   read_at TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  wake_seen INTEGER NOT NULL DEFAULT 0 CHECK(wake_seen IN (0,1)),
   CHECK(kind='normal' OR (sender_session_id IS NOT NULL AND origin IN ('local','remote_session')
-        AND ((kind='instruction' AND reply_to IS NULL) OR (kind IN ('review','blocked') AND reply_to IS NOT NULL))))
+        AND ((kind='instruction' AND reply_to IS NULL) OR (kind IN ('review','blocked') AND reply_to IS NOT NULL)))
+        OR (origin='local' AND sender_session_id IS NOT NULL AND reply_to IS NULL
+          AND peer_id IS NULL AND remote_id IS NULL AND remote_seq IS NULL
+          AND event_key IS NOT NULL AND length(trim(event_key))>0
+          AND ((kind='schedule' AND sender_session_id='noending:schedule')
+            OR (kind='system' AND sender_session_id IN ('noending:system','noending:dispatch')))))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);

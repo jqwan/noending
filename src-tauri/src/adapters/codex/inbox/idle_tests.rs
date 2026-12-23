@@ -74,11 +74,7 @@ fn busy_defers_until_matching_end_and_only_eligible_arrivals_queue() {
     assert!(!log.exists());
     append(&source, event("turn_aborted", "second"));
     assert!(writer.remind_when_idle(&db, &session, || true).unwrap());
-    let notice = if cfg!(windows) {
-        "notice"
-    } else {
-        "【唤醒】"
-    };
+    let notice = if cfg!(windows) { "notice" } else { "📩" };
     assert_eq!(
         fs::read_to_string(&log)
             .unwrap()

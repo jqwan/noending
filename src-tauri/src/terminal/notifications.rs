@@ -123,7 +123,6 @@ pub(super) enum ReminderKind<'a> {
         Option<&'a crate::workspace::dispatch::Delivery>,
     ),
     Work(u64, &'a crate::workspace::dispatch::Delivery),
-    Scheduled(u64, &'a str),
     Direct(u64, &'a str, messaging::MessageDelivery),
 }
 impl ReminderKind<'_> {
@@ -177,8 +176,8 @@ impl ReminderKind<'_> {
         !state.manual_input && (self.user_initiated() || state.managed)
     }
 }
-pub(crate) const MAIL_CONTEXT: &str = "【唤醒】调用 NoEnding wake_pull，传入新的 request_id。";
-pub(crate) const INCOMING_MAIL_REMINDER: &str = "【唤醒】";
+pub(crate) const MAIL_CONTEXT: &str = "📩调用 NoEnding mailbox_receive，传入新的 request_id。";
+pub(crate) const INCOMING_MAIL_REMINDER: &str = "📩";
 const MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源，按已有授权处理。";
 
 // A managed terminal can receive reminders as before. Starting a new process
@@ -485,10 +484,8 @@ impl TerminalRegistry {
         *self.delivery.lock().unwrap() = Delivery::open(db)?;
         Ok(())
     }
-    // A resumed Codex server can load the thread without firing any
-    // hooks. Coalesce checks across terminals until a pending batch is
-    // consumed, taken over or the original process exits.
-    #[cfg(any(target_os = "macos", windows))]
+    // Coalesce readiness checks across terminals. The hold on mail for
+    // an unaccepted order can expire without another hook or database write.
     fn retry_event_mail(&self, kind: ReminderKind<'_>) {
         let Some(app) = self.app.clone() else { return };
         if kind != ReminderKind::Automatic || self.notification_retry.swap(true, Ordering::AcqRel) {
@@ -541,6 +538,13 @@ impl TerminalRegistry {
             let _ = app.emit("terminal-notifications-changed", ());
         }
     }
+    fn waiting_for_order(&self, db: &Db, session: &str) -> Result<bool> {
+        if !crate::mailbox::receive::pending(db, session)? {
+            return Ok(false);
+        }
+        self.retry_event_mail(ReminderKind::Automatic);
+        Ok(true)
+    }
     pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
         let _pass = self.mailbox_pass.lock().unwrap();
         let arrivals = self.delivery.lock().unwrap().collect(db)?;
@@ -548,7 +552,11 @@ impl TerminalRegistry {
             if !crate::packages::official::session_enabled(db, &session)? {
                 continue;
             }
-            if crate::wake::pending(db, &session)?
+            if self
+                .app
+                .as_ref()
+                .is_some_and(|app| crate::background::recovery::managed(app, &session).is_some())
+                || self.waiting_for_order(db, &session)?
                 || self.waking_sessions.lock().unwrap().contains(&session)
             {
                 continue;
@@ -867,22 +875,6 @@ impl TerminalRegistry {
         })
     }
 
-    pub(crate) fn submit_scheduled_prompt(
-        &self,
-        db: &Db,
-        terminal: &super::TerminalSummary,
-        prompt: &str,
-        claim: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
-        self.write_when_ready(
-            db,
-            &terminal.terminal_id,
-            ReminderKind::Scheduled(terminal.identity_revision, prompt),
-            claim,
-        )
-        .map(|sent| sent.is_some())
-    }
-
     /// Submit user-authored text to the currently bound terminal, not its mailbox.
     pub(crate) fn send_terminal_message(
         &self,
@@ -966,9 +958,7 @@ impl TerminalRegistry {
                     {
                         return Err(crate::error::AppError::TerminalAwaitingIdentity);
                     }
-                } else if mailbox
-                    || (matches!(kind, ReminderKind::Scheduled(..)) && binding.events.is_some())
-                {
+                } else if mailbox {
                     // A resumed Codex may have no user hook yet. Only an automatic
                     // event can use its pinned resume proof. Route::prepare also
                     // requires the private worker, loaded thread and exact rollout.
@@ -997,8 +987,7 @@ impl TerminalRegistry {
                     return Ok(None);
                 }
             }
-            if matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
-                && r.notification.agy_paste_prefix.is_some()
+            if matches!(kind, ReminderKind::Automatic) && r.notification.agy_paste_prefix.is_some()
             {
                 // Keep this batch pending for the next mailbox pass.
                 return Ok(None);
@@ -1009,7 +998,7 @@ impl TerminalRegistry {
                 || (mailbox && r.session_access.is_empty())
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
-                || matches!(kind, ReminderKind::Scheduled(revision, _) | ReminderKind::Direct(revision, _, _) if r.summary.identity_revision != revision)
+                || matches!(kind, ReminderKind::Direct(revision, _, _) if r.summary.identity_revision != revision)
             {
                 return if kind == ReminderKind::Manual {
                     Err(other("当前 运行工具 状态不允许提醒"))
@@ -1031,9 +1020,7 @@ impl TerminalRegistry {
             .session_id
             .as_deref()
             .ok_or_else(|| other("终端尚未绑定会话"))?;
-        if matches!(kind, ReminderKind::Automatic | ReminderKind::Scheduled(..))
-            && crate::wake::pending(db, session)?
-        {
+        if matches!(kind, ReminderKind::Automatic) && self.waiting_for_order(db, session)? {
             return Ok(None);
         }
         let mut input = writer.lock().map_err(|_| other("终端输入不可用"))?;
@@ -1128,9 +1115,9 @@ impl TerminalRegistry {
         let mut work_confirmation = None;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
-                ReminderKind::AgyStartup(_, prompt, ..)
-                | ReminderKind::Scheduled(_, prompt)
-                | ReminderKind::Direct(_, prompt, _) => prompt,
+                ReminderKind::AgyStartup(_, prompt, ..) | ReminderKind::Direct(_, prompt, _) => {
+                    prompt
+                }
                 ReminderKind::Work(_, d) => d.instruction.as_str(),
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
@@ -1370,7 +1357,13 @@ impl TerminalRegistry {
         let Some(session) = current.session_id.as_deref() else {
             return false;
         };
-        if self.waking_sessions.lock().unwrap().contains(session) {
+        if self
+            .app
+            .as_ref()
+            .is_some_and(|app| crate::background::recovery::managed(app, session).is_some())
+            || self.waking_sessions.lock().unwrap().contains(session)
+            || crate::mailbox::receive::pending(db, session).unwrap_or(true)
+        {
             return false;
         }
         let Some(record) = self

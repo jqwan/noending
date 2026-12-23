@@ -963,23 +963,23 @@ trust_level="trusted"
     assert_eq!(
         items
             .iter()
-            .filter(|v| v["type"] == "function_call_output" && v.to_string().contains("【唤醒】"))
+            .filter(|v| v["type"] == "function_call_output" && v.to_string().contains("📩"))
             .count(),
         1
     );
     assert!(!items
         .iter()
-        .any(|v| v["role"] == "user" && v.to_string().contains("【唤醒】")));
+        .any(|v| v["role"] == "user" && v.to_string().contains("📩")));
 }
 
 #[test]
-#[ignore = "requires PSEC and rustc to build the project-local legacy CLI fixture"]
-fn restricted_legacy_codex_probes_before_the_only_original_launch() {
+#[ignore = "requires PSEC and rustc to build the project-local Codex startup fixture"]
+fn restricted_codex_retries_only_before_client_start() {
     let temp = physical_tempdir();
     let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
-    let cwd = temp.path().join("old cli");
+    let cwd = temp.path().join("codex startup");
     fs::create_dir(&cwd).unwrap();
     support::register_directory(&db, &home, &cwd);
     fs::create_dir(temp.path().join(".codex")).unwrap();
@@ -998,13 +998,9 @@ fn main() {
     assert_eq!(env::var_os("NOENDING_WAKE_TOKEN").is_some(), remote);
     assert!(fs::read(cwd.parent().unwrap().join("home/private")).is_err());
     if args == ["--help"] {
-        writeln!(log,"client").unwrap();
-        println!("--remote <URL>");
-        if cwd.join("new-client").exists() { println!("--remote-auth-token-env <ENV>"); }
+        println!("--remote <URL>\n--remote-auth-token-env <ENV>");
     } else if args == ["app-server","--help"] {
-        writeln!(log,"server").unwrap();
-        println!("--listen <URL>\n--ws-auth-legacy <METHOD>\n--ws-token-sha256 <HASH>");
-        if cwd.join("new-server").exists() { println!("--ws-auth <METHOD>"); }
+        println!("--listen <URL>\n--ws-auth <METHOD>\n--ws-token-sha256 <HASH>");
     } else if args.iter().any(|s| s == "app-server") {
         assert!(args.windows(2).any(|a| a == ["--listen","ws://127.0.0.1:0"]));
         if cwd.join("recover").exists() && cwd.join("tried").exists() {
@@ -1023,9 +1019,7 @@ fn main() {
         writeln!(log,"submitted").unwrap();
         std::process::exit(9); // Even a failed client must never be replayed.
     } else {
-        assert!(!args.iter().any(|s| s == "--remote" || s == "app-server"));
-        assert!(args.ends_with(&["--".into(), "one prompt".into()]));
-        writeln!(log,"original").unwrap();
+        writeln!(log,"unexpected launch").unwrap();
     }
 }
 "#,
@@ -1059,21 +1053,13 @@ fn main() {
         ],
         cwd: Some(cwd.clone()),
     };
-    // Once the event route has been chosen, server failure must not replay
-    // the prompt through an ordinary launch.
-    for (marker, expected) in [
-        ("old-client", "client\noriginal\n"),
-        ("new-client", "client\nserver\noriginal\n"),
-        (
-            "new-server",
-            "client\nserver\nfailed server\nfailed server\n",
-        ),
-        (
-            "recover",
-            "client\nserver\nfailed server\nready\nsubmitted\n",
-        ),
+    for (recover, expected, attempts) in [
+        (false, "failed server\nfailed server\n", &[1u64, 2][..]),
+        (true, "failed server\nready\nsubmitted\n", &[1u64][..]),
     ] {
-        fs::write(cwd.join(marker), []).unwrap();
+        if recover {
+            fs::write(cwd.join("recover"), []).unwrap();
+        }
         fs::write(cwd.join("calls"), []).unwrap();
         let id = fence
             .launch_native(
@@ -1091,25 +1077,19 @@ fn main() {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(fs::read_to_string(cwd.join("calls")).unwrap(), expected);
-        if matches!(marker, "new-server" | "recover") {
-            let mut failures = vec![];
-            for file in home.logs_dir.join("codex-startup").read_dir().unwrap() {
-                let logs = fs::read_to_string(file.unwrap().path()).unwrap();
-                assert!(!logs.contains("never-log-this") && !logs.contains("one prompt"));
-                for line in logs.lines() {
-                    let row: serde_json::Value = serde_json::from_str(line).unwrap();
-                    if row["terminal_id"] == id {
-                        assert_eq!(row["exit_code"], 7);
-                        assert_eq!(row["os_error"], 10048);
-                        failures.push(row["attempt"].as_u64().unwrap());
-                    }
+        let mut failures = vec![];
+        for file in home.logs_dir.join("codex-startup").read_dir().unwrap() {
+            let logs = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!logs.contains("never-log-this") && !logs.contains("one prompt"));
+            for line in logs.lines() {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                if row["terminal_id"] == id {
+                    assert_eq!(row["exit_code"], 7);
+                    assert_eq!(row["os_error"], 10048);
+                    failures.push(row["attempt"].as_u64().unwrap());
                 }
             }
-            if marker == "recover" {
-                assert_eq!(failures, [1]);
-            } else {
-                assert_eq!(failures, [1, 2]);
-            }
         }
+        assert_eq!(failures, attempts);
     }
 }

@@ -92,7 +92,11 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
         .unwrap();
     assert_eq!(
         mailbox_tables,
-        ["mailbox_delivery_receipts", "mailbox_messages"]
+        [
+            "mailbox_delivery_receipts",
+            "mailbox_messages",
+            "mailbox_receive_receipts"
+        ]
     );
     let columns = db
         .read()
@@ -569,4 +573,57 @@ fn failed_initialization_rolls_back_schema_and_identity_and_can_be_retried() {
     assert_eq!(application_id(&conn), DATABASE_APPLICATION_ID);
     assert_eq!(user_version(&conn), DATABASE_FORMAT_VERSION);
     assert!(object_exists(&conn, "mailbox_messages"));
+}
+
+#[test]
+fn generated_letters_require_a_local_source_and_a_unique_event_per_recipient() {
+    let path = db_path("generated-letters");
+    let db = Db::open(path.path()).unwrap();
+    let c = db.write();
+    c.execute_batch(
+        "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+         VALUES ('a','codex','a','test','a'),('b','codex','b','test','b')",
+    )
+    .unwrap();
+    let insert = |recipient: &str, kind: &str, sender: Option<&str>, event: Option<&str>| {
+        c.execute(
+            "INSERT INTO mailbox_messages(id,recipient_session_id,kind,sender_session_id,event_key,body,created_at)
+             VALUES(?,?,?,?,?,'letter','stamp')",
+            rusqlite::params![noending::storage::new_id(), recipient, kind, sender, event],
+        )
+    };
+    for (kind, sender) in [
+        ("system", "noending:system"),
+        ("system", "noending:dispatch"),
+        ("schedule", "noending:schedule"),
+    ] {
+        let event = Some(sender);
+        insert("a", kind, Some(sender), event).unwrap();
+        assert!(insert("a", kind, Some(sender), event).is_err());
+        insert("b", kind, Some(sender), event).unwrap();
+        assert!(insert("a", kind, Some(sender), None).is_err());
+        assert!(insert("a", kind, Some(sender), Some(" ")).is_err());
+        assert!(insert("a", kind, None, Some("fresh")).is_err());
+        assert!(insert("a", kind, Some("a"), Some("fresh")).is_err());
+        let wrong_kind = if kind == "schedule" {
+            "system"
+        } else {
+            "schedule"
+        };
+        assert!(insert("a", wrong_kind, Some(sender), Some("fresh")).is_err());
+    }
+    for assignment in [
+        "origin='remote_session'",
+        "origin='user'",
+        "reply_to='x'",
+        "peer_id='peer'",
+        "remote_id='id'",
+        "remote_seq=1",
+    ] {
+        assert!(
+            c.execute(&format!("UPDATE mailbox_messages SET {assignment}"), [])
+                .is_err(),
+            "{assignment}"
+        );
+    }
 }

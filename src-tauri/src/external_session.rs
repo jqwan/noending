@@ -1233,7 +1233,10 @@ impl ExternalSessions {
             command if command.available_to_external_session() => {
                 // Unlike the embedded RPC writer this connection shares the
                 // desktop DB. Its own commits do not advance PRAGMA data_version.
-                let task_changed = matches!(&command, Command::TaskSpaceWrite { .. });
+                let task_changed = matches!(
+                    &command,
+                    Command::TaskSpaceWrite { .. } | Command::MailboxReceive {}
+                );
                 let service = crate::cli::service::Service::from_verified_host(
                     home,
                     db.clone(),
@@ -1335,7 +1338,9 @@ mod tests {
             .resolve_native_session(ExternalHost::Codex, "agent".into(), false)
             .unwrap()
             .id;
-        db.mailbox_send(&agent_id, None, "old").unwrap();
+        let old = db.mailbox_send(&agent_id, None, "old").unwrap();
+        db.mailbox_mark(&agent_id, &old.id, old.revision, true)
+            .unwrap();
         db.set_setting("plugins.noending.codex", "disabled")
             .unwrap();
         let denied = sessions
@@ -1442,7 +1447,25 @@ mod tests {
             )
             .1
         );
-        assert_eq!(db.mailbox_unread(&agent_id).unwrap(), 2);
+        assert_eq!(db.mailbox_unread(&agent_id).unwrap(), 1);
+        let receive = |id: &str| {
+            sessions
+                .dispatch(
+                    &home,
+                    agent_id.clone(),
+                    Command::MailboxReceive {},
+                    Some(id),
+                    &mut false,
+                    || {},
+                    &|_| unreachable!(),
+                )
+                .unwrap()
+        };
+        let result = receive("ext-mail");
+        assert_eq!(result["items"][0]["body"], "second");
+        assert_eq!(result, receive("ext-mail"));
+        assert_eq!(receive("next-mail")["items"], json!([]));
+        assert_eq!(db.mailbox_unread(&agent_id).unwrap(), 0);
     }
 
     #[cfg(any(windows, target_os = "macos"))]

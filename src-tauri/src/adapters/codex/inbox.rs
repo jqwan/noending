@@ -141,17 +141,6 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<bool> {
-        self.automatic_when_idle(db, session, None, still_eligible, || Ok(()))
-    }
-
-    pub(crate) fn automatic_when_idle(
-        &self,
-        db: &Db,
-        session: &str,
-        prompt: Option<&str>,
-        still_eligible: impl FnOnce() -> bool,
-        claim: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
         #[cfg(any(target_os = "macos", windows))]
         {
             let socket = self.root.join("app-server-control/app-server-control.sock");
@@ -195,7 +184,6 @@ impl Writer {
                         if !still_eligible() {
                             return Ok(true);
                         }
-                        claim()?;
                         if self.current_source(db, session)? != path
                             || source.validate().is_err()
                             || !held(&self.root, self.thread)?
@@ -211,16 +199,7 @@ impl Writer {
                 }
             }
         }
-        // A scheduled wake needs the post-claim checks even on a queue-only
-        // host. The schedule body stays in NoEnding.
-        self.queue_when_idle(
-            db,
-            session,
-            prompt.map(|_| INCOMING_MAIL_REMINDER),
-            still_eligible,
-            claim,
-            || Ok(true),
-        )
+        self.queue_when_idle(db, session, None, still_eligible, || Ok(()), || Ok(true))
     }
 
     pub(crate) fn schedule_when_idle(
@@ -619,11 +598,7 @@ exit /b 0
         assert!(launch().unwrap_err().to_string().contains("外部 Codex"));
         assert!(deliver().unwrap());
         let log = tool.join("arguments");
-        let notice = if cfg!(windows) {
-            "notice"
-        } else {
-            "【唤醒】"
-        };
+        let notice = if cfg!(windows) { "notice" } else { "📩" };
         let expected = ["queue", "--thread", &id, "--message", notice];
         assert_eq!(
             fs::read_to_string(&log)
@@ -683,9 +658,7 @@ exit /b 0
         let writer = loaded(&db.get_session(&s).unwrap().unwrap())
             .unwrap()
             .unwrap();
-        assert!(writer
-            .automatic_when_idle(&db, &s, Some("private schedule"), || true, || Ok(()))
-            .unwrap());
+        assert!(writer.remind_when_idle(&db, &s, || true).unwrap());
         assert_eq!(
             fs::read_to_string(&log)
                 .unwrap()

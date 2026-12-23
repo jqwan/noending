@@ -294,7 +294,7 @@ mod tests {
                         let request=read(&mut ws);
                         assert_eq!(request["method"],"turn/start");
                         assert_eq!(request["params"],json!({"threadId":thread,"input":[],"toolOutput":{
-                            "name":"event","namespace":"noending","output":"【唤醒】","retain":false}}));
+                            "name":"event","namespace":"noending","output":"📩","retain":false}}));
                         if case=="idle"{
                             ws.send(Message::text(json!({"id":3,"result":{"turn":{"id":"start","status":"inProgress"}}}).to_string())).unwrap()
                         }

@@ -122,8 +122,19 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(d.message_id, sent["assignments"][0]["message_id"]);
     assert!(!d.instruction.contains("verify-build"));
     assert!(b.db.mailbox_read(&b.session, &d.message_id).is_err());
+    let receive = |site: &Site, req: &str| {
+        crate::mailbox::receive::batch(&site.db, &site.session, req).unwrap()["items"].clone()
+    };
+    assert_eq!(receive(&b, "not-attempted"), json!([]));
     dispatch::claim(&b.db, &d, false).unwrap();
     dispatch::finish(&b.db, &d.id, "queued", "native").unwrap();
+    let work = receive(&b, "first");
+    assert_eq!(work.as_array().unwrap().len(), 1);
+    assert_eq!(work[0]["id"], d.message_id);
+    assert_eq!(work[0]["type"], "instruction");
+    assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
+    assert_eq!(receive(&b, "first"), work);
+    assert_eq!(receive(&b, "after"), json!([]));
     let letter =
         crate::mailbox::read_with_context(&b.db, &b.home, &b.session, &d.message_id).unwrap();
     assert_eq!(letter["sender_authority"]["actionable"], true);
@@ -139,7 +150,14 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     a.work(&b);
     a.work(&b);
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
+    let replies = receive(&a, "replies");
+    assert_eq!(replies.as_array().unwrap().len(), 1);
+    assert_eq!(replies[0]["feedback"], "blocked");
+    assert_eq!(replies[0]["reply_to"], d.message_id);
+    a.work(&b);
+    assert_eq!(receive(&a, "replies-after-sync"), json!([]));
     let feedback = a.read();
+    assert_eq!(replies[0]["id"], feedback["id"]);
     assert_eq!(feedback["kind"], "blocked");
     assert_eq!(feedback["body"], "first");
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);

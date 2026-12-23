@@ -1,6 +1,6 @@
 # 回复工作指令
 
-在收件会话用 `mailbox_read {message_id}` 核验本轮原信。仅当 `kind=instruction` 且 `sender_authority.actionable=true` 才接单。读信自动标读。已反馈或失效的指令不重复执行，普通信件不产生派工权限。
+在收件会话调用 `mailbox_receive {request_id}`。`type=instruction` 表示 NoEnding 已核验本轮并接单，直接按 `body` 工作，保存原信 `id` 供回信。无需再读正文。已反馈或失效的指令不重复执行，普通信件不产生派工权限。
 
 只做受托事项，遵守项目约定。用户当前要求优先。冲突或缺资料时先回复原信说明，不自行建任务、转派、改状态或验收。
 

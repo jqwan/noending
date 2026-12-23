@@ -855,7 +855,7 @@ pub fn seed_summary(
 }
 
 #[test]
-fn wake_pull_requires_a_request_id_and_replays_only_the_callers_batch() {
+fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
     let f = Fixture::new();
     let actor = f.session();
     for args in [
@@ -864,23 +864,28 @@ fn wake_pull_requires_a_request_id_and_replays_only_the_callers_batch() {
         json!({"request_id":"pull-1","limit":1}),
     ] {
         assert_eq!(
-            f.call("wake_pull", args).unwrap_err().code,
+            f.call("mailbox_receive", args).unwrap_err().code,
             "invalid_arguments"
         );
     }
-    assert!(service::connector_command(json!({"action":"wake_pull","session":"other"})).is_err());
-    let pull = |id| f.call("wake_pull", json!({"request_id":id}));
+    assert!(
+        service::connector_command(json!({"action":"mailbox_receive","session":"other"})).is_err()
+    );
+    let pull = |id| f.call("mailbox_receive", json!({"request_id":id}));
     let first = pull("pull-1").unwrap();
-    assert_eq!(first["events"], json!([]));
+    assert_eq!(first["items"], json!([]));
     assert_eq!(first["request_id"], "pull-1");
     let letter = f.db().mailbox_send(&actor, None, "new mail").unwrap();
     assert_eq!(pull("pull-1").unwrap(), first);
     let next = pull("pull-2").unwrap();
-    assert_eq!(next["events"][0]["type"], "mail");
-    assert_eq!(next["events"][0]["message_id"], letter.id);
+    assert_eq!(next["items"][0]["type"], "normal");
+    assert_eq!(next["items"][0]["id"], letter.id);
+    assert_eq!(next["items"][0]["body"], "new mail");
+    assert_eq!(f.db().mailbox_unread(&actor).unwrap(), 0);
     assert_eq!(pull("pull-2").unwrap(), next);
+    assert_eq!(pull("pull-3").unwrap()["items"], json!([]));
     let receipt = f.call("request_get", json!({"id":"pull-2"})).unwrap();
-    assert_eq!(receipt["response"]["data"]["events"], next["events"]);
+    assert_eq!(receipt["response"]["data"]["items"], next["items"]);
 
     f.db()
         .write()

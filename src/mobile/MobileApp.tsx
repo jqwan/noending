@@ -10,7 +10,7 @@ import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
 import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
-import { dispatchNoticeLabel, mailKindLabel, remoteOrigin } from "../features/sessions/mailboxOrigin";
+import { noEndingSender, mailKindLabel, remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
@@ -204,7 +204,7 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
   </>;
 }
 function mailSender(letter: Letter) {
-  const notice = dispatchNoticeLabel(letter);
+  const notice = noEndingSender(letter);
   if (notice) return notice;
   const remote = remoteOrigin(letter);
   const sender = letter.remote_contact?.personal && remote === "远程会话"
@@ -235,7 +235,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
   const next = data?.next;
   const loading = data !== undefined && data.pages < depth && next != null;
   return <div className="mobile-mailbox" tabIndex={0} aria-label="来信列表">
-    <p className="mobile-list-caption">浏览来信不会将其标记为智能体已查阅。</p>
+    <p className="mobile-list-caption">浏览来信不会标记已读。</p>
     <Loading loaded={!!data} error={error} />
     {data && !letters.length && <EmptyState title="暂无来信" />}
     {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封待查阅</p>}

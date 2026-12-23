@@ -608,7 +608,7 @@ mod tests {
             std::fs::write(&shim, format!(r#""%_prog%" "%dp0%\{entry}" %*"#)).unwrap();
             assert!(npm_multiline(&command).is_some());
             let mut single = command.clone();
-            *single.args.last_mut().unwrap() = "【唤醒】".into();
+            *single.args.last_mut().unwrap() = "📩".into();
             assert!(npm_multiline(&single).is_none());
             let wrapped = wrapped_command(&command, true);
             let argv = wrapped.get_argv();

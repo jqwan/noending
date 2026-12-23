@@ -100,7 +100,7 @@ pub(super) struct Binding {
     pub(super) events: Option<Arc<crate::adapters::codex::events::windows::Private>>,
     codex_tls: Option<codex_tls::Bundle>,
     startup: Option<File>,
-    _scratch: Option<tempfile::TempDir>,
+    scratch: Option<tempfile::TempDir>,
     _boundary: Arc<Boundary>,
     launch_agent: Option<uuid::Uuid>,
 }
@@ -671,7 +671,7 @@ fn prepare(
         events: None,
         codex_tls: None,
         startup: None,
-        _scratch: None,
+        scratch: None,
         _boundary: boundary.clone(),
         launch_agent: target.launch_agent_id,
     };
@@ -735,7 +735,33 @@ fn prepare(
         return Err(other("当前工作区包含无法通过 Windows 文件权限保护的档案。"));
     }
     let (marker, checks) = boundary.policy(layout, compat)?;
-    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, container, None)?;
+    // Construct only the event route for embedded Codex. Failure must not
+    // submit the prompt to an ordinary CLI without the private server.
+    let pair = if target.agent == AgentTool::Codex && binding.native.is_some() {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("ne-codex-");
+        let scratch = binding.scratch.insert(match sandbox {
+            Some(root) => builder.tempdir_in(root)?,
+            None => builder.tempdir()?,
+        });
+        let report = scratch.path().join("codex-startup");
+        let (script, binary, token) =
+            super::spawn::codex_pair(runtime, &report).ok_or_else(|| {
+                other("无法为内嵌 Codex 配置本地事件服务，请检查程序路径和启动参数。")
+            })?;
+        File::create_new(&report)?;
+        binding.startup = Some(pin(&report, false)?);
+        binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
+            binary,
+            endpoint: Default::default(),
+            token,
+            worker: Default::default(),
+        }));
+        Some(script)
+    } else {
+        None
+    };
+    let mut cmd = super::spawn::windows_worker_command(runtime, worker, marker, container, pair)?;
     if let Some(root) = sandbox {
         cmd.env_clear();
         // Pi resolves Git Bash from ProgramFiles before searching PATH,
@@ -790,21 +816,15 @@ fn prepare(
     }
     if container {
         use base64::Engine;
-        let scratch = if let Some(root) = sandbox.filter(|_| binding.native.is_none()) {
-            root
-        } else {
-            let mut builder = tempfile::Builder::new();
-            builder.prefix("ne-codex-");
-            let dir = binding._scratch.insert(match sandbox {
-                Some(root) => builder.tempdir_in(root)?,
-                None => builder.tempdir()?,
-            });
+        let scratch = if let Some(dir) = &binding.scratch {
             cmd.env("TEMP", dir.path());
             cmd.env("TMP", dir.path());
             // BaseContainer redirects TEMP into LOCALAPPDATA/Packages.
-            // Keep that hierarchy writable without granting the host profile.
             cmd.env("LOCALAPPDATA", dir.path());
             dir.path()
+        } else {
+            // HomeFence's fixed-identity probes use their disposable root.
+            sandbox.ok_or_else(|| other("Codex 缺少隔离临时目录。"))?
         };
         let own = match layout {
             Layout::Owner(id) => Some(boundary.root.join("agents").join(id.to_string())),
@@ -857,43 +877,13 @@ fn prepare(
     }
     cmd.env("NOENDING_HOME", &binding.home.root);
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
-    // Choose once before the real launch. Never retry a prompt after starting either TUI.
-    if target.agent == AgentTool::Codex && binding.native.is_some() {
-        // PSEC already grants this launch its own writable temporary directory.
-        // Keep the same lifetime on the ACL-only path.
-        if binding._scratch.is_none() {
-            binding._scratch = Some(match sandbox {
-                Some(root) => tempfile::tempdir_in(root)?,
-                None => tempfile::tempdir()?,
-            });
+    if let Some(server) = &binding.events {
+        if !super::windows_token::supports_codex_pair(&cmd, &server.binary) {
+            return Err(other(
+                "无法确认 Codex 支持带认证的本地事件服务，请检查安装或升级 Codex CLI。",
+            ));
         }
-        let report = binding
-            ._scratch
-            .as_ref()
-            .unwrap()
-            .path()
-            .join("codex-startup");
-        if let Some((script, binary, token)) = super::spawn::codex_pair(runtime, &report) {
-            if super::windows_token::supports_codex_pair(&cmd, &binary) {
-                let paired = super::spawn::windows_worker_command(
-                    runtime,
-                    worker,
-                    marker,
-                    container,
-                    Some(script),
-                )?;
-                super::windows_token::replace_script(&mut cmd, &paired)?;
-                File::create_new(&report)?;
-                binding.startup = Some(pin(&report, false)?);
-                cmd.env("NOENDING_WAKE_TOKEN", &token);
-                binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
-                    binary,
-                    endpoint: Default::default(),
-                    token,
-                    worker: Default::default(),
-                }));
-            }
-        }
+        cmd.env("NOENDING_WAKE_TOKEN", &server.token);
     }
     // Native admission and ACL setup may outlive the launch identity.
     if !binding.valid() {

@@ -1,4 +1,5 @@
 //! Mailbox data contracts shared by CLI, MCP and desktop. No PTY delivery state.
+pub(crate) mod receive;
 use crate::{
     cli::{receipts, service::Command, CliError, CliResult},
     storage::{mailbox::LocalTarget, Db},
@@ -97,7 +98,7 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 
 /// Resolve appointments at read time so recipients can evaluate a request against
 /// the current division of work. Local mail includes user letters and room invites.
-/// Only the single-message read supplies the body and current sender authority.
+/// Single-message reads also resolve current sender authority.
 /// Lists and blocking waits return headers only. Desktop inboxes use a separate API.
 pub(crate) fn list_headers(db: &Db, session: &str, input: List) -> CliResult<serde_json::Value> {
     Ok(serde_json::to_value(db.mailbox_headers(
@@ -142,8 +143,11 @@ pub(crate) fn read_with_context(
                 _ => json!({"kind":"unavailable"}),
             }
         }
-        Some("noending:dispatch") if message.origin == "local" => {
+        Some("noending:dispatch") if message.origin == "local" && message.kind == "system" => {
             json!({"kind":"workspace","message_kind":"dispatch_alert"})
+        }
+        Some("noending:system" | "noending:schedule") if message.origin == "local" => {
+            json!({"kind":"workspace","message_kind":message.kind})
         }
         None => json!({"kind":"workspace"}),
         Some(id) => {
@@ -165,6 +169,9 @@ pub(crate) fn read_with_context(
     let instruction =
         verified_sender && message.dispatch_id.is_some() && message.kind == "instruction";
     let actionable = db.confirm_mailbox_read(&mut message, instruction)?;
+    if message.kind == "system" {
+        crate::background::recovery::delivered(db, home, session);
+    }
     if verified_sender {
         if let Some(dispatch) = &message.dispatch_id {
             authority["dispatch_id"] = json!(dispatch);

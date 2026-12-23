@@ -205,7 +205,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                "收到【唤醒】调用 wake_pull，按返回指引处理。需要组织多会话协作时，用 workspace_tools {\"guide\":\"tasks\"} 获取指南。",
+                "收到📩调用 mailbox_receive，按信件类型和来源处理。需要组织多会话协作时，用 workspace_tools {\"guide\":\"tasks\"} 获取指南。",
             )
         } else {
             config
