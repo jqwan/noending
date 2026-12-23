@@ -40,6 +40,7 @@ pub(crate) struct Runtime {
     settings_link: settings_link::Links,
     settings_pending: AtomicBool,
     lifecycle: std::sync::Arc<lifecycle::Lifecycle>,
+    restoring: recovery::Restoring,
     program: restart::Program,
 }
 
@@ -389,6 +390,7 @@ pub(crate) fn prepare(
             settings_link: Default::default(),
             settings_pending: AtomicBool::new(false),
             lifecycle: Default::default(),
+            restoring: Default::default(),
             program,
         },
     )))
@@ -479,8 +481,10 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
     if !quiet {
         show(app).map_err(other)?;
     }
+    // Publish the restore set before the first dispatch monitor pass.
+    let recovery = recovery::start(app, None);
     runtime.lifecycle.started();
-    if let Err(err) = recovery::start(app, None) {
+    if let Err(err) = recovery {
         alert(app, err);
     }
     eprintln!(

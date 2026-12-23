@@ -1,5 +1,6 @@
 use super::*;
 use crate::terminal::activity::ActivityState;
+use std::collections::BTreeSet;
 
 const EXIT: &str = "执行终端已退出，先核实工作进度";
 const FAILED: &str = "执行中断，先核实工作进度";
@@ -43,11 +44,36 @@ fn limit_conn(c: &Connection, session: &str, terminal: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn monitor(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
-    let live = registry.list();
-    db.tx(|c| observe(c, &live))
+// Only a verified resume can move the observer. Never claim or resubmit work.
+// A plan written by the first updater has no previous terminal ID.
+pub(crate) fn follow_recovery(
+    db: &Db,
+    session: &str,
+    previous: Option<&str>,
+    terminal: &str,
+) -> Result<()> {
+    db.write().execute(
+        "UPDATE dispatch_control SET observed_terminal=?3
+         WHERE observed_terminal IS NOT NULL AND (?2 IS NULL OR observed_terminal=?2)
+           AND dispatch_id IN (SELECT id FROM dispatches WHERE target_session_id=?1
+               AND active=1 AND feedback='none' AND attempted_at IS NOT NULL)",
+        params![session, previous, terminal],
+    )?;
+    Ok(())
 }
-fn observe(c: &Connection, live: &[crate::terminal::TerminalSummary]) -> Result<bool> {
+
+pub(crate) fn monitor(
+    db: &Db,
+    live: &[crate::terminal::TerminalSummary],
+    restoring: &BTreeSet<String>,
+) -> Result<bool> {
+    db.tx(|c| observe(c, live, restoring))
+}
+fn observe(
+    c: &Connection,
+    live: &[crate::terminal::TerminalSummary],
+    restoring: &BTreeSet<String>,
+) -> Result<bool> {
     let mut changed = false;
     c.execute("DELETE FROM dispatch_exclusions WHERE expires<=unixepoch() OR
  (scope!='' AND scope NOT LIKE 'peer:%' AND NOT EXISTS(SELECT 1 FROM workstreams w WHERE w.id=scope AND w.status IN ('active','paused') AND w.visibility='normal'))",[])?;
@@ -92,7 +118,7 @@ fn observe(c: &Connection, live: &[crate::terminal::TerminalSummary]) -> Result<
             } else if issue != OFFLINE {
                 continue;
             }
-        } else if attempted.is_none() {
+        } else if attempted.is_none() || restoring.contains(&to) {
             continue;
         } else if issue == LIMIT && blocked(c, "model", &key)? {
             continue;
@@ -128,4 +154,68 @@ fn observe(c: &Connection, live: &[crate::terminal::TerminalSummary]) -> Result<
         }
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::dispatch;
+
+    fn accepted_order() -> (tempfile::TempDir, Db) {
+        let (_dir, db, args) = dispatch::tests::fixture();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::verify_submission(&db, &d).unwrap();
+        dispatch::finish(&db, &d.id, "delivered", "native").unwrap();
+        db.write().execute(
+            "UPDATE dispatch_control SET observed_terminal='old',accepted_at=? WHERE dispatch_id=?",
+            params![now(),d.id],
+        ).unwrap();
+        (_dir, db)
+    }
+
+    #[test]
+    fn failed_recovery_leaves_the_original_exit_visible() {
+        let (_dir, db) = accepted_order();
+        monitor(&db, &[], &BTreeSet::from(["x".into()])).unwrap();
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        // Recovery ended without launching a replacement.
+        monitor(&db, &[], &BTreeSet::new()).unwrap();
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+    }
+
+    #[test]
+    fn planned_restart_follows_original_order_and_still_alerts_on_real_exit() {
+        for previous in [None, Some("old")] {
+            let (_dir, db) = accepted_order();
+            let check = |live: &[crate::terminal::TerminalSummary], pending: &[&str]| {
+                monitor(&db, live, &pending.iter().map(|s| s.to_string()).collect()).unwrap();
+                dispatch::alerts::sweep(&db).unwrap()
+            };
+            assert!(
+                !check(&[], &["x"]),
+                "do not alert before the replacement PTY exists"
+            );
+            follow_recovery(&db, "x", previous, "new").unwrap();
+            follow_recovery(&db, "x", Some("old"), "stale").unwrap();
+            let resumed = crate::terminal::TerminalSummary {
+                terminal_id: "new".into(),
+                session_id: Some("x".into()),
+                identity_revision: 1,
+                activity: Default::default(),
+                agent: AgentTool::Codex,
+                cwd: None,
+                created_at: now(),
+                live: true,
+                exit_code: None,
+                session_title: None,
+            };
+            assert!(!check(&[resumed], &[]));
+            assert!(dispatch::next(&db).unwrap().is_none());
+            assert!(check(&[], &["unrelated"]), "a real exit still alerts");
+            assert!(!check(&[], &[]));
+        }
+    }
 }

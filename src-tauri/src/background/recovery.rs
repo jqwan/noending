@@ -8,7 +8,8 @@ use std::{collections::BTreeMap, fs, sync::Mutex};
 use tauri::Emitter;
 
 static JOURNAL: Mutex<()> = Mutex::new(());
-static RESTORING: AtomicBool = AtomicBool::new(false);
+// While a batch owns the recovery worker, track each pending session and its managed flag.
+pub(super) type Restoring = std::sync::Arc<Mutex<Option<BTreeMap<String, bool>>>>;
 type Plan = BTreeMap<String, Entry>;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -22,6 +23,7 @@ pub(super) enum Reason {
 struct Entry {
     id: String,
     native: String,
+    previous_terminal: Option<String>,
     tool: String,
     managed: bool,
     reason: Reason,
@@ -88,6 +90,7 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
             next.entry(session).or_insert(Entry {
                 id: crate::storage::new_id(),
                 native: row.root_native_session_id,
+                previous_terminal: Some(t.terminal_id),
                 tool: t.agent.as_str().into(),
                 managed: n.managed,
                 reason,
@@ -186,14 +189,15 @@ pub(super) fn failures(home: &NoEndingHome) -> Result<Vec<Value>> {
 }
 
 pub(crate) fn managed(app: &AppHandle, session: &str) -> Option<bool> {
-    if !RESTORING.load(Ordering::Acquire) {
-        return None;
-    }
-    journal(&app.state::<NoEndingHome>(), |p| {
-        Ok((p.get(session).map(|e| e.managed), false))
-    })
-    .ok()
-    .flatten()
+    let runtime = app.try_state::<Runtime>()?;
+    let restoring = runtime.restoring.lock().ok()?;
+    restoring.as_ref()?.get(session).copied()
+}
+
+pub(crate) fn pending_sessions(app: &AppHandle) -> Result<BTreeSet<String>> {
+    let runtime = app.state::<Runtime>();
+    let restoring = runtime.restoring.lock().map_err(other)?;
+    Ok(restoring.iter().flat_map(|m| m.keys().cloned()).collect())
 }
 
 fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
@@ -212,42 +216,56 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
     }
     let prompt = (!matches!(e.reason, Reason::Waiting))
         .then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER);
-    crate::commands::resume_in_background(app, session, prompt)?;
-    Ok(())
+    let terminal = crate::commands::resume_in_background(app, session, prompt)?;
+    crate::workspace::dispatch::automatic::follow_recovery(
+        db,
+        session,
+        e.previous_terminal.as_deref(),
+        &terminal,
+    )
 }
 
 pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
-    if RESTORING.swap(true, Ordering::AcqRel) {
-        return Err(other("正在恢复会话"));
-    }
-    struct Guard;
+    struct Guard(Restoring);
     impl Drop for Guard {
         fn drop(&mut self) {
-            RESTORING.store(false, Ordering::Release)
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
-    let guard = Guard;
+    let restoring = app.state::<Runtime>().restoring.clone();
+    let mut active = restoring.lock().map_err(other)?;
+    if active.is_some() {
+        return Err(other("正在恢复会话"));
+    }
     let app = app.clone();
     let home = app.state::<NoEndingHome>().inner().clone();
     let mut entries: Vec<_> = journal(&home, |p| Ok((p.clone(), false)))?
         .into_iter()
+        .filter(|(s, _)| retry.as_ref().is_none_or(|id| id == s))
         .collect();
     entries.sort_by_key(|(_, e)| !matches!(e.reason, Reason::Upgrade { .. }));
     if entries.is_empty() {
         return Ok(());
     }
+    *active = Some(
+        entries
+            .iter()
+            .map(|(s, e)| (s.clone(), e.managed))
+            .collect(),
+    );
+    drop(active);
+    let guard = Guard(restoring);
     std::thread::Builder::new()
         .name("restore-sessions".into())
         .spawn(move || {
-            let _guard = guard;
             let db = &app.state::<AppState>().db;
-            for (s, e) in entries {
-                if retry.as_ref().is_some_and(|id| id != &s) || stopping(&app) {
-                    continue;
+            let restore = |s: String, e: Entry| {
+                if stopping(&app) {
+                    return;
                 }
                 if seen(&db.read(), &s, &e.id).unwrap_or(false) {
                     let _ = update(&home, &s, &e.id, None);
-                    continue;
+                    return;
                 }
                 if e.attempted && retry.is_none() {
                     let _ = update(
@@ -256,7 +274,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
                         &e.id,
                         Some("上次恢复未确认，请核对后重试。".into()),
                     );
-                    continue;
+                    return;
                 }
                 let claimed = journal(&home, |p| {
                     let Some(row) = p.get_mut(&s).filter(|r| r.id == e.id) else {
@@ -267,7 +285,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
                     Ok((true, true))
                 });
                 if !matches!(claimed, Ok(true)) {
-                    continue;
+                    return;
                 }
                 match launch(&app, &s, &e) {
                     Err(err) => {
@@ -290,6 +308,12 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
                             let _ = notify.emit(crate::terminal::EVENT_CHANGED, ());
                         });
                     }
+                }
+            };
+            for (session, entry) in entries {
+                restore(session.clone(), entry);
+                if let Some(pending) = guard.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    pending.remove(&session);
                 }
             }
             let _ = app.emit(crate::terminal::EVENT_CHANGED, ());
@@ -316,6 +340,7 @@ mod tests {
         let pending = Entry {
             id: "recovery-event".into(),
             native: "n".into(),
+            previous_terminal: None,
             tool: "codex".into(),
             managed: false,
             reason: Reason::Working,

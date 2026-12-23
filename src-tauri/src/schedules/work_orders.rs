@@ -31,8 +31,17 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
 }
 
 fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
+    if !crate::background::ready(app) {
+        return Ok(());
+    }
     let planned = dispatch::automatic::plan(app, db)?;
-    let monitored = dispatch::automatic::monitor(db, &app.state::<TerminalRegistry>())?;
+    // Snapshot pending IDs first. Once removed, a restored PTY is already bound.
+    let restoring = crate::background::recovery::pending_sessions(app)?;
+    let live = app.state::<TerminalRegistry>().list();
+    if crate::background::stopping(app) {
+        return Ok(());
+    }
+    let monitored = dispatch::automatic::monitor(db, &live, &restoring)?;
     if dispatch::confirm(db)? | planned | monitored {
         let _ = app.emit("tasks-changed", ());
     }
