@@ -994,7 +994,8 @@ fn main() {
     let cwd = path.parent().unwrap();
     let mut log = fs::OpenOptions::new().append(true).create(true).open(cwd.join("calls")).unwrap();
     let args: Vec<_> = env::args().skip(1).collect();
-    assert!(env::var_os("NOENDING_WAKE_TOKEN").is_none());
+    let remote = args.first().map(String::as_str) == Some("--remote");
+    assert_eq!(env::var_os("NOENDING_WAKE_TOKEN").is_some(), remote);
     assert!(fs::read(cwd.parent().unwrap().join("home/private")).is_err());
     if args == ["--help"] {
         writeln!(log,"client").unwrap();
@@ -1005,8 +1006,22 @@ fn main() {
         println!("--listen <URL>\n--ws-auth-legacy <METHOD>\n--ws-token-sha256 <HASH>");
         if cwd.join("new-server").exists() { println!("--ws-auth <METHOD>"); }
     } else if args.iter().any(|s| s == "app-server") {
+        assert!(args.windows(2).any(|a| a == ["--listen","ws://127.0.0.1:0"]));
+        if cwd.join("recover").exists() && cwd.join("tried").exists() {
+            writeln!(log,"ready").unwrap();
+            eprintln!("  listening on: ws://127.0.0.1:59991");
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            return;
+        }
+        if cwd.join("recover").exists() { fs::write(cwd.join("tried"), []).unwrap(); }
         writeln!(log,"failed server").unwrap();
-        std::process::exit(1);
+        eprintln!("never-log-this (os error 10048)");
+        std::process::exit(7);
+    } else if remote {
+        assert_eq!(args[1],"ws://127.0.0.1:59991");
+        assert!(args.ends_with(&["--".into(), "one prompt".into()]));
+        writeln!(log,"submitted").unwrap();
+        std::process::exit(9); // Even a failed client must never be replayed.
     } else {
         assert!(!args.iter().any(|s| s == "--remote" || s == "app-server"));
         assert!(args.ends_with(&["--".into(), "one prompt".into()]));
@@ -1049,7 +1064,14 @@ fn main() {
     for (marker, expected) in [
         ("old-client", "client\noriginal\n"),
         ("new-client", "client\nserver\noriginal\n"),
-        ("new-server", "client\nserver\nfailed server\n"),
+        (
+            "new-server",
+            "client\nserver\nfailed server\nfailed server\n",
+        ),
+        (
+            "recover",
+            "client\nserver\nfailed server\nready\nsubmitted\n",
+        ),
     ] {
         fs::write(cwd.join(marker), []).unwrap();
         fs::write(cwd.join("calls"), []).unwrap();
@@ -1069,5 +1091,25 @@ fn main() {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(fs::read_to_string(cwd.join("calls")).unwrap(), expected);
+        if matches!(marker, "new-server" | "recover") {
+            let mut failures = vec![];
+            for file in home.logs_dir.join("codex-startup").read_dir().unwrap() {
+                let logs = fs::read_to_string(file.unwrap().path()).unwrap();
+                assert!(!logs.contains("never-log-this") && !logs.contains("one prompt"));
+                for line in logs.lines() {
+                    let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if row["terminal_id"] == id {
+                        assert_eq!(row["exit_code"], 7);
+                        assert_eq!(row["os_error"], 10048);
+                        failures.push(row["attempt"].as_u64().unwrap());
+                    }
+                }
+            }
+            if marker == "recover" {
+                assert_eq!(failures, [1]);
+            } else {
+                assert_eq!(failures, [1, 2]);
+            }
+        }
     }
 }

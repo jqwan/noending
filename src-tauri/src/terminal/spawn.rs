@@ -245,26 +245,16 @@ fn windows_args<'a>(args: impl Iterator<Item = &'a str>) -> String {
 #[cfg(windows)]
 pub(super) fn codex_pair(
     cmd: &AgentToolCommand,
-) -> Option<(String, std::path::PathBuf, u16, String)> {
+    report: &std::path::Path,
+) -> Option<(String, std::path::PathBuf, String)> {
     use crate::platform::{launcher::ps_quote, paths::normalize_external_path};
     let bin = crate::adapters::codex::events::windows::binary(std::path::Path::new(&cmd.program))?;
     use sha2::{Digest, Sha256};
     let token =
         uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
     let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
-    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .ok()?
-        .local_addr()
-        .ok()?
-        .port();
-    let url = format!("ws://127.0.0.1:{port}");
     let mut server = Vec::new();
-    let mut tui = vec![
-        "--remote",
-        url.as_str(),
-        "--remote-auth-token-env",
-        "NOENDING_WAKE_TOKEN",
-    ];
+    let mut tui = vec!["--remote-auth-token-env", "NOENDING_WAKE_TOKEN"];
     let cwd = cmd.cwd.as_deref().map(normalize_external_path);
     let mut args = cmd.args.iter().map(String::as_str);
     let mut embedded = false;
@@ -302,7 +292,7 @@ pub(super) fn codex_pair(
         "sandbox_mode='danger-full-access'",
         "app-server",
         "--listen",
-        &url,
+        "ws://127.0.0.1:0",
         "--ws-auth",
         "capability-token",
         "--ws-token-sha256",
@@ -312,41 +302,17 @@ pub(super) fn codex_pair(
         r#"
 $ErrorActionPreference='Stop'
 $p=[Diagnostics.ProcessStartInfo]::new({exe},{server})
-$p.UseShellExecute=$false
-$p.WorkingDirectory=(Get-Location).ProviderPath
-$p.RedirectStandardInput=$true
-$p.RedirectStandardOutput=$true
-$token=$env:NOENDING_WAKE_TOKEN
-Remove-Item Env:NOENDING_WAKE_TOKEN
-$p.EnvironmentVariables.Remove('NOENDING_WAKE_TOKEN')
-$p.RedirectStandardError=$true
-$server=[Diagnostics.Process]::Start($p)
-$server.StandardInput.Close()
-$server.BeginOutputReadLine()
-$ready=$false
-$deadline=[DateTime]::UtcNow.AddSeconds(12)
-while(!$server.HasExited -and [DateTime]::UtcNow -lt $deadline) {{
-  $line=$server.StandardError.ReadLineAsync()
-  if(!$line.Wait(12000) -or $null -eq $line.Result) {{break}}
-  if($line.Result.Trim() -eq 'listening on: {url}') {{$ready=$true;break}}
-}}
-if(!$ready -or $server.HasExited) {{throw 'Codex 本地事件服务未就绪'}}
-$drain=$server.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-$p.EnvironmentVariables['NOENDING_WAKE_TOKEN']=$token
-$p.RedirectStandardInput=$false
-$p.RedirectStandardOutput=$false
-$p.RedirectStandardError=$false
-$p.Arguments={tui}
-$client=[Diagnostics.Process]::Start($p)
-$client.WaitForExit()
-exit $client.ExitCode
+$clientArgs={tui}
+$report={report}
+{startup}
 "#,
+        report = ps_quote(normalize_external_path(report).to_str()?),
+        startup = include_str!("codex_startup.ps1"),
         exe = ps_quote(normalize_external_path(&bin).to_str()?),
         server = ps_quote(&windows_args(server.into_iter())),
         tui = ps_quote(&windows_args(tui.into_iter())),
-        url = url
     );
-    Some((script, bin, port, token))
+    Some((script, bin, token))
 }
 
 #[cfg(any(windows, test))]
@@ -493,15 +459,15 @@ mod tests {
             args: vec![],
             cwd: None,
         };
-        assert!(super::codex_pair(&cmd).is_none());
+        assert!(super::codex_pair(&cmd, &temp.path().join("status")).is_none());
         cmd.args
             .push("--dangerously-bypass-approvals-and-sandbox".into());
-        let (script, _, port, token) = super::codex_pair(&cmd).unwrap();
+        let (script, _, token) = super::codex_pair(&cmd, &temp.path().join("status")).unwrap();
         assert!(!script.contains(&token));
         assert!(script.contains("--ws-token-sha256"));
-        assert!(script.contains(&format!("ws://127.0.0.1:{port}")));
+        assert!(script.contains("ws://127.0.0.1:0"));
         cmd.args.push("--remote".into());
-        assert!(super::codex_pair(&cmd).is_none());
+        assert!(super::codex_pair(&cmd, &temp.path().join("status")).is_none());
     }
     #[test]
     fn embedded_display_drops_parent_color_overrides_only() {

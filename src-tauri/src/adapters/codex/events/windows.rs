@@ -69,7 +69,7 @@ pub(super) fn connect(link: &Path, cli: &Path) -> Option<Socket> {
 }
 
 pub(crate) struct Private {
-    pub port: u16,
+    pub endpoint: std::sync::OnceLock<(u32, u16)>,
     pub token: String,
     pub binary: PathBuf,
     pub worker: std::sync::OnceLock<ProcessIdentity>,
@@ -87,7 +87,8 @@ impl Endpoint<'_> {
                 "ws://localhost/".into_client_request().ok()?,
             )),
             Self::Embedded(p) => {
-                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p.port));
+                let &(expected_pid, port) = p.endpoint.get()?;
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
                 let socket =
                     std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
                         .ok()?;
@@ -95,7 +96,8 @@ impl Endpoint<'_> {
                 let pid = crate::remote::serve_windows::loopback_server(&socket)?;
                 let owner = ProcessIdentity::for_pid(pid)?;
                 let parent = crate::platform::windows_desktop::parent;
-                if parent(parent(pid)?)? != worker.pid()
+                if pid != expected_pid
+                    || parent(parent(pid)?)? != worker.pid()
                     || !worker.is_live()
                     || process_image(pid)?.canonicalize().ok()? != p.binary
                     || !owner.is_live()
@@ -116,7 +118,7 @@ fn a_listener_outside_the_worker_never_receives_the_capability() {
     use std::{io::Read, net::TcpListener, time::Duration};
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = Private {
-        port: listener.local_addr().unwrap().port(),
+        endpoint: (std::process::id(), listener.local_addr().unwrap().port()).into(),
         token: "must-not-escape".to_owned(),
         binary: std::env::current_exe().unwrap().canonicalize().unwrap(),
         worker: ProcessIdentity::for_pid(std::process::id()).unwrap().into(),

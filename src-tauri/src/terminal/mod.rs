@@ -10,6 +10,8 @@
 //! Closing a WebView detaches output. Full service shutdown ends embedded agents.
 
 pub(crate) mod activity;
+#[cfg(any(windows, test))]
+mod codex_startup;
 #[cfg(windows)]
 mod windows_acl;
 #[cfg(windows)]
@@ -1583,10 +1585,16 @@ impl TerminalRegistry {
             // job terminates descendants even when no RPC is in flight.
             let mut killer = child.clone_killer();
             let (done, stopped) = std::sync::mpsc::channel::<()>();
+            let startup_id = wait_id.clone();
             let thread = std::thread::spawn(move || {
-                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    stopped.recv_timeout(std::time::Duration::from_millis(500))
-                {
+                let mut report = codex_startup::Report::default();
+                loop {
+                    let status = stopped.recv_timeout(std::time::Duration::from_millis(500));
+                    // Also drain on exit: a failed service can exit before our first tick.
+                    binding.poll_startup(&mut report, &startup_id);
+                    if !matches!(status, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                        break;
+                    }
                     binding.retry_native();
                     if !binding.valid() && killer.kill().is_ok() {
                         break;

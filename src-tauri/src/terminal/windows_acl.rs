@@ -99,6 +99,7 @@ pub(super) struct Binding {
     native: Option<native::Admission>,
     pub(super) events: Option<Arc<crate::adapters::codex::events::windows::Private>>,
     codex_tls: Option<codex_tls::Bundle>,
+    startup: Option<File>,
     _scratch: Option<tempfile::TempDir>,
     _boundary: Arc<Boundary>,
     launch_agent: Option<uuid::Uuid>,
@@ -130,6 +131,14 @@ impl Binding {
     pub(super) fn activate(self: &Arc<Self>) {
         if let Some(native) = &self.native {
             native.activate(Arc::downgrade(self));
+        }
+    }
+
+    pub(super) fn poll_startup(&self, report: &mut super::codex_startup::Report, terminal: &str) {
+        if let (Some(file), Some(server)) = (&self.startup, &self.events) {
+            if let Some(endpoint) = report.poll(file, &self.home.logs_dir, terminal) {
+                let _ = server.endpoint.set(endpoint);
+            }
         }
     }
 
@@ -661,6 +670,7 @@ fn prepare(
         native: None,
         events: None,
         codex_tls: None,
+        startup: None,
         _scratch: None,
         _boundary: boundary.clone(),
         launch_agent: target.launch_agent_id,
@@ -849,7 +859,21 @@ fn prepare(
     cmd.env(super::windows_token::ACCESS_CHECKS, checks);
     // Choose once before the real launch. Never retry a prompt after starting either TUI.
     if target.agent == AgentTool::Codex && binding.native.is_some() {
-        if let Some((script, binary, port, token)) = super::spawn::codex_pair(runtime) {
+        // PSEC already grants this launch its own writable temporary directory.
+        // Keep the same lifetime on the ACL-only path.
+        if binding._scratch.is_none() {
+            binding._scratch = Some(match sandbox {
+                Some(root) => tempfile::tempdir_in(root)?,
+                None => tempfile::tempdir()?,
+            });
+        }
+        let report = binding
+            ._scratch
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("codex-startup");
+        if let Some((script, binary, token)) = super::spawn::codex_pair(runtime, &report) {
             if super::windows_token::supports_codex_pair(&cmd, &binary) {
                 let paired = super::spawn::windows_worker_command(
                     runtime,
@@ -859,10 +883,12 @@ fn prepare(
                     Some(script),
                 )?;
                 super::windows_token::replace_script(&mut cmd, &paired)?;
+                File::create_new(&report)?;
+                binding.startup = Some(pin(&report, false)?);
                 cmd.env("NOENDING_WAKE_TOKEN", &token);
                 binding.events = Some(Arc::new(crate::adapters::codex::events::windows::Private {
                     binary,
-                    port,
+                    endpoint: Default::default(),
                     token,
                     worker: Default::default(),
                 }));
