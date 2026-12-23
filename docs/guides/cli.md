@@ -51,7 +51,7 @@ Windows 使用 `ne.exe` 或 `noending.exe cli install --dir <目录>`，生成 `
 
 `ne guide` 显示指南目录。`ne guide tasks`、`ne guide memory` 和 `ne guide extraction` 分别查看协作、回顾和摘要提取流程。只接受内置页名，读取指南无需后台，不会读取工作区数据。CLI 与 MCP 的 `workspace_tools` 提供同一份指南。
 
-[官方插件](packages.md#noending-官方插件)保留三个手动快捷指令和工作区 CLI 入口。包内的 `bin/ne` 或 `bin/ne.cmd` 已绑定工作区，不要重复追加 `--home`。使用独立安装的命令时用 `ne status` 核对 Home。终端控制、会话身份诊断和信箱操作需要同一 Home 的后台运行，主窗口可以关闭。
+[官方插件](packages.md#noending-官方插件)保留三个手动快捷指令和工作区 CLI 入口。包内的 `bin/ne` 或 `bin/ne.cmd` 已绑定工作区，不要重复追加 `--home`。使用独立安装的命令时用 `ne status` 核对 Home。信箱和业务操作通过 MCP 访问。内嵌终端通过桌面连接核验会话，受管外部连接器可以唤醒后台。主窗口可以关闭。
 
 ## 内嵌终端
 

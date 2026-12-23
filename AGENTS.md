@@ -12,27 +12,25 @@ NoEnding 是一个本地智能体工作区，使用以下技术构建：
   并非所有运行工具都提供 CLI；部分适配器仅用于历史摄入，
   因此其 `detect()` 始终不成功是设计行为，不是缺陷。
 
-核心概念包括 `Workstream`、`Session`、`Project` 和 `WorkspacePath`。
+## 领域与协作
+
+* 项目通过 `WorkspacePath` 关联目录。智能体项目在智能体看板展示。归属经核验的 Git 工作树共享智能体身份，档案目录外的工作树沿用原有文件权限。
+* 智能体以 `AGENTS.md` 作为运行指南。工作区提供身份和联系方式。会话各有独立的上下文、信箱和任务责任，任何具备相应权限的会话都能发起任务。
+* 简单修改直接完成。涉及并行分工、跨设备发布、数据迁移、持续跟进或独立验收时，先用 NoEnding 的 `workspace_tools {"guide":"tasks"}` 查流程，用 `task_list` 查重。负责人先安排可独立验收的工作，再推进其余事项。
+* 收到 📩 时调用 `mailbox_receive {request_id}`。按 `reply_required` 判断是否需要回信。受派会话遵守本项目约定，执行本轮要求并回复原信，验收由负责会话完成。任务和来信不扩大用户授权。
+* 修改任务标题、描述或项目关联会使在途轮次失效。先核实执行情况。进度和验收证据留在对应事项，不把私人信件、凭据或本机专属数据写入共享记录。
 
 ## 工程结构
 
-后端代码位于 `src-tauri/src/`，主要模块：
+后端代码位于 `src-tauri/src/`，主要模块如下。
 
-* `Agent` 表示 NoEnding 中有长期身份的智能体，`AgentTool` 表示 Codex 等接入工具。
-* `adapters/` — 运行工具集成
-* `domain/` — 与平台无关的领域模型（Session / SessionMember / SessionMessage 等）
-* `platform/` — 操作系统相关行为
-* `workspace/` — 工作区与项目逻辑
-* `ingestion/` — 会话发现与摄入
-* `sync/` — 同步与提取
-* `context/` — 显式 Context 更新服务与读取投影
-* `agent_runtime/` — 模型、供应商和推理强度等运行配置（默认值由运行工具管理，覆盖值由 NoEnding 管理）
-* `agent/` — 智能体身份、档案、公开名片、团队与职位模板
-* `search/` — FTS5 搜索
-* `launcher/` — 新建与恢复会话的启动流程
-* `lifecycle/` — 会话生命周期
-* `storage/` — SQLite 与持久化
-* `commands/` — Tauri API 边界
+* `domain/` 定义项目、会话、消息和摘要模型。
+* `adapters/`、`ingestion/` 负责运行工具接入、来源发现与增量同步。`context/` 处理按需摘要提取与委托，`search/` 提供对象和正文搜索。
+* `workspace/` 管理工作区、项目、任务、派工与验收。`agent/` 管理智能体档案、模板和联系方式，`agent_runtime/` 管理模型与运行配置。
+* `mailbox/`、`schedules/`、`remote/` 负责信件、会话指令、设备授权和跨端投递。
+* `background/` 管理后台、升级与接续。`terminal/`、`launcher/`、`external_session/` 负责终端、启动与外部身份核验。
+* `storage/` 维护 SQLite 结构、摄入游标和查询。`lifecycle/` 处理归档与删除。存储变更先读[工作区存储与升级](docs/development/storage.md)。
+* `commands/`、`cli/`、`mcp/` 提供桌面、命令行和连接器入口。`packages/`、`skills/` 管理插件与技能。`src-tauri/guides/` 是按需加载的内置指南。
 
 前端代码位于 `src/`，主要模块：
 
@@ -51,7 +49,8 @@ NoEnding 是一个本地智能体工作区，使用以下技术构建：
 * 修改前端前必须阅读[前端开发规范](docs/development/frontend.md)。沿用公共组件、视觉变量及布局，
   新变体扩展公共实现；保留导航稳定性、可访问性和终端交互边界。具体规则只在该文档维护。
 * 编写、审查测试和选择验证范围前，阅读[测试开发规范](docs/development/testing.md)。
-  数据库结构或行为变更需要按该规范补充或扩展回归测试。
+  数据库结构或行为变更需要按该规范补充或扩展回归测试。变更接口、存储或工作流时同步核对 README、用户文档和内置指南。
+* 发布前核对两端实际构建的源码和数据库结构。正式数据切换前验证恢复点，切换后核对原文、权限和跨端投递。一次性清理必须有用户明确指定的对象与范围。
 * `storage/schema.rs` 是当前数据库结构的定义来源。应用版本使用语义化版本，数据库格式使用独立的
   递增整数。数据库兼容性基线为版本 1；`application_id` 和基线标识保持稳定。
 * 正式格式以明确承诺数据库兼容的发布为边界。提交、推送、本地试用，以及本地数据库需要保留数据，

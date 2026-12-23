@@ -5,3 +5,4 @@
 3. 用 `task_create {title,description,project_ids?,items?}`。`items` 可传多项 `{title,description}`，按返回顺序取 `item_id`。当前会话自动负责。普通项目会话自动关联本项目并保留关联。无项目会话可自办或指定会话执行。按项目自动派工前先关联目标普通项目。
 4. 本机项目用 `workspace_read {name:"object_list",arguments:{kind:"project"}}` 核对，跨设备见调度（`guide=dispatch`）。关联项目会让该项目会话看到任务共享内容，不开放历史、私信或文件权限。按工作需要关联，不写入私密信息。
 5. 负责会话用 `task_update {task_id,version,...}` 更新范围、优先级或期限。补充事项用 `item_create {task_id,title,description?}`。`item_update {task_id,item_id,revision,...}` 可调整要求，传 `status:"active"` 开始自办或重开，取消传 `status:"cancelled"` 和说明 `text`。版本冲突先重读。
+6. 改任务标题、描述或关联项目会使在途轮次失效。调整前先核实执行进度。补充工作可新增事项，避免把进展写进任务描述。

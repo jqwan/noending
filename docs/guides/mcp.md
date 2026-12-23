@@ -135,7 +135,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 后台启停和重启不使用写入回执，结果不确定时用 `service_status` 复查。业务写入预先指定唯一 `request_id`，由 1～128 个 ASCII 字母、数字、短横线或下划线组成。重试必须沿用同一编号及相同参数。回执与 CLI 共用，同一会话的请求可以跨连接核对。不同参数复用编号返回 `request_conflict`。
 
-超时或断开后，先用 `request_get` 查询原编号。`running` 表示仍在执行；`completed` 含最终响应；若失去原事项的访问权限，`data_withheld=true` 表示仅提供完成状态。`interrupted` 表示无法确认完成，应核对业务状态，不换编号盲目重复写入。回执位于 Home 的 `runtime/cli-requests/`，清理该目录会丢失去重记录。
+超时或断开后，用 `request_get {id}` 查询原编号。`running` 表示仍在执行，`completed` 表示已有最终响应。权限变化时，`data_withheld=true` 表示仅提供完成状态。`interrupted` 表示没有足够证据确认结果，先核对业务状态，避免重复执行。
+
+已核验会话的请求编号和参数摘要保存在工作区主库。任务、投递和查收按各自的业务回执重放。空批次重试仍为空，查询下一批要换新编号。设备 API 和摘要委托各自保留独立回执。
 
 当前会话通过 `summary_context` 和 `summary_input` 读取材料，自行提取后通过 `summary_submit` 提交。`summary_get` 可整份读取，也可按 item_id／序号与当前摘要版本读取一项。摘要提取不改变独立任务事项。
 
@@ -286,7 +288,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 - Windows 通过系统管道核对与 `ne` 直连的签名程序，再核对该进程当前原生记录、当前调用与项目路径。Codex 核对当前活动卷，agy 核对根会话、产物目录和会话数据库。多个进程同时占用同一份记录、无法确定当前记录或原生目录不在已登记的数据源中时会拒绝授权。外部终端连接不会点亮桌面应用的「已连接」状态。
 - macOS 已验证签名版 Claude Code 2.1.345。后台从进程活动记录定位主会话，在唯一的项目转录末尾 8 MiB 内核对 `claudecode/toolUseId`、工具名、参数和目录。子智能体、禁用转录、已完成调用或记录冲突时拒绝授权。原会话仍在外部打开时，NoEnding 不另开内嵌终端，可以在原会话调用 `mailbox_receive {request_id}` 查收。
 - Windows 的 Claude Code 和各平台的 Pi 需要会话权限时请使用 NoEnding 内嵌终端。直接从外部 shell 执行 `ne` 也不会获得宿主身份。
-- 升级受管连接器后，先打开新版 NoEnding，再重启宿主，确认连接器与工作区版本一致。
+- 更新后用 `workspace_tools` 核对实际可用的操作，用 `session_identity` 检查会话身份。只有宿主缓存了过时的工具定义或需要换用新连接器时，才需要在宿主中重新加载。
 - 自定义同名配置冲突时后台会保留用户配置。请先核对该服务的命令、Home 和是否启用。不要把其他会话 ID、环境变量或钩子输出当作调用凭证。
 
 #### Codex CLI 报会话核验失败
@@ -317,7 +319,7 @@ Windows 首次接入 ZCode、DeepSeek Harness、Qoder CN、Antigravity 桌面或
 
 ZCode、DeepSeek Harness、Antigravity 和 WorkBuddy 需要与实际安装内容匹配的厂商签名安装包。NoEnding 会查找本机更新缓存，只读取安装包，逐项核对程序与会话相关资源。缓存缺失时也可将同版官方安装包放入 `%LOCALAPPDATA%\NoEnding\installers`，文件名分别为 `zcode.exe`、`dsh.exe`、`antigravity.exe`、`workbuddy.exe`。不会自动下载或执行安装包。若无法验证签名、资源或进程归属，连接器拒绝调用。
 
-macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一数据目录下，重复打开相同构建会复用后台。主动打开不同构建时会在空闲时自动交接。后台停止后，使用当前连接器查信或核验身份会静默启动同一工作区。写入结果不确定时先查回执，重试时复用原请求编号。
+macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。同一工作区复用相同构建。主动打开不同构建时会请求后台交接。终端启动或消息写入期间暂缓切换，工作中的会话可被中断并在重启后接续。详见[后台运行](background.md)。受管连接器核验身份或查信时可静默启动已停止的后台。
 
 - `session_identity {}` 返回当前会话的 NoEnding ID。查收自己的未读信可直接调用 `mailbox_receive {request_id}`。
 - `mailbox_send {to,message,reply_required?,request_id?}` 里的 `to` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
@@ -350,7 +352,7 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `data/desktop-connector`，�
 
 #### ChatGPT 中看不到新增工具
 
-确认同一 Home 的新版 NoEnding 已运行，重启 ChatGPT 并查看 `/mcp`，用 `session_identity` 核实身份。管理工具请按[按需调用](#按需调用)查找。
+先确认当前 Home 和后台构建，再用 `workspace_tools` 查询实时目录，用 `session_identity` 核实身份。宿主的 `/mcp` 只能确认连接器状态。管理操作见[按需调用](#按需调用)。
 
 ### 智能体身份
 
