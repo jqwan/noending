@@ -188,7 +188,11 @@ pub fn run_if_requested() -> Option<i32> {
         .ok()
         .and_then(|p| p.file_stem().map(|s| s == "ne"))
         .unwrap_or(false);
-    if !short && (args.is_empty() || args == [crate::platform::login::ARG]) {
+    if !short
+        && (args.is_empty()
+            || args == [crate::platform::login::ARG]
+            || crate::background::upgrade::database::trial())
+    {
         return None;
     }
     #[cfg(target_os = "macos")]

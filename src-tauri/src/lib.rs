@@ -146,6 +146,15 @@ pub fn run() {
                 }
             }
 
+            let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
+            app.manage(remote.clone());
+            // A staged launch must finish fallible UI and controller setup
+            // before mail, schedules or remote requests can change the Home.
+            if background::upgrade::database::trial() {
+                background::prepare_ui(app.handle(), quiet)?;
+                background::upgrade::database::commit(&home)?;
+            }
+
             // Observe standalone CLI writes for binding, notifications and UI refresh.
             {
                 let state = app.state::<commands::AppState>();
@@ -228,8 +237,6 @@ pub fn run() {
                 });
             }
 
-            let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
-            app.manage(remote.clone());
             remote.restore_on_launch(app.handle().clone());
             #[cfg(target_os = "macos")]
             if let Err(error) = external_session::native_desktop::remember_service_desktop(&home) {

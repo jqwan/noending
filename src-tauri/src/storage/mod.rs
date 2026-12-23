@@ -277,6 +277,7 @@ impl Db {
             &path.with_extension("open.lock"),
             std::time::Duration::from_secs(5),
         )?;
+        crate::background::upgrade::database::admit(path)?;
         let writer = Connection::open(path)?;
         // Connection-local settings first, then the format gate: nothing that
         // outlives the connection may touch the file until we know it is ours.

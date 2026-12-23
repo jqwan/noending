@@ -602,6 +602,14 @@ impl DesktopHost {
             std::thread::Builder::new()
                 .name("desktop-session-control".into())
                 .spawn(move || {
+                    // Do not accept business writes into a still-reversible upgrade.
+                    if crate::background::upgrade::database::trial() {
+                        while !worker_stop.load(Ordering::Acquire)
+                            && !crate::background::upgrade::database::accepting()
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
                     let mut last_external_cleanup = Instant::now();
                     while !worker_stop.load(Ordering::Acquire) {
                         // Do not let an accepted service exit race its final IPC reply.

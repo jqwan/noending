@@ -1,6 +1,7 @@
 //! Sessions select a build from the local distribution directory.
 //! The application owns staging, shutdown, backup and validation. No shell,
 //! interpreter, destination or restart arguments come from the requester.
+pub(crate) mod database;
 use super::*;
 use crate::{
     cli::{CliError, CliResult},
@@ -384,12 +385,18 @@ fn rename(from: &Path, to: &Path) -> Result<()> {
 // Only replace the application and its bundled tools. Preserve uninstallers,
 // shortcuts and unrelated siblings in the Windows installation directory.
 fn swap(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
+    exchange(root, stage, items, "new", "old")
+}
+fn restore(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
+    exchange(root, stage, items, "old", "new")
+}
+fn exchange(root: &Path, stage: &Path, items: &[&str], source: &str, dest: &str) -> Result<()> {
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for name in items {
         let installed = root.join(name);
         for (from, to) in [
-            (installed.clone(), stage.join("old").join(name)),
-            (stage.join("new").join(name), installed),
+            (installed.clone(), stage.join(dest).join(name)),
+            (stage.join(source).join(name), installed),
         ] {
             if let Err(error) = rename(&from, &to) {
                 for (old, new) in moved.into_iter().rev() {
@@ -403,15 +410,20 @@ fn swap(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn restore(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
-    for name in items.iter().rev() {
-        rename(&root.join(name), &stage.join("new").join(name))?;
-        rename(&stage.join("old").join(name), &root.join(name))?;
-    }
-    Ok(())
+// Only a confirmed exit (or spawn failure) permits a rollback. A timeout
+// with the process still alive is not evidence that its files are free.
+enum Boot {
+    Running,
+    Unconfirmed,
 }
 
-fn boot(home: &NoEndingHome, root: &Path, expected: &str, quiet: bool) -> Result<()> {
+fn boot(
+    home: &NoEndingHome,
+    root: &Path,
+    expected: &str,
+    quiet: bool,
+    trial: Option<&database::RestorePoint>,
+) -> Result<Boot> {
     let exe = root.join(PROGRAM);
     if service::fingerprint(&exe)? != expected {
         return Err(other("安装后的应用文件不匹配"));
@@ -424,18 +436,26 @@ fn boot(home: &NoEndingHome, root: &Path, expected: &str, quiet: bool) -> Result
     if quiet {
         cmd.arg(login::ARG);
     }
+    if let Some(point) = trial {
+        point.configure(&mut cmd);
+    }
     let mut child = cmd.spawn()?;
     let limit = Instant::now() + Duration::from_secs(90);
     loop {
-        if service::probe(home).is_ok_and(|v| v["state"] == "running" && v["build_id"] == expected)
-        {
-            return Ok(());
+        if service::probe(home).is_ok_and(|v| {
+            v["state"] == "running"
+                && v["build_id"] == expected
+                && (trial.is_none() || v["pid"] == child.id())
+        }) {
+            return Ok(Boot::Running);
         }
-        if child.try_wait()?.is_some_and(|s| !s.success()) {
-            return Err(other("新后台启动失败"));
+        match child.try_wait() {
+            Ok(Some(s)) if trial.is_some() || !s.success() => return Err(other("后台启动失败")),
+            Err(_) => return Ok(Boot::Unconfirmed),
+            _ => {}
         }
         if Instant::now() > limit {
-            return Err(other("未确认新后台就绪"));
+            return Ok(Boot::Unconfirmed);
         }
         std::thread::sleep(Duration::from_millis(400));
     }
@@ -480,48 +500,73 @@ fn apply(stage: &Path) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(120));
     }
-    let install = (|| -> Result<()> {
+    let install = (|| -> Result<database::RestorePoint> {
         if package_digest(&stage.join("new"), None)? != job.release.digest
             || service::fingerprint(&root.join(PROGRAM))? != job.release.previous
         {
             return Err(other("交接期间构建发生变化"));
         }
-        let backup = home
-            .runtime_dir
-            .join(format!("pre-upgrade-{}.sqlite", crate::storage::new_id()));
-        let db = rusqlite::Connection::open_with_flags(
-            &home.db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        let exclusive = database::Exclusive::acquire(&home)?;
+        let point = database::RestorePoint::create(
+            &home,
+            &job.release.build,
+            package_digest(root, None)?,
+            &exclusive,
         )?;
-        db.backup(rusqlite::DatabaseName::Main, &backup, None)?;
-        let check = rusqlite::Connection::open_with_flags(
-            &backup,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        if check.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
-            return Err(other("数据库备份检查未通过"));
+        if let Err(error) = swap(root, stage, FILES) {
+            point.disarm(&home, &exclusive)?;
+            return Err(error);
         }
-        swap(root, stage, FILES)
+        Ok(point)
     })();
     drop(lock);
-    let result = match install {
-        Ok(()) => boot(&home, root, &job.release.build, job.quiet),
+    let previous = || match boot(&home, root, &job.release.previous, job.quiet, None)? {
+        Boot::Running => Ok(()),
+        Boot::Unconfirmed => Err(other("未确认原后台就绪")),
+    };
+    let point = match install {
+        Ok(point) => point,
         Err(error) => {
-            boot(&home, root, &job.release.previous, job.quiet)?;
+            previous()?;
             return Err(error);
         }
     };
-    if let Err(error) = result {
-        let lock = instance::handoff_lock(&home)?;
-        if service::owner(&home).map_err(other)? {
-            return Err(error);
+    match boot(&home, root, &job.release.build, job.quiet, Some(&point)) {
+        Ok(Boot::Running) => Ok(()),
+        Ok(Boot::Unconfirmed) => Err(other("未确认新版已退出，保留程序和数据恢复点")),
+        Err(error) => {
+            rollback(&home, root, stage, &job.release, &point)?;
+            previous()?;
+            Err(other(format!("{error}，已恢复旧版本和数据库")))
         }
-        restore(root, stage, FILES)?;
-        drop(lock);
-        boot(&home, root, &job.release.previous, job.quiet)?;
+    }
+}
+
+// No restart until *both* the database and every program file are restored.
+// The owner lease and attempt marker also fence a late or missed health probe.
+fn rollback(
+    home: &NoEndingHome,
+    root: &Path,
+    stage: &Path,
+    release: &Release,
+    point: &database::RestorePoint,
+) -> Result<()> {
+    let _handoff = instance::handoff_lock(home)?;
+    let exclusive = database::Exclusive::acquire(home)?;
+    if package_digest(root, None)? != release.digest
+        || package_digest(&stage.join("old"), None)? != point.previous_digest
+    {
+        return Err(other("升级程序或旧版备份发生变化，未自动恢复"));
+    }
+    if !point.pending(home)? {
+        return Err(other("升级已确认，未回滚工作区"));
+    }
+    restore(root, stage, FILES)?;
+    if let Err(error) = point.rollback(home, &exclusive) {
+        swap(root, stage, FILES)?;
         return Err(error);
     }
-    Ok(())
+    point.disarm(home, &exclusive)
 }
 
 pub fn run_helper() -> bool {

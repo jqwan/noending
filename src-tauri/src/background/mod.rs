@@ -444,7 +444,7 @@ fn request_open(app: &AppHandle, from_peer: bool) {
     });
 }
 
-pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
+pub(crate) fn prepare_ui(app: &AppHandle, quiet: bool) -> Result<()> {
     use tauri::{
         menu::{Menu, MenuItem, PredefinedMenuItem},
         tray::TrayIconBuilder,
@@ -481,6 +481,14 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
     if !quiet {
         show(app).map_err(other)?;
     }
+    Ok(())
+}
+
+pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
+    if !upgrade::database::trial() {
+        prepare_ui(app, quiet)?;
+    }
+    let runtime = app.state::<Runtime>();
     // Publish the restore set before the first dispatch monitor pass.
     let recovery = recovery::start(app, None);
     runtime.lifecycle.started();
