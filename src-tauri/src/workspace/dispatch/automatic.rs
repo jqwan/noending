@@ -6,7 +6,7 @@ use crate::{domain::AgentTool, terminal::TerminalRegistry};
 use tauri::{AppHandle, Manager};
 
 mod monitor;
-pub(crate) use monitor::{follow_recovery, limited, monitor, public_issue};
+pub(crate) use monitor::{follow_recovery, limited, public_issue, Monitor};
 
 fn denied() -> crate::error::AppError {
     other("permission_denied: 项目未关联、设备离线或会话已变化")
@@ -797,7 +797,9 @@ mod tests {
             Order::load(&c, id).unwrap().candidates(&c).unwrap()
         };
         let registry = TerminalRegistry::new(None);
-        monitor(&db, &registry.list(), &Default::default()).unwrap();
+        Monitor::default()
+            .poll(&db, &registry.list(), &Default::default())
+            .unwrap();
         assert_eq!(pool(), ["z"]);
         let raw: String = db
             .read()
@@ -812,7 +814,9 @@ mod tests {
         assert_eq!(mails(&db, review), 0);
         test_bind(&db, mid(review), "z").unwrap();
         unsubmitted(&db, id).unwrap();
-        monitor(&db, &registry.list(), &Default::default()).unwrap();
+        Monitor::default()
+            .poll(&db, &registry.list(), &Default::default())
+            .unwrap();
         assert!(pool().is_empty());
         assert!(test_bind(&db, mid(review), "x").is_err());
 

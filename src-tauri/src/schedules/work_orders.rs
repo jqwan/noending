@@ -22,15 +22,21 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
         eprintln!("[dispatch] recovery: {e}");
         return;
     }
+    let mut monitor = dispatch::automatic::Monitor::default();
     while !stop.load(Ordering::Acquire) {
-        if let Err(e) = pass(&app, db, stop) {
+        if let Err(e) = pass(&app, db, stop, &mut monitor) {
             eprintln!("[dispatch] {e}")
         }
         thread::park_timeout(Duration::from_secs(2));
     }
 }
 
-fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
+fn pass(
+    app: &AppHandle,
+    db: &Db,
+    stop: &AtomicBool,
+    monitor: &mut dispatch::automatic::Monitor,
+) -> Result<()> {
     if !crate::background::ready(app) {
         return Ok(());
     }
@@ -41,7 +47,7 @@ fn pass(app: &AppHandle, db: &Db, stop: &AtomicBool) -> Result<()> {
     if crate::background::stopping(app) {
         return Ok(());
     }
-    let monitored = dispatch::automatic::monitor(db, &live, &restoring)?;
+    let monitored = monitor.poll(db, &live, &restoring)?;
     if dispatch::confirm(db)? | planned | monitored {
         let _ = app.emit("tasks-changed", ());
     }

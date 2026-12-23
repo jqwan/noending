@@ -1,6 +1,9 @@
 use super::*;
 use crate::terminal::activity::ActivityState;
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 const EXIT: &str = "执行终端已退出，先核实工作进度";
 const FAILED: &str = "执行中断，先核实工作进度";
@@ -62,17 +65,49 @@ pub(crate) fn follow_recovery(
     Ok(())
 }
 
-pub(crate) fn monitor(
-    db: &Db,
-    live: &[crate::terminal::TerminalSummary],
-    restoring: &BTreeSet<String>,
-) -> Result<bool> {
-    db.tx(|c| observe(c, live, restoring))
+// Both peers invalidate the directory on restart. Keep its authority check
+// immediate, but only report an uninterrupted outage to the work order lead.
+const OFFLINE_GRACE: Duration = Duration::from_secs(45);
+
+#[derive(Default)]
+pub(crate) struct Monitor {
+    offline_since: BTreeMap<String, Instant>,
 }
+impl Monitor {
+    pub(crate) fn poll(
+        &mut self,
+        db: &Db,
+        live: &[crate::terminal::TerminalSummary],
+        restoring: &BTreeSet<String>,
+    ) -> Result<bool> {
+        self.poll_at(db, live, restoring, Instant::now())
+    }
+
+    fn poll_at(
+        &mut self,
+        db: &Db,
+        live: &[crate::terminal::TerminalSummary],
+        restoring: &BTreeSet<String>,
+        at: Instant,
+    ) -> Result<bool> {
+        let mut outages = BTreeMap::new();
+        let changed = db.tx(|c| {
+            observe(c, live, restoring, |id| {
+                let since = self.offline_since.get(id).copied().unwrap_or(at);
+                outages.insert(id.to_owned(), since);
+                at.duration_since(since) >= OFFLINE_GRACE
+            })
+        })?;
+        self.offline_since = outages;
+        Ok(changed)
+    }
+}
+
 fn observe(
     c: &Connection,
     live: &[crate::terminal::TerminalSummary],
     restoring: &BTreeSet<String>,
+    mut prolonged: impl FnMut(&str) -> bool,
 ) -> Result<bool> {
     let mut changed = false;
     c.execute("DELETE FROM dispatch_exclusions WHERE expires<=unixepoch() OR
@@ -114,6 +149,9 @@ fn observe(
         let mut next = "";
         if remote {
             if offline {
+                if issue == OFFLINE || !prolonged(&id) {
+                    continue;
+                }
                 next = OFFLINE
             } else if issue != OFFLINE {
                 continue;
@@ -177,12 +215,67 @@ mod tests {
     }
 
     #[test]
+    fn transient_peer_disconnect_resets_grace_and_sustained_outage_alerts_once() {
+        let (_dir, db) = accepted_order();
+        db.write()
+            .execute_batch(
+                "UPDATE dispatches SET project_id='peer:win:';
+            INSERT INTO task_peer_cache VALUES('win','g','Windows',0,'r','{}');",
+            )
+            .unwrap();
+        let mut monitor = Monitor::default();
+        let start = Instant::now();
+        let mut poll = |seconds| {
+            monitor
+                .poll_at(
+                    &db,
+                    &[],
+                    &BTreeSet::new(),
+                    start + Duration::from_secs(seconds),
+                )
+                .unwrap();
+            dispatch::alerts::sweep(&db).unwrap()
+        };
+        let online = |yes: bool| {
+            db.write()
+                .execute(
+                    "UPDATE task_peer_cache SET seen=CASE WHEN ? THEN unixepoch() ELSE 0 END",
+                    [yes],
+                )
+                .unwrap();
+        };
+        let issue = || {
+            db.read()
+                .query_row("SELECT issue FROM dispatch_control", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+        assert!(!poll(0));
+        assert!(!poll(30));
+        assert_eq!(issue(), "");
+        online(true);
+        assert!(!poll(31));
+        online(false);
+        assert!(!poll(32));
+        assert!(!poll(76));
+        assert!(poll(77));
+        assert_eq!(issue(), OFFLINE);
+        assert!(!poll(90));
+        online(true);
+        assert!(!poll(91));
+        assert_eq!(issue(), "");
+    }
+
+    #[test]
     fn failed_recovery_leaves_the_original_exit_visible() {
         let (_dir, db) = accepted_order();
-        monitor(&db, &[], &BTreeSet::from(["x".into()])).unwrap();
+        Monitor::default()
+            .poll(&db, &[], &BTreeSet::from(["x".into()]))
+            .unwrap();
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         // Recovery ended without launching a replacement.
-        monitor(&db, &[], &BTreeSet::new()).unwrap();
+        Monitor::default().poll(&db, &[], &BTreeSet::new()).unwrap();
         assert!(dispatch::alerts::sweep(&db).unwrap());
     }
 
@@ -191,7 +284,9 @@ mod tests {
         for previous in [None, Some("old")] {
             let (_dir, db) = accepted_order();
             let check = |live: &[crate::terminal::TerminalSummary], pending: &[&str]| {
-                monitor(&db, live, &pending.iter().map(|s| s.to_string()).collect()).unwrap();
+                Monitor::default()
+                    .poll(&db, live, &pending.iter().map(|s| s.to_string()).collect())
+                    .unwrap();
                 dispatch::alerts::sweep(&db).unwrap()
             };
             assert!(
