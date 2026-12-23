@@ -80,8 +80,8 @@ fn validate_baseline(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The stamp detects changes to an unpublished definition without assigning
-/// each draft a public version. Comments and whitespace outside SQL literals
+/// The definition identifies the exact schema within this format generation.
+/// Comments and whitespace outside SQL literals
 /// do not change it; data and environment-dependent defaults are excluded.
 fn definition_fingerprint() -> &'static str {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -241,6 +241,79 @@ fn validate(conn: &Connection) -> Result<()> {
     }
     for (table, columns) in [
         (
+            "remote_mail_epochs",
+            &["namespace", "peer_id", "remote_epoch"][..],
+        ),
+        (
+            "remote_mail_links",
+            &[
+                "namespace",
+                "peer_id",
+                "epoch",
+                "remote_epoch",
+                "next_seq",
+                "through_seq",
+            ][..],
+        ),
+        (
+            "remote_mail_sent",
+            &[
+                "namespace",
+                "peer_id",
+                "message_id",
+                "seq",
+                "actor",
+                "event_key",
+                "payload",
+            ][..],
+        ),
+        (
+            "remote_mail_received",
+            &[
+                "namespace",
+                "peer_id",
+                "remote_epoch",
+                "remote_id",
+                "seq",
+                "payload",
+            ][..],
+        ),
+        (
+            "cli_requests",
+            &[
+                "actor",
+                "request_id",
+                "operation",
+                "digest",
+                "subject",
+                "result",
+            ][..],
+        ),
+        (
+            "session_recovery",
+            &[
+                "session_id",
+                "batch_id",
+                "operation_id",
+                "reason",
+                "managed",
+                "attempt",
+            ][..],
+        ),
+        (
+            "mailbox_reminder_progress",
+            &["seq", "disposition", "lease_id", "lease_until"][..],
+        ),
+        (
+            "message_facts",
+            &["msg_key", "session_key", "source_identity_hash"][..],
+        ),
+        (
+            "message_order",
+            &["session_key", "ordinal", "msg_key", "part_end"][..],
+        ),
+        ("session_search", &["session_key", "title", "body"][..]),
+        (
             "workstreams",
             &[
                 "lead_session_id",
@@ -277,6 +350,8 @@ fn validate(conn: &Connection) -> Result<()> {
                 "closure",
                 "active",
                 "approved",
+                "review_reply_id",
+                "accepted_revision",
             ][..],
         ),
         (
@@ -299,7 +374,10 @@ fn validate(conn: &Connection) -> Result<()> {
             "task_space_requests",
             &["request_id", "actor", "digest", "result"][..],
         ),
-        ("sessions", &["agent_tool", "root_native_session_id"][..]),
+        (
+            "sessions",
+            &["session_key", "agent_tool", "root_native_session_id"][..],
+        ),
         ("agent_tool_installations", &["agent_tool"][..]),
         ("ingest_sources", &["agent_tool"][..]),
         (
@@ -350,6 +428,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "peer_id",
                 "remote_id",
                 "remote_seq",
+                "remote_epoch",
                 "event_key",
             ][..],
         ),
@@ -411,9 +490,12 @@ struct RequiredObject {
 
 /// Objects the current format is made of, read off [`CURRENT_SCHEMA`] so a new
 /// table or index cannot be forgotten here.
-fn schema_parts() -> [&'static str; 4] {
+fn schema_parts() -> [&'static str; 7] {
     [
         CURRENT_SCHEMA,
+        include_str!("../remote/peers/storage.sql"),
+        include_str!("../cli/receipts.sql"),
+        include_str!("../background/recovery.sql"),
         crate::workspace::task_flow::SCHEMA,
         crate::workspace::task_space::SCHEMA,
         crate::workspace::dispatch::SCHEMA,
@@ -499,7 +581,8 @@ const CURRENT_SCHEMA: &str = r#"
     -- Resume identity. A session IS its root source: exactly one source, one
     -- cursor, one frontier per session.
     CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
+      session_key INTEGER PRIMARY KEY AUTOINCREMENT CHECK(session_key > 0),
+      id TEXT NOT NULL UNIQUE,
       agent_tool TEXT NOT NULL,
       root_native_session_id TEXT NOT NULL,
       title TEXT,
@@ -567,44 +650,43 @@ const CURRENT_SCHEMA: &str = r#"
     -- NoEnding's own per-session storage order, independent of the current
     -- conversation ordinal. Complete snapshots remove rows no longer
     -- referenced by the projection below.
-    CREATE TABLE IF NOT EXISTS session_messages (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL
-        REFERENCES sessions(id) ON DELETE CASCADE,
+    -- Only local storage uses integer keys. All interfaces expose stable IDs.
+    CREATE TABLE IF NOT EXISTS message_facts (
+      msg_key INTEGER PRIMARY KEY AUTOINCREMENT CHECK(msg_key > 0),
+      id TEXT NOT NULL UNIQUE,
+      session_key INTEGER NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,
       sequence INTEGER NOT NULL,
-      source_identity_hash TEXT NOT NULL,
+      source_identity_hash BLOB NOT NULL CHECK(typeof(source_identity_hash)='blob' AND length(source_identity_hash)=32),
       ts TEXT,
-      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      role TEXT NOT NULL CHECK(role IN ('user','assistant')),
       content TEXT NOT NULL,
-      -- Assistant rows only: 1 = this is the turn's FINAL reply in the
-      -- current conversation (the next projected message is not another
-      -- assistant message). Derived from the projection at commit time, never
-      -- ingested; an append that continues a turn demotes the old final.
-      turn_final INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(session_id, sequence),
-      UNIQUE(session_id, source_identity_hash)
+      turn_final INTEGER NOT NULL DEFAULT 0 CHECK(turn_final IN (0,1)),
+      UNIQUE(session_key, sequence),
+      UNIQUE(session_key, source_identity_hash)
     );
-    -- The CURRENT effective conversation: an ordered view over
-    -- session_messages holding exactly one generation. A normal append adds
-    -- to the tail; a source rewrite / truncate / reorder that changes the
-    -- conversation raises the session fact generation and atomically
-    -- replaces the whole projection and retires obsolete session_messages.
-    -- Conversation, search and Context read HERE.
-    CREATE TABLE IF NOT EXISTS session_message_projection (
-      session_id TEXT NOT NULL
-        REFERENCES sessions(id) ON DELETE CASCADE,
-      ordinal INTEGER NOT NULL,
-      session_message_id TEXT NOT NULL
-        REFERENCES session_messages(id) ON DELETE CASCADE,
-      -- Cumulative 2000-character chunks through this ordinal. Maintained
-      -- with the projection, so paging never rescans old message bodies.
-      part_end INTEGER NOT NULL CHECK (part_end > 0),
-      PRIMARY KEY (session_id, ordinal)
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_message
-      ON session_message_projection(session_message_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_parts
-      ON session_message_projection(session_id, part_end);
+    CREATE TABLE IF NOT EXISTS message_order (
+      session_key INTEGER NOT NULL,
+      ordinal INTEGER NOT NULL CHECK(ordinal>0),
+      msg_key INTEGER NOT NULL REFERENCES message_facts(msg_key) ON DELETE CASCADE,
+      part_end INTEGER NOT NULL CHECK(part_end>0),
+      PRIMARY KEY(session_key, ordinal)
+    ) WITHOUT ROWID;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_message ON message_order(msg_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_parts ON message_order(session_key,part_end);
+    CREATE TRIGGER IF NOT EXISTS order_owns_message BEFORE INSERT ON message_order
+      WHEN NOT EXISTS(SELECT 1 FROM message_facts WHERE msg_key=new.msg_key AND session_key=new.session_key)
+      BEGIN SELECT RAISE(ABORT,'message belongs to a different session'); END;
+    CREATE TRIGGER IF NOT EXISTS order_identity BEFORE UPDATE OF msg_key,session_key ON message_order
+      BEGIN SELECT RAISE(ABORT,'replace order membership atomically'); END;
+    CREATE TRIGGER IF NOT EXISTS fact_identity BEFORE UPDATE OF msg_key,session_key,id ON message_facts
+      BEGIN SELECT RAISE(ABORT,'immutable message identity'); END;
+    CREATE VIEW IF NOT EXISTS session_messages AS
+      SELECT m.id,s.id AS session_id,m.sequence,lower(hex(m.source_identity_hash)) AS source_identity_hash,
+             m.ts,m.role,m.content,m.turn_final
+        FROM message_facts m JOIN sessions s USING(session_key);
+    CREATE VIEW IF NOT EXISTS session_message_projection AS
+      SELECT s.id AS session_id,o.ordinal,m.id AS session_message_id,o.part_end
+        FROM message_order o JOIN sessions s USING(session_key) JOIN message_facts m USING(msg_key);
     -- The Logical Session's Context: system-derived, read-only, one current
     -- row per Session. No row means "never generated". Summary is a structured JSON object;
     -- revision is the CAS guard, and
@@ -713,50 +795,56 @@ END;
       ON projects(git_id)
       WHERE git_id IS NOT NULL;
 
-    -- Routing has ordinary indexes. Message documents contain no prose copy;
-    -- their immutable content is resolved through search_content. Other kinds
-    -- store their compact, assembled search document here.
-    CREATE TABLE IF NOT EXISTS search_documents (
-      id INTEGER PRIMARY KEY,
-      kind TEXT NOT NULL CHECK (kind IN ('session','message')),
-      ref_id TEXT NOT NULL,
-      parent_id TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL DEFAULT '',
-      body TEXT NOT NULL DEFAULT '',
-      UNIQUE(kind, ref_id)
+    -- Positive FTS keys address immutable message facts. Negative keys are
+    -- session documents. Only indexed text is required to retire postings,
+    -- even during cascades where the parent row is already gone.
+    CREATE TABLE IF NOT EXISTS session_search (
+      session_key INTEGER PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_search_documents_parent
-      ON search_documents(kind, parent_id);
     CREATE VIEW IF NOT EXISTS search_content AS
-      SELECT d.id, d.kind, d.ref_id, d.parent_id, d.title,
-             CASE WHEN d.kind = 'message' THEN COALESCE(m.content, d.body) ELSE d.body END AS body
-      FROM search_documents d LEFT JOIN session_messages m
-        ON d.kind = 'message' AND m.id = d.ref_id AND m.session_id = d.parent_id;
-    -- External content avoids FTS5's second stored copy of every document.
+      SELECT m.msg_key AS id,'message' AS kind,m.id AS ref_id,s.id AS parent_id,
+             '' AS title,m.content AS body
+        FROM message_facts m JOIN sessions s USING(session_key)
+      UNION ALL
+      SELECT -d.session_key,'session',s.id,'',d.title,d.body
+        FROM session_search d JOIN sessions s USING(session_key);
     CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
       kind UNINDEXED, ref_id UNINDEXED, parent_id UNINDEXED, title, body,
       content='search_content', content_rowid='id', tokenize = 'unicode61'
     );
-    CREATE TRIGGER IF NOT EXISTS search_documents_insert AFTER INSERT ON search_documents BEGIN
-      INSERT INTO search_index(rowid, kind, ref_id, parent_id, title, body)
-        SELECT id, kind, ref_id, parent_id, title, body FROM search_content WHERE id = new.id;
+    CREATE TRIGGER IF NOT EXISTS message_facts_fts_insert AFTER INSERT ON message_facts BEGIN
+      INSERT INTO search_index(rowid,title,body)
+        VALUES(new.msg_key,'',new.content);
     END;
-    CREATE TRIGGER IF NOT EXISTS search_documents_delete BEFORE DELETE ON search_documents BEGIN
-      INSERT INTO search_index(search_index, rowid, kind, ref_id, parent_id, title, body)
-        SELECT 'delete', id, kind, ref_id, parent_id, title, body FROM search_content WHERE id = old.id;
+    CREATE TRIGGER IF NOT EXISTS message_facts_fts_delete BEFORE DELETE ON message_facts BEGIN
+      INSERT INTO search_index(search_index,rowid,title,body)
+        VALUES('delete',old.msg_key,'',old.content);
     END;
-    CREATE TRIGGER IF NOT EXISTS search_documents_before_update BEFORE UPDATE ON search_documents BEGIN
-      INSERT INTO search_index(search_index, rowid, kind, ref_id, parent_id, title, body)
-        SELECT 'delete', id, kind, ref_id, parent_id, title, body FROM search_content WHERE id = old.id;
+    CREATE TRIGGER IF NOT EXISTS message_facts_fts_before_update BEFORE UPDATE OF content ON message_facts BEGIN
+      INSERT INTO search_index(search_index,rowid,title,body)
+        VALUES('delete',old.msg_key,'',old.content);
     END;
-    CREATE TRIGGER IF NOT EXISTS search_documents_update AFTER UPDATE ON search_documents BEGIN
-      INSERT INTO search_index(rowid, kind, ref_id, parent_id, title, body)
-        SELECT id, kind, ref_id, parent_id, title, body FROM search_content WHERE id = new.id;
+    CREATE TRIGGER IF NOT EXISTS message_facts_fts_update AFTER UPDATE OF content ON message_facts BEGIN
+      INSERT INTO search_index(rowid,title,body)
+        VALUES(new.msg_key,'',new.content);
     END;
-    -- Keep the external content available until its postings are retired,
-    -- including a message removed by a session foreign-key cascade.
-    CREATE TRIGGER IF NOT EXISTS session_messages_search_delete BEFORE DELETE ON session_messages BEGIN
-      DELETE FROM search_documents WHERE kind = 'message' AND ref_id = old.id;
+    CREATE TRIGGER IF NOT EXISTS session_search_fts_insert AFTER INSERT ON session_search BEGIN
+      INSERT INTO search_index(rowid,title,body)
+        VALUES(-new.session_key,new.title,new.body);
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_search_fts_delete BEFORE DELETE ON session_search BEGIN
+      INSERT INTO search_index(search_index,rowid,title,body)
+        VALUES('delete',-old.session_key,old.title,old.body);
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_search_fts_before_update BEFORE UPDATE OF title,body ON session_search BEGIN
+      INSERT INTO search_index(search_index,rowid,title,body)
+        VALUES('delete',-old.session_key,old.title,old.body);
+    END;
+    CREATE TRIGGER IF NOT EXISTS session_search_fts_update AFTER UPDATE OF title,body ON session_search BEGIN
+      INSERT INTO search_index(rowid,title,body)
+        VALUES(-new.session_key,new.title,new.body);
     END;
 CREATE TABLE IF NOT EXISTS mailbox_messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -771,6 +859,7 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   peer_id TEXT,
   remote_id TEXT,
   remote_seq INTEGER,
+  remote_epoch TEXT,
   event_key TEXT,
   recipient_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
   sender_session_id TEXT NOT NULL CHECK(length(trim(sender_session_id))>0),
@@ -783,13 +872,13 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   CHECK(feedback IS NULL OR reply_to IS NOT NULL),
   CHECK(reply_to IS NULL OR (length(reply_to)=36 AND reply_to!=id)),
   CHECK(sender_session_id!='system' OR (reply_to IS NULL AND reply_required=0 AND peer_id IS NULL)),
-  CHECK((peer_id IS NULL AND remote_id IS NULL AND remote_seq IS NULL AND remote_reply_id IS NULL
+  CHECK((peer_id IS NULL AND remote_epoch IS NULL AND remote_id IS NULL AND remote_seq IS NULL AND remote_reply_id IS NULL
           AND sender_session_id NOT LIKE 'peer:%')
-        OR (peer_id IS NOT NULL AND remote_id IS NOT NULL AND length(peer_id)=36
+        OR (peer_id IS NOT NULL AND remote_epoch IS NOT NULL AND length(remote_epoch)>0 AND remote_id IS NOT NULL AND length(peer_id)=36
           AND length(sender_session_id)=78 AND substr(sender_session_id,1,42)='peer:'||peer_id||':'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_id);
-CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_seq);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remote_epoch,remote_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_epoch,remote_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_event ON mailbox_messages(recipient_session_id,event_key);
 CREATE INDEX IF NOT EXISTS mail_reply ON mailbox_messages(reply_to);
 CREATE TABLE IF NOT EXISTS summary_delegations (

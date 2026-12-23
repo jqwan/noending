@@ -168,9 +168,6 @@ pub(crate) fn read_with_context(
     let instruction =
         verified_sender && message.dispatch_id.is_some() && message.reply_to.is_none();
     let actionable = db.confirm_mailbox_read(&mut message, instruction)?;
-    if message.sender_session_id == "system" {
-        crate::background::recovery::delivered(db, home, session);
-    }
     if verified_sender {
         if let Some(dispatch) = &message.dispatch_id {
             authority["dispatch_id"] = json!(dispatch);
@@ -215,8 +212,11 @@ pub(crate) fn send_as(
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
     if p.to.starts_with("peer:") {
+        let event = request_id
+            .map(|id| receipts::mail_event(sender, id))
+            .transpose()?;
         let send = || {
-            crate::remote::peers::enqueue(
+            crate::remote::peers::enqueue_with_event(
                 db,
                 home,
                 sender,
@@ -225,10 +225,11 @@ pub(crate) fn send_as(
                 crate::remote::peers::Outgoing::Instruction {
                     reply_required: p.reply_required,
                 },
+                event.as_deref(),
             )
         };
         return match request_id {
-            Some(id) => receipts::execute_for(home, id, Some(sender), &payload, send),
+            Some(id) => receipts::execute_for(db, home, id, Some(sender), &payload, send),
             None => send(),
         };
     }
@@ -263,6 +264,9 @@ pub(crate) fn reply_as(
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
     if db.mailbox_is_peer(current, &p.reply_to)? {
+        let event = request_id
+            .map(|id| receipts::mail_event(current, id))
+            .transpose()?;
         let reply = || {
             let original = db.mailbox_read(current, &p.reply_to)?;
             let invalid = || CliError::new("invalid_arguments", "原信没有有效的互联回信地址");
@@ -276,13 +280,14 @@ pub(crate) fn reply_as(
                 return Err(invalid());
             }
             let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
-            let receipt = crate::remote::peers::enqueue(
+            let receipt = crate::remote::peers::enqueue_with_event(
                 db,
                 home,
                 current,
                 address,
                 &p.message,
                 crate::remote::peers::Outgoing::Reply(remote, p.feedback, p.reply_required),
+                event.as_deref(),
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
                 db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
@@ -290,7 +295,7 @@ pub(crate) fn reply_as(
             Ok(receipt)
         };
         return match request_id {
-            Some(id) => receipts::execute_for(home, id, Some(current), &payload, reply),
+            Some(id) => receipts::execute_for(db, home, id, Some(current), &payload, reply),
             None => reply(),
         };
     }
@@ -441,8 +446,6 @@ mod wait_tests {
 
     #[test]
     fn local_mail_recovers_after_commit_before_receipt_sync_without_a_second_wake() {
-        use sha2::{Digest, Sha256};
-        use std::fs;
         let mut t = TempDb::new();
         let home = NoEndingHome::new(t.0.canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         t.db().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('b','codex','nb','jsonl','/b')").unwrap();
@@ -460,23 +463,10 @@ mod wait_tests {
         };
         let response = reply_as(t.db(), &home, "b", reply.clone(), Some("test"), || {}).unwrap();
         for (actor, recipient, receipt) in [("a", "b", &original), ("b", "a", &response)] {
-            let path = home
-                .runtime_dir
-                .join("cli-requests/sessions")
-                .join(format!("{:x}", Sha256::digest(actor.as_bytes())))
-                .join(format!("{:x}.json", Sha256::digest(b"test")));
-            let mut file: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            file["result"] = serde_json::Value::Null;
-            // Restore the pre-commit snapshot using a fresh inode. Other
-            // tests may still have an inherited lock while spawning a PTY.
-            let snapshot = path.with_extension("incomplete");
-            fs::write(&snapshot, serde_json::to_vec(&file).unwrap()).unwrap();
-            fs::rename(snapshot, path).unwrap();
-            let key = file["mail_event"].as_str().unwrap();
+            let key = receipts::mail_event(actor, "test").unwrap();
             assert!(t
                 .db()
-                .mailbox_request_receipt(recipient, key)
+                .mailbox_request_receipt(recipient, &key)
                 .unwrap()
                 .is_none());
             t.db()

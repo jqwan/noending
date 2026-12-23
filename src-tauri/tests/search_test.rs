@@ -168,8 +168,8 @@ fn inbox_search_uses_authoritative_origin_and_full_ids_even_when_quoted() {
     let second = "abcd1234-0000-4000-a000-000000000002";
     for (id, body) in [(first, "部署安排"), (second, first)] {
         db.write().execute(
-            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id)
-             VALUES(?1,?2,'peer:'||?5||':'||?6,?3,?4,?5,?6)",
+            "INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id,remote_epoch)
+             VALUES(?1,?2,'peer:'||?5||':'||?6,?3,?4,?5,?6,'incoming')",
             rusqlite::params![id,recipient.id,body,noending::storage::now(),noending::storage::new_id(),noending::storage::new_id()],
         ).unwrap();
     }
@@ -321,7 +321,7 @@ fn archive_keeps_session_and_messages_searchable() {
             "the sqlite storage decision lives here",
         )],
     );
-    db.index_new_messages(&stored).unwrap();
+
     assert!(
         search(&db, "sqlite", 20)
             .unwrap()
@@ -362,11 +362,9 @@ fn archive_keeps_session_and_messages_searchable() {
     );
 }
 
-/// The read-side guard is the second half of the lifecycle invariant: a stale
-/// index row left behind by an interrupted write must not surface a trashed or
-/// deleted session in search.
+/// Unprojected messages must not surface, even when FTS has postings.
 #[test]
-fn the_read_side_guard_hides_rows_without_a_live_session() {
+fn search_excludes_unprojected_facts_and_preserves_archive_visibility() {
     let db = open_db("stale-guard");
     let (session, stored) = support::seed_conversation(
         &db,
@@ -378,27 +376,17 @@ fn the_read_side_guard_hides_rows_without_a_live_session() {
             "unique stale marker text",
         )],
     );
-    db.index_new_messages(&stored).unwrap();
-
-    // The session goes to the trash: the write side unindexes, and even a
-    // row that re-appears afterwards stays hidden while the trash holds.
     lifecycle::archive_session(&db, &session.id).unwrap();
+    db.write().execute("INSERT INTO message_facts(id,session_key,sequence,source_identity_hash,role,content)
+        SELECT 'stale-msg',session_key,2,zeroblob(32),'user','unique stale marker text' FROM sessions WHERE id=?1",
+        [&session.id]).unwrap();
     db.write()
         .execute(
-            "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-             VALUES ('message', 'stale-msg', ?1, '', 'unique stale marker text')",
-            rusqlite::params![session.id],
+            "UPDATE session_search SET title='unique stale marker title'
+         WHERE session_key=(SELECT session_key FROM sessions WHERE id=?1)",
+            [&session.id],
         )
         .unwrap();
-    db.write()
-        .execute(
-            "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-             VALUES ('session', ?1, '', 'unique stale marker title', '')
-             ON CONFLICT(kind,ref_id) DO UPDATE SET title=excluded.title, body=excluded.body",
-            rusqlite::params![session.id],
-        )
-        .unwrap();
-
     let hits = search(&db, "unique stale marker", 20).unwrap();
     assert!(
         !hits.iter().any(|h| h.ref_id == "stale-msg"),
@@ -410,23 +398,6 @@ fn the_read_side_guard_hides_rows_without_a_live_session() {
         "an archived session document remains searchable: {hits:?}"
     );
 
-    // A row whose session is GONE entirely (purged, crashed mid-write) is
-    // equally invisible.
-    db.write()
-        .execute(
-            "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-             VALUES ('message', 'stale-gone', 'sess-gone', '', 'unique stale marker text')",
-            [],
-        )
-        .unwrap();
-    let hits = search(&db, "unique stale marker", 20).unwrap();
-    assert!(
-        !hits.iter().any(|h| h.ref_id == "stale-gone"),
-        "a row with no backing session must never surface: {hits:?}"
-    );
-
-    // Restore makes the durable rows visible again — the guard reads the
-    // live lifecycle state, it does not guess from the index.
     lifecycle::restore_session(&db, &session.id).unwrap();
     let hits = search(&db, "unique stale marker", 20).unwrap();
     assert!(
@@ -535,7 +506,7 @@ fn message_search_uses_external_prose_and_keeps_fts_consistent_after_retirement(
     let remaining: i64 = db
         .read()
         .query_row(
-            "SELECT COUNT(*) FROM search_documents WHERE kind='message' AND parent_id=?1",
+            "SELECT COUNT(*) FROM search_content WHERE kind='message' AND parent_id=?1",
             [&cascade.id],
             |r| r.get(0),
         )
@@ -581,21 +552,19 @@ fn navigation_lookup_matches_objects_and_paths_but_excludes_content() {
     let document_kinds: Vec<String> = {
         let conn = db.read();
         let mut stmt = conn
-            .prepare("SELECT DISTINCT kind FROM search_documents ORDER BY kind")
+            .prepare("SELECT DISTINCT kind FROM search_content ORDER BY kind")
             .unwrap();
         let rows = stmt.query_map([], |row| row.get(0)).unwrap();
         rows.collect::<std::result::Result<_, _>>().unwrap()
     };
     assert_eq!(document_kinds, vec!["message", "session"]);
-    for retired_kind in ["project", "workstream"] {
-        assert!(db
-            .write()
-            .execute(
-                "INSERT INTO search_documents(kind,ref_id) VALUES(?1,'retired')",
-                [retired_kind]
-            )
-            .is_err());
-    }
+    assert_eq!(
+        db.read()
+            .query_row("SELECT count(*) FROM session_search", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
     assert!(
         !search(&db, "contentonly", 20).unwrap().is_empty(),
         "content remains available to the separate search service"
@@ -1038,9 +1007,9 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
         .execute(
             "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
           target_session_id,project_id,native_id,tool,path_id,message_id,
-          approved,active,created_at,updated_at)
+          active,created_at,updated_at)
          VALUES('d','visible','visible',1,'local','s','x','p','n','codex','p','00000000-0000-4000-8000-000000000003',
-          1,0,'t','t')",
+          0,'t','t')",
             [],
         )
         .unwrap();

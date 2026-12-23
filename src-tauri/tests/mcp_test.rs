@@ -13,23 +13,21 @@ struct Fixture {
     root: PathBuf,
     home: NoEndingHome,
 }
-impl Fixture {
-    fn interrupt_receipt(&self, session: &str, request: &str) {
-        // Simulate a process exit after SQLite commits but before the outer
-        // receipt is synced. Neither the query nor the retry should write again.
-        use sha2::{Digest, Sha256};
-        let receipt_path = self
-            .home
-            .runtime_dir
-            .join("cli-requests/sessions")
-            .join(format!("{:x}", Sha256::digest(session.as_bytes())))
-            .join(format!("{:x}.json", Sha256::digest(request.as_bytes())));
-        let mut envelope: Value =
-            serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
-        envelope["result"] = Value::Null;
-        std::fs::write(&receipt_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-    }
+// After a disconnect the client must recover the committed domain result.
+// The common key stores neither a second result nor a copy of the message.
+fn assert_domain_receipt(db: &Db, session: &str, request: &str) {
+    assert!(db
+        .read()
+        .query_row(
+            "SELECT result IS NULL AND length(digest)=32 FROM cli_requests
+         WHERE actor=?1 AND request_id=?2",
+            [session, request],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap());
+}
 
+impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir()
             .canonicalize()
@@ -832,8 +830,8 @@ fn mailbox_peers_preserve_remote_scope_without_local_authority() {
     {
         let (seq, kind, label) = (1, "remote_session", "远程会话");
         let mid = noending_lib::storage::new_id();
-        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id,remote_seq)
-            VALUES(?1,?2,?3,'远程来信','2026-01-01T00:00:00Z',?4,?5,?6)",rusqlite::params![mid,actor,address,peer,noending_lib::storage::new_id(),seq]).unwrap();
+        db.write().execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,peer_id,remote_id,remote_seq,remote_epoch)
+            VALUES(?1,?2,?3,'远程来信','2026-01-01T00:00:00Z',?4,?5,?6,?7)",rusqlite::params![mid,actor,address,peer,noending_lib::storage::new_id(),seq,noending_lib::storage::new_id()]).unwrap();
         let mail = local.ok("mailbox_read", json!({"session":actor,"message_id":mid}));
         assert_eq!(mail["sender_authority"]["kind"], kind);
         assert!(mail["sender_authority"].get("current_positions").is_none());
@@ -858,6 +856,10 @@ fn mailbox_peers_preserve_remote_scope_without_local_authority() {
     let send = json!({"to":address,"message":"unlinked","request_id":"peer-test"});
     assert_eq!(
         local.call("mailbox_send", send.clone())["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        local.ok("request_get", json!({"id":"peer-test"}))["response"]["error"]["code"],
         "permission_denied"
     );
     let mut forged = send;
@@ -952,7 +954,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 0);
     let sent = sender.ok("mailbox_send", args.clone());
     let mid = sent["message_id"].as_str().unwrap();
-    f.interrupt_receipt("sender", "mailbox-once");
+    assert_domain_receipt(&db, "sender", "mailbox-once");
     sender.finish();
     let mut sender = f.start_as("sender");
     assert_eq!(sender.ok("mailbox_send", args.clone()), sent);
@@ -1050,7 +1052,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     once["request_id"] = json!("reply-once");
     let receipt = recipient.ok("mailbox_reply", once.clone());
     assert_eq!(receipt["session"], "sender");
-    f.interrupt_receipt("target", "reply-once");
+    assert_domain_receipt(&db, "target", "reply-once");
     assert_eq!(
         recipient.ok("request_get", json!({"id":"reply-once"}))["response"]["data"]["message_id"],
         receipt["message_id"]
@@ -2074,6 +2076,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(result["task_id"], id);
     assert_eq!(result["lead_session_id"], "next");
     assert_eq!(result["handoff_sent"], true);
+    assert_domain_receipt(&db, "lead", "transfer-once");
     let receipt = lead.ok("request_get", json!({"id":"transfer-once"}));
     assert_eq!(
         receipt["response"]["data"],
@@ -2112,7 +2115,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert!(
         body.contains(id) && body.contains("No profile") && body.contains("finish verification")
     );
-    f.interrupt_receipt("next", "pull-handoff");
+    assert_domain_receipt(&db, "next", "pull-handoff");
     assert_eq!(
         next.ok("request_get", json!({"id":"pull-handoff"}))["response"]["data"]["items"],
         letters

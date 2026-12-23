@@ -1066,7 +1066,7 @@ fn incomplete_replacement_preserves_all_facts_and_complete_replacement_retires_t
 
     // A storage failure while retiring the old row rolls back the new row,
     // projection, search index and frontier as one transaction.
-    db.write().execute_batch("CREATE TEMP TRIGGER refuse_retirement BEFORE DELETE ON session_messages BEGIN SELECT RAISE(ABORT, 'retirement failed'); END;").unwrap();
+    db.write().execute_batch("CREATE TEMP TRIGGER refuse_retirement BEFORE DELETE ON message_facts BEGIN SELECT RAISE(ABORT, 'retirement failed'); END;").unwrap();
     assert!(db.commit_ingest(&s.id, &replacement, &rescan(1)).is_err());
     assert_eq!(raw_rows(&db, &s.id).len(), 1);
     assert_eq!(search_document(), original_document);
@@ -1101,9 +1101,8 @@ fn full_scan_collects_unmapped_rows_without_rewriting_unchanged_messages() {
     let messages = [msg("current", SessionMessageRole::User, "current history")];
     let current = db.commit_ingest(&s.id, &messages, &rescan(0)).unwrap();
     db.write().execute(
-        "INSERT INTO session_messages(id, session_id, sequence, source_identity_hash, role, content) VALUES('unmapped', ?1, 99, 'unmapped', 'assistant', 'old orphan')", [&s.id],
+        "INSERT INTO message_facts(id, session_key, sequence, source_identity_hash, role, content) SELECT 'unmapped',session_key,99,zeroblob(32),'assistant','old orphan' FROM sessions WHERE id=?1", [&s.id],
     ).unwrap();
-    db.write().execute("INSERT INTO search_documents(kind, ref_id, parent_id, title, body) VALUES('message', 'unmapped', ?1, '', 'old orphan')", [&s.id]).unwrap();
     let generation = db.get_session(&s.id).unwrap().unwrap().fact_generation;
     assert!(db
         .commit_ingest(&s.id, &messages, &rescan(0))
@@ -1128,15 +1127,14 @@ fn full_scan_collects_unmapped_rows_without_rewriting_unchanged_messages() {
         .unwrap();
     assert_eq!(orphan_index, 0);
 
-    // An existing message without its search document is repaired once, even
-    // when the full read reuses its message id and leaves the projection alone.
+    // Repair postings explicitly without changing message identities.
     db.write()
         .execute(
-            "DELETE FROM search_documents WHERE kind='message' AND ref_id=?1",
-            [&current[0].id],
+            "INSERT INTO search_index(search_index) VALUES('delete-all')",
+            [],
         )
         .unwrap();
-    db.commit_ingest(&s.id, &messages, &rescan(0)).unwrap();
+    db.backfill_search_index().unwrap();
     let hits = support::search_messages(&db, "current", 10).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].ref_id, current[0].id);
@@ -1144,7 +1142,7 @@ fn full_scan_collects_unmapped_rows_without_rewriting_unchanged_messages() {
     // An empty current projection must not count unmapped stored history.
     db.write()
         .execute(
-            "DELETE FROM session_message_projection WHERE session_id=?1",
+            "DELETE FROM message_order WHERE session_key=(SELECT session_key FROM sessions WHERE id=?1)",
             [&s.id],
         )
         .unwrap();

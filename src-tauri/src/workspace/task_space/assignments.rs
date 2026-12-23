@@ -111,20 +111,23 @@ pub(super) fn review(
     };
     let (revision, rework) = if let Some(reply) = a["reply_id"].as_str() {
         let lead = actor.ok_or_else(denied)?;
-        let (dispatch,session,current):(String,String,i64)=c.query_row(
-            "SELECT d.id,d.target_session_id,i.revision FROM dispatches d
-             JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id
-             WHERE d.task_id=?1 AND d.item_id=?2 AND d.sender_session_id=?3 AND d.active=1
-             AND d.delivery='delivered' AND i.status='active'
-             AND ?4=(SELECT m.id FROM mailbox_messages m WHERE m.reply_to=d.message_id AND m.dispatch_late=0 ORDER BY m.seq DESC LIMIT 1)",
-            params![task,item,lead,reply],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(stale)?;
+        let (dispatch, session, current): (String, String, i64) = c
+            .query_row(
+                "SELECT id,target_session_id,revision FROM dispatch_review_candidate
+                 WHERE task_id=?1 AND item_id=?2 AND sender_session_id=?3 AND reply_id=?4",
+                params![task, item, lead, reply],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or_else(stale)?;
         if !a["revision"].is_null() && a["revision"] != current {
             return Err(stale());
         }
         // A verdict closes exactly the verified round. Manual stops alone need a reason and proof.
         c.execute(
-            "UPDATE dispatches SET active=0,closure='ended',approved=?2,updated_at=?3 WHERE id=?1",
-            params![dispatch, approved, now()],
+            "UPDATE dispatches SET active=0,closure='ended',approved=?2,updated_at=?3,
+             review_reply_id=?4,accepted_revision=CASE WHEN ?2 THEN ?5+1 END WHERE id=?1",
+            params![dispatch, approved, now(), reply, current],
         )?;
         (current, (!approved).then_some((lead, session)))
     } else {

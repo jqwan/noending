@@ -1,292 +1,358 @@
-//! Request receipts survive individual CLI invocations. A crash after a write
-//! but before its receipt is complete is ambiguous, never permission to replay.
-use super::{transport, CliError, CliResult};
-use crate::{platform::file_lock, workspace::home::NoEndingHome};
-use rusqlite::OptionalExtension;
-use serde::{Deserialize, Serialize};
+//! The actor and request ID reserve one operation across all CLI/MCP writers.
+//! Recover committed domain results by reference. An intent without evidence
+//! is never permission to repeat a write, even after a process crash.
+use super::{access::Access, transport, CliError, CliResult};
+use crate::{platform::file_lock, storage::Db, workspace::home::NoEndingHome};
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::ErrorKind,
     path::PathBuf,
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    command_hash: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    member_launch: Option<uuid::Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    task_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    task_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    mail_event: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    receive: bool,
-    result: Option<CliResult<Value>>,
-}
-fn path(home: &NoEndingHome, id: &str, session: Option<&str>) -> CliResult<PathBuf> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(CliError::new(
-            "invalid_arguments",
-            "请求编号需为 1～128 个字母、数字、短横线或下划线",
-        ));
-    }
-    let mut directory = home.runtime_dir.join("cli-requests");
-    if let Some(session) = session {
-        directory = directory
-            .join("sessions")
-            .join(format!("{:x}", Sha256::digest(session.as_bytes())));
-    }
-    Ok(directory.join(format!("{:x}.json", Sha256::digest(id.as_bytes()))))
-}
-fn read(file: &mut File) -> CliResult<Receipt> {
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    serde_json::from_str(&text).map_err(|_| {
-        CliError::new(
-            "request_interrupted",
-            "请求记录不完整，请核对业务状态，不要直接重复写入",
-        )
-    })
-}
-fn save(file: &mut File, receipt: &Receipt) -> CliResult<()> {
-    file.seek(SeekFrom::Start(0))?;
-    let bytes = serde_json::to_vec(receipt)?;
-    file.write_all(&bytes)?;
-    file.set_len(bytes.len() as u64)?;
-    file.sync_all()?;
-    Ok(())
-}
-pub(crate) fn show_for(
-    db: &crate::storage::Db,
-    home: &NoEndingHome,
-    id: &str,
-    session: &str,
-) -> CliResult<Value> {
-    show_inner(
-        id,
-        &path(home, id, Some(session))?,
-        Some((db, home, session)),
+mod file;
+pub(crate) use file::{execute_at, show_at};
+
+fn interrupted() -> CliError {
+    CliError::new(
+        "request_interrupted",
+        "上次请求未确认完成，请核对业务状态，不要直接重复写入",
     )
 }
-pub(crate) fn show_at(id: &str, path: &std::path::Path) -> CliResult<Value> {
-    show_inner(id, path, None)
+
+fn invoke(run: impl FnOnce() -> CliResult<Value>) -> CliResult<CliResult<Value>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| interrupted())
 }
 
-fn mail_event(session: &str, id: &str) -> CliResult<String> {
-    // The delivery key stays stable if someone reuses a request ID with
-    // different arguments. The command and delivery digests detect conflicts.
+fn status(id: &str, result: Option<CliResult<Value>>) -> Value {
+    json!({"request_id":id,"status":if result.is_some(){"completed"}else{"interrupted"},
+        "response":result.map(super::envelope)})
+}
+
+pub(crate) fn mail_event(session: &str, id: &str) -> CliResult<String> {
     Ok(format!(
         "cli:{:x}",
         Sha256::digest(serde_json::to_vec(&(session, id))?)
     ))
 }
 
-// Only recover committed writes for the verified session and request.
-fn recover(
-    db: &crate::storage::Db,
-    home: &NoEndingHome,
-    session: &str,
-    id: &str,
-    receipt: &Receipt,
-) -> CliResult<Option<Value>> {
-    if receipt.receive {
-        return crate::mailbox::receive::receipt(&db.read(), session, id);
-    }
-    if let Some(event) = &receipt.mail_event {
-        if event != &mail_event(session, id)? {
-            return Err(super::access::denied());
-        }
-        // Normal successes and rejected writes remain valid historical
-        // receipts. An interrupted send must never trigger a second wake.
-        return if receipt.result.is_some() {
-            Ok(None)
-        } else {
-            Ok(db.mailbox_request_receipt(session, event)?)
-        };
-    }
-    let Some(digest) = &receipt.task_digest else {
-        return Ok(None);
-    };
-    let conn = db.read();
-    let tx = conn.unchecked_transaction()?;
-    let row: Option<(String, String)> = tx
-        .query_row(
-            "SELECT task_id,result FROM task_space_requests
-             WHERE actor=?1 AND request_id=?2 AND digest=?3",
-            rusqlite::params![session, id, digest],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    // A successful transfer can revoke its own caller's task access. Return
-    // only that caller's immutable delivery confirmation, never task content.
-    if let Some((task, body)) = &row {
-        let value: Value = serde_json::from_str(body)?;
-        if value["handoff_sent"] == true
-            && super::access::Access::from_conn(&tx, home, session)?.can_lead()
-        {
-            return Ok(Some(
-                serde_json::json!({"task_id":task,"version":value["version"],
-                "handoff_sent":true,"lead_session_id":value["lead_session_id"]}),
-            ));
-        }
-    }
-    // The on-disk envelope only gates retries. A successful task result
-    // always comes from the same DB snapshot as the current authorization.
-    if let Some(task) = row
-        .as_ref()
-        .map(|r| r.0.as_str())
-        .or(receipt.task_id.as_deref())
-    {
-        if !super::access::Access::from_conn(&tx, home, session)?.task_details(task)
-            || !crate::workspace::task_space::can_read_task_conn(&tx, session, task)?
-        {
-            return Err(super::access::denied());
-        }
-    }
-    if row.is_none() && matches!(receipt.result, Some(Ok(_))) {
-        return Err(super::access::denied());
-    }
-    Ok(row.map(|(_, s)| serde_json::from_str(&s)).transpose()?)
-}
-
-fn show_inner(
-    id: &str,
-    path: &std::path::Path,
-    actor: Option<(&crate::storage::Db, &NoEndingHome, &str)>,
-) -> CliResult<Value> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                CliError::new("not_found", "请求记录不存在")
-            } else {
-                error.into()
-            }
-        })?;
-    match file_lock::try_lock(&file) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return Ok(json!({"request_id":id,"status":"running"}))
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let mut receipt = read(&mut file)?;
-    if let Some((db, home, session)) = actor {
-        if let Some(result) = recover(db, home, session, id, &receipt)? {
-            receipt.result = Some(Ok(result));
-        }
-    }
-    Ok(
-        json!({"request_id":id,"status":if receipt.result.is_some(){"completed"}else{"interrupted"},"response":receipt.result.map(super::envelope)}),
-    )
-}
-pub(crate) fn execute_for(
-    home: &NoEndingHome,
-    id: &str,
-    session: Option<&str>,
-    command: &[u8],
-    run: impl FnOnce() -> CliResult<Value>,
-) -> CliResult<Value> {
-    execute_at(&path(home, id, session)?, command, run)
-}
-pub(crate) fn execute_at(
-    path: &std::path::Path,
-    command: &[u8],
-    run: impl FnOnce() -> CliResult<Value>,
-) -> CliResult<Value> {
-    execute_record(path, command, None, None, run)
-}
-pub(crate) fn execute_launch(
-    home: &NoEndingHome,
-    id: &str,
-    session: &str,
-    command: &[u8],
-    member: Option<uuid::Uuid>,
-    run: impl FnOnce() -> CliResult<Value>,
-) -> CliResult<Value> {
-    execute_record(&path(home, id, Some(session))?, command, member, None, run)
-}
-
-pub(crate) fn member_launch(
-    home: &NoEndingHome,
-    id: &str,
-    session: &str,
-) -> CliResult<(uuid::Uuid, Option<CliResult<Value>>)> {
-    let missing = || CliError::new("not_found", "没有匹配的分身启动记录");
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path(home, id, Some(session))?)
-        .map_err(|_| missing())?;
-    file_lock::try_lock(&file).map_err(|_| CliError::new("request_running", "启动请求仍在处理"))?;
-    let receipt = read(&mut file)?;
-    Ok((receipt.member_launch.ok_or_else(missing)?, receipt.result))
-}
-
 pub(super) struct Request<'a> {
-    pub db: &'a crate::storage::Db,
+    pub db: &'a Db,
     pub home: &'a NoEndingHome,
     pub session: &'a str,
     pub id: &'a str,
 }
 
-enum Recovery<'a> {
-    Receive,
-    Task {
-        digest: String,
-        task_id: Option<&'a str>,
-    },
-    Mail(&'a str),
+struct Record {
+    operation: String,
+    digest: Vec<u8>,
+    subject: Option<String>,
+    result: Option<String>,
 }
 
-pub(super) fn execute_receive(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
-    let Request {
+impl Request<'_> {
+    fn validate(&self) -> CliResult<()> {
+        if self.id.is_empty()
+            || self.id.len() > 128
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "请求编号需为 1～128 个字母、数字、短横线或下划线",
+            ));
+        }
+        Ok(())
+    }
+
+    // Only the winner of the database insert can create this short-lived
+    // marker. The OS lock denotes liveness, never ownership of the key.
+    fn marker(&self) -> PathBuf {
+        let mut hash = Sha256::new();
+        hash.update(self.session);
+        hash.update([0]);
+        hash.update(self.id);
+        self.home
+            .runtime_dir
+            .join("cli-inflight")
+            .join(format!("{:x}", hash.finalize()))
+    }
+
+    fn running(&self) -> CliResult<bool> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.marker())
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        match file_lock::try_lock(&file) {
+            Ok(()) => Ok(false),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(true),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn claim(
+        &self,
+        operation: &str,
+        digest: &[u8],
+        subject: Option<&str>,
+    ) -> CliResult<Option<(File, tempfile::TempPath)>> {
+        self.validate()?;
+        let mut writer = self.db.write();
+        let tx = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let inserted = tx.execute(
+            "INSERT INTO cli_requests(actor,request_id,operation,digest,subject)
+             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(actor,request_id) DO NOTHING",
+            params![self.session, self.id, operation, digest, subject],
+        )?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let path = self.marker();
+        transport::private_dir(path.parent().unwrap())?;
+        let lock = file_lock::exclusive(&path)?;
+        let cleanup = tempfile::TempPath::try_from_path(path)?;
+        tx.commit()?;
+        Ok(Some((lock, cleanup)))
+    }
+
+    fn record(&self) -> CliResult<Record> {
+        self.validate()?;
+        self.db
+            .read()
+            .query_row(
+                "SELECT operation,digest,subject,result FROM cli_requests
+             WHERE actor=?1 AND request_id=?2",
+                [self.session, self.id],
+                |row| {
+                    Ok(Record {
+                        operation: row.get(0)?,
+                        digest: row.get(1)?,
+                        subject: row.get(2)?,
+                        result: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| CliError::new("not_found", "请求记录不存在"))
+    }
+
+    fn execute(
+        &self,
+        operation: &str,
+        digest: &[u8],
+        subject: Option<&str>,
+        run: impl FnOnce() -> CliResult<Value>,
+    ) -> CliResult<Value> {
+        let Some(_guard) = self.claim(operation, digest, subject)? else {
+            let record = self.record()?;
+            if record.operation != operation || record.digest != digest {
+                return Err(CliError::new(
+                    "request_conflict",
+                    "此请求编号已用于其他操作",
+                ));
+            }
+            return self.replay(record)?.ok_or_else(interrupted)?;
+        };
+        let result = invoke(run)?;
+        // A successful domain transaction already contains all replay evidence.
+        // Never copy mail text, task results or a batch into the request index.
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == "request_interrupted")
+        {
+            return result;
+        }
+        if result.is_err() || !by_reference(operation) {
+            let saved = self.db.write().execute(
+                "UPDATE cli_requests SET result=?3 WHERE actor=?1 AND request_id=?2",
+                params![self.session, self.id, serde_json::to_string(&result)?],
+            );
+            if !matches!(saved, Ok(1)) {
+                return Err(interrupted());
+            }
+        }
+        result
+    }
+
+    fn replay(&self, mut record: Record) -> CliResult<Option<CliResult<Value>>> {
+        if record.result.is_none() {
+            if self.running()? {
+                return Err(CliError::new(
+                    "request_running",
+                    "请求正在执行，请查询 request_get",
+                ));
+            }
+            // A failure or external result may have committed during the probe.
+            record = self.record()?;
+        }
+        let operation = record.operation.as_str();
+        let subject = record.subject.as_deref();
+        let stored = record
+            .result
+            .as_deref()
+            .map(serde_json::from_str::<CliResult<Value>>)
+            .transpose()?;
+        if operation.starts_with("task:") {
+            return self.task(&record.digest, subject, stored);
+        }
+        if operation == "mailbox_receive" {
+            let conn = self.db.read();
+            let tx = conn.unchecked_transaction()?;
+            let access = Access::from_conn(&tx, self.home, self.session)?;
+            access.require(access.active_session)?;
+            let batch = crate::mailbox::receive::receipt(&tx, self.session, self.id)?;
+            return Ok(batch.map(Ok).or(stored));
+        }
+        let access = Access::load(self.db, self.home, self.session)?;
+        access.require(access.active_session)?;
+        match operation {
+            "mailbox_send" | "mailbox_reply" => {
+                let event = mail_event(self.session, self.id)?;
+                let sent = self.db.mailbox_request_receipt(self.session, &event)?;
+                return Ok(sent.map(Ok).or(stored));
+            }
+            "submit_extraction" => crate::context::interactive::check_access(
+                self.home,
+                subject.ok_or_else(interrupted)?,
+                &access,
+            )?,
+            "resume" => super::authority::check_resume(
+                self.db,
+                self.home,
+                &access,
+                subject.ok_or_else(interrupted)?,
+            )?,
+            "start" => {
+                super::authority::authorized_launch_directory(
+                    self.db,
+                    self.home,
+                    &access,
+                    subject.ok_or_else(interrupted)?,
+                )?;
+            }
+            "start_agent" => {
+                let target = member_id(subject)?;
+                access.require(
+                    access.active_agent
+                        && crate::agent::own_launch_target(
+                            self.db,
+                            self.home,
+                            self.session,
+                            target,
+                        )?
+                        .is_some(),
+                )?;
+            }
+            "peer_send" | "peer_reply" => {
+                if let Some(Ok(sent)) = &stored {
+                    let routes = crate::remote::peers::routes(self.db, self.home, self.session)?;
+                    access.require(routes["sent"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["message_id"] == sent["message_id"]
+                                && item["address"] == sent["session"]
+                        })
+                    }))?;
+                }
+            }
+            "schedule" | "upgrade_install" => {}
+            _ => return Err(interrupted()),
+        }
+        Ok(stored)
+    }
+
+    fn task(
+        &self,
+        digest: &[u8],
+        target: Option<&str>,
+        failure: Option<CliResult<Value>>,
+    ) -> CliResult<Option<CliResult<Value>>> {
+        let conn = self.db.read();
+        let tx = conn.unchecked_transaction()?;
+        let access = Access::from_conn(&tx, self.home, self.session)?;
+        access.require(access.can_lead())?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT task_id,result FROM task_space_requests
+             WHERE actor=?1 AND request_id=?2 AND digest=lower(hex(?3))",
+                params![self.session, self.id, digest],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((task, body)) = row else {
+            if let Some(task) = target {
+                access.require(
+                    access.task_details(task)
+                        && crate::workspace::task_space::can_read_task_conn(
+                            &tx,
+                            self.session,
+                            task,
+                        )?,
+                )?;
+            }
+            return Ok(failure);
+        };
+        let value: Value = serde_json::from_str(&body)?;
+        // Handoff revokes the sender's access to the task itself.
+        if value["handoff_sent"] == true {
+            return Ok(Some(Ok(json!({"task_id":task,"version":value["version"],
+                "handoff_sent":true,"lead_session_id":value["lead_session_id"]}))));
+        }
+        access.require(
+            access.task_details(&task)
+                && crate::workspace::task_space::can_read_task_conn(&tx, self.session, &task)?,
+        )?;
+        Ok(Some(Ok(value)))
+    }
+}
+
+fn by_reference(operation: &str) -> bool {
+    operation.starts_with("task:")
+        || matches!(
+            operation,
+            "mailbox_send" | "mailbox_reply" | "mailbox_receive"
+        )
+}
+
+pub(crate) fn show_for(db: &Db, home: &NoEndingHome, id: &str, session: &str) -> CliResult<Value> {
+    let request = Request {
         db,
         home,
         session,
         id,
-    } = request;
-    let batch = execute_record(
-        &path(home, id, Some(session))?,
-        command,
-        None,
-        Some((request, Recovery::Receive)),
-        || crate::mailbox::receive::batch(db, session, id),
-    )?;
-    crate::background::recovery::delivered(db, home, session);
-    Ok(batch)
+    };
+    match request.replay(request.record()?) {
+        Err(e) if e.code == "request_running" => Ok(json!({"request_id":id,"status":"running"})),
+        result => Ok(status(id, result?)),
+    }
+}
+
+pub(super) fn execute_receive(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
+    request.execute("mailbox_receive", &Sha256::digest(command), None, || {
+        crate::mailbox::receive::batch(request.db, request.session, request.id)
+    })
 }
 
 pub(super) fn execute_task(
     request: Request<'_>,
-    command: &[u8],
-    digest: String,
+    name: &str,
+    digest: &[u8],
     task_id: Option<&str>,
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
-    execute_record(
-        &path(request.home, request.id, Some(request.session))?,
-        command,
-        None,
-        Some((request, Recovery::Task { digest, task_id })),
-        run,
-    )
+    request.execute(&format!("task:{name}"), digest, task_id, run)
 }
 
 pub(crate) fn execute_mail(
-    db: &crate::storage::Db,
+    db: &Db,
     home: &NoEndingHome,
     id: &str,
     session: &str,
@@ -294,96 +360,101 @@ pub(crate) fn execute_mail(
     run: impl FnOnce(&str) -> CliResult<Value>,
 ) -> CliResult<Value> {
     let event = mail_event(session, id)?;
-    execute_record(
-        &path(home, id, Some(session))?,
-        command,
-        None,
-        Some((
-            Request {
-                db,
-                home,
-                id,
-                session,
-            },
-            Recovery::Mail(&event),
-        )),
-        || run(&event),
-    )
+    let payload: Value = serde_json::from_slice(command)?;
+    let operation = match payload["action"].as_str() {
+        Some("mailbox_send") => "mailbox_send",
+        Some("mailbox_reply") => "mailbox_reply",
+        _ => return Err(interrupted()),
+    };
+    Request {
+        db,
+        home,
+        id,
+        session,
+    }
+    .execute(operation, &Sha256::digest(command), None, || run(&event))
 }
 
-fn execute_record(
-    path: &std::path::Path,
+pub(crate) fn execute_for(
+    db: &Db,
+    home: &NoEndingHome,
+    id: &str,
+    session: Option<&str>,
     command: &[u8],
-    member_launch: Option<uuid::Uuid>,
-    recovery: Option<(Request<'_>, Recovery<'_>)>,
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
-    transport::private_dir(path.parent().unwrap())?;
-    let mut file = file_lock::exclusive(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::WouldBlock {
-            CliError::new("request_running", "请求正在执行，请查询 request show")
-        } else {
-            error.into()
-        }
-    })?;
-    let command_hash = format!("{:x}", Sha256::digest(command));
-    if file.metadata()?.len() > 0 {
-        let receipt = read(&mut file)?;
-        if receipt.command_hash != command_hash {
-            return Err(CliError::new(
-                "request_conflict",
-                "此请求编号已用于其他操作",
-            ));
-        }
-        if let Some((request, _)) = recovery {
-            if let Some(value) = recover(
-                request.db,
-                request.home,
-                request.session,
-                request.id,
-                &receipt,
-            )? {
-                return Ok(value);
-            }
-        }
-        return receipt.result.unwrap_or_else(|| {
-            Err(CliError::new(
-                "request_interrupted",
-                "上次请求未确认完成，请核对业务状态，不要直接重复写入",
-            ))
-        });
-    }
-    let mut receipt = Receipt {
-        member_launch,
-        command_hash,
-        result: None,
-        task_id: None,
-        task_digest: None,
-        mail_event: None,
-        receive: false,
+    let session = session.ok_or_else(super::access::denied)?;
+    let payload: Value = serde_json::from_slice(command)?;
+    let (operation, subject) = match payload["action"].as_str() {
+        Some("mailbox_send") => ("peer_send", None),
+        Some("mailbox_reply") => ("peer_reply", None),
+        Some("submit_extraction") => ("submit_extraction", payload["context_id"].as_str()),
+        Some("session_control") => match payload["command"]["action"].as_str() {
+            Some("schedule") => ("schedule", None),
+            Some("upgrade_install") => ("upgrade_install", None),
+            _ => return Err(interrupted()),
+        },
+        _ => return Err(interrupted()),
     };
-    match recovery {
-        Some((_, Recovery::Task { digest, task_id })) => {
-            receipt.task_digest = Some(digest);
-            receipt.task_id = task_id.map(str::to_owned);
-        }
-        Some((_, Recovery::Receive)) => receipt.receive = true,
-        Some((_, Recovery::Mail(event))) => receipt.mail_event = Some(event.to_owned()),
-        None => {}
+    Request {
+        db,
+        home,
+        id,
+        session,
     }
-    save(&mut file, &receipt)?;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
-        Err(CliError::new(
-            "internal_error",
-            "操作异常终止，请查询业务状态",
-        ))
-    });
-    // The receipt was committed atomically with the read marks. Keep only
-    // the request identity in the file, including across a post-commit crash.
-    if receipt.receive && result.is_ok() {
-        return result;
+    .execute(operation, &Sha256::digest(command), subject, run)
+}
+
+pub(crate) fn execute_launch(
+    db: &Db,
+    home: &NoEndingHome,
+    id: &str,
+    session: &str,
+    command: &[u8],
+    member: Option<uuid::Uuid>,
+    run: impl FnOnce() -> CliResult<Value>,
+) -> CliResult<Value> {
+    let payload: Value = serde_json::from_slice(command)?;
+    let control = &payload["command"];
+    let member = member.map(|m| m.to_string());
+    let (operation, subject) = match control["action"].as_str() {
+        Some("start_agent") => ("start_agent", member.as_deref()),
+        Some("start") => ("start", control["cwd"].as_str()),
+        Some("resume") => ("resume", control["session"].as_str()),
+        _ => return Err(interrupted()),
+    };
+    Request {
+        db,
+        home,
+        id,
+        session,
     }
-    receipt.result = Some(result.clone());
-    save(&mut file, &receipt)?;
-    result
+    .execute(operation, &Sha256::digest(command), subject, run)
+}
+
+fn member_id(subject: Option<&str>) -> CliResult<uuid::Uuid> {
+    subject
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| CliError::new("not_found", "没有匹配的分身启动记录"))
+}
+
+pub(crate) fn member_launch(
+    db: &Db,
+    home: &NoEndingHome,
+    id: &str,
+    session: &str,
+) -> CliResult<(uuid::Uuid, Option<CliResult<Value>>)> {
+    let request = Request {
+        db,
+        home,
+        id,
+        session,
+    };
+    let record = request.record()?;
+    let member = member_id(if record.operation == "start_agent" {
+        record.subject.as_deref()
+    } else {
+        None
+    })?;
+    Ok((member, request.replay(record)?))
 }

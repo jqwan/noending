@@ -160,7 +160,14 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         } else {
             ""
         };
-        let sql=format!("SELECT m.created_at,m.dispatch_late AS late{fields} FROM dispatches d JOIN mailbox_messages m ON m.reply_to=d.message_id WHERE d.id=? AND m.dispatch_late IS NOT NULL ORDER BY m.seq");
+        // The desktop displays the last on-time reply. Bound that window by
+        // the reviewed letter, without exposing its ID in shared projections.
+        let sql = format!(
+            "SELECT m.created_at,CASE WHEN m.seq>reviewed.seq THEN 1 ELSE m.dispatch_late END AS late{fields}
+             FROM dispatches d JOIN mailbox_messages m ON m.reply_to=d.message_id
+             LEFT JOIN mailbox_messages reviewed ON reviewed.id=d.review_reply_id
+             WHERE d.id=? AND m.dispatch_late IS NOT NULL ORDER BY m.seq"
+        );
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);
     }
     Ok(rounds)

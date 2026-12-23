@@ -1,25 +1,24 @@
-//! One restart journal per Home. Only the desktop writes the plan. The read mark on its
-//! system letter is the durable acknowledgement, including after a lost MCP reply.
+//! The desktop saves a batch before exit. Claim and notice creation commit together;
+//! reading the notice retires the exact operation in the same database transaction.
 use super::*;
+use crate::storage::Db;
 use crate::terminal::{activity::ActivityState, TerminalRegistry};
-use serde::{Deserialize, Serialize};
+use rusqlite::params;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex};
 use tauri::Emitter;
 
-static JOURNAL: Mutex<()> = Mutex::new(());
 // While a batch owns the recovery worker, track each pending session and its managed flag.
 pub(super) type Restoring = std::sync::Arc<Mutex<Option<BTreeMap<String, bool>>>>;
 type Plan = BTreeMap<String, Entry>;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Reason {
     Working,
     Waiting,
     Upgrade { expected: String, previous: String },
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 struct Entry {
     id: String,
     native: String,
@@ -27,9 +26,7 @@ struct Entry {
     tool: String,
     managed: bool,
     reason: Reason,
-    #[serde(default)]
-    attempted: bool,
-    error: Option<String>,
+    attempt: i64,
 }
 
 fn select(state: ActivityState, upgrade: Option<Reason>) -> Option<Reason> {
@@ -40,27 +37,90 @@ fn select(state: ActivityState, upgrade: Option<Reason>) -> Option<Reason> {
     })
 }
 
-fn journal<T>(home: &NoEndingHome, edit: impl FnOnce(&mut Plan) -> Result<(T, bool)>) -> Result<T> {
-    let _lock = JOURNAL.lock().map_err(other)?;
-    let path = home.runtime_dir.join("session-recovery.json");
-    let mut plan: Plan = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Plan::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let (result, changed) = edit(&mut plan)?;
-    if changed {
-        crate::external_session::trusted_launch::write_private_atomic(
-            &path,
-            &serde_json::to_string(&plan)?,
-        )
-        .map_err(other)?;
+fn save_plan(db: &Db, next: Plan) -> Result<()> {
+    let batch = crate::storage::new_id();
+    db.tx(|tx| {
+        tx.execute("DELETE FROM session_recovery WHERE attempt=0", [])?;
+        for (session, entry) in next {
+            let (kind, target, prior) = match entry.reason {
+                Reason::Working => ("working", None, None),
+                Reason::Waiting => ("waiting", None, None),
+                Reason::Upgrade { expected, previous } => {
+                    ("upgrade", Some(expected), Some(previous))
+                }
+            };
+            tx.execute(
+                "INSERT INTO session_recovery(session_id,batch_id,operation_id,native_id,
+                    previous_terminal,tool,managed,reason,expected_build,previous_build)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                    batch_id=excluded.batch_id, operation_id=excluded.operation_id,
+                    native_id=excluded.native_id, previous_terminal=excluded.previous_terminal,
+                    tool=excluded.tool, managed=excluded.managed, reason=excluded.reason,
+                    expected_build=excluded.expected_build, previous_build=excluded.previous_build,
+                    attempt=0,error=NULL",
+                params![
+                    session,
+                    batch,
+                    entry.id,
+                    entry.native,
+                    entry.previous_terminal,
+                    entry.tool,
+                    entry.managed,
+                    kind,
+                    target,
+                    prior
+                ],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+fn load_plan(db: &Db, retry: Option<&str>) -> Result<Vec<(String, Entry)>> {
+    // Only one desktop owns this Home. An interrupted launch may have reached the
+    // external program. Surface it for inspection instead of launching it again.
+    if retry.is_none() {
+        db.write().execute(
+            "UPDATE session_recovery SET error='上次恢复未确认，请核对后重试。'
+             WHERE attempt>0 AND error IS NULL",
+            [],
+        )?;
     }
-    Ok(result)
+    let conn = db.read();
+    let mut query = conn.prepare(
+        "SELECT session_id,operation_id,native_id,previous_terminal,tool,managed,reason,
+                expected_build,previous_build,attempt FROM session_recovery
+         WHERE (?1 IS NULL AND attempt=0) OR (session_id=?1 AND error IS NOT NULL)
+         ORDER BY reason='upgrade' DESC,session_id",
+    )?;
+    let rows = query.query_map([retry], |row| {
+        let reason = match row.get::<_, String>(6)?.as_str() {
+            "working" => Reason::Working,
+            "waiting" => Reason::Waiting,
+            "upgrade" => Reason::Upgrade {
+                expected: row.get(7)?,
+                previous: row.get(8)?,
+            },
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok((
+            row.get(0)?,
+            Entry {
+                id: row.get(1)?,
+                native: row.get(2)?,
+                previous_terminal: row.get(3)?,
+                tool: row.get(4)?,
+                managed: row.get(5)?,
+                reason,
+                attempt: row.get(9)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason)>) -> Result<()> {
-    let home = app.state::<NoEndingHome>();
     let registry = app.state::<TerminalRegistry>();
     let state = app.state::<AppState>();
     let mut next = Plan::new();
@@ -94,28 +154,14 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
                 tool: t.agent.as_str().into(),
                 managed: n.managed,
                 reason,
-                attempted: false,
-                error: None,
+                attempt: 0,
             });
         }
         if upgrade.is_some_and(|(session, _)| !next.contains_key(session)) {
             return Err(other("升级发起会话已关闭或切换。"));
         }
     }
-    journal(&home, |plan| {
-        plan.retain(|_, e| e.attempted);
-        plan.extend(next);
-        Ok(((), true))
-    })
-}
-
-fn seen(c: &rusqlite::Connection, session: &str, id: &str) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM mailbox_messages
-         WHERE recipient_session_id=? AND event_key=? AND sender_session_id='system' AND read_at IS NOT NULL)",
-        rusqlite::params![session, format!("recovery:{id}")],
-        |r| r.get(0),
-    )?)
+    save_plan(&state.db, next)
 }
 
 fn body(reason: &Reason, build: &str) -> Option<String> {
@@ -139,56 +185,67 @@ fn body(reason: &Reason, build: &str) -> Option<String> {
     }
 }
 
-fn enqueue(db: &crate::storage::Db, session: &str, e: &Entry) -> Result<Option<String>> {
-    let Some(text) = body(&e.reason, service::build_id()) else {
-        return Ok(None);
-    };
-    db.tx(|c| {
-        crate::storage::mailbox::insert_notice(c, session, &format!("recovery:{}", e.id), &text)
-            .map(|(id, _)| Some(id))
-    })
-}
-
-pub(crate) fn delivered(db: &crate::storage::Db, home: &NoEndingHome, session: &str) {
-    let Ok(Some(id)) = journal(home, |p| {
-        Ok((
-            p.get(session).filter(|e| e.attempted).map(|e| e.id.clone()),
-            false,
-        ))
-    }) else {
-        return;
-    };
-    if seen(&db.read(), session, &id).unwrap_or(false) {
-        let _ = update(home, session, &id, None);
-    }
-}
-
-fn update(home: &NoEndingHome, s: &str, id: &str, error: Option<String>) -> Result<()> {
-    journal(home, |p| {
-        if let Some(row) = p.get_mut(s).filter(|e| e.id == id) {
-            if error.is_some() {
-                row.error = error;
-            } else {
-                p.remove(s);
-            }
-            return Ok(((), true));
+fn claim(db: &Db, session: &str, entry: &mut Entry) -> Result<bool> {
+    let notice = body(&entry.reason, service::build_id());
+    let claimed = db.tx(|tx| {
+        let changed = tx.execute(
+            "UPDATE session_recovery SET attempt=attempt+1,error=NULL
+             WHERE session_id=? AND operation_id=? AND attempt=? AND (attempt=0 OR error IS NOT NULL)",
+            params![session,entry.id,entry.attempt],
+        )?;
+        if changed == 0 {
+            return Ok(false);
         }
-        Ok(((), false))
-    })
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND root_native_session_id=?
+             AND agent_tool=? AND archived_at IS NULL)",
+            params![session, entry.native, entry.tool],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            tx.execute(
+                "UPDATE session_recovery SET error='原会话身份或状态已变化' WHERE operation_id=?",
+                [&entry.id],
+            )?;
+            return Ok(false);
+        }
+        if let Some(text) = notice {
+            let key = format!("recovery:{}", entry.id);
+            crate::storage::mailbox::insert_notice(tx, session, &key, &text)?;
+        }
+        Ok(true)
+    })?;
+    if claimed {
+        entry.attempt += 1;
+    }
+    Ok(claimed)
 }
-pub(super) fn failures(home: &NoEndingHome) -> Result<Vec<Value>> {
-    journal(home, |p| {
-        Ok((
-            p.iter()
-                .filter_map(|(session, e)| {
-                    e.error
-                        .as_deref()
-                        .map(|error| json!({"session":session,"error":error}))
-                })
-                .collect(),
-            false,
-        ))
-    })
+
+fn update(db: &Db, session: &str, entry: &Entry, error: Option<String>) -> Result<()> {
+    // A late timeout cannot overwrite a newer retry or a subsequent restart.
+    if let Some(message) = error {
+        db.write().execute(
+            "UPDATE session_recovery SET error=? WHERE session_id=? AND operation_id=? AND attempt=?",
+            params![message,session,entry.id,entry.attempt],
+        )?;
+    } else {
+        db.write().execute(
+            "DELETE FROM session_recovery WHERE session_id=? AND operation_id=? AND attempt=?",
+            params![session, entry.id, entry.attempt],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn failures(db: &Db) -> Result<Vec<Value>> {
+    let conn = db.read();
+    let mut query = conn.prepare(
+        "SELECT session_id,error FROM session_recovery WHERE error IS NOT NULL ORDER BY session_id",
+    )?;
+    let failures = query.query_map([], |row| {
+        Ok(json!({"session":row.get::<_,String>(0)?,"error":row.get::<_,String>(1)?}))
+    })?;
+    Ok(failures.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(crate) fn managed(app: &AppHandle, session: &str) -> Option<bool> {
@@ -219,15 +276,20 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
     }
     // Snapshot before starting the terminal. A racing arrival after this
     // snapshot must still be eligible for its own notification.
-    let notice = enqueue(db, session, e)?;
-    let batch = if notice.is_some() {
+    let notify = e.reason != Reason::Waiting;
+    let batch = if notify {
         db.mailbox_unread_ids(session)?
     } else {
         Vec::new()
     };
-    let prompt = notice
-        .as_ref()
-        .map(|_| crate::terminal::notifications::INCOMING_MAIL_REMINDER);
+    if notify && !db.read().query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_recovery WHERE session_id=? AND operation_id=? AND attempt=?)",
+        params![session, e.id, e.attempt], |row| row.get::<_,bool>(0),
+    )? {
+        // The original session consumed the notice while the launch was being prepared.
+        return Ok(());
+    }
+    let prompt = notify.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER);
     let terminal = crate::commands::resume_in_background(app, session, prompt)?;
     if !batch.is_empty() {
         let registry = app.state::<TerminalRegistry>();
@@ -255,12 +317,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
         return Err(other("正在恢复会话"));
     }
     let app = app.clone();
-    let home = app.state::<NoEndingHome>().inner().clone();
-    let mut entries: Vec<_> = journal(&home, |p| Ok((p.clone(), false)))?
-        .into_iter()
-        .filter(|(s, _)| retry.as_ref().is_none_or(|id| id == s))
-        .collect();
-    entries.sort_by_key(|(_, e)| !matches!(e.reason, Reason::Upgrade { .. }));
+    let entries = load_plan(&app.state::<AppState>().db, retry.as_deref())?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -276,60 +333,39 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
         .name("restore-sessions".into())
         .spawn(move || {
             let db = &app.state::<AppState>().db;
-            let restore = |s: String, e: Entry| {
+            let restore = |s: String, mut e: Entry| -> Result<()> {
                 if stopping(&app) {
-                    return;
+                    return Ok(());
                 }
-                if seen(&db.read(), &s, &e.id).unwrap_or(false) {
-                    let _ = update(&home, &s, &e.id, None);
-                    return;
-                }
-                if e.attempted && retry.is_none() {
-                    let _ = update(
-                        &home,
-                        &s,
-                        &e.id,
-                        Some("上次恢复未确认，请核对后重试。".into()),
-                    );
-                    return;
-                }
-                let claimed = journal(&home, |p| {
-                    let Some(row) = p.get_mut(&s).filter(|r| r.id == e.id) else {
-                        return Ok((false, false));
-                    };
-                    row.attempted = true;
-                    row.error = None;
-                    Ok((true, true))
-                });
-                if !matches!(claimed, Ok(true)) {
-                    return;
+                let _permit = begin_terminal(Some(&app))?;
+                if !claim(db, &s, &mut e)? {
+                    return Ok(());
                 }
                 match launch(&app, &s, &e) {
-                    Err(err) => {
-                        let _ = update(&home, &s, &e.id, Some(err.to_string()));
-                    }
-                    Ok(()) if e.reason == Reason::Waiting => {
-                        let _ = update(&home, &s, &e.id, None);
-                    }
+                    Err(err) => update(db, &s, &e, Some(err.to_string()))?,
+                    Ok(()) if e.reason == Reason::Waiting => update(db, &s, &e, None)?,
                     Ok(()) => {
-                        let h = home.clone();
                         let notify = app.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_secs(90));
-                            delivered(&notify.state::<AppState>().db, &h, &s);
-                            let _ = update(
-                                &h,
+                            if let Err(err) = update(
+                                &notify.state::<AppState>().db,
                                 &s,
-                                &e.id,
+                                &e,
                                 Some("尚未确认恢复，请在原会话查收或关闭后重试。".into()),
-                            );
+                            ) {
+                                eprintln!("[recovery] {err}");
+                            }
                             let _ = notify.emit(crate::terminal::EVENT_CHANGED, ());
                         });
                     }
                 }
+                Ok(())
             };
             for (session, entry) in entries {
-                restore(session.clone(), entry);
+                if let Err(err) = restore(session.clone(), entry) {
+                    eprintln!("[recovery] {err}");
+                }
                 if let Some(pending) = guard.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     pending.remove(&session);
                 }
@@ -353,26 +389,34 @@ mod tests {
     use super::*;
     #[test]
     fn recovery_letter_is_session_bound_and_consumed_once_even_after_a_lost_reply() {
-        let (dir, db, _) = crate::workspace::dispatch::tests::fixture();
-        let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
-        home.ensure_dirs().unwrap();
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let path = std::path::PathBuf::from(db.read().path().unwrap());
         let pending = Entry {
             id: "recovery-event".into(),
-            native: "n".into(),
+            native: "ns".into(),
             previous_terminal: None,
             tool: "codex".into(),
             managed: false,
             reason: Reason::Working,
-            attempted: true,
-            error: None,
+            attempt: 0,
         };
-        let id = enqueue(&db, "s", &pending).unwrap().unwrap();
-        assert_eq!(enqueue(&db, "s", &pending).unwrap(), Some(id.clone()));
-        journal(&home, |p| {
-            p.insert("s".into(), pending);
-            Ok(((), true))
-        })
-        .unwrap();
+        save_plan(&db, Plan::from([("s".into(), pending)])).unwrap();
+        let mut first_attempt = load_plan(&db, None).unwrap().pop().unwrap().1;
+        let mut stale = first_attempt.clone();
+        assert!(claim(&db, "s", &mut first_attempt).unwrap());
+        assert!(crate::terminal::notifications::hint_candidates(&db, "s")
+            .unwrap()
+            .is_empty());
+        assert!(!claim(&db, "s", &mut stale).unwrap());
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(load_plan(&db, None).unwrap().is_empty());
+        assert_eq!(failures(&db).unwrap().len(), 1);
+        let mut retry = load_plan(&db, Some("s")).unwrap().pop().unwrap().1;
+        assert!(claim(&db, "s", &mut retry).unwrap());
+        update(&db, "s", &first_attempt, Some("late".into())).unwrap();
+        assert!(failures(&db).unwrap().is_empty());
+        let id = db.mailbox_unread_ids("s").unwrap().pop().unwrap();
         let pull = |s, id| crate::mailbox::receive::batch(&db, s, id).unwrap();
         assert_eq!(pull("x", "other")["items"], json!([]));
         let first = pull("s", "first");
@@ -380,9 +424,55 @@ mod tests {
         assert_eq!(first["items"].as_array().unwrap().len(), 1);
         assert_eq!(first, pull("s", "first"));
         assert_eq!(pull("s", "next")["items"], json!([]));
-        delivered(&db, &home, "s");
-        assert!(journal(&home, |p| Ok((p.is_empty(), false))).unwrap());
+        assert!(load_plan(&db, None).unwrap().is_empty());
+        assert!(failures(&db).unwrap().is_empty());
     }
+    #[test]
+    fn recovery_plan_preserves_upgrade_priority_and_silent_waiting_across_reopen() {
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let path = std::path::PathBuf::from(db.read().path().unwrap());
+        let waiting = Entry {
+            id: crate::storage::new_id(),
+            native: "ns".into(),
+            previous_terminal: Some("last".into()),
+            tool: "codex".into(),
+            managed: true,
+            reason: Reason::Waiting,
+            attempt: 0,
+        };
+        let upgrade = Entry {
+            id: crate::storage::new_id(),
+            native: "nx".into(),
+            reason: Reason::Upgrade {
+                expected: "new".into(),
+                previous: "old".into(),
+            },
+            ..waiting.clone()
+        };
+        save_plan(
+            &db,
+            Plan::from([("s".into(), waiting), ("x".into(), upgrade.clone())]),
+        )
+        .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        let mut entries = load_plan(&db, None).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].1.reason, upgrade.reason);
+        let (session, mut entry) = entries.pop().unwrap();
+        assert!(entry.managed);
+        assert_eq!(entry.previous_terminal.as_deref(), Some("last"));
+        assert!(claim(&db, &session, &mut entry).unwrap());
+        assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
+        update(&db, &session, &entry, None).unwrap();
+        db.write()
+            .execute("UPDATE sessions SET archived_at='x' WHERE id='x'", [])
+            .unwrap();
+        assert!(!claim(&db, "x", &mut entries[0].1).unwrap());
+        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
+        assert_eq!(failures(&db).unwrap()[0]["session"], "x");
+    }
+
     #[test]
     fn selection_depends_only_on_activity_and_upgrade_origin() {
         use ActivityState::*;

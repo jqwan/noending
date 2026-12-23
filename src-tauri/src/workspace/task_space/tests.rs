@@ -273,6 +273,14 @@ fn self_completion_and_cancellation_require_a_current_revision_and_public_conclu
     assert!(review(Some(&lead), 2, true, "过期").is_err());
     assert!(review(Some(&lead), 3, false, "退回").is_err());
     assert!(review(Some(&lead), 3, true, " ").is_err());
+    assert!(f
+        .db
+        .write()
+        .execute(
+            "UPDATE task_items SET status='completed' WHERE id=?",
+            [item.as_str().unwrap()],
+        )
+        .is_err());
     review(None, 3, true, "界面验收").unwrap();
     assert_eq!(get()["items"][0]["conclusion"], "界面验收");
     edit(json!({"revision":4,"status":"active"})).unwrap();
@@ -682,10 +690,20 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(w("task_review", &review).is_err());
     review["reply_id"] = json!(more.id);
     assert!(write(db, None, "task_review", &review, &new_id()).is_err());
+    let evidence = |id: &str| {
+        db.read()
+            .query_row(
+                "SELECT review_reply_id,accepted_revision FROM dispatches WHERE id=?",
+                [id],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )
+            .unwrap()
+    };
     // A failed requeue must roll back both the verdict and the verified stop.
     let mut too_long = review.clone();
     too_long["text"] = "x".repeat(65537).into();
     assert!(w("task_review", &too_long).is_err());
+    assert_eq!(evidence(&d.id), (None, None));
     assert_eq!(phase("review"), revision);
     let unchanged = projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
     assert_eq!(unchanged["dispatches"], public["dispatches"]);
@@ -696,6 +714,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         returned
     );
     assert_eq!(returned["assignment"]["round"], 2);
+    assert_eq!(evidence(&d.id), (Some(more.id.clone()), None));
     let view = || projection::shared_conn(&db.read(), task.as_str().unwrap()).unwrap();
     assert_eq!(view()["dispatches"][0]["approved"], false);
     assert!(!view().to_string().contains("补测断网"));
@@ -752,9 +771,37 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     review["text"] = json!("已复测，符合要求");
     assert!(w("task_review", &review).is_err());
     review.as_object_mut().unwrap().remove("text");
-    assert_eq!(w("task_review", &review).unwrap()["status"], "completed");
-    phase("completed");
+    let request = new_id();
+    let approve = || write(db, Some(&lead), "task_review", &review, &request).unwrap();
+    let completed = approve();
+    assert_eq!(completed["status"], "completed");
+    let extra = db
+        .mailbox_reply_local("technical", &again.message_id, "验收后补充")
+        .unwrap();
+    assert_eq!(approve(), completed);
+    let revision = phase("completed");
+    assert_eq!(
+        evidence(&again.id),
+        (Some(ok.id.clone()), revision.as_i64())
+    );
+    assert_eq!(evidence(&d.id), (Some(more.id.clone()), None));
+    let private = read(
+        db,
+        None,
+        "dispatch_get",
+        &json!({"task_id":task,"dispatch_id":again.id}),
+    )
+    .unwrap();
+    let replies = private["replies"].as_array().unwrap();
+    assert_eq!(replies.last().unwrap()["message_id"], extra.id);
+    assert_eq!(replies.last().unwrap()["late"], true);
+    assert_eq!(
+        replies.iter().rfind(|r| r["late"] == false).unwrap()["message_id"],
+        ok.id
+    );
     let shared = view();
+    assert!(!shared.to_string().contains(&ok.id));
+    assert!(!shared.to_string().contains("断网测试已通过"));
     assert_eq!(shared["dispatches"][0]["approved"], false);
     assert_eq!(shared["dispatches"][1]["approved"], true);
     assert!(shared["dispatches"][1].get("conclusion").is_none());
@@ -783,6 +830,96 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     )
     .unwrap();
     assert!(dispatch::pending(db).unwrap().is_empty());
+}
+
+#[test]
+fn a_reopened_item_requires_fresh_evidence_and_retains_earlier_verdicts_until_task_purge() {
+    let f = Space::new();
+    let db = &f.db;
+    let w = |op: &str, args: Value| write(db, Some("planning"), op, &args, &new_id());
+    let task = w(
+        "task_create",
+        json!({"title":"交付","items":[{"title":"复核"}]}),
+    )
+    .unwrap();
+    let id = task["task_id"].as_str().unwrap();
+    let item = task["items"][0]["item_id"].as_str().unwrap();
+    let mut history = Vec::new();
+    for round in 1..=2 {
+        w(
+            "task_assign",
+            json!({"task_id":id,"assignments":[{"item_id":item,"session_id":"technical"}]}),
+        )
+        .unwrap();
+        let d = dispatch::next(db).unwrap().unwrap();
+        dispatch::claim(db, &d, false).unwrap();
+        dispatch::finish(db, &d.id, "delivered", "test").unwrap();
+        let reply = db
+            .mailbox_reply_local("technical", &d.message_id, "已完成")
+            .unwrap();
+        let verdict = json!({"task_id":id,"item_id":item,"approved":true,"reply_id":reply.id});
+        // The linked message alone isn't sufficient if the bound worker changed.
+        db.write()
+            .execute(
+                "UPDATE dispatches SET target_session_id='design' WHERE id=?",
+                [&d.id],
+            )
+            .unwrap();
+        assert!(w("task_review", verdict.clone()).is_err());
+        db.write()
+            .execute(
+                "UPDATE dispatches SET target_session_id='technical' WHERE id=?",
+                [&d.id],
+            )
+            .unwrap();
+        let accepted = w("task_review", verdict).unwrap();
+        let revision = accepted["revision"].as_i64().unwrap();
+        history.push((revision, reply.id));
+        if round == 1 {
+            w(
+                "item_update",
+                json!({"task_id":id,"item_id":item,"revision":revision,"status":"active"}),
+            )
+            .unwrap();
+            assert!(db
+                .write()
+                .execute(
+                    "UPDATE task_items SET status='completed',revision=revision+1 WHERE id=?",
+                    [item]
+                )
+                .is_err());
+        }
+    }
+
+    let reopened = Db::open(&f.home.db_path).unwrap();
+    let db = &reopened;
+    let saved = db.read().prepare(
+        "SELECT accepted_revision,review_reply_id FROM dispatches WHERE item_id=? ORDER BY round"
+    ).unwrap().query_map([item], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(saved, history);
+    for sql in [
+        "UPDATE mailbox_messages SET body='替换' WHERE id=?",
+        "DELETE FROM mailbox_messages WHERE id=?",
+        "UPDATE dispatches SET approved=NULL,review_reply_id=NULL,accepted_revision=NULL WHERE review_reply_id=?",
+        "DELETE FROM dispatches WHERE review_reply_id=?",
+    ] {
+        assert!(db.write().execute(sql, [&history[1].1]).is_err(), "{sql}");
+    }
+    let delete_lead = || {
+        db.write()
+            .execute("DELETE FROM sessions WHERE id='planning'", [])
+    };
+    assert!(delete_lead().is_err());
+    crate::workspace::workstream::archive_workstream(db, id).unwrap();
+    crate::workspace::workstream::delete_workstream_permanently(db, id).unwrap();
+    assert_eq!(delete_lead().unwrap(), 1);
+    assert!(!db
+        .read()
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap());
 }
 
 #[test]

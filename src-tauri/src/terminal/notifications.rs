@@ -367,15 +367,10 @@ impl TerminalRegistry {
                 }
                 let bound = session.map(str::to_owned);
                 r.notification.pending = if managed {
-                    let unread =
-                        db.mailbox_unread_ids(session.ok_or_else(|| other("终端尚未绑定"))?)?;
-                    let delivery = self.delivery.lock().unwrap();
-                    unread
+                    let session = session.ok_or_else(|| other("终端尚未绑定"))?;
+                    delivery::backlog(db, session)?
                         .into_iter()
-                        .filter(|id| {
-                            !r.notification.submitted.contains(id)
-                                && !delivery.submitted.contains(id)
-                        })
+                        .filter(|id| !r.notification.submitted.contains(id))
                         .collect()
                 } else {
                     Vec::new()
@@ -516,6 +511,10 @@ impl TerminalRegistry {
     pub(crate) fn kick_notifications(&self, _terminal: &str) {
         self.notification_dirty.store(true, Ordering::Release);
         let Some(app) = self.app.clone() else { return };
+        // Recovery publishes the reserved sessions before opening the first pass.
+        if !crate::background::ready(&app) {
+            return;
+        }
         if self.notification_worker.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -526,6 +525,7 @@ impl TerminalRegistry {
                 let state = app.state::<crate::commands::AppState>();
                 if let Err(e) = registry.check_mailboxes(&state.db) {
                     eprintln!("[mailbox] {e}");
+                    registry.retry_event_mail(ReminderKind::Automatic);
                 }
                 if registry.notification_dirty.load(Ordering::Acquire) {
                     continue;
@@ -552,7 +552,14 @@ impl TerminalRegistry {
     }
     pub fn check_mailboxes(&self, db: &Db) -> Result<()> {
         let _pass = self.mailbox_pass.lock().unwrap();
-        let arrivals = self.delivery.lock().unwrap().collect(db)?;
+        let arrivals = {
+            let mut delivery = self.delivery.lock().unwrap();
+            let batches = delivery.collect(db)?;
+            if delivery.retry_pending {
+                self.retry_event_mail(ReminderKind::Automatic);
+            }
+            batches
+        };
         for (session, ids) in arrivals {
             if !crate::packages::official::session_enabled(db, &session)? {
                 continue;
@@ -643,7 +650,8 @@ impl TerminalRegistry {
                         self.delivery
                             .lock()
                             .unwrap()
-                            .keep_for_connector(&session, live, &unread);
+                            .keep_for_connector(db, &session, &live)?;
+                        continue;
                     }
                 }
             }
@@ -987,7 +995,7 @@ impl TerminalRegistry {
         };
         #[cfg(not(windows))]
         let native_root: Option<std::path::PathBuf> = None;
-        let (summary, writer, input_revision, batch) = {
+        let (summary, writer, input_revision, mut batch) = {
             let r = record.lock().unwrap();
             if let ReminderKind::AgyStartup(session, ..) = kind {
                 if !untouched_agy(&r, session) || r.notification.agy_paste_prefix.is_some() {
@@ -1044,11 +1052,12 @@ impl TerminalRegistry {
         } else {
             Vec::new()
         };
-        if mailbox
-            && !unread
-                .iter()
-                .any(|id| kind == ReminderKind::Manual || batch.contains(id))
-        {
+        if kind == ReminderKind::Manual {
+            batch = unread.clone();
+        } else if mailbox {
+            batch.retain(|id| unread.contains(id));
+        }
+        if mailbox && batch.is_empty() {
             let mut r = record.lock().unwrap();
             if r.summary.identity_revision == summary.identity_revision
                 && r.notification.input_revision == input_revision
@@ -1092,6 +1101,21 @@ impl TerminalRegistry {
             claim()?;
             None
         };
+        let lease = if kind == ReminderKind::Automatic {
+            let Some(lease) = delivery::Lease::acquire(db, session, &batch, true)? else {
+                // Another writer may have acknowledged or leased some of the IDs.
+                let remaining = delivery::backlog(db, session)?;
+                let mut r = record.lock().unwrap();
+                if r.summary.identity_revision == summary.identity_revision {
+                    r.notification.pending.retain(|id| remaining.contains(id));
+                }
+                self.retry_event_mail(kind);
+                return Ok(None);
+            };
+            Some(lease)
+        } else {
+            None
+        };
         {
             let mut r = record.lock().unwrap();
             if !r.summary.live
@@ -1104,6 +1128,10 @@ impl TerminalRegistry {
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
             {
+                drop(r);
+                if let Some(lease) = lease {
+                    lease.release(db)?;
+                }
                 return if kind == ReminderKind::Manual {
                     Err(other("通知条件已变化"))
                 } else {
@@ -1114,7 +1142,7 @@ impl TerminalRegistry {
             r.notification.input_revision += 1;
         }
         self.emit_notifications();
-        #[cfg(any(target_os = "macos", windows))]
+        #[allow(unused_mut)]
         let mut deferred = false;
         #[allow(unused_mut)]
         let mut work_confirmation = None;
@@ -1225,11 +1253,17 @@ impl TerminalRegistry {
             }
             messaging::write_submit(&mut **input, key)
         })();
+        if deferred || (result.is_err() && !native) {
+            if let Some(lease) = lease {
+                if let Err(err) = lease.release(db) {
+                    eprintln!("[mailbox] {err}");
+                }
+            }
+        }
         {
             let mut r = record.lock().unwrap();
             r.notification.writing = false;
             r.notification.input_revision += 1;
-            #[cfg(any(target_os = "macos", windows))]
             if deferred {
                 drop(r);
                 self.retry_event_mail(kind);

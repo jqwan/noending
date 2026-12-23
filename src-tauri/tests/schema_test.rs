@@ -76,6 +76,12 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
     let path = db_path("current");
     let db = Db::open(path.path()).unwrap();
     assert_eq!(application_id(&db.read()), DATABASE_APPLICATION_ID);
+    assert_eq!(
+        db.write()
+            .query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
     assert_eq!(user_version(&db.read()), DATABASE_FORMAT_VERSION);
     let integrity: String = db
         .read()
@@ -95,7 +101,8 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
         [
             "mailbox_delivery_receipts",
             "mailbox_messages",
-            "mailbox_receive_receipts"
+            "mailbox_receive_receipts",
+            "mailbox_reminder_progress"
         ]
     );
     let columns = db
@@ -192,10 +199,18 @@ fn logical_session_schema_enforces_its_invariants() {
     // CHECK + UNIQUE on the conversation store.
     let insert_message = |db: &Db, id: &str, sequence: i64, role: &str, hash: &str| {
         db.write().execute(
-            "INSERT INTO session_messages
-               (id, session_id, sequence, source_identity_hash, role, content)
-             VALUES (?1, 's1', ?2, ?3, ?4, 'content')",
-            rusqlite::params![id, sequence, hash, role],
+            "INSERT INTO message_facts
+               (id, session_key, sequence, source_identity_hash, role, content)
+             SELECT ?1,session_key,?2,?3,?4,'content' FROM sessions WHERE id='s1'",
+            rusqlite::params![
+                id,
+                sequence,
+                {
+                    use sha2::{Digest, Sha256};
+                    Sha256::digest(hash.as_bytes()).to_vec()
+                },
+                role
+            ],
         )
     };
     insert_message(&db, "msg-1", 1, "user", "hash-1").unwrap();
@@ -227,6 +242,27 @@ fn logical_session_schema_enforces_its_invariants() {
         "a (agent, root_native_session_id) pair must be unique"
     );
 
+    // Public IDs stay textual. Fact storage and both order indexes use compact keys.
+    let shape: (String, i64, String) = db
+        .read()
+        .query_row(
+            "SELECT typeof(session_key),length(source_identity_hash),typeof(source_identity_hash)
+         FROM message_facts WHERE id='msg-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(shape, ("integer".to_string(), 32, "blob".to_string()));
+    insert_session(&db, "s2", "root-2");
+    assert!(db.write().execute("INSERT INTO message_order SELECT (SELECT session_key FROM sessions WHERE id='s2'),1,msg_key,1 FROM message_facts WHERE id='msg-1'",[]).is_err());
+    assert!(db
+        .write()
+        .execute(
+            "UPDATE message_facts SET source_identity_hash=zeroblob(31) WHERE id='msg-1'",
+            []
+        )
+        .is_err());
+
     // CASCADE — deleting the session takes everything with it in one step:
     // messages, the projection, and the Context frontier.
     db.write()
@@ -238,7 +274,7 @@ fn logical_session_schema_enforces_its_invariants() {
 
     db.write()
         .execute(
-            "INSERT INTO session_message_projection VALUES ('s1', 1, 'msg-1', 1)",
+            "INSERT INTO message_order SELECT session_key,1,msg_key,1 FROM message_facts WHERE id='msg-1'",
             [],
         )
         .unwrap();
@@ -246,6 +282,21 @@ fn logical_session_schema_enforces_its_invariants() {
         .execute("DELETE FROM sessions WHERE id = 's1'", [])
         .unwrap();
 
+    for table in ["message_facts", "message_order"] {
+        assert_eq!(
+            db.read()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    db.write()
+        .execute(
+            "INSERT INTO search_index(search_index,rank) VALUES('integrity-check',1)",
+            [],
+        )
+        .unwrap();
     for (table, key_column, what) in [
         ("session_messages", "session_id", "messages"),
         ("session_message_projection", "session_id", "projection"),
@@ -363,9 +414,9 @@ fn incomplete_current_format_database_is_refused_without_repair() {
             "search_index",
         ),
         (
-            "missing-search-routing-index",
-            vec!["DROP INDEX idx_search_documents_parent"],
-            "idx_search_documents_parent",
+            "missing-projection-index",
+            vec!["DROP INDEX idx_projection_parts"],
+            "idx_projection_parts",
         ),
         (
             "missing-search-view",
@@ -374,8 +425,8 @@ fn incomplete_current_format_database_is_refused_without_repair() {
         ),
         (
             "missing-search-trigger",
-            vec!["DROP TRIGGER search_documents_delete"],
-            "search_documents_delete",
+            vec!["DROP TRIGGER session_search_fts_delete"],
+            "session_search_fts_delete",
         ),
         // A same-named view is not the table the format declares: the check
         // matches on `sqlite_master.type` too.

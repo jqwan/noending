@@ -80,26 +80,19 @@ fn set_ingest_state_conn(
 /// sequence; a replacement restarts it), so "next" is ordinal + 1.
 fn recompute_turn_finals_conn(conn: &Connection, session_id: &str, from: i64) -> Result<()> {
     conn.execute(
-        "UPDATE session_messages SET turn_final = 0
-         WHERE session_id = ?1 AND turn_final != 0
-           AND id IN (SELECT session_message_id FROM session_message_projection
-                      WHERE session_id = ?1 AND ordinal >= ?2)",
-        params![session_id, from],
+        "UPDATE message_facts SET turn_final = 0
+         WHERE turn_final != 0 AND msg_key IN
+           (SELECT msg_key FROM message_order WHERE session_key=(SELECT session_key FROM sessions WHERE id=?1) AND ordinal>=?2)",
+        params![session_id,from],
     )?;
     conn.execute(
-        "UPDATE session_messages SET turn_final = 1
-         WHERE id IN (
-           SELECT m.id
-           FROM session_message_projection p
-           JOIN session_messages m ON m.id = p.session_message_id
-           LEFT JOIN session_message_projection n
-             ON n.session_id = p.session_id AND n.ordinal = p.ordinal + 1
-           LEFT JOIN session_messages nm ON nm.id = n.session_message_id
-           WHERE p.session_id = ?1
-             AND p.ordinal >= ?2
-             AND m.role = 'assistant'
-             AND (n.session_message_id IS NULL OR nm.role != 'assistant')
-         )",
+        "UPDATE message_facts SET turn_final = 1
+         WHERE role='assistant' AND msg_key IN (
+           SELECT p.msg_key FROM message_order p
+           LEFT JOIN message_order n ON n.session_key=p.session_key AND n.ordinal=p.ordinal+1
+           LEFT JOIN message_facts nm ON nm.msg_key=n.msg_key
+           WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1)
+             AND p.ordinal>=?2 AND (n.msg_key IS NULL OR nm.role!='assistant'))",
         params![session_id, from],
     )?;
     Ok(())
@@ -123,9 +116,10 @@ fn append_projection_conn(
     };
     {
         let mut ins = conn.prepare(
-            "INSERT INTO session_message_projection (session_id, ordinal, session_message_id, part_end)
-             VALUES (?1, ?2, ?3, ?4 + (SELECT MAX(1,(LENGTH(content)+1999)/2000)
-                                     FROM session_messages WHERE id=?3 AND session_id=?1))
+            "INSERT INTO message_order(session_key,ordinal,msg_key,part_end)
+             SELECT m.session_key,?2,m.msg_key,?4+MAX(1,(LENGTH(m.content)+1999)/2000)
+             FROM message_facts m JOIN sessions s USING(session_key)
+             WHERE m.id=?3 AND s.id=?1
              RETURNING part_end",
         )?;
         for id in ids {
@@ -191,7 +185,7 @@ pub fn apply_projection_conn(
     // fact generation and atomically replace the whole projection. The commit
     // then removes messages that are no longer part of this conversation.
     conn.execute(
-        "DELETE FROM session_message_projection WHERE session_id = ?1",
+        "DELETE FROM message_order WHERE session_key=(SELECT session_key FROM sessions WHERE id=?1)",
         params![session_id],
     )?;
     let generation = state.0 + 1;

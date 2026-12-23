@@ -31,25 +31,6 @@ pub fn restore_session_conn(conn: &Connection, session_id: &str) -> Result<bool>
     Ok(n > 0)
 }
 
-// FTS
-
-/// Drop a permanently deleted session's message rows from the FTS index. Message
-/// rows carry `parent_id = session_id`, so one delete covers the session.
-///
-/// Errors propagate so permanent deletion and search cleanup commit atomically.
-pub fn unindex_session_conn(conn: &Connection, session_id: &str) -> Result<()> {
-    conn.execute(
-        "DELETE FROM search_documents WHERE kind = 'message' AND parent_id = ?1",
-        params![session_id],
-    )?;
-    // Permanent deletion removes the Session document too.
-    conn.execute(
-        "DELETE FROM search_documents WHERE kind = 'session' AND ref_id = ?1",
-        params![session_id],
-    )?;
-    Ok(())
-}
-
 // Preview counts
 
 /// What a permanent LOCAL deletion will remove, for the confirmation preview.
@@ -87,20 +68,8 @@ pub fn purge_session_data_conn(tx: &Transaction, session_id: &str) -> Result<()>
         "DELETE FROM session_contexts WHERE session_id = ?1",
         params![session_id],
     )?;
-    // The current-message projection goes with the conversation.
-    tx.execute(
-        "DELETE FROM session_message_projection WHERE session_id = ?1",
-        params![session_id],
-    )?;
-    // External FTS content must still exist when its postings are removed.
-    // A search failure rolls back the entire purge.
-    unindex_session_conn(tx, session_id)?;
-    // The conversation store goes with the session.
-    tx.execute(
-        "DELETE FROM session_messages WHERE session_id = ?1",
-        params![session_id],
-    )?;
-    // The session row itself, last, once nothing references it.
+    // Cascades remove the facts, order and session document. FTS triggers
+    // retire each posting from its own old text within this transaction.
     tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())
 }

@@ -765,12 +765,10 @@ impl Service {
             other => other,
         };
         let session = self.verified_session(None)?;
-        let payload = serde_json::to_vec(&command)?;
         if let Command::TaskSpaceWrite { name, args } = command {
-            return super::task_space::write(
-                &self.home, &self.db, &session, id, &payload, &name, &args,
-            );
+            return super::task_space::write(&self.home, &self.db, &session, id, &name, &args);
         }
+        let payload = serde_json::to_vec(&command)?;
         if matches!(command, Command::MailboxReceive {}) {
             return super::receipts::execute_receive(
                 super::receipts::Request {
@@ -782,7 +780,7 @@ impl Service {
                 &payload,
             );
         }
-        super::receipts::execute_for(&self.home, id, Some(&session), &payload, || {
+        super::receipts::execute_for(&self.db, &self.home, id, Some(&session), &payload, || {
             self.execute(command, None)
         })
     }

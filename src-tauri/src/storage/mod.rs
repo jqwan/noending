@@ -283,7 +283,8 @@ impl Db {
         // `journal_mode = WAL` is a header change, so it comes after the gate —
         // a refused database is left exactly as it was found.
         writer.pragma_update(None, "foreign_keys", "ON")?;
-        writer.pragma_update(None, "synchronous", "NORMAL")?;
+        // A reported delivery must survive a host crash along with its dedup key.
+        writer.pragma_update(None, "synchronous", "FULL")?;
         writer.busy_timeout(std::time::Duration::from_secs(5))?;
         Self::initialize_schema(&writer)?;
         writer.pragma_update(None, "journal_mode", "WAL")?;
@@ -610,7 +611,7 @@ impl Db {
                 .query_row(
                     "SELECT source_file_identity, source_generation, source_byte_offset,
                         source_last_seen_size, source_mtime, source_prefix_hash, source_tail_hash,
-                        latest_message_seq FROM sessions WHERE id=?1",
+                        session_key FROM sessions WHERE id=?1",
                     [session_id],
                     |r| {
                         Ok((
@@ -629,7 +630,7 @@ impl Db {
                 )
                 .optional()?;
             // A session purged mid-parse takes nothing.
-            let Some((old_cursor, previous_end)) = previous else {
+            let Some((old_cursor, session_key)) = previous else {
                 return Ok(Vec::new());
             };
             if expected.is_some_and(|expected| *expected != old_cursor) {
@@ -657,9 +658,9 @@ impl Db {
                     // the session has no message at all.
                     None => tx
                         .query_row(
-                            "SELECT m.source_identity_hash FROM session_message_projection p
-                             JOIN session_messages m ON m.id = p.session_message_id
-                             WHERE p.session_id = ?1 ORDER BY p.ordinal DESC LIMIT 1",
+                            "SELECT lower(hex(m.source_identity_hash)) FROM message_order p
+                             JOIN message_facts m ON m.msg_key=p.msg_key
+                             WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) ORDER BY p.ordinal DESC LIMIT 1",
                             params![session_id],
                             |r| r.get::<_, String>(0),
                         )
@@ -691,10 +692,10 @@ impl Db {
             let mut seen = std::collections::HashSet::new();
             {
                 let mut ins = tx.prepare(
-                    "INSERT INTO session_messages
-                     (id, session_id, sequence, source_identity_hash, ts, role, content)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(session_id, source_identity_hash) DO NOTHING",
+                    "INSERT INTO message_facts
+                     (id, session_key, sequence, source_identity_hash, ts, role, content)
+                     VALUES (?1, ?2, ?3, unhex(?4), ?5, ?6, ?7)
+                     ON CONFLICT(session_key, source_identity_hash) DO NOTHING",
                 )?;
                 for (index, m) in messages.iter().enumerate() {
                     // On conflict the computed hash IS the stored one (the
@@ -720,7 +721,7 @@ impl Db {
                     let id = new_id();
                     let n = ins.execute(params![
                         id,
-                        session_id,
+                        session_key,
                         next_seq,
                         hash,
                         m.ts,
@@ -750,9 +751,9 @@ impl Db {
                         // contain it.
                         if let Some(existing) = tx
                             .query_row(
-                                "SELECT id FROM session_messages
-                                 WHERE session_id = ?1 AND source_identity_hash = ?2",
-                                params![session_id, hash],
+                                "SELECT id FROM message_facts
+                                 WHERE session_key = ?1 AND source_identity_hash = unhex(?2)",
+                                params![session_key, hash],
                                 |r| r.get::<_, String>(0),
                             )
                             .optional()?
@@ -770,17 +771,11 @@ impl Db {
                 apply_projection_conn(tx, session_id, &current_ids, source.start_byte_offset == 0)?;
 
             if source.start_byte_offset == 0 && complete_snapshot {
-                sync_projected_message_search_conn(tx, session_id, &seen)?;
-                // Also collects leftovers from earlier builds on an unchanged
-                // full scan. Nothing outside this session is affected.
                 tx.execute(
-                    "DELETE FROM session_messages WHERE session_id = ?1
-                     AND NOT EXISTS (SELECT 1 FROM session_message_projection p
-                         WHERE p.session_id = ?1 AND p.session_message_id = session_messages.id)",
-                    [session_id],
+                    "DELETE FROM message_facts WHERE session_key=?1
+                     AND NOT EXISTS (SELECT 1 FROM message_order o WHERE o.msg_key=message_facts.msg_key)",
+                    [session_key],
                 )?;
-            } else if projection == ProjectionOutcome::Appended {
-                append_projected_message_search_conn(tx, session_id, previous_end)?;
             }
             if !source_changed && projection == ProjectionOutcome::Unchanged && stored.is_empty() {
                 return Ok(stored);
@@ -1013,10 +1008,10 @@ impl Db {
     ) -> Result<(Vec<WindowedMessage>, bool)> {
         let conn = self.read();
         let mut st = conn.prepare(
-            "SELECT p.ordinal, m.*
-             FROM session_message_projection p
-             JOIN session_messages m ON m.id = p.session_message_id
-             WHERE p.session_id = ?1 AND p.ordinal > ?2 AND p.ordinal < ?3
+            "SELECT p.ordinal, ?1 AS session_id,m.id,m.sequence,m.ts,m.role,m.content,m.turn_final,lower(hex(m.source_identity_hash)) AS source_identity_hash
+             FROM message_order p
+             JOIN message_facts m ON m.msg_key=p.msg_key
+             WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal > ?2 AND p.ordinal < ?3
              ORDER BY p.ordinal ASC LIMIT ?4",
         )?;
         let mut rows = st
@@ -1043,9 +1038,9 @@ impl Db {
         let conn = self.read();
         let mut st = conn.prepare(
             "SELECT p.ordinal, m.content
-             FROM session_message_projection p
-             JOIN session_messages m ON m.id = p.session_message_id
-             WHERE p.session_id = ?1 AND m.role = 'user'
+             FROM message_order p
+             JOIN message_facts m ON m.msg_key=p.msg_key
+             WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND m.role = 'user'
              ORDER BY p.ordinal",
         )?;
         let rows = st
@@ -1087,9 +1082,9 @@ impl Db {
         let conn = self.read();
         let mut st = conn.prepare(
             "SELECT m.role, COUNT(*)
-             FROM session_message_projection p
-             JOIN session_messages m ON m.id = p.session_message_id
-             WHERE p.session_id = ?1
+             FROM message_order p
+             JOIN message_facts m ON m.msg_key=p.msg_key
+             WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1)
              GROUP BY m.role",
         )?;
         let mut stats = SessionMessageStats::default();
@@ -1260,149 +1255,18 @@ impl Db {
     }
 }
 
-pub(crate) fn upsert_search_document_conn(
-    conn: &Connection,
-    kind: &str,
-    ref_id: &str,
-    parent_id: &str,
-    title: &str,
-    body: &str,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO search_documents(kind, ref_id, parent_id, title, body)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(kind, ref_id) DO UPDATE SET
-           parent_id=excluded.parent_id, title=excluded.title, body=excluded.body
-         WHERE (search_documents.parent_id, search_documents.title, search_documents.body)
-           IS NOT (excluded.parent_id, excluded.title, excluded.body)",
-        params![kind, ref_id, parent_id, title, body],
-    )?;
-    Ok(())
-}
-
-/// Index only the newly appended projection range in the ingest transaction.
-fn append_projected_message_search_conn(
-    conn: &Connection,
-    session_id: &str,
-    after: i64,
-) -> Result<()> {
-    conn.execute(
-        "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-         SELECT 'message', m.id, m.session_id, '', ''
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id = p.session_message_id
-         WHERE p.session_id = ?1 AND p.ordinal > ?2
-         ON CONFLICT(kind, ref_id) DO NOTHING",
-        params![session_id, after],
-    )?;
-    Ok(())
-}
-
-/// Reconcile a complete snapshot's search documents inside the ingest
-/// transaction. Message identities include content, so a retained id's document
-/// needs no rewrite. The routing table's ordinary index scopes this read to
-/// the session, independently of how many other documents are indexed.
-fn sync_projected_message_search_conn(
-    conn: &Connection,
-    session_id: &str,
-    current_ids: &std::collections::HashSet<String>,
-) -> Result<()> {
-    let indexed = {
-        let mut st = conn.prepare(
-            "SELECT id, ref_id FROM search_documents WHERE kind = 'message' AND parent_id = ?1",
-        )?;
-        let rows = st.query_map([session_id], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let mut retained = std::collections::HashSet::new();
-    let mut delete = conn.prepare("DELETE FROM search_documents WHERE id = ?1")?;
-    for (rowid, id) in indexed {
-        if current_ids.contains(&id) {
-            retained.insert(id);
-        } else {
-            delete.execute([rowid])?;
-        }
-    }
-    let mut insert = conn.prepare(
-        "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-         SELECT 'message', id, session_id, '', '' FROM session_messages
-         WHERE session_id = ?1 AND id = ?2",
-    )?;
-    for id in current_ids.difference(&retained) {
-        insert.execute(params![session_id, id])?;
-    }
-    Ok(())
-}
-
 impl Db {
-    /// Index newly stored conversation messages. Insert-only per message:
-    /// identity dedup happens at the message layer, so incremental batches never
-    /// need to wipe the session's earlier index rows. Every SessionMessage is
-    /// indexed — no length pre-filter stands between a short constraint and
-    /// findability.
-    pub fn index_new_messages(&self, messages: &[SessionMessage]) -> Result<()> {
-        let conn = self.write();
-        let mut st = conn.prepare(
-            "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-             SELECT 'message', ?1, ?2, '', ''
-             WHERE EXISTS (
-               SELECT 1 FROM session_message_projection p
-               JOIN sessions s ON s.id = p.session_id
-               WHERE p.session_id = ?2 AND p.session_message_id = ?1
-             ) ON CONFLICT(kind, ref_id) DO NOTHING",
-        )?;
-        for m in messages {
-            st.execute(params![m.id, m.session_id])?;
-        }
-        Ok(())
-    }
-
-    /// Explicit, idempotent repair of missing/stale search routing documents.
-    /// Normal writes maintain these atomically; startup must not scan the
-    /// entire conversation store. Full source sync also reconciles each
-    /// session's message documents.
-    ///
-    /// Archived and unarchived sessions are indexed identically.
+    /// Explicit repair only. Never scan the message store on normal startup.
     pub fn backfill_search_index(&self) -> Result<()> {
-        let conn = self.write();
-        conn.execute(
-            "DELETE FROM search_documents
-             WHERE kind = 'message'
-               AND NOT EXISTS (
-                 SELECT 1 FROM session_message_projection p
-                 JOIN sessions s ON s.id = p.session_id
-                 WHERE p.session_id = search_documents.parent_id
-                   AND p.session_message_id = search_documents.ref_id
-               )",
-            [],
-        )?;
-        conn.execute(
-            "INSERT INTO search_documents (kind, ref_id, parent_id, title, body)
-             SELECT 'message', m.id, m.session_id, '', ''
-             FROM session_message_projection p
-             JOIN session_messages m ON m.id = p.session_message_id
-             WHERE p.session_id IN (SELECT id FROM sessions)
-               AND m.id NOT IN (
-                   SELECT ref_id FROM search_documents WHERE kind = 'message')",
-            [],
-        )?;
-        // A document whose body can change (title, project name, cwd)
-        // is refreshed at the write that changed it, so the backfill only covers
-        // rows no write ever touched.
-        let ids: Vec<String> = {
-            let mut st = conn.prepare(
-                "SELECT id FROM sessions
-                  WHERE id NOT IN (SELECT ref_id FROM search_documents WHERE kind = 'session')",
-            )?;
-            let mapped = st.query_map([], |r| r.get::<_, String>(0))?;
-            mapped.collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for id in ids {
-            index_session_conn(&conn, &id)?;
-        }
-        Ok(())
+        self.tx(|tx| {
+            let mut st = tx.prepare("SELECT id FROM sessions WHERE session_key NOT IN (SELECT session_key FROM session_search)")?;
+            for id in st.query_map([], |r| r.get::<_,String>(0))? {
+                index_session_conn(tx,&id?)?;
+            }
+            tx.execute("INSERT INTO search_index(search_index) VALUES('rebuild')",[])?;
+            tx.execute("INSERT INTO search_index(search_index,rank) VALUES('integrity-check',1)",[])?;
+            Ok(())
+        })
     }
 
     // helpers
@@ -1529,7 +1393,14 @@ pub fn index_session_conn(conn: &rusqlite::Connection, session_id: &str) -> Resu
         return Ok(());
     };
     let body = format!("{}\n{}", project_name, cwd.unwrap_or_default());
-    upsert_search_document_conn(conn, "session", session_id, "", &title, &body)
+    conn.execute(
+        "INSERT INTO session_search(session_key,title,body)
+         SELECT session_key,?2,?3 FROM sessions WHERE id=?1
+         ON CONFLICT(session_key) DO UPDATE SET title=excluded.title,body=excluded.body
+         WHERE (title,body) IS NOT (excluded.title,excluded.body)",
+        params![session_id, title, body],
+    )?;
+    Ok(())
 }
 
 /// The CURRENT conversation, joined through the projection. `after_ordinal`
@@ -1616,10 +1487,10 @@ fn window_messages_filtered_conn(
         ""
     };
     let mut st = conn.prepare(&format!(
-        "SELECT p.ordinal AS ordinal, m.*
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id = p.session_message_id
-         WHERE p.session_id = ?1 AND p.ordinal <= ?2{turn_filter}
+        "SELECT p.ordinal, ?1 AS session_id,m.id,m.sequence,m.ts,m.role,m.content,m.turn_final,lower(hex(m.source_identity_hash)) AS source_identity_hash
+         FROM message_order p
+         JOIN message_facts m ON m.msg_key=p.msg_key
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal <= ?2{turn_filter}
          ORDER BY p.ordinal DESC LIMIT ?3",
     ))?;
     let upper = before_ordinal.unwrap_or(i64::MAX);
@@ -1656,10 +1527,10 @@ fn forward_messages_filtered_conn(
         ""
     };
     let mut st = conn.prepare(&format!(
-        "SELECT p.ordinal AS ordinal, m.*
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id = p.session_message_id
-         WHERE p.session_id = ?1 AND p.ordinal > ?2{turn_filter}
+        "SELECT p.ordinal, ?1 AS session_id,m.id,m.sequence,m.ts,m.role,m.content,m.turn_final,lower(hex(m.source_identity_hash)) AS source_identity_hash
+         FROM message_order p
+         JOIN message_facts m ON m.msg_key=p.msg_key
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal > ?2{turn_filter}
          ORDER BY p.ordinal ASC LIMIT ?3",
     ))?;
     let rows = st
@@ -1689,9 +1560,9 @@ fn message_window_from(
         Some(first) if !turns_only => first - 1,
         Some(first) => {
             let mut st = conn.prepare(
-                "SELECT COUNT(*) FROM session_message_projection p
-                 JOIN session_messages m ON m.id = p.session_message_id
-                 WHERE p.session_id = ?1 AND p.ordinal < ?2
+                "SELECT COUNT(*) FROM message_order p
+                 JOIN message_facts m ON m.msg_key=p.msg_key
+                 WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal < ?2
                    AND (m.role = 'user' OR m.turn_final = 1)",
             )?;
             st.query_row(params![session_id, first], |r| r.get::<_, i64>(0))?
@@ -1742,14 +1613,14 @@ fn turn_summaries_conn(
 ) -> Result<HashMap<i64, TurnSummary>> {
     let mut boundary_st = conn.prepare(
         "SELECT p.ordinal, m.ts
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id = p.session_message_id
-         WHERE p.session_id = ?1 AND p.ordinal < ?2 AND m.role = 'user'
+         FROM message_order p
+         JOIN message_facts m ON m.msg_key=p.msg_key
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal < ?2 AND m.role = 'user'
          ORDER BY p.ordinal DESC LIMIT 1",
     )?;
     let mut count_st = conn.prepare(
-        "SELECT COUNT(*) FROM session_message_projection p
-         WHERE p.session_id = ?1 AND p.ordinal > ?2 AND p.ordinal < ?3",
+        "SELECT COUNT(*) FROM message_order p
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal > ?2 AND p.ordinal < ?3",
     )?;
     let mut turns = HashMap::new();
     for &(ordinal, ref message) in rows {

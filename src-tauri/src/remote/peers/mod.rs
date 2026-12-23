@@ -5,6 +5,7 @@ pub(in crate::remote) mod personal;
 pub(crate) use personal::sender_contact;
 mod directory;
 mod protocol;
+mod storage;
 #[cfg(test)]
 mod tests;
 pub(super) mod transport;
@@ -141,6 +142,7 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
+    event_key: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,7 +159,7 @@ struct Sent {
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Received {
     // Local mailbox identity is assigned only on delivery. The authenticated
     // remote ID and sequence belong to this link, never to the local session.
@@ -196,9 +198,21 @@ struct Link {
     round: u64,
     shared: BTreeMap<String, Share>,
     contacts: BTreeMap<String, Contact>,
+    #[serde(skip)]
+    mail_epoch: String,
+    #[serde(skip)]
+    remote_mail_epoch: Option<String>,
+    #[serde(skip)]
+    namespace: String,
+    #[serde(skip)]
+    persisted_mail: String,
+    #[serde(skip)]
     next: u64,
+    #[serde(skip)]
     through: u64,
+    #[serde(skip)]
     sent: Vec<Sent>,
+    #[serde(skip)]
     received: Vec<Received>,
 }
 #[derive(Serialize, Deserialize)]
@@ -334,7 +348,23 @@ fn store<T>(
     write: bool,
     f: impl FnOnce(&mut Store) -> CliResult<T>,
 ) -> CliResult<T> {
-    leased(home, "peers", write, |data: &mut Store| {
+    store_with(None, home, write, f)
+}
+fn store_db<T>(
+    db: &Db,
+    home: &NoEndingHome,
+    write: bool,
+    f: impl FnOnce(&mut Store) -> CliResult<T>,
+) -> CliResult<T> {
+    store_with(Some(db), home, write, f)
+}
+fn store_with<T>(
+    db: Option<&Db>,
+    home: &NoEndingHome,
+    write: bool,
+    f: impl FnOnce(&mut Store) -> CliResult<T>,
+) -> CliResult<T> {
+    leased(db, home, "peers", write, |data: &mut Store| {
         data.cleanup();
         f(data)
     })
@@ -355,7 +385,8 @@ fn local_store_lock(path: &Path) -> Arc<Mutex<()>> {
     lock
 }
 
-fn leased<S: Default + Serialize + serde::de::DeserializeOwned, T>(
+fn leased<S: Default + Serialize + serde::de::DeserializeOwned + storage::QueueStore, T>(
+    db: Option<&Db>,
     home: &NoEndingHome,
     name: &str,
     write: bool,
@@ -427,8 +458,17 @@ fn leased<S: Default + Serialize + serde::de::DeserializeOwned, T>(
             .map_err(|_| fail("invalid_peer_store", "工作区互联记录不可读，已保留原文件。"))?,
         None => S::default(),
     };
+    let opened;
+    let db = if let Some(db) = db {
+        db
+    } else {
+        opened = Db::open(&home.db_path)?;
+        &opened
+    };
+    data.visit(&mut |link| storage::load(db, name, link))?;
     let result = f(&mut data)?;
     if write {
+        data.visit(&mut |link| storage::save(db, name, link))?;
         let text = serde_json::to_string(&data)?;
         if prior.as_deref() != Some(text.as_bytes()) {
             crate::cli::transport::publish_private(&path, &text)?;
@@ -457,7 +497,7 @@ pub(super) fn pause(home: &NoEndingHome) {
 }
 
 pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<Value> {
-    let mut result = store(home, false, |s| {
+    let mut result = store_db(db, home, false, |s| {
         let mut contacts = vec![];
         let mut sent = vec![];
         if card(db, session)?.is_none() {
@@ -482,7 +522,7 @@ pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<V
         sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
         Ok(json!({"contacts":contacts,"sent":sent}))
     })?;
-    personal::extend_routes(home, session, &mut result)?;
+    personal::extend_routes(db, home, session, &mut result)?;
     Ok(result)
 }
 
@@ -491,6 +531,7 @@ pub(crate) enum Outgoing<'a> {
     Instruction { reply_required: bool },
     Reply(&'a str, Option<crate::mailbox::Feedback>, bool),
 }
+#[cfg(test)]
 pub(crate) fn enqueue(
     db: &Db,
     home: &NoEndingHome,
@@ -498,6 +539,18 @@ pub(crate) fn enqueue(
     address: &str,
     message: &str,
     outgoing: Outgoing<'_>,
+) -> CliResult<Value> {
+    enqueue_with_event(db, home, session, address, message, outgoing, None)
+}
+
+pub(crate) fn enqueue_with_event(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    address: &str,
+    message: &str,
+    outgoing: Outgoing<'_>,
+    event_key: Option<&str>,
 ) -> CliResult<Value> {
     let (pair, to) = address
         .strip_prefix("peer:")
@@ -523,19 +576,21 @@ pub(crate) fn enqueue(
             return Err(denied());
         }
     }
-    if let Some(result) = personal::enqueue(db, home, session, pair, to, message, outgoing)? {
+    if let Some(result) =
+        personal::enqueue(db, home, session, pair, to, message, outgoing, event_key)?
+    {
         return Ok(result);
     }
     if matches!(outgoing, Outgoing::Reply(_, Some(_), _)) {
         return Err(denied());
     }
-    store(home, true, |s| {
+    store_db(db, home, true, |s| {
         let link = s
             .links
             .iter_mut()
             .find(|l| l.id == pair && l.linked && l.shared.contains_key(session))
             .ok_or_else(denied)?;
-        queue(db, link, session, to, message, outgoing)
+        queue(db, link, session, to, message, outgoing, event_key)
     })
 }
 
@@ -550,7 +605,20 @@ fn queue(
     to: &str,
     message: &str,
     outgoing: Outgoing<'_>,
+    event_key: Option<&str>,
 ) -> CliResult<Value> {
+    link.init_mail();
+    if link.remote_mail_epoch.is_none() {
+        return Err(denied());
+    }
+    if let Outgoing::Reply(id, _, _) = outgoing {
+        let current: bool = db.read().query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_epoch=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=?)",
+            rusqlite::params![link.id,link.remote_mail_epoch,id,session,link.address(to)], |r|r.get(0))?;
+        if !current {
+            return Err(denied());
+        }
+    }
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
     if card(db, session)?.is_none() {
@@ -562,19 +630,12 @@ fn queue(
     let created_at = now();
     let id = new_id();
     link.next = link.next.checked_add(1).ok_or_else(full)?;
-    if link.sent.len() >= HISTORY {
-        let idx = link
-            .sent
-            .iter()
-            .position(|s| s.status != Status::Queued)
-            .ok_or_else(full)?;
-        link.sent.remove(idx);
-    }
     let (reply_required, reply_to, feedback) = match outgoing {
         Outgoing::Instruction { reply_required } => (reply_required, None, None),
         Outgoing::Reply(id, feedback, required) => (required, Some(id.to_owned()), feedback),
     };
     link.sent.push(Sent {
+        event_key: event_key.map(str::to_owned),
         reply_required,
         reply_to,
         feedback,
@@ -634,7 +695,7 @@ fn edit(
     origin: Option<&str>,
     edit: Edit,
 ) -> CliResult<Value> {
-    store(home, true, |s| {
+    store_db(db, home, true, |s| {
         if matches!(edit, Edit::Invite { .. } | Edit::Join { .. }) {
             if !enabled {
                 return Err(unavailable());
@@ -744,7 +805,7 @@ pub(crate) async fn workspace_links(
     let db = state.db.clone();
     desktop_work(remote, move |r| {
         let enabled = r.lock()?.running.is_some();
-        store(&r.home, false, |s| s.view(&db, enabled))
+        store_db(&db, &r.home, false, |s| s.view(&db, enabled))
     })
     .await
 }

@@ -363,6 +363,104 @@ fn task_targets_keep_workspace_and_project_filters_distinct() {
 }
 
 #[test]
+fn committed_task_replays_after_lost_response_and_missing_evidence_never_recreates_it() {
+    use sha2::{Digest, Sha256};
+    let mut f = Fixture::managed();
+    let args = json!({"title":"Only once","description":"private","project_ids":[]});
+    let id = "commit-gap";
+    let digest = Sha256::digest(serde_json::to_vec(&("task_create", &args)).unwrap());
+    let mut committed = None;
+    let error = receipts::execute_task(
+        receipts::Request {
+            db: f.db(),
+            home: &f.home,
+            session: "manager",
+            id,
+        },
+        "task_create",
+        &digest,
+        None,
+        || {
+            committed = Some(
+                crate::workspace::task_space::write(
+                    f.db(),
+                    Some("manager"),
+                    "task_create",
+                    &args,
+                    id,
+                )
+                .unwrap(),
+            );
+            panic!("lost reply after commit")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "request_interrupted");
+    let committed = committed.unwrap();
+    drop(f.db.take());
+    f.db = Some(Arc::new(Db::open(&f.home.db_path).unwrap()));
+    let show = || f.call("request_get", json!({"id":id})).unwrap();
+    assert_eq!(show()["response"]["data"], committed);
+    let mut input = args;
+    input["request_id"] = json!(id);
+    let retry = || f.call("task_create", input.clone());
+    assert_eq!(retry().unwrap()["task_id"], committed["task_id"]);
+    assert_eq!(
+        f.call("mailbox_receive", json!({"request_id":id}))
+            .unwrap_err()
+            .code,
+        "request_conflict"
+    );
+    // Permanent deletion can cascade to the task result, but not the key.
+    assert_eq!(
+        f.db()
+            .write()
+            .execute(
+                "DELETE FROM task_space_requests WHERE actor='manager' AND request_id=?1",
+                [id]
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(show()["status"], "interrupted");
+    assert_eq!(retry().unwrap_err().code, "request_interrupted");
+    assert_eq!(f.db().list_workstreams(None).unwrap().len(), 1);
+}
+
+#[test]
+fn external_intent_survives_a_failed_result_write_without_repeating_the_effect() {
+    let f = Fixture::new();
+    let actor = f.session();
+    let id = "install-once";
+    let payload =
+        br#"{"action":"session_control","command":{"action":"upgrade_install","package":"test"}}"#;
+    let calls = std::cell::Cell::new(0);
+    let show = || receipts::show_for(f.db(), &f.home, id, &actor).unwrap();
+    let execute = || {
+        receipts::execute_for(f.db(), &f.home, id, Some(&actor), payload, || {
+            calls.set(calls.get() + 1);
+            assert_eq!(show()["status"], "running");
+            Ok(json!({"started":true}))
+        })
+    };
+    f.db()
+        .write()
+        .execute_batch(
+            "CREATE TRIGGER fail_result BEFORE UPDATE ON cli_requests
+         BEGIN SELECT RAISE(ABORT,'result unavailable'); END;",
+        )
+        .unwrap();
+    assert_eq!(execute().unwrap_err().code, "request_interrupted");
+    f.db()
+        .write()
+        .execute_batch("DROP TRIGGER fail_result")
+        .unwrap();
+    assert_eq!(show()["status"], "interrupted");
+    assert_eq!(execute().unwrap_err().code, "request_interrupted");
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
 fn task_writes_are_versioned_and_reject_forged_identity_or_mail_links() {
     let f = Fixture::managed();
     let create =
@@ -905,6 +1003,12 @@ fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
         )
         .unwrap();
     assert_eq!(pull("pull-2").unwrap_err().code, "permission_denied");
+    assert_eq!(
+        f.call("request_get", json!({"id":"pull-2"}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
 }
 
 #[test]

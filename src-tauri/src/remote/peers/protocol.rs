@@ -134,6 +134,8 @@ pub(super) enum Frame {
         accepted: bool,
     },
     Sync {
+        epoch: String,
+        target_epoch: Option<String>,
         cards: Vec<Contact>,
         letter: Option<Letter>,
         receipts: Vec<Receipt>,
@@ -172,6 +174,7 @@ impl Link {
         self.sync_frame(db, cards)
     }
     pub(super) fn sync_frame(&mut self, db: &Db, cards: Vec<Contact>) -> CliResult<Frame> {
+        self.init_mail();
         // Stop-and-wait per direction. A newer letter is never sent until the
         // previous one has a durable receipt or its local grant was withdrawn.
         let letter = self
@@ -194,7 +197,7 @@ impl Link {
         let mut marked = read.prepare(
             "SELECT read_at IS NOT NULL FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND peer_id=? AND remote_id=? AND remote_seq=?"
         )?;
-        for r in &mut self.received {
+        for r in self.received.iter_mut().rev().take(HISTORY) {
             if r.status == Status::Delivered
                 && self
                     .shared
@@ -217,6 +220,8 @@ impl Link {
             });
         }
         Ok(Frame::Sync {
+            epoch: self.mail_epoch.clone(),
+            target_epoch: self.remote_mail_epoch.clone(),
             cards,
             letter,
             receipts,
@@ -241,10 +246,46 @@ impl Link {
                 self.linked = self.host.is_none() && self.approved && accepted;
             }
             Frame::Sync {
+                epoch,
+                target_epoch,
                 cards,
-                letter,
-                receipts,
+                mut letter,
+                mut receipts,
             } if self.linked || (self.host.is_some() && self.approved) => {
+                self.init_mail();
+                self.namespace = if personal_grant.is_some() {
+                    "personal-mail"
+                } else {
+                    "peers"
+                }
+                .into();
+                if !uuid(&epoch) || target_epoch.as_deref().is_some_and(|v| !uuid(v)) {
+                    return Err(invalid());
+                }
+                // A stale response must not roll the receiver back to an old
+                // delivery space. Directory/grant sync cannot confer mail access.
+                let confirmed = target_epoch.as_deref() == Some(&self.mail_epoch);
+                if target_epoch.is_some() && !confirmed {
+                    letter = None;
+                    receipts.clear();
+                } else if self.remote_mail_epoch.as_deref() != Some(&epoch) {
+                    if storage::retired(db, self, &epoch)? {
+                        return Err(denied());
+                    }
+                    for sent in &mut self.sent {
+                        if sent.status == Status::Queued {
+                            sent.status = Status::Rejected;
+                            sent.body = None;
+                        }
+                    }
+                    self.received.clear();
+                    self.through = 0;
+                    self.remote_mail_epoch = Some(epoch.clone());
+                }
+                if !confirmed {
+                    letter = None;
+                    receipts.clear();
+                }
                 if (personal_grant.is_none() && cards.len() > MAX_CARDS) || receipts.len() > HISTORY
                 {
                     return Err(invalid());
@@ -383,7 +424,8 @@ impl Link {
                                     })
                             })
                         {
-                            if let Some((id, fresh)) = db.accept_peer_mail(
+                            let wake = grant.wake;
+                            if let Some((id, fresh)) = db.accept_peer_mail_epoch(
                                 &self.id,
                                 &m.id,
                                 m.seq,
@@ -393,11 +435,13 @@ impl Link {
                                 m.reply_required,
                                 m.reply_to.as_deref(),
                                 m.feedback,
+                                &epoch,
+                                |tx, id| storage::accept(tx, self, &receipt, id, wake),
                             )? {
                                 receipt.id = Some(id);
                                 inserted = fresh;
                                 receipt.status = Status::Delivered;
-                                receipt.wake = grant.wake;
+                                receipt.wake = wake;
                                 if let Some(share) = personal {
                                     self.shared.insert(m.to.clone(), share);
                                 }
@@ -405,9 +449,6 @@ impl Link {
                         }
                         self.through = m.seq;
                         self.received.push(receipt);
-                        if self.received.len() > HISTORY {
-                            self.received.remove(0);
-                        }
                     } else {
                         // Outside the receipt window we can no longer authenticate a retry.
                         return Err(invalid());
@@ -455,7 +496,7 @@ pub(super) fn prepare(
     home: &NoEndingHome,
     ready: impl Fn(&str) -> bool,
 ) -> CliResult<Vec<Outbound>> {
-    store(home, true, |s| {
+    store_db(db, home, true, |s| {
         let mut work = vec![];
         for l in s
             .links
@@ -498,7 +539,7 @@ pub(super) fn finish(
 ) -> CliResult<bool> {
     let token = std::str::from_utf8(response).map_err(|_| invalid())?;
     let aad = format!("response:{}:{}", work.id, work.round);
-    store(home, true, |s| {
+    store_db(db, home, true, |s| {
         if let Some(r) = s
             .revoked
             .iter()
@@ -535,7 +576,7 @@ pub(super) fn incoming(
     }
     let aad = format!("request:{}:{}", req.id, req.round);
     let reply = format!("response:{}:{}", req.id, req.round);
-    store(home, true, |s| {
+    store_db(db, home, true, |s| {
         if let Some(r) = s
             .revoked
             .iter()

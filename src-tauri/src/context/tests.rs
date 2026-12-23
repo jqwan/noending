@@ -209,7 +209,7 @@ fn session_pages_preserve_unicode_timestamps_and_long_summaries_across_rewrites(
         )
         .unwrap();
     db.write().execute(
-        "UPDATE session_messages SET content=?1,ts='2026-10-01T00:00:00Z' WHERE session_id=?2 AND sequence=50",
+        "UPDATE message_facts SET content=?1,ts='2026-10-01T00:00:00Z' WHERE session_key=(SELECT session_key FROM sessions WHERE id=?2) AND sequence=50",
         rusqlite::params![unicode, id],
     ).unwrap();
     let c = open(Mode::Update);

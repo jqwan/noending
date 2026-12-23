@@ -96,7 +96,7 @@ pub(crate) fn background_status(
         build_id: service::build_id(),
         terminals: terminal_ids.len(),
         terminal_ids,
-        recovery_failures: recovery::failures(&app.state::<NoEndingHome>())?,
+        recovery_failures: recovery::failures(&app.state::<AppState>().db)?,
         ready: runtime.lifecycle.ready(),
     })
 }
@@ -484,6 +484,8 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
     // Publish the restore set before the first dispatch monitor pass.
     let recovery = recovery::start(app, None);
     runtime.lifecycle.started();
+    app.state::<crate::terminal::TerminalRegistry>()
+        .kick_notifications("");
     if let Err(err) = recovery {
         alert(app, err);
     }

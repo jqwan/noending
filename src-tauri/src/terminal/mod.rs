@@ -4662,11 +4662,13 @@ mod tests {
             let conn = other.clone();
             let recipient = session.clone();
             let after_paste = move || {
-                // Both the original pending ID and the write lock must still
-                // be available between paste and the actual submit key.
-                assert!(notifications::hint_candidates(&conn, &recipient)
-                    .unwrap()
-                    .contains(&first.id));
+                // The batch is leased but not submitted. Other writers remain free.
+                assert_eq!(conn.mailbox_unread_ids(&recipient).unwrap(), [first.id]);
+                let state: String = conn.read().query_row(
+                    "SELECT disposition FROM mailbox_reminder_progress WHERE lease_id IS NOT NULL",
+                    [], |row| row.get(0),
+                ).unwrap();
+                assert_eq!(state, "pending");
                 conn.write()
                     .busy_timeout(std::time::Duration::ZERO)
                     .unwrap();
@@ -4683,11 +4685,13 @@ mod tests {
             db.write().busy_timeout(std::time::Duration::ZERO).unwrap();
             // Reject only the acknowledgement, not collection of the batch.
             if agent == AgentTool::ClaudeCode {
-                db.write().execute_batch(
-                    "CREATE TEMP TRIGGER reject_ack BEFORE UPDATE ON settings
-                     WHEN NEW.key='terminal.mailbox.delivery.v1' AND json_extract(NEW.value,'$.pending')='{}'
-                     BEGIN SELECT RAISE(ABORT,'reject_ack'); END;"
-                ).unwrap();
+                db.write()
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER reject_ack BEFORE UPDATE ON mailbox_reminder_progress
+                     WHEN NEW.disposition='submitted'
+                     BEGIN SELECT RAISE(ABORT,'reject_ack'); END;",
+                    )
+                    .unwrap();
             }
             let error = registry.check_mailboxes(&db).unwrap_err().to_string();
             assert!(

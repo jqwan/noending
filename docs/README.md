@@ -22,6 +22,7 @@
 
 ## 开发约定
 
+- [工作区存储与升级](development/storage.md)说明格式基线、对象归属、写入和恢复约束。
 - 工程结构和通用开发约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
 - [前端开发规范](development/frontend.md)：修改前端前必读，集中维护视觉、公共组件、布局、导航、状态及交互约定。
 - [测试开发规范](development/testing.md)涵盖用例设计、回归覆盖和验证命令。

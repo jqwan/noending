@@ -37,9 +37,9 @@ pub(crate) fn history_page(
         "SELECT p.ordinal,m.id,m.role,m.ts,
                 CASE WHEN ?4 IS NULL THEN SUBSTR(m.content,1,?5)
                      ELSE SUBSTR(m.content,MAX(INSTR(m.content,?4)-80,1),240) END
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id=p.session_message_id
-         WHERE p.session_id=?1 AND p.ordinal BETWEEN ?2 AND ?3
+         FROM message_order p
+         JOIN message_facts m ON m.msg_key=p.msg_key
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal BETWEEN ?2 AND ?3
            AND (?4 IS NULL OR INSTR(m.content,?4)>0)
          ORDER BY p.ordinal {direction} LIMIT ?6",
     ))?;
@@ -60,9 +60,9 @@ pub(crate) fn history_content(
     Ok(conn
         .query_row(
             "SELECT p.ordinal,m.id,m.role,m.ts,SUBSTR(m.content,?4+1,?5)
-             FROM session_message_projection p
-             JOIN session_messages m ON m.id=p.session_message_id
-             WHERE p.session_id=?1 AND p.ordinal=?2 AND m.id=?3",
+             FROM message_order p
+             JOIN message_facts m ON m.msg_key=p.msg_key
+             WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal=?2 AND m.id=?3",
             params![id, sequence, message_id, offset, PART_SIZE + 1],
             HistoryMessage::from_row,
         )
@@ -74,8 +74,8 @@ pub(crate) fn history_content(
 fn part_end(conn: &Connection, id: &str, ordinal: i64) -> Result<i64> {
     Ok(conn
         .query_row(
-            "SELECT part_end FROM session_message_projection
-             WHERE session_id=?1 AND ordinal<=?2 ORDER BY ordinal DESC LIMIT 1",
+            "SELECT part_end FROM message_order
+             WHERE session_key=(SELECT session_key FROM sessions WHERE id=?1) AND ordinal<=?2 ORDER BY ordinal DESC LIMIT 1",
             params![id, ordinal],
             |r| r.get(0),
         )
@@ -114,11 +114,11 @@ pub fn parts(
         "SELECT p.ordinal,m.id,m.role,m.ts,p.part_end,
                 COALESCE(prev.part_end,0),
                 SUBSTR(m.content, MAX(0,?4-COALESCE(prev.part_end,0)-1)*2000+1, ?5*2000)
-         FROM session_message_projection p
-         JOIN session_messages m ON m.id=p.session_message_id
-         LEFT JOIN session_message_projection prev
-           ON prev.session_id=p.session_id AND prev.ordinal=p.ordinal-1
-         WHERE p.session_id=?1 AND p.ordinal>?2 AND p.ordinal<=?3
+         FROM message_order p
+         JOIN message_facts m ON m.msg_key=p.msg_key
+         LEFT JOIN message_order prev
+           ON prev.session_key=p.session_key AND prev.ordinal=p.ordinal-1
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1) AND p.ordinal>?2 AND p.ordinal<=?3
            AND p.part_end>=?4 AND p.part_end<=?7
            AND (?6 IS NULL OR INSTR(m.content,?6)>0)
          ORDER BY p.part_end LIMIT ?5",

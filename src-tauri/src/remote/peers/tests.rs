@@ -240,6 +240,103 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
 }
 
 #[test]
+fn queue_reopens_from_main_database_without_copying_letters_into_authorization_files() {
+    let (a, b, _) = paired();
+    let sent = b.send("durable outgoing body", false);
+    let file = std::fs::read_to_string(b.home.runtime_dir.join("remote/peers.json")).unwrap();
+    assert!(!file.contains("durable outgoing body"));
+    let file: Value = serde_json::from_str(&file).unwrap();
+    assert!(file["links"][0].get("sent").is_none());
+    assert!(file["links"][0].get("received").is_none());
+    let db = Db::open(&b.home.db_path).unwrap();
+    let restored = routes(&db, &b.home, &b.id).unwrap();
+    assert_eq!(restored["sent"][0]["message_id"], sent["message_id"]);
+    assert_eq!(restored["sent"][0]["status"], "queued");
+    let before: i64 = db
+        .read()
+        .pragma_query_value(None, "data_version", |r| r.get(0))
+        .unwrap();
+    store(&b.home, true, |_| Ok(())).unwrap();
+    let after: i64 = db
+        .read()
+        .pragma_query_value(None, "data_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        after, before,
+        "an unchanged poll must not commit delivery writes"
+    );
+    b.exchange(&a);
+    assert_eq!(a.inbox()[0].body, "durable outgoing body");
+}
+
+fn reset_delivery(site: &Site) {
+    site.db
+        .write()
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+        DELETE FROM remote_mail_received; DELETE FROM remote_mail_sent;
+        DELETE FROM remote_mail_epochs; DELETE FROM remote_mail_links; COMMIT;",
+        )
+        .unwrap();
+}
+
+#[test]
+fn observed_sender_reset_cannot_be_rolled_back_by_an_old_delivery_frame() {
+    let (a, b, _) = paired();
+    b.send("discarded sender epoch", false);
+    let old = store_db(&b.db, &b.home, false, |s| {
+        s.links[0].sync_frame(&b.db, vec![])
+    })
+    .unwrap();
+    reset_delivery(&b);
+    for _ in 0..3 {
+        b.exchange(&a);
+    }
+    let stale = store_db(&a.db, &a.home, true, |s| {
+        s.links[0].apply_frame(&a.db, old, None)
+    });
+    assert_eq!(stale.unwrap_err().code, "permission_denied");
+    assert!(a.inbox().is_empty());
+    b.send("confirmed sender epoch", false);
+    for _ in 0..3 {
+        b.exchange(&a);
+    }
+    assert_eq!(a.inbox().len(), 1);
+    assert_eq!(a.inbox()[0].body, "confirmed sender epoch");
+}
+
+#[test]
+fn either_receiver_reset_fences_old_inflight_letters_then_allows_new_delivery() {
+    for host_receives in [true, false] {
+        let (a, b, _) = paired();
+        let (sender, receiver) = if host_receives { (&b, &a) } else { (&a, &b) };
+        sender.send("old queued letter", false);
+        let job = b.outbound();
+        if host_receives {
+            reset_delivery(&a);
+            let (response, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+            assert!(!fresh);
+            finish(&b.db, &b.home, &job, response.as_bytes()).unwrap();
+        } else {
+            let (response, _) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+            reset_delivery(&b);
+            assert!(!finish(&b.db, &b.home, &job, response.as_bytes()).unwrap());
+        }
+        for _ in 0..3 {
+            b.exchange(&a);
+        }
+        assert!(receiver.inbox().is_empty());
+        assert_eq!(sender.status(), "rejected");
+        sender.send("new epoch letter", false);
+        for _ in 0..3 {
+            b.exchange(&a);
+        }
+        assert_eq!(receiver.inbox().len(), 1);
+        assert_eq!(receiver.inbox()[0].body, "new epoch letter");
+    }
+}
+
+#[test]
 fn withdrawal_rotation_revoke_and_late_response() {
     let (a, b, id) = paired();
     let address = format!("peer:{id}:{}", a.id);
@@ -557,6 +654,14 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
     };
     let request = new_id();
     let receipt = send(&request).unwrap();
+    let event = crate::cli::receipts::mail_event(&b.id, &request).unwrap();
+    // A committed queue entry is sufficient replay evidence even when the
+    // CLI has not stored a response; receipt bodies are not copied there.
+    let reopened = Db::open(&b.home.db_path).unwrap();
+    assert_eq!(
+        reopened.mailbox_request_receipt(&b.id, &event).unwrap(),
+        Some(receipt.clone())
+    );
     assert_eq!(receipt, send(&request).unwrap());
     assert_eq!(receipt["session"], address);
     assert_eq!(b.state()["links"][0]["queued"], 1);
@@ -871,11 +976,7 @@ fn identical_remote_ids_on_independent_links_do_not_share_receipts() {
         .unwrap()
         .to_owned();
     c.send("two", false);
-    store(&c.home, true, |s| {
-        s.links[0].sent[0].id = source.clone();
-        Ok(())
-    })
-    .unwrap();
+    c.db.write().execute("UPDATE remote_mail_sent SET message_id=?1,payload=json_set(payload,'$.id',?1) WHERE peer_id=?2", rusqlite::params![source,second]).unwrap();
     b.exchange(&a);
     c.exchange(&a);
     let inbox = a.inbox();

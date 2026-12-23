@@ -196,12 +196,11 @@ pub(super) fn write(
     db: &Db,
     session: &str,
     id: &str,
-    payload: &[u8],
     name: &str,
     args: &Value,
 ) -> CliResult<Value> {
     validate(name, args, true)?;
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&(name, args))?));
+    let digest = Sha256::digest(serde_json::to_vec(&(name, args))?);
     super::receipts::execute_task(
         super::receipts::Request {
             home,
@@ -209,8 +208,8 @@ pub(super) fn write(
             session,
             id,
         },
-        payload,
-        digest,
+        name,
+        &digest,
         args["task_id"].as_str(),
         || task_space::write(db, Some(session), name, args, id).map_err(error),
     )

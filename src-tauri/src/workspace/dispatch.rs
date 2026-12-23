@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS dispatches (
  closure TEXT CHECK(closure IN ('ended','superseded') OR (task_id IS NULL AND closure='withdrawn')),
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
  approved INTEGER CHECK(approved IN (0,1)),
+ review_reply_id TEXT REFERENCES mailbox_messages(id) ON DELETE RESTRICT,
+ accepted_revision INTEGER,
  verified_stop TEXT NOT NULL DEFAULT '',
  stop_verified INTEGER GENERATED ALWAYS AS (approved IS NOT NULL OR verified_stop!='') VIRTUAL,
  reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
@@ -40,6 +42,9 @@ CREATE TABLE IF NOT EXISTS dispatches (
  attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0,
  CHECK((task_id IS NOT NULL AND item_id IS NOT NULL) OR
        (task_id IS NULL AND item_id IS NULL AND sender_session_id LIKE 'peer:%')),
+ CHECK((approved IS NULL) = (review_reply_id IS NULL)),
+ CHECK((approved IS 1) = (accepted_revision IS NOT NULL)),
+ CHECK(approved IS NULL OR (task_id IS NOT NULL AND active=0 AND closure IS 'ended' AND delivery='delivered')),
  UNIQUE(item_id,round)
 );
 CREATE TABLE IF NOT EXISTS dispatch_control (
@@ -58,10 +63,66 @@ CREATE TABLE IF NOT EXISTS dispatch_exclusions (
  subject TEXT NOT NULL, expires INTEGER, PRIMARY KEY(scope,kind,subject)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS dispatch_active ON dispatches(item_id) WHERE active=1;
+CREATE UNIQUE INDEX IF NOT EXISTS dispatch_review_reply ON dispatches(review_reply_id) WHERE review_reply_id IS NOT NULL;
+-- Reopening an item starts a new revision without erasing any earlier verdict.
+CREATE UNIQUE INDEX IF NOT EXISTS dispatch_acceptance ON dispatches(item_id,accepted_revision) WHERE accepted_revision IS NOT NULL;
 CREATE INDEX IF NOT EXISTS dispatch_task ON dispatches(task_id,created_at);
 CREATE INDEX IF NOT EXISTS dispatch_pending ON dispatches(target_session_id,created_at) WHERE active=1;
 CREATE INDEX IF NOT EXISTS dispatch_confirmation ON dispatches(updated_at)
  WHERE attempted_at IS NOT NULL AND confirmed_at IS NULL AND delivery IN ('queued','uncertain');
+-- Resolve the latest verified reply before checking its address. Never fall
+-- back to an older reply when the target has since changed.
+CREATE VIEW IF NOT EXISTS dispatch_review_candidate AS
+ SELECT d.id,d.task_id,d.item_id,d.sender_session_id,d.target_session_id,i.revision,m.id AS reply_id
+ FROM dispatches d JOIN task_items i ON i.task_id=d.task_id AND i.id=d.item_id
+ JOIN workstreams t ON t.id=d.task_id AND t.lead_session_id=d.sender_session_id
+ JOIN mailbox_messages original ON original.id=d.message_id AND original.reply_to IS NULL
+ JOIN mailbox_messages m ON m.id=(SELECT id FROM mailbox_messages
+   WHERE reply_to=d.message_id AND dispatch_late=0 ORDER BY seq DESC LIMIT 1)
+ WHERE d.active=1 AND d.delivery='delivered' AND d.attempted_at IS NOT NULL
+ AND d.workspace_id=(SELECT value FROM settings WHERE key='dispatch.workspace_id')
+ AND t.status='active' AND t.visibility='normal' AND i.status='active'
+ AND original.sender_session_id=d.sender_session_id AND original.reply_required=1
+ AND m.sender_session_id=d.target_session_id AND m.recipient_session_id=d.sender_session_id;
+CREATE TRIGGER IF NOT EXISTS dispatch_no_initial_review BEFORE INSERT ON dispatches
+ WHEN new.approved IS NOT NULL BEGIN
+ SELECT RAISE(ABORT,'派工须在收到回信后验收');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_validate_review BEFORE UPDATE OF approved,review_reply_id,accepted_revision ON dispatches
+ WHEN old.approved IS NOT NULL OR (new.approved IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM dispatch_review_candidate r WHERE r.id=old.id AND r.reply_id=new.review_reply_id
+    AND (new.approved=0 OR new.accepted_revision=r.revision+1)
+ )) BEGIN
+ SELECT RAISE(ABORT,'验收依据与本轮有效回信不符');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_review_immutable BEFORE UPDATE OF
+ id,task_id,item_id,round,workspace_id,message_id,sender_session_id,target_session_id ON dispatches
+ WHEN old.approved IS NOT NULL OR new.approved IS NOT NULL BEGIN
+ SELECT RAISE(ABORT,'已验收轮次的依据不可更改');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_review_retained BEFORE DELETE ON dispatches
+ WHEN old.approved IS NOT NULL AND EXISTS(SELECT 1 FROM workstreams WHERE id=old.task_id) BEGIN
+ SELECT RAISE(ABORT,'任务仍引用该验收轮次');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_reply_immutable BEFORE UPDATE OF
+ seq,id,body,reply_to,dispatch_late,feedback,sender_session_id,recipient_session_id,peer_id,remote_id,created_at ON mailbox_messages
+ WHEN EXISTS(SELECT 1 FROM dispatches WHERE review_reply_id=old.id) BEGIN
+ SELECT RAISE(ABORT,'验收回信不可更改');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_letter_retained BEFORE DELETE ON mailbox_messages
+ WHEN EXISTS(SELECT 1 FROM dispatches WHERE message_id=old.id OR review_reply_id=old.id) BEGIN
+ SELECT RAISE(ABORT,'任务仍引用该工作信或验收回信，无法删除');
+END;
+CREATE TRIGGER IF NOT EXISTS task_initial_completion BEFORE INSERT ON task_items
+ WHEN new.status='completed' AND trim(new.conclusion)='' BEGIN
+ SELECT RAISE(ABORT,'自办完成需要结论');
+END;
+CREATE TRIGGER IF NOT EXISTS task_completion_source BEFORE UPDATE OF status,conclusion,revision ON task_items
+ WHEN new.status='completed' AND (trim(new.conclusion)='') != EXISTS(
+   SELECT 1 FROM dispatches WHERE task_id=new.task_id AND item_id=new.id AND accepted_revision=new.revision
+ ) BEGIN
+ SELECT RAISE(ABORT,'事项完成需要唯一的自办结论或派工验收依据');
+END;
 CREATE TRIGGER IF NOT EXISTS dispatch_lost_session AFTER UPDATE OF archived_at,workspace_path_id,root_native_session_id,agent_tool ON sessions
  WHEN new.archived_at IS NOT old.archived_at OR new.workspace_path_id IS NOT old.workspace_path_id
  OR new.agent_tool!=old.agent_tool OR new.root_native_session_id!=old.root_native_session_id BEGIN
@@ -92,7 +153,7 @@ CREATE VIEW IF NOT EXISTS dispatch_state AS
       SELECT 1 FROM mailbox_messages r WHERE r.reply_to=d.message_id AND r.dispatch_late=0
    ) THEN 'replied' ELSE 'none' END AS feedback
  FROM dispatches d LEFT JOIN mailbox_messages m ON m.id=d.message_id;
-CREATE TRIGGER IF NOT EXISTS instruction_immutable BEFORE UPDATE OF body,reply_to,sender_session_id,reply_required ON mailbox_messages
+CREATE TRIGGER IF NOT EXISTS instruction_immutable BEFORE UPDATE OF id,body,reply_to,sender_session_id,reply_required ON mailbox_messages
  WHEN EXISTS(SELECT 1 FROM dispatches WHERE message_id=old.id) BEGIN
  SELECT RAISE(ABORT,'immutable instruction');
 END;
@@ -835,6 +896,34 @@ pub(crate) fn release_unwritten(db: &Db, id: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::domain::{ParsedSessionMessage, SessionMessageRole, SourceCursorUpdate};
+
+    fn append_turn(db: &Db, session: &str, role: SessionMessageRole, input: &str) {
+        let cursor = db.get_session(session).unwrap().unwrap().source_cursor();
+        let end = cursor.byte_offset + input.len() as u64;
+        let written = db
+            .commit_ingest(
+                session,
+                &[ParsedSessionMessage {
+                    source_message_id: Some(new_id()),
+                    ts: None,
+                    role,
+                    content: input.into(),
+                }],
+                &SourceCursorUpdate {
+                    file_identity: cursor.source_file_identity,
+                    generation: cursor.generation,
+                    start_byte_offset: cursor.byte_offset,
+                    byte_offset: end,
+                    last_seen_size: end,
+                    mtime: None,
+                    prefix_hash: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(written.len(), 1);
+    }
+
     pub(crate) fn fixture() -> (tempfile::TempDir, Db, Value) {
         let dir = tempfile::tempdir().unwrap();
         let home = crate::workspace::home::NoEndingHome::new(
@@ -1037,8 +1126,7 @@ pub(crate) mod tests {
         assert_eq!(state(&db, &d.id).0, "uncertain");
         assert!(next(&db).unwrap().is_none());
         assert!(create(&db, &a).is_err());
-        db.write().execute("INSERT INTO session_messages(id,session_id,sequence,source_identity_hash,role,content)
- SELECT ?1,'x',coalesce(max(sequence),0)+1,?1,'user',?2 FROM session_messages",params![new_id(),d.instruction]).unwrap();
+        append_turn(&db, "x", SessionMessageRole::User, &d.instruction);
         assert!(!confirm(&db).unwrap());
         assert_eq!(state(&db, &d.id).0, "uncertain");
         assert!(automatic::acknowledge(&db, "x", &d.message_id).unwrap());
@@ -1067,14 +1155,14 @@ pub(crate) mod tests {
         recover(&db).unwrap();
         assert_eq!(state(&db, &d.id).0, "uncertain");
         assert!(next(&db).unwrap().is_none());
+        use SessionMessageRole::{Assistant, User};
         for (session, role, input) in [
-            ("y", "user", d.instruction.as_str()),
-            ("x", "assistant", &d.instruction),
-            ("x", "user", "unrelated"),
-            ("x", "user", &d.instruction),
+            ("y", User, d.instruction.as_str()),
+            ("x", Assistant, &d.instruction),
+            ("x", User, "unrelated"),
+            ("x", User, &d.instruction),
         ] {
-            db.write().execute("INSERT INTO session_messages(id,session_id,sequence,source_identity_hash,role,content)
- SELECT ?1,?2,coalesce(max(sequence),0)+1,?1,?3,?4 FROM session_messages",params![new_id(),session,role,input]).unwrap();
+            append_turn(&db, session, role, input);
             assert!(!confirm(&db).unwrap());
         }
         assert!(!automatic::acknowledge(&db, "y", &d.message_id).unwrap());

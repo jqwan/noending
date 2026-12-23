@@ -213,9 +213,18 @@ pub(crate) fn insert_order(
     link: Option<&str>,
 ) -> Result<()> {
     let mut letter = Incoming::instruction(to, Some(from), body, true);
+    let epoch: Option<String> = if let Some(peer) = link {
+        c.query_row("SELECT remote_epoch FROM remote_mail_links WHERE namespace='personal-mail' AND peer_id=?",[peer],|r|r.get(0)).optional()?.flatten()
+    } else {
+        None
+    };
     if let Some(peer) = link {
+        if epoch.is_none() {
+            return Err(other("跨端投递代次尚未确认"));
+        }
         letter.peer = Some(peer);
         letter.remote = Some(id);
+        letter.epoch = epoch.as_deref();
     }
     letter.insert(c, id, &now())
 }
@@ -237,6 +246,7 @@ struct Incoming<'a> {
     event: Option<&'a str>,
     peer: Option<&'a str>,
     remote: Option<&'a str>,
+    epoch: Option<&'a str>,
     seq: Option<u64>,
     reply: Option<&'a str>,
     feedback: Option<Feedback>,
@@ -257,6 +267,7 @@ impl<'a> Incoming<'a> {
             event: None,
             peer: None,
             remote: None,
+            epoch: None,
             seq: None,
             reply: None,
             feedback: None,
@@ -264,8 +275,8 @@ impl<'a> Incoming<'a> {
     }
     fn insert(&self, c: &Connection, id: &str, stamp: &str) -> Result<()> {
         require_id(id)?;
-        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,event_key,peer_id,remote_id,remote_seq,reply_to,feedback,reply_required)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.event,self.peer,self.remote,self.seq,self.reply,self.feedback.map(Feedback::as_str),self.reply_required])?;
+        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,event_key,peer_id,remote_id,remote_seq,reply_to,feedback,reply_required,remote_epoch)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.event,self.peer,self.remote,self.seq,self.reply,self.feedback.map(Feedback::as_str),self.reply_required,self.epoch])?;
         Ok(())
     }
     fn event(session: &'a str, sender: Option<&'a str>, body: &'a str, event: &'a str) -> Self {
@@ -290,6 +301,7 @@ impl<'a> Incoming<'a> {
             self.event,
             self.peer,
             self.remote,
+            self.epoch,
             self.seq,
             self.reply,
             self.feedback,
@@ -407,8 +419,14 @@ impl Db {
         sender: &str,
         event_key: &str,
     ) -> Result<Option<serde_json::Value>> {
-        Ok(self.read().query_row("SELECT message_id,recipient_session_id,created_at FROM mailbox_delivery_receipts WHERE k=?",
-            [cli_key(sender,event_key)?],|r| Ok(sent(&r.get::<_,String>(0)?,&r.get::<_,String>(1)?,&r.get::<_,String>(2)?))).optional()?)
+        let conn = self.read();
+        let local = conn.query_row("SELECT message_id,recipient_session_id,created_at FROM mailbox_delivery_receipts WHERE k=?",
+            [cli_key(sender,event_key)?],|r| Ok(sent(&r.get::<_,String>(0)?,&r.get::<_,String>(1)?,&r.get::<_,String>(2)?))).optional()?;
+        if local.is_some() {
+            return Ok(local);
+        }
+        Ok(conn.query_row("SELECT message_id,peer_id,json_extract(payload,'$.to'),json_extract(payload,'$.created_at') FROM remote_mail_sent WHERE actor=? AND event_key=?",
+            params![sender,event_key],|r|Ok(serde_json::json!({"message_id":r.get::<_,String>(0)?,"session":format!("peer:{}:{}",r.get::<_,String>(1)?,r.get::<_,String>(2)?),"created_at":r.get::<_,String>(3)?,"status":"queued"}))).optional()?)
     }
 
     /// Resolve replies, save the letter and its immutable receipt, and link
@@ -517,6 +535,7 @@ impl Db {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn accept_peer_mail(
         &self,
         peer_id: &str,
@@ -529,6 +548,37 @@ impl Db {
         reply_to: Option<&str>,
         feedback: Option<Feedback>,
     ) -> Result<Option<(String, bool)>> {
+        self.accept_peer_mail_epoch(
+            peer_id,
+            remote_id,
+            remote_seq,
+            session,
+            sender,
+            body,
+            reply_required,
+            reply_to,
+            feedback,
+            peer_id,
+            |_, _| Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn accept_peer_mail_epoch(
+        &self,
+        peer_id: &str,
+        remote_id: &str,
+        remote_seq: u64,
+        session: &str,
+        sender: &str,
+        body: &str,
+        reply_required: bool,
+        reply_to: Option<&str>,
+        feedback: Option<Feedback>,
+        epoch: &str,
+        checkpoint: impl FnOnce(&Connection, &str) -> Result<()>,
+    ) -> Result<Option<(String, bool)>> {
+        require_id(epoch)?;
         require_id(peer_id)?;
         require_id(remote_id)?;
         if let Some(id) = reply_to {
@@ -567,6 +617,7 @@ impl Db {
             event: None,
             peer: Some(peer_id),
             remote: Some(remote_id),
+            epoch: Some(epoch),
             seq: Some(remote_seq),
             reply: reply_to,
         };
@@ -574,8 +625,8 @@ impl Db {
             &tx,
             &new_id(),
             &[
-                format!("peer-id:{peer_id}:{remote_id}"),
-                format!("peer-seq:{peer_id}:{remote_seq}"),
+                format!("peer-id:{peer_id}:{epoch}:{remote_id}"),
+                format!("peer-seq:{peer_id}:{epoch}:{remote_seq}"),
             ],
         )?;
         if fresh {
@@ -587,6 +638,7 @@ impl Db {
                 }
             }
         }
+        checkpoint(&tx, &id)?;
         tx.commit()?;
         Ok(Some((id, fresh)))
     }
@@ -967,6 +1019,73 @@ mod tests {
             )
             .unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn peer_mail_and_delivery_checkpoint_commit_or_rollback_together_across_epochs() {
+        let (dir, db) = seeded();
+        let peer = new_id();
+        let epoch = new_id();
+        let remote = new_id();
+        let sender = format!("peer:{peer}:{}", new_id());
+        let accept = |db: &Db, fail: bool, epoch: &str| {
+            db.accept_peer_mail_epoch(
+            &peer,&remote,1,"a",&sender,"atomic letter",false,None,None,epoch,
+            |tx, _| {
+                tx.execute("INSERT INTO remote_mail_links(namespace,peer_id,epoch,next_seq,through_seq) VALUES('peers',?,?,0,1)",params![peer,epoch])?;
+                if fail { return Err(other("injected checkpoint failure")); }
+                Ok(())
+            })
+        };
+        assert!(accept(&db, true, &epoch).is_err());
+        assert_eq!(db.mailbox_list("a", "all", None, 50).unwrap().total, 0);
+        assert_eq!(
+            db.read()
+                .query_row("SELECT count(*) FROM remote_mail_links", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let first = accept(&db, false, &epoch).unwrap().unwrap().0;
+        drop(db);
+        let db = Db::open(&dir.path().join("noending.db")).unwrap();
+        let retry = db
+            .accept_peer_mail_epoch(
+                &peer,
+                &remote,
+                1,
+                "a",
+                &sender,
+                "atomic letter",
+                false,
+                None,
+                None,
+                &epoch,
+                |_, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry, (first, false));
+        let new_epoch = new_id();
+        let next = db
+            .accept_peer_mail_epoch(
+                &peer,
+                &remote,
+                1,
+                "a",
+                &sender,
+                "atomic letter",
+                false,
+                None,
+                None,
+                &new_epoch,
+                |_, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(next.1);
+        assert_ne!(next.0, retry.0);
+        assert_eq!(db.mailbox_list("a", "all", None, 50).unwrap().total, 2);
     }
 
     #[test]

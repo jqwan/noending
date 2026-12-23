@@ -909,7 +909,7 @@ pub(crate) fn dispatch_verified(
         let payload = serde_json::to_vec(&Command::SessionControl {
             command: command.clone(),
         })?;
-        return receipts::execute_for(home, id, Some(session), &payload, || run(command));
+        return receipts::execute_for(db, home, id, Some(session), &payload, || run(command));
     }
     if let ControlCommand::Schedule {
         verified_session,
@@ -926,7 +926,7 @@ pub(crate) fn dispatch_verified(
         let payload = serde_json::to_vec(&Command::SessionControl {
             command: command.clone(),
         })?;
-        return receipts::execute_for(home, id, Some(session), &payload, || run(command));
+        return receipts::execute_for(db, home, id, Some(session), &payload, || run(command));
     }
     let scope = crate::cli::access::Access::load(db, home, session)?;
     let payload = serde_json::to_vec(&Command::SessionControl {
@@ -938,7 +938,7 @@ pub(crate) fn dispatch_verified(
             if !scope.active_agent {
                 return Err(crate::cli::access::denied());
             }
-            let (target, receipt) = receipts::member_launch(home, id, session)?;
+            let (target, receipt) = receipts::member_launch(db, home, id, session)?;
             member_target(db, home, session, target)?;
             let status = |state: &str| Ok(json!({"binding":state}));
             let data = match receipt {
@@ -1014,7 +1014,7 @@ pub(crate) fn dispatch_verified(
     }
     let id =
         request_id.ok_or_else(|| CliError::new("invalid_arguments", "启动会话需要请求编号"))?;
-    receipts::execute_launch(home, id, session, &payload, member, || run(command))
+    receipts::execute_launch(db, home, id, session, &payload, member, || run(command))
 }
 
 /// The RPC host and the desktop use the same terminal credential and profile

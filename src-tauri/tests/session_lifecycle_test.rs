@@ -117,9 +117,6 @@ fn commit_message(
             },
         )
         .unwrap();
-    if !stored.is_empty() {
-        db.index_new_messages(&stored).unwrap();
-    }
     stored
 }
 
@@ -491,14 +488,23 @@ fn search_repair_includes_archived_sessions() {
     lifecycle::archive_session(&db, &trashed.id).unwrap();
     db.write()
         .execute(
-            "DELETE FROM search_documents WHERE kind='message' AND ref_id IN (?1,?2)",
-            rusqlite::params![active_stored[0].id, trashed_stored[0].id],
+            "INSERT INTO search_index(search_index) VALUES('delete-all')",
+            [],
         )
         .unwrap();
-    assert!(support::search_messages(&db, "goals", 20)
-        .unwrap()
-        .is_empty());
+    // A LIKE fallback may still find facts when postings have been lost.
+    let indexed = || {
+        db.read()
+            .query_row(
+                "SELECT COUNT(*) FROM search_index WHERE search_index MATCH 'goals'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(indexed(), 0);
     db.backfill_search_index().unwrap();
+    assert_eq!(indexed(), 2);
 
     let hits = support::search_messages(&db, "goals", 20).unwrap();
     assert!(

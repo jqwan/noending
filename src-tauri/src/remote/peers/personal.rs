@@ -33,7 +33,7 @@ struct Update {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct Channel {
+pub(super) struct Channel {
     #[serde(default)]
     detail_revision: String,
     #[serde(default)]
@@ -41,16 +41,24 @@ struct Channel {
     remote_grant: String,
     revision: String,
     agents: BTreeSet<String>,
-    link: Link,
+    pub(super) link: Link,
 }
-type Channels = BTreeMap<String, Channel>;
+pub(super) type Channels = BTreeMap<String, Channel>;
 
 fn channels<T>(
     home: &NoEndingHome,
     write: bool,
     f: impl FnOnce(&mut Channels) -> CliResult<T>,
 ) -> CliResult<T> {
-    leased(home, "personal-mail", write, f)
+    leased(None, home, "personal-mail", write, f)
+}
+fn channels_db<T>(
+    db: &Db,
+    home: &NoEndingHome,
+    write: bool,
+    f: impl FnOnce(&mut Channels) -> CliResult<T>,
+) -> CliResult<T> {
+    leased(Some(db), home, "personal-mail", write, f)
 }
 fn exists(home: &NoEndingHome) -> bool {
     home.runtime_dir.join("remote/personal-mail.json").is_file()
@@ -131,6 +139,7 @@ impl Channel {
 }
 
 pub(super) fn extend_routes(
+    db: &Db,
     home: &NoEndingHome,
     session: &str,
     result: &mut Value,
@@ -138,7 +147,7 @@ pub(super) fn extend_routes(
     if !exists(home) {
         return Ok(());
     }
-    channels(home, false, |all| {
+    channels_db(db, home, false, |all| {
         for c in all.values().filter(|c| c.link.online()) {
             let l = &c.link;
             let contacts = result["contacts"].as_array_mut().ok_or_else(invalid)?;
@@ -180,18 +189,19 @@ pub(super) fn enqueue(
     to: &str,
     message: &str,
     outgoing: Outgoing<'_>,
+    event_key: Option<&str>,
 ) -> CliResult<Option<Value>> {
     if !exists(home) {
         return Ok(None);
     }
-    channels(home, true, |all| {
+    channels_db(db, home, true, |all| {
         let Some(c) = all.values_mut().find(|c| c.link.id == pair) else {
             return Ok(None);
         };
         if !c.link.online() {
             return Err(denied());
         }
-        queue(db, &mut c.link, session, to, message, outgoing).map(Some)
+        queue(db, &mut c.link, session, to, message, outgoing, event_key).map(Some)
     })
 }
 
@@ -299,7 +309,17 @@ pub(in crate::remote) fn outbox(
     } else {
         vec![]
     };
-    channels(home, true, |all| {
+    channels_db(db, home, true, |all| {
+        all.entry(grant.into())
+            .or_insert_with(|| Channel {
+                link: Link {
+                    id: new_id(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .link
+            .init_mail();
         let matched = all
             .get_mut(grant)
             .filter(|c| target == Some(&c.remote_grant));
@@ -321,6 +341,8 @@ pub(in crate::remote) fn outbox(
             (
                 None,
                 Frame::Sync {
+                    epoch: all[grant].link.mail_epoch.clone(),
+                    target_epoch: None,
                     cards,
                     letter: None,
                     receipts: vec![],
@@ -370,6 +392,8 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         frame,
     } = packet;
     let Frame::Sync {
+        epoch,
+        target_epoch,
         mut cards,
         letter,
         receipts,
@@ -387,14 +411,16 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
     {
         return Err(denied());
     }
-    channels(home, true, |all| {
+    channels_db(db, home, true, |all| {
         let c = all.entry(device.id.clone()).or_default();
         if c.remote_grant != grant {
             // A replacement grant is a new address space. Never retarget a
             // pending letter, even if the new workspace has identical IDs.
+            let local_epoch = std::mem::take(&mut c.link.mail_epoch);
             *c = Channel {
                 remote_grant: grant.clone(),
                 link: Link {
+                    mail_epoch: local_epoch,
                     id: new_id(),
                     linked: true,
                     ..Default::default()
@@ -459,7 +485,9 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
             }
             _ => return Err(invalid()),
         }
-        let changed = if let Some(work) = work {
+        let confirmed_mail = target_epoch.as_deref() == Some(c.link.mail_epoch.as_str())
+            && c.link.remote_mail_epoch.as_deref() == Some(epoch.as_str());
+        let changed = if let Some(work) = work.filter(|_| confirmed_mail) {
             linked_tasks::accept(db, &device.id, &c.link.id, &device.name, work)?
         } else {
             linked_tasks::invalidate(db, Some(&device.id))?;
@@ -469,6 +497,8 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         let fresh = c.link.apply_frame(
             db,
             Frame::Sync {
+                epoch,
+                target_epoch,
                 cards,
                 letter,
                 receipts,
@@ -512,7 +542,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
     let home = remote.home.clone();
     let db = app.state::<AppState>().db.clone();
     let (path, details, checks) = tokio::task::spawn_blocking(move || {
-        channels(&home, false, |all| {
+        channels_db(&db, &home, false, |all| {
             let mut path = format!("/personal-mail?target={grant}");
             if let Some(c) = all.get(&grant) {
                 path.push_str(&format!("&known={}", c.revision))
