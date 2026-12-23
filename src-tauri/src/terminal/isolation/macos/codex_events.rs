@@ -10,7 +10,8 @@ socket=$2
 server_count=$3
 shift 3
 start_server() {
-  "$exe" "$@" app-server --listen "unix://$socket" </dev/null >/dev/null &
+  # Only the foreground client owns the PTY. The server emits JSON on stderr.
+  "$exe" "$@" app-server --listen "unix://$socket" </dev/null >/dev/null 2>&1 &
   server=$!
 }
 __START__
@@ -20,7 +21,12 @@ trap stop_server EXIT
 trap 'exit 1' HUP TERM
 i=0
 while [ ! -S "$socket" ]; do
-  kill -0 "$server" 2>/dev/null || exit 1
+  if ! kill -0 "$server" 2>/dev/null; then
+    trap - EXIT
+    wait "$server"
+    echo "Codex 本地事件服务未就绪（退出码 $?）" >&2
+    exit 1
+  fi
   i=$((i+1))
   if [ "$i" -gt 200 ]; then echo 'Codex 本地服务启动超时' >&2; exit 1; fi
   /bin/sleep 0.05
@@ -158,4 +164,37 @@ pub(super) fn cleanup(link: &Path) {
     }
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(lock);
+}
+
+#[test]
+fn private_server_diagnostics_never_overwrite_the_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("codex");
+    fs::write(
+        &exe,
+        r#"#!/bin/sh
+echo '{"level":"WARN","message":"stale_db_path_retained"}' >&2
+exit 23
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            &RUN.replace("__START__", "start_server"),
+            "noending-codex",
+        ])
+        .arg(exe)
+        .arg(temp.path().join("events.sock"))
+        .arg("0")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap().trim(),
+        "Codex 本地事件服务未就绪（退出码 23）"
+    );
 }
