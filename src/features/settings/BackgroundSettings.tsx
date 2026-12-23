@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../../api";
 import type { BackgroundStatus } from "../../types";
 import { EVT_TERMINALS, EVT_TERMINAL_ACTIVITY, onEvent } from "../../app/routes";
@@ -24,8 +23,6 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Keep the reviewed set fixed while terminal activity refreshes the page.
-  const [upgrade, setUpgrade] = useState<string | null>(null);
-  const [interrupt, setInterrupt] = useState(false);
   const [restore, setRestore] = useState(true);
   const [quitIds, setQuitIds] = useState<string[]>([]);
   const [confirming, setConfirming] = useState<BackgroundStatus | "quit" | null>(null);
@@ -51,21 +48,6 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
       resource.set("settings", { ...(resource.get("settings") ?? status), [field]: enabled });
     } catch (reason) {
       setError(String(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function authorize(path: string | null) {
-    setBusy(true);
-    setError("");
-    try {
-      await api.backgroundApproveUpgrade(path, interrupt);
-      setUpgrade(null);
-      load();
-    } catch (err) {
-      setUpgrade(null);
-      setError(String(err));
     } finally {
       setBusy(false);
     }
@@ -145,29 +127,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
           checked={status.start_on_login} disabled={busy || !status.login_configurable}
           onChange={event => void update("start_on_login", event.currentTarget.checked)} />
       </label>
-      {!status.development && <div className="background-option">
-        <span className="detail-list-icon"><Icon name="shieldCheck" /></span>
-        <span>会话升级授权
-          <span className="settings-row-hint">{status.approved_upgrade || "仅允许内嵌会话安装你选定的本机版本。"}</span>
-        </span>
-        <button type="button" className="btn small" disabled={busy || blocked} onClick={async () => {
-          if (status.approved_upgrade) return authorize(null);
-          try {
-            const path = await open({ directory: true, multiple: false, title: "选择包含 NoEnding.app 或 noending.exe 的目录" });
-            if (typeof path === "string") { setInterrupt(false); setUpgrade(path); }
-          } catch (err) { setError(String(err)); }
-        }}>{status.approved_upgrade ? "撤销授权" : "选择构建"}</button>
-      </div>}
     </div>}
-    {upgrade && <Modal title="允许会话安装此构建？" onClose={() => !busy && setUpgrade(null)}>
-      <p className="settings-row-hint">{upgrade}</p>
-      <p>只选择你信任的本机构建。内嵌会话可用它替换当前应用并重启。文件变化后授权失效。</p>
-      <label className="check"><input type="checkbox" checked={interrupt} onChange={e => setInterrupt(e.target.checked)} />允许中断其他正在工作的会话并在升级后恢复</label>
-      <DialogActions>
-        <button className="btn" disabled={busy} onClick={() => setUpgrade(null)}>取消</button>
-        <button className="btn primary" disabled={busy} onClick={() => void authorize(upgrade)}>授权本次升级</button>
-      </DialogActions>
-    </Modal>}
     {confirming && <Modal title={restart ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
       {restart ? <>
         {restart.terminals > 0 && <p>重启将结束 {restart.terminals} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后恢复工作中和等待输入的会话。</p>}

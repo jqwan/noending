@@ -247,7 +247,6 @@ pub fn run() {
             background::background_set_start_on_login,
             background::background_restart,
             background::background_quit,
-            background::upgrade::background_approve_upgrade,
             background::recovery::background_retry_recovery,
             commands::skills::list_skills,
             commands::skills::list_skill_catalog,

@@ -75,7 +75,6 @@ pub(crate) struct BackgroundStatus {
     build_id: &'static str,
     terminals: usize,
     terminal_ids: BTreeSet<String>,
-    approved_upgrade: Option<String>,
     recovery_failures: Vec<serde_json::Value>,
     ready: bool,
 }
@@ -96,7 +95,6 @@ pub(crate) fn background_status(
         build_id: service::build_id(),
         terminals: terminal_ids.len(),
         terminal_ids,
-        approved_upgrade: upgrade::approved(&app.state::<NoEndingHome>()),
         recovery_failures: recovery::failures(&app.state::<NoEndingHome>())?,
         ready: runtime.lifecycle.ready(),
     })
@@ -191,7 +189,7 @@ fn alert(app: &AppHandle, message: impl ToString) {
 enum ExitRequest {
     Stop,
     Restart,
-    // Only the desktop confirmation may authorize interrupting these terminals.
+    // Desktop confirmations also pin the reviewed terminal set.
     ConfirmedRestart(BTreeSet<String>),
     Quit(BTreeSet<String>, bool),
 }
@@ -551,7 +549,7 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
 mod tests {
     use super::*;
     #[test]
-    fn only_a_confirmed_desktop_restart_can_interrupt_the_reviewed_terminals() {
+    fn desktop_confirmation_pins_the_reviewed_terminal_set() {
         let life = std::sync::Arc::<lifecycle::Lifecycle>::default();
         life.started();
         let live = BTreeSet::from(["active".to_string()]);

@@ -12,7 +12,6 @@ vi.mock("../../api", () => ({
     backgroundRestart: vi.fn().mockResolvedValue(undefined),
     backgroundSetKeepRunning: vi.fn().mockResolvedValue(undefined),
     backgroundSetStartOnLogin: vi.fn().mockResolvedValue(undefined),
-    backgroundApproveUpgrade: vi.fn().mockResolvedValue(undefined),
     backgroundRetryRecovery: vi.fn().mockResolvedValue(undefined),
     backgroundQuit: vi.fn().mockResolvedValue(undefined),
     getWorkspaceSettings: vi.fn().mockResolvedValue({

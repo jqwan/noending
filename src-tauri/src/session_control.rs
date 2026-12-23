@@ -114,7 +114,7 @@ pub enum ServiceOperation {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpgradeInstall {
-    /// Absolute path of the locally approved application bundle or distribution folder.
+    /// Absolute path of a local build directory under NoEndingReleases.
     pub package: String,
 }
 

@@ -16,7 +16,7 @@
 
 `service_status` 看 `state,build_id,instance_id`。关窗后 `running` 仍在运行。内嵌只查状态。外部可用无参 `service_start` 静默启动或复用，`service_stop` 关窗停服，`service_restart` 重启运行中的后台并保留窗口状态。
 
-停止、重启和升级会结束内嵌终端。先核对 `busy_reason`。正在处理、启动或写入会阻止操作。等待输入、状态未知、草稿和排队消息不阻止操作，未提交内容可能丢失。`service_busy` 保留现场，不强退。超时或切换中重查状态。无需请求号，不授予业务权限。
+停止、重启和升级会结束内嵌终端。先核对 `busy_reason`。工作中的会话会中断并在下次启动时恢复。仅终端创建和正在写入消息会短暂阻止操作。等待输入、状态未知、草稿和排队消息不阻止操作，未提交内容可能丢失。`service_busy` 保留现场，不强退。超时或切换中重查状态。无需请求号，不授予业务权限。
 
 ## 业务查询与回执
 
@@ -24,4 +24,4 @@
 
 ## 升级与接续
 
-仅用户已授权的本机内嵌会话可通过 `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 请求安装选定构建。收到 `staged` 后结束本轮，不能把交接当成安装成功。重启后用 `wake_pull` 查收。遇到 `recovery` 先检查上轮执行结果再继续。遇到 `upgrade` 核实 `status`、`build_id`、原会话和互联，再向原委托方回复结果。失败或状态不明时勿重复安装。
+本机内嵌会话可通过 `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 请求安装 NoEndingReleases 下的本机构建。收到 `staged` 后结束本轮，不能把交接当成安装成功。重启后用 `wake_pull` 查收。遇到 `recovery` 先检查上轮执行结果再继续。遇到 `upgrade` 核实 `status`、`build_id`、原会话和互联，再向原委托方回复结果。失败或状态不明时勿重复安装。

@@ -369,11 +369,9 @@ impl TerminalRegistry {
             let terminal = record.lock().map_err(|_| unavailable())?;
             if terminal.summary.live {
                 live.insert(id.clone());
-                // Service changes guard actual work and in-flight writes.
-                // Readiness for the next message is a separate decision.
-                if terminal.summary.activity.state == activity::ActivityState::Working
-                    || terminal.notification.writing
-                {
+                // Active turns are captured for recovery. Only a PTY write
+                // in progress needs to finish before the snapshot.
+                if terminal.notification.writing {
                     busy += 1;
                 }
             }
@@ -3689,7 +3687,7 @@ mod tests {
     }
 
     #[test]
-    fn only_processing_and_in_flight_writes_block_service_changes() {
+    fn service_changes_allow_active_turns_but_preserve_in_flight_writes() {
         use activity::{ActivitySignal, ActivityState::*};
         let (registry, db, id, _, _) = mailbox_terminal(AgentTool::Codex);
         let counts = || {
@@ -3723,7 +3721,7 @@ mod tests {
         registry.request_reminder(&id).unwrap();
         assert_eq!(counts(), (1, 0));
         notify(Working, "1");
-        assert_eq!(counts(), (1, 1));
+        assert_eq!(counts(), (1, 0));
         notify(Waiting, "1");
         assert_eq!(counts(), (1, 0));
         notify(Completed, "1");
@@ -3740,10 +3738,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        // A queued message is not a running turn. Starting work blocks again.
+        // Neither queued inputs nor active turns block a restart.
         assert_eq!(counts(), (1, 0));
         notify(Working, "2");
-        assert_eq!(counts(), (1, 1));
+        assert_eq!(counts(), (1, 0));
         notify(Completed, "2");
         assert_eq!(counts(), (1, 0));
         notify(Working, "3");
@@ -3761,7 +3759,7 @@ mod tests {
             draft.draft_revision
         );
         notify(Working, "4");
-        assert_eq!(counts(), (1, 1));
+        assert_eq!(counts(), (1, 0));
         notify(Waiting, "4");
         assert_eq!(counts(), (1, 0));
         for state in [Failed, Interrupted, Unknown, Idle, Completed] {

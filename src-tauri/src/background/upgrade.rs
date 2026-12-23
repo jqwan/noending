@@ -1,4 +1,4 @@
-//! The session may request only a package already selected by the local user.
+//! Sessions select a build from the local distribution directory.
 //! The application owns staging, shutdown, backup and validation. No shell,
 //! interpreter, destination or restart arguments come from the requester.
 use super::*;
@@ -19,7 +19,6 @@ use std::{
 };
 
 const HELPER: &str = "--apply-staged-upgrade";
-const PERMIT: &str = "approved-upgrade.json";
 #[cfg(windows)]
 const FILES: &[&str] = &["ne.exe", "conpty-bundle", "noending.exe"];
 #[cfg(not(windows))]
@@ -35,17 +34,16 @@ const WORKER: &str = "noending-update";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
-struct Permit {
+struct Release {
     package: PathBuf,
     digest: String,
     build: String,
     previous: String,
-    interrupt: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Job {
-    permit: Permit,
+    release: Release,
     home: String,
     parent: ProcessIdentity,
     quiet: bool,
@@ -172,15 +170,43 @@ fn source(path: &Path) -> Result<PathBuf> {
     }
     Ok(path.to_owned())
 }
-fn inspect(path: &Path, interrupt: bool) -> Result<Permit> {
+// A tool can choose a release, never its executable, installation location,
+// or a program staged in an arbitrary project or temporary directory.
+fn releases(install: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let base = install.parent().ok_or_else(|| other("安装目录无效"))?;
+    #[cfg(not(windows))]
+    let base = install;
+    Ok(base.join("NoEndingReleases"))
+}
+fn distribution(install: &Path, path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(other("请指定本机绝对路径"));
     }
-    let package = path.canonicalize()?;
-    let root = source(&package)?;
-    if root == install_root()? {
-        return Err(other("请选择新构建的应用包"));
+    let base = releases(install)?;
+    let plain = crate::platform::paths::normalize_external_path;
+    if !plain(path).starts_with(plain(&base)) {
+        return Err(other(format!(
+            "请选择 {} 下的本机 NoEnding 发行包。",
+            base.display()
+        )));
     }
+    let package = path.canonicalize()?;
+    if !package.starts_with(&base) || package == base || !ordinary(&base)?.is_dir() {
+        return Err(other(format!(
+            "请使用 {} 下的本机 NoEnding 发行包。",
+            base.display()
+        )));
+    }
+    if !ordinary(&package)?.is_dir() {
+        return Err(other("升级包必须是应用目录"));
+    }
+    Ok(package)
+}
+
+fn inspect(install: &Path, path: &Path) -> Result<Release> {
+    let package = distribution(install, path)?;
+    let root = source(&package)?;
     let digest = package_digest(&root, None)?;
     validate(&root)?;
     let build = service::fingerprint(&root.join(PROGRAM))?;
@@ -188,55 +214,12 @@ fn inspect(path: &Path, interrupt: bool) -> Result<Permit> {
     if build == previous || previous.is_empty() {
         return Err(other("所选构建与当前版本相同，或无法核对当前构建。"));
     }
-    Ok(Permit {
+    Ok(Release {
         package,
         digest,
         build,
         previous,
-        interrupt,
     })
-}
-
-fn read_permit(home: &NoEndingHome) -> Result<Option<Permit>> {
-    let path = home.runtime_dir.join(PERMIT);
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    ordinary(&path)?;
-    Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
-}
-pub(super) fn approved(home: &NoEndingHome) -> Option<String> {
-    read_permit(home)
-        .ok()
-        .flatten()
-        .filter(|p| p.previous == service::build_id())
-        .map(|p| p.package.display().to_string())
-}
-
-#[tauri::command]
-pub(crate) async fn background_approve_upgrade(
-    app: AppHandle,
-    package: Option<String>,
-    interrupt: bool,
-) -> Result<()> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let home = app.state::<NoEndingHome>();
-        let path = home.runtime_dir.join(PERMIT);
-        if !ready(&app) {
-            return Err(other("后台正在切换"));
-        }
-        let Some(package) = package else {
-            if path.try_exists()? {
-                fs::remove_file(path)?
-            }
-            return Ok(());
-        };
-        let permit = inspect(Path::new(&package), interrupt)?;
-        crate::cli::transport::publish_private(&path, &serde_json::to_string(&permit)?)
-            .map_err(other)
-    })
-    .await
-    .map_err(other)?
 }
 
 pub(crate) fn submit(
@@ -246,21 +229,6 @@ pub(crate) fn submit(
     package: &str,
 ) -> CliResult<Value> {
     let home = app.state::<NoEndingHome>();
-    let permit = read_permit(&home)?.ok_or_else(|| {
-        CliError::new(
-            "upgrade_approval_required",
-            "请在本机设置的后台运行中授权此构建。",
-        )
-    })?;
-    if !Path::new(package).is_absolute()
-        || Path::new(package).canonicalize()? != permit.package
-        || permit.previous != service::build_id()
-    {
-        return Err(CliError::new(
-            "upgrade_not_approved",
-            "升级包或当前构建与授权不符",
-        ));
-    }
     let registry = app.state::<TerminalRegistry>();
     let live = registry
         .for_session(session)
@@ -275,59 +243,46 @@ pub(crate) fn submit(
     let runtime = app.state::<Runtime>();
     runtime.program.verify()?;
     let root = install_root()?;
+    let release = inspect(&root, Path::new(package))?;
     let tmp = tempfile::Builder::new()
         .prefix(".noending-upgrade-")
         .tempdir_in(&root)?;
     let stage = tmp.path();
     let next = stage.join("new");
     fs::create_dir(&next)?;
-    let src = source(&permit.package)?;
+    let src = source(&release.package)?;
     if FILES.iter().any(|p| stage.starts_with(src.join(p))) {
         return Err(other("暂存位置与应用包冲突").into());
     }
-    if package_digest(&src, Some(&next))? != permit.digest
-        || package_digest(&next, None)? != permit.digest
-        || service::fingerprint(&next.join(PROGRAM))? != permit.build
+    if package_digest(&src, Some(&next))? != release.digest
+        || package_digest(&next, None)? != release.digest
+        || service::fingerprint(&next.join(PROGRAM))? != release.build
     {
         return Err(CliError::new(
             "upgrade_changed",
-            "授权后安装包已变化，请重新选择构建",
+            "复制期间安装包已变化，安装已取消",
         ));
     }
     validate(&next)?;
     let worker = stage.join(WORKER);
     fs::copy(root.join(PROGRAM), &worker)?;
-    if service::fingerprint(&worker)? != permit.previous {
+    if service::fingerprint(&worker)? != release.previous {
         return Err(other("当前安装已变化").into());
     }
     let drain = runtime
         .lifecycle
-        .drain(|| {
-            let mut busy = 0;
-            for t in registry.list().into_iter().filter(|t| t.live) {
-                let n = registry.notification_state(&t.terminal_id)?;
-                if n.writing
-                    || (!permit.interrupt
-                        && t.terminal_id != terminal
-                        && t.activity.state == crate::terminal::activity::ActivityState::Working)
-                {
-                    busy += 1
-                }
-            }
-            Ok(busy)
-        })
+        .drain(|| registry.terminal_snapshot().map(|(_, writing)| writing))
         .map_err(|e| CliError::new("service_busy", e.to_string()))?;
     if !registry
         .for_session(session)
         .is_some_and(|t| t.terminal_id == terminal && t.identity_revision == live.identity_revision)
-        || read_permit(&home)?.as_ref() != Some(&permit)
     {
-        return Err(other("升级授权或发起会话发生变化").into());
+        return Err(other("升级发起会话发生变化").into());
     }
     let parent =
         ProcessIdentity::for_pid(std::process::id()).ok_or_else(|| other("无法核验当前进程"))?;
     let job = Job {
-        permit: permit.clone(),
+        release: release.clone(),
         home: home.root_str(),
         parent,
         quiet: app.get_webview_window("main").is_none(),
@@ -357,12 +312,11 @@ pub(crate) fn submit(
         Some((
             session,
             recovery::Reason::Upgrade {
-                expected: permit.build.clone(),
-                previous: permit.previous.clone(),
+                expected: release.build.clone(),
+                previous: release.previous.clone(),
             },
         )),
     )?;
-    fs::remove_file(home.runtime_dir.join(PERMIT))?;
     let stage = tmp.keep();
     let wait = lifecycle::wait_before_exit();
     let owner = app.clone();
@@ -382,7 +336,7 @@ pub(crate) fn submit(
             owner.exit(0);
         })?;
     Ok(
-        json!({"status":"staged","session_id":session,"build_id":permit.build,"backup":stage,"next":"结束本轮。恢复后用 wake_pull 核对升级结果并回复原委托会话。"}),
+        json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":"结束本轮。恢复后用 wake_pull 核对升级结果并回复原委托会话。"}),
     )
 }
 
@@ -471,11 +425,11 @@ fn apply(stage: &Path) -> Result<()> {
     let job: Job = serde_json::from_str(&line)?;
     let home = NoEndingHome::new(&job.home, None).ok_or_else(|| other("工作区路径无效"))?;
     let root = stage.parent().ok_or_else(|| other("缺少安装目录"))?;
-    if !job.parent.is_live()
-        || read_permit(&home)?.as_ref() != Some(&job.permit)
-        || service::fingerprint(&root.join(PROGRAM))? != job.permit.previous
-        || service::build_id() != job.permit.previous
-        || package_digest(&stage.join("new"), None)? != job.permit.digest
+    if distribution(root, &job.release.package)? != job.release.package
+        || !job.parent.is_live()
+        || service::fingerprint(&root.join(PROGRAM))? != job.release.previous
+        || service::build_id() != job.release.previous
+        || package_digest(&stage.join("new"), None)? != job.release.digest
     {
         return Err(other("升级交接校验未通过"));
     }
@@ -497,8 +451,8 @@ fn apply(stage: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(120));
     }
     let install = (|| -> Result<()> {
-        if package_digest(&stage.join("new"), None)? != job.permit.digest
-            || service::fingerprint(&root.join(PROGRAM))? != job.permit.previous
+        if package_digest(&stage.join("new"), None)? != job.release.digest
+            || service::fingerprint(&root.join(PROGRAM))? != job.release.previous
         {
             return Err(other("交接期间构建发生变化"));
         }
@@ -521,9 +475,9 @@ fn apply(stage: &Path) -> Result<()> {
     })();
     drop(lock);
     let result = match install {
-        Ok(()) => boot(&home, root, &job.permit.build, job.quiet),
+        Ok(()) => boot(&home, root, &job.release.build, job.quiet),
         Err(error) => {
-            boot(&home, root, &job.permit.previous, job.quiet)?;
+            boot(&home, root, &job.release.previous, job.quiet)?;
             return Err(error);
         }
     };
@@ -534,7 +488,7 @@ fn apply(stage: &Path) -> Result<()> {
         }
         restore(root, stage, FILES)?;
         drop(lock);
-        boot(&home, root, &job.permit.previous, job.quiet)?;
+        boot(&home, root, &job.release.previous, job.quiet)?;
         return Err(error);
     }
     Ok(())
@@ -570,6 +524,26 @@ pub fn run_helper() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_local_release_directories_can_be_staged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("installed");
+        fs::create_dir(&root).unwrap();
+        let base = releases(&root).unwrap();
+        let package = base.join("test");
+        fs::create_dir_all(&package).unwrap();
+        assert_eq!(distribution(&root, &package).unwrap(), package);
+        assert!(distribution(&root, &base).is_err());
+        assert!(distribution(&root, &root).is_err());
+        assert!(distribution(&root, Path::new("relative")).is_err());
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("other");
+            fs::create_dir(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+            assert!(distribution(&root, &base.join("link")).is_err());
+        }
+    }
     #[test]
     fn swap_restores_prior_files_on_failure_and_keeps_unrelated_siblings() {
         let tmp = tempfile::tempdir().unwrap();
