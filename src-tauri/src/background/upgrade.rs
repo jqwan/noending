@@ -183,16 +183,25 @@ fn distribution(install: &Path, path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(other("请指定本机绝对路径"));
     }
-    let base = releases(install)?;
-    let plain = crate::platform::paths::normalize_external_path;
-    if !plain(path).starts_with(plain(&base)) {
+    // GetModuleFileNameW may return an ordinary drive path in the helper
+    // even when its parent used the verbatim spelling. Compare final paths
+    // on both sides, after rejecting a redirected release root.
+    let base = releases(&install.canonicalize()?)?;
+    #[cfg(windows)]
+    if !crate::platform::paths::normalize_external_path(path)
+        .starts_with(crate::platform::paths::normalize_external_path(&base))
+    {
         return Err(other(format!(
             "请选择 {} 下的本机 NoEnding 发行包。",
             base.display()
         )));
     }
+    if !ordinary(&base)?.is_dir() {
+        return Err(other("本机发行目录无效"));
+    }
+    let base = base.canonicalize()?;
     let package = path.canonicalize()?;
-    if !package.starts_with(&base) || package == base || !ordinary(&base)?.is_dir() {
+    if !package.starts_with(&base) || package == base {
         return Err(other(format!(
             "请使用 {} 下的本机 NoEnding 发行包。",
             base.display()
@@ -304,7 +313,22 @@ pub(crate) fn submit(
     serde_json::to_writer(&mut pipe, &job)?;
     pipe.write_all(b"\n")?;
     if rx.recv_timeout(Duration::from_secs(12)) != Ok(true) {
-        return Err(other("升级进程未就绪，已保留原后台").into());
+        // EOF cancels a helper still waiting for the commit byte. Preserve
+        // the specific preflight error before dropping the temporary stage.
+        drop(pipe);
+        let mut detail = "等待就绪信号超时".to_string();
+        for _ in 0..25 {
+            if let Some(status) = child.try_wait()? {
+                detail = fs::read_to_string(stage.join("result.txt"))
+                    .unwrap_or_else(|_| format!("辅助进程提前退出（{status}）"));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        return Err(CliError::new(
+            "upgrade_not_ready",
+            format!("升级进程未就绪，已保留原后台。{detail}"),
+        ));
     }
     recovery::save(
         app,
@@ -425,15 +449,21 @@ fn apply(stage: &Path) -> Result<()> {
     let job: Job = serde_json::from_str(&line)?;
     let home = NoEndingHome::new(&job.home, None).ok_or_else(|| other("工作区路径无效"))?;
     let root = stage.parent().ok_or_else(|| other("缺少安装目录"))?;
-    if distribution(root, &job.release.package)? != job.release.package
-        || !job.parent.is_live()
-        || service::fingerprint(&root.join(PROGRAM))? != job.release.previous
-        || service::build_id() != job.release.previous
-        || package_digest(&stage.join("new"), None)? != job.release.digest
-    {
-        return Err(other("升级交接校验未通过"));
+    if distribution(root, &job.release.package)? != job.release.package {
+        return Err(other("升级包路径发生变化"));
     }
-    let lock = instance::handoff_lock(&home)?;
+    if !job.parent.is_live() {
+        return Err(other("原后台进程已变化"));
+    }
+    if service::fingerprint(&root.join(PROGRAM))? != job.release.previous
+        || service::build_id() != job.release.previous
+    {
+        return Err(other("当前应用与升级辅助程序不一致"));
+    }
+    if package_digest(&stage.join("new"), None)? != job.release.digest {
+        return Err(other("暂存包校验失败"));
+    }
+    let lock = instance::handoff_lock(&home).map_err(|e| other(format!("无法获取交接锁，{e}")))?;
     fs::create_dir(stage.join("old"))?;
     let mut out = std::io::stdout().lock();
     out.write_all(&[1])?;
@@ -498,7 +528,7 @@ pub fn run_helper() -> bool {
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HELPER)) {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = std::env::current_exe().and_then(|p| p.canonicalize()) else {
         return true;
     };
     let Some(stage) = exe.parent() else {
@@ -544,6 +574,78 @@ mod tests {
             assert!(distribution(&root, &base.join("link")).is_err());
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_helper_directory_accepts_canonical_package_and_vice_versa() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install = tmp.path().join("NoEnding");
+        fs::create_dir(&install).unwrap();
+        let package = tmp.path().join("NoEndingReleases").join("B");
+        fs::create_dir_all(&package).unwrap();
+        let plain = crate::platform::paths::normalize_external_path;
+        let a = install.canonicalize().unwrap();
+        let b = package.canonicalize().unwrap();
+        assert_eq!(distribution(&plain(&a), &b).unwrap(), b);
+        assert_eq!(distribution(&a, &plain(&b)).unwrap(), b);
+    }
+
+    #[test]
+    #[ignore = "set NOENDING_TEST_UPGRADE_EXE to a built NoEnding program"]
+    fn staged_program_replies_ready_and_cancels_before_replacement() {
+        let exe = PathBuf::from(std::env::var_os("NOENDING_TEST_UPGRADE_EXE").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        home.access_lock_path().unwrap();
+        let root = tmp.path().join("installed");
+        let current = root.join(PROGRAM);
+        fs::create_dir_all(current.parent().unwrap()).unwrap();
+        fs::copy(&exe, &current).unwrap();
+        let previous = service::fingerprint(&current).unwrap();
+        let package = releases(&root).unwrap().join("B");
+        fs::create_dir_all(&package).unwrap();
+        for name in FILES {
+            fs::write(package.join(name), "test package").unwrap()
+        }
+        let stage = root.join(".noending-upgrade-fixture");
+        fs::create_dir_all(stage.join("new")).unwrap();
+        let digest = package_digest(&package, Some(&stage.join("new"))).unwrap();
+        let worker = stage.join(WORKER);
+        fs::copy(&current, &worker).unwrap();
+        let job = Job {
+            release: Release {
+                package: package.canonicalize().unwrap(),
+                digest,
+                build: "fixture".into(),
+                previous: previous.clone(),
+            },
+            home: home.root_str(),
+            parent: ProcessIdentity::for_pid(std::process::id()).unwrap(),
+            quiet: true,
+        };
+        let mut child = Command::new(&worker)
+            .current_dir(&stage)
+            .arg(HELPER)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        serde_json::to_writer(&mut pipe, &job).unwrap();
+        pipe.write_all(b"\n").unwrap();
+        let mut reply = [0];
+        let result = child.stdout.take().unwrap().read_exact(&mut reply);
+        drop(pipe);
+        child.wait().unwrap();
+        assert!(
+            result.is_ok() && reply == [1],
+            "{:?}",
+            fs::read_to_string(stage.join("result.txt"))
+        );
+        assert_eq!(service::fingerprint(&current).unwrap(), previous);
+        assert!(!home.db_path.exists());
+    }
+
     #[test]
     fn swap_restores_prior_files_on_failure_and_keeps_unrelated_siblings() {
         let tmp = tempfile::tempdir().unwrap();
