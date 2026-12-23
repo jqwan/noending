@@ -104,7 +104,9 @@ export const api = {
   backgroundSetKeepRunning: (enabled: boolean) => invoke<void>("background_set_keep_running", { enabled }),
   backgroundSetStartOnLogin: (enabled: boolean) => invoke<void>("background_set_start_on_login", { enabled }),
   backgroundRestart: (confirmedTerminals: string[]) => invoke<void>("background_restart", { confirmedTerminals }),
-  backgroundQuit: () => invoke<void>("background_quit"),
+  backgroundQuit: (restore: boolean, confirmedTerminals: string[]) => invoke<void>("background_quit", { restore, confirmedTerminals }),
+  backgroundApproveUpgrade: (packagePath: string | null, interrupt: boolean) => invoke<void>("background_approve_upgrade", { package: packagePath, interrupt }),
+  backgroundRetryRecovery: (session:string) => invoke<void>("background_retry_recovery", {session}),
   getWorkspaceSettings: () => invoke<WorkspaceSettings>("get_workspace_settings"),
   taskProjects: () => invoke<import("./types").TaskProjectOption[]>("task_projects"),
   taskRead: <T,>(name: "task_get" | "task_leads" | "task_list" | "dispatch_get", args: Record<string, unknown>) =>
@@ -264,7 +266,7 @@ export const api = {
     invoke<import("./types").WorkspaceMailbox>("workspace_mailbox", { session }),
   workspaceSend: (session: string, address: string, message: string) =>
     invoke<import("./types").WorkspaceQueued>("workspace_send", { session, address, message }),
-  /** 界面按最新消息优先分页；CLI/MCP 的查收顺序独立保留。 */
+  /** 界面按最新消息优先分页；MCP 的查收顺序独立保留。 */
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),

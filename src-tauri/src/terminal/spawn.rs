@@ -1,11 +1,7 @@
 //! How an `AgentToolCommand` becomes a process inside a real PTY.
 //!
-//! The adapters' argv stays declarative; the platform decision lives here,
-//! mirroring `platform::launcher` (which does the same job for *external*
-//! terminal windows). The one extra thing an embedded PTY must do that the
-//! external path got for free: a GUI-launched app has no login-shell
-//! environment, so the agent (and everything it forks — git, editors, package
-//! managers) runs inside the user's login shell.
+//! Adapters supply the program and argv. On POSIX we start a login shell
+//! so GUI launches also have the user's toolchain on PATH.
 
 use crate::adapters::AgentToolCommand;
 use crate::error::{other, Result};
@@ -149,9 +145,6 @@ fn spawn_error_detail(error: &str) -> &str {
     error
 }
 
-/// POSIX login shell for the wrapper. A GUI process has no shell-derived
-/// PATH; wrapping in the user's login shell restores the environment the
-/// external-terminal launch always had.
 #[cfg(unix)]
 fn login_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| {
@@ -356,7 +349,18 @@ exit $client.ExitCode
     Some((script, bin, port, token))
 }
 
-/// Windows wrapper: PowerShell (mirroring `platform::launcher::render_ps`)
+#[cfg(any(windows, test))]
+pub(super) fn powershell_invocation(cmd: &AgentToolCommand) -> String {
+    use crate::platform::launcher::ps_quote;
+    let mut script = format!("& {}", ps_quote(&cmd.program));
+    for arg in &cmd.args {
+        script.push(' ');
+        script.push_str(&ps_quote(arg));
+    }
+    script
+}
+
+/// Run the embedded Windows command through PowerShell
 /// so npm-style `.cmd` shims resolve and the user PATH applies. `-NoProfile`
 /// keeps startup fast. The guarded `Set-Location` reports directory failures.
 #[cfg(target_os = "windows")]
@@ -401,11 +405,7 @@ fn windows_command(
     if let Some(launch) = pair.or_else(|| npm_multiline(cmd)) {
         script.push_str(&launch);
     } else {
-        script.push_str(&format!("& {}", ps_quote(&cmd.program)));
-        for arg in &cmd.args {
-            script.push(' ');
-            script.push_str(&ps_quote(arg));
-        }
+        script.push_str(&powershell_invocation(cmd));
     }
     let shell = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)

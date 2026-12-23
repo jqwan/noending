@@ -90,7 +90,6 @@ pub(crate) enum Command {
     MailboxRead(crate::mailbox::Read),
     MailboxSend(crate::mailbox::Send),
     MailboxReply(crate::mailbox::Reply),
-    MailboxMark(crate::mailbox::Mark),
     MailboxWait(crate::mailbox::Wait),
     AgentList {
         name: Option<String>,
@@ -197,7 +196,6 @@ impl Command {
         let id = match self {
             Self::MailboxRead(input) => &input.message_id,
             Self::MailboxReply(input) => &input.reply_to,
-            Self::MailboxMark(input) => &input.message_id,
             Self::SubmitExtraction {
                 delegation: Some(id),
                 ..
@@ -248,7 +246,6 @@ impl Command {
             Self::WakePull {}
                 | Self::MailboxSend(_)
                 | Self::MailboxReply(_)
-                | Self::MailboxMark(_)
                 | Self::TaskSpaceWrite { .. }
                 | Self::SubmitExtraction { .. }
         )
@@ -457,10 +454,6 @@ impl Service {
                 let session = self.verified_session(None)?;
                 crate::mailbox::reply_as(&self.db, &self.home, &session, p, None, || {})
             }
-            Command::MailboxMark(p) => {
-                let session = self.verified_session(None)?;
-                crate::mailbox::mark_as(&self.db, &self.home, &session, p, None)
-            }
             Command::MailboxWait(p) => {
                 let session = self.verified_session(p.session.as_deref())?;
                 crate::mailbox::wait(&self.db, &session, p, || {
@@ -668,9 +661,7 @@ impl Service {
                                 .collect::<Vec<_>>(),
                             self.layer.projection().policy(),
                         );
-                        Ok(
-                            json!({"project":project,"kind":kind,"paths":paths,"tasks_command":format!("ne task list --project {id}"),"sessions_command":format!("ne session list --project {id} --scope all")}),
-                        )
+                        Ok(json!({"project":project,"kind":kind,"paths":paths}))
                     }
                 }
             }
@@ -768,10 +759,6 @@ impl Service {
                     Some(id),
                     || {},
                 );
-            }
-            Command::MailboxMark(p) => {
-                let session = self.verified_session(None)?;
-                return crate::mailbox::mark_as(&self.db, &self.home, &session, p, Some(id));
             }
             other => other,
         };

@@ -4,9 +4,9 @@
 
 ## 启用任务协作
 
-启用对应运行工具的 [NoEnding 官方插件](packages.md#noending-官方插件)，由包内 [ne-task](../../src-tauri/skills/ne-task/SKILL.md) 提供协作指南。可以直接说明希望怎样分工，例如「帮我修复断线后阅读位置丢失的问题，安排并行开发和独立复核」。简单修改可以由当前会话完成。
+启用对应运行工具的 [NoEnding 官方插件](packages.md#noending-官方插件)，按需查阅[任务协作指南](../../src-tauri/guides/tasks.md)。可以直接说明希望怎样分工，例如「帮我修复断线后阅读位置丢失的问题，安排并行开发和独立复核」。简单修改可以由当前会话完成。
 
-没有原生技能入口时，通过现有 MCP 的 `workspace_tools {"guide":"tasks"}` 获取指南。两种方式都需要有效的会话身份，技能本身不授予接口权限。
+会话可直接调用 `workspace_tools {"guide":"tasks"}` 获取流程。也可用 `ne guide tasks` 查阅相同内容。手动调用 `ne-task` 时，未附加要求只查看当前会话负责的任务。操作任务需要有效的会话身份。
 
 ## 从哪里开始
 
@@ -80,7 +80,7 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 交接立即生效，系统向新负责会话发送一封含任务标题、ID 和交接说明的普通信件，无需对方确认。收到交接信后用 `task_get` 核实当前负责会话和进展，仅在本会话仍负责且任务进行中时继续处理。旧信回复仍到原地址，接手不会开放旧会话的私人信箱。需要新地址收信时另开新一轮。
 
-操作参数见 [CLI 任务与调度](cli.md#任务与调度)、[MCP 任务与调度](mcp.md#任务与调度)和[回复工作指令](../../src-tauri/skills/ne-task/references/execution.md)。
+操作参数见 [MCP 任务与调度](mcp.md#任务与调度)和[回复工作指令](../../src-tauri/guides/execution.md)。
 
 ## 事项和调度的存储
 

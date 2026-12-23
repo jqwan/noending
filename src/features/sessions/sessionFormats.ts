@@ -2,7 +2,7 @@ import type { AgentTool } from "../../types";
 
 /**
  * 9 种会话格式的静态能力表——与后端 adapters 的路由事实同源（continue_route /
- * desktop_resume_route）。外部终端已退役，「继续」只有两种形态：
+ * desktop_resume_route）。「继续」有两种形态：
  *   - 桌面打开：格式有桌面端路由时，AgentTool 图标按钮直开对应应用；
  *   - 内嵌终端：格式有 TUI CLI 时，会话页终端子页一键直启。
  * 两者都不是用户偏好，是格式事实——所以这张表是代码常量，不是设置项。

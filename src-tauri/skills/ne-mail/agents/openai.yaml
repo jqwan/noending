@@ -1,4 +1,0 @@
-interface:
-  display_name: "查收信件"
-  short_description: "查看当前会话的 NoEnding 未读信件，按要求处理与回复"
-  default_prompt: "$ne-mail 查看我的未读信件，保留未读状态。"

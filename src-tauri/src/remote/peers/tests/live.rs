@@ -200,10 +200,7 @@ impl Pi {
         assert_eq!(mail["body"], expected);
         assert_eq!(mail["sender_authority"]["kind"], "remote_session");
         assert!(mail["sender_authority"].get("current_positions").is_none());
-        self.cli(&format!(
-            "mailbox mark --session {} --message-id {mid} --state read --revision 1",
-            site.id
-        ));
+        assert!(mail["read_at"].is_string());
         eprintln!("Pi marked read: {expected}, wake={wake}");
         mail["sender_session_id"].as_str().unwrap().into()
     }

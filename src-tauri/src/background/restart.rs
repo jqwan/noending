@@ -33,7 +33,7 @@ impl Program {
         })
     }
 
-    fn verify(&self) -> Result<()> {
+    pub(super) fn verify(&self) -> Result<()> {
         let now = self.path.symlink_metadata()?;
         #[cfg(unix)]
         let same = {

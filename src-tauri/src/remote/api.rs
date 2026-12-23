@@ -266,7 +266,6 @@ fn resume_existing(
     if prepared.desktop_open.is_some() {
         return Err(rejected());
     }
-    prepared.embedded = true;
     prepared.initial_message = resume_prompt(db, id)?.map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
         user_initiated: true,

@@ -32,14 +32,7 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
         let detail = crate::packages::detail_for_entry(&installed, Some(stats));
         assert_eq!(
             detail.contents.skills,
-            [
-                "ne-brief",
-                "ne-extract",
-                "ne-mail",
-                "ne-recall",
-                "ne-task",
-                "noending"
-            ]
+            ["ne-extract", "ne-recall", "ne-task"]
         );
         let dir = bundle::Bundle::new(&home, agent, &exe).root();
         let manifest: serde_json::Value =
@@ -53,12 +46,13 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
             assert!(body.lines().any(|s| s == format!("name: {name}")));
             let page = guide(skill.entry).unwrap();
             assert_eq!(page["name"], name);
-            assert_eq!(page["body"], body);
-            if name.starts_with("ne-") {
-                let interface =
-                    fs::read_to_string(entry.parent().unwrap().join("agents/openai.yaml")).unwrap();
-                assert!(interface.contains(&format!("${name}")));
-            }
+            assert_ne!(page["body"], body);
+            assert!(body.contains(&format!(r#""guide":"{}""#, skill.entry)));
+            assert!(body.contains("disable-model-invocation: true"));
+            let interface =
+                fs::read_to_string(entry.parent().unwrap().join("agents/openai.yaml")).unwrap();
+            assert!(interface.contains(&format!("$noending:{name}")));
+            assert!(interface.contains("allow_implicit_invocation: false"));
         }
         let transport =
             fs::read_to_string(dir.join(bundle::Bundle::new(&home, agent, &exe).mcp_file()))
@@ -78,15 +72,27 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
     change(&db, &home, agent, &first.revision, Some(false), &exe).unwrap();
     assert!(change(&db, &home, agent, &first.revision, Some(true), &exe).is_err());
     fs::write(dir.join("notes.md"), "personal").unwrap();
-    fs::remove_file(dir.join("skills/ne-task/references/dispatch.md")).unwrap();
+    fs::remove_file(dir.join("skills/ne-task/agents/openai.yaml")).unwrap();
     assert!(!inspect(&db, &home, agent, &exe).unwrap().skill);
-    fs::write(dir.join("skills/noending/SKILL.md"), "outdated").unwrap();
+    fs::write(dir.join("skills/ne-task/SKILL.md"), "outdated").unwrap();
+    let old = dir.join("skills/noending");
+    fs::create_dir_all(old.join("references")).unwrap();
+    fs::write(old.join("SKILL.md"), "user copy").unwrap();
+    fs::write(old.join("references/note.md"), "custom").unwrap();
     fs::remove_file(dir.join("mcp.json")).unwrap();
     let stats = inspect(&db, &home, agent, &exe).unwrap();
     assert!(!stats.current && !stats.skill && !stats.mcp);
     let disabled = entry(&db, &home, agent, &exe).unwrap();
     change(&db, &home, agent, &disabled.revision, None, &exe).unwrap();
     assert!(inspect(&db, &home, agent, &exe).unwrap().current);
+    assert_eq!(
+        fs::read_to_string(old.join("SKILL.md")).unwrap(),
+        "user copy"
+    );
+    assert_eq!(
+        fs::read_to_string(old.join("references/note.md")).unwrap(),
+        "custom"
+    );
     assert!(!enabled(&db, agent) && enabled(&db, AgentTool::ClaudeCode));
     let moved = home.root.join("another executable");
     fs::write(&moved, "fixture").unwrap();
@@ -150,7 +156,7 @@ fn official_rejects_redirected_content_and_skips_duplicate_installations() {
     #[cfg(windows)]
     junction::create(&outside, &path).unwrap();
     assert!(bundle.install().is_err());
-    assert!(!outside.join("noending").exists());
+    assert!(!outside.join("ne-task").exists());
 }
 
 #[test]
@@ -174,7 +180,7 @@ fn official_pause_blocks_existing_session_calls_and_dispatch_without_removing_ma
 }
 
 #[test]
-fn plugin_and_mcp_share_the_guides_without_library_registration() {
+fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
     let (_dir, home, db, exe) = fixture();
     prepare(&db, &home, &exe).unwrap();
     let bundle = bundle::Bundle::new(&home, AgentTool::Codex, &exe);
@@ -186,24 +192,24 @@ fn plugin_and_mcp_share_the_guides_without_library_registration() {
         .unwrap()
         .sources
         .is_empty());
-    let cli: serde_json::Value =
-        serde_json::from_slice(&fs::read(tasks.join("references/access.json")).unwrap()).unwrap();
-    assert_eq!(cli["home"], home.root_str());
-    assert!(Path::new(cli["cli"].as_str().unwrap()).is_file());
+    assert!(!bundle.root().join("skills/noending").exists());
+    assert!(!tasks.join("references").exists());
+    assert!(guide("noending").is_err());
+    assert!(guide("index").unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .contains("wake_pull"));
     let index = guide("tasks").unwrap();
     assert_eq!(index["name"], "ne-task");
-    assert_eq!(index["body"], fs::read_to_string(&entry).unwrap());
-    for page in [
-        "dispatch",
-        "planning",
-        "execution",
-        "review",
-        "handoff",
-        "commands",
-    ] {
-        let contents = fs::read_to_string(tasks.join(format!("references/{page}.md"))).unwrap();
-        assert_eq!(guide(page).unwrap()["body"], contents);
-        assert!(index["pages"]
+    assert!(index["body"].as_str().unwrap().contains("task_list"));
+    for page in ["dispatch", "planning", "execution", "review", "handoff"] {
+        assert!(!guide(page).unwrap()["body"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty());
+        assert!(index["body"].as_str().unwrap().contains(page));
+        assert!(guide("index").unwrap()["pages"]
             .as_array()
             .unwrap()
             .iter()
@@ -220,9 +226,9 @@ fn plugin_and_mcp_share_the_guides_without_library_registration() {
         .next()
         .unwrap();
     let reply: serde_json::Value = serde_json::from_str(sample).unwrap();
-    assert_eq!(reply["name"], "mailbox_reply");
-    assert!(reply["arguments"]["reply_to"].is_string() && reply["request_id"].is_string());
-    assert_eq!(reply["arguments"]["kind"], "review");
+    assert!(index.get("pages").is_none());
+    assert!(reply["reply_to"].is_string() && reply["request_id"].is_string());
+    assert_eq!(reply["kind"], "review");
     #[cfg(target_os = "macos")]
     {
         let files = terminal_files(&db, &home, AgentTool::Codex).unwrap();

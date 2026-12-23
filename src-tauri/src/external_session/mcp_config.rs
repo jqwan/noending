@@ -14,6 +14,16 @@ use std::{
 fn config_path(host: ExternalHost) -> Option<PathBuf> {
     let home = paths::resolve_home()?;
     match host {
+        #[cfg(target_os = "macos")]
+        ExternalHost::ClaudeCode => {
+            // An old ~/.claude/.claude.json does not override ~/.claude.json.
+            // Only an explicit CLAUDE_CONFIG_DIR moves user preferences.
+            let dir = std::env::var_os(paths::agent_env_override(AgentTool::ClaudeCode))
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or(home);
+            Some(dir.join(".claude.json"))
+        }
         ExternalHost::QoderCn => Some(home.join(".qoder-cn/settings.json")),
         ExternalHost::Antigravity => Some(home.join(".gemini/config/mcp_config.json")),
         ExternalHost::WorkBuddy => Some(home.join(".workbuddy/mcp.json")),

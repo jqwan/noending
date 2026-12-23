@@ -382,14 +382,9 @@ pub(crate) fn launch_embedded_resume_with_origin(
         launcher.prepare_resume_in(db, &session_id, &workspace)
     })?;
     if terminal.has_live(&session_id) {
-        return Err(other(
-            "该会话已有运行中的内嵌终端；等它退出后可以再次启动，或改用外部终端",
-        ));
+        return Err(other("该会话已有运行中的内嵌终端，请先关闭再试。"));
     }
-    if prepared.desktop_open.is_some() {
-        prepared.desktop_open = None;
-    }
-    prepared.embedded = true;
+    prepared.desktop_open = None;
 
     #[cfg(any(target_os = "macos", windows))]
     if user_initiated {
@@ -459,7 +454,6 @@ pub(crate) fn launch_embedded_new_with_origin(
             runtime.as_ref(),
         )
     })?;
-    prepared.embedded = true;
     prepared.initial_message = initial_message.filter(|message| !message.trim().is_empty());
 
     #[cfg(any(target_os = "macos", windows))]
@@ -636,7 +630,6 @@ fn resume_if_eligible(
     let workspace = launch_workspace(app);
     let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
     prepared.desktop_open = None;
-    prepared.embedded = true;
     prepared.work = work.map(|w| w.delivery.clone());
     // agy 1.6.1 can consume --prompt-interactive before its first lifecycle
     // handlers become active. Resume without a prompt, then use the same
@@ -696,7 +689,6 @@ pub fn terminal_reconnect(
     let result = with_db(&state, |db| {
         let mut prepared = launcher.prepare_resume_in(db, &session_id, &workspace)?;
         prepared.desktop_open = None;
-        prepared.embedded = true;
         #[cfg(any(target_os = "macos", windows))]
         crate::terminal::directory_confirmation::confirm_desktop(&app, db, &prepared)?;
         let embedded = crate::launcher::EmbeddedSpawn {

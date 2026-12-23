@@ -3,13 +3,11 @@ mod support;
 use noending_lib::{domain::AgentTool, storage::Db, workspace::home::NoEndingHome};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+use support::mcp::Client;
 
 struct Fixture {
     root: PathBuf,
@@ -82,7 +80,12 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
     let host = f.manager();
     let mut command = support::restricted_session_command(&f.home, &host, program, "manager");
     command.args(["--home", f.home.root.to_str().unwrap(), "mcp", "serve"]);
-    let mut client = Client::start(command);
+    // The published v1 binary supplies its own initialization text.
+    let (mut client, initialized) = Client::connect(command);
+    assert!(initialized["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("workspace_tools"));
     let catalog = client.ok("workspace_tools", json!({}));
     assert_eq!(catalog["connector_revision"], 1);
     assert!(catalog.get("api_revision").is_none());
@@ -92,7 +95,10 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
         .iter()
         .any(|tool| tool["name"] == "task_assign"));
     assert_eq!(client.ok("mailbox_list", json!({}))["unread"], 0);
-    client.ok("object_list", json!({"kind":"project"}));
+    assert_eq!(
+        client.call_with_meta("object_list", json!({"kind":"project"}), None)["ok"],
+        true
+    );
     assert_eq!(
         client.call("team_self", json!({}))["error"]["code"],
         "tool_unavailable"
@@ -191,32 +197,26 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         entry("workspace_write")["annotations"]["openWorldHint"],
         true
     );
-    for (page, skill) in [
-        ("mailbox", "ne-mail"),
-        ("brief", "ne-brief"),
-        ("memory", "ne-recall"),
-        ("extraction", "ne-extract"),
+    for (page, skill, action) in [
+        ("memory", "ne-recall", "summary_get"),
+        ("extraction", "ne-extract", "summary_submit"),
     ] {
         let result = manager.ok("workspace_tools", json!({"guide":page}));
         assert_eq!(result["name"], skill);
-        assert!(result["body"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("name: {skill}")));
+        assert!(result["body"].as_str().unwrap().contains(action));
     }
     let guide = manager.ok("workspace_tools", json!({"guide":"tasks"}));
     assert_eq!(guide["name"], "ne-task");
-    assert!(guide["body"]
-        .as_str()
-        .unwrap()
-        .contains("references/dispatch.md"));
+    assert!(guide["body"].as_str().unwrap().contains("dispatch"));
     let dispatch = manager.ok("workspace_tools", json!({"guide":"dispatch"}));
     assert!(dispatch["body"].as_str().unwrap().contains("task_assign"));
-    assert!(!guide["pages"]
+    assert!(guide.get("pages").is_none());
+    let index = manager.ok("workspace_tools", json!({"guide":"index"}));
+    assert!(!index["pages"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|p| p == "access"));
+        .any(|p| p == "access" || p == "mailbox" || p == "brief"));
     assert_eq!(
         manager.call("workspace_tools", json!({"guide":"../access.json"}))["error"]["code"],
         "invalid_arguments"
@@ -240,6 +240,27 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let additional = manager.ok("workspace_tools", json!({}));
     {
         let deferred = additional["tools"].as_array().unwrap();
+        for name in [
+            "agent_get",
+            "agent_list",
+            "summary_get",
+            "summary_search",
+            "object_list",
+            "object_get",
+            "project_resolve",
+            "session_search",
+            "session_messages",
+        ] {
+            assert!(
+                deferred
+                    .iter()
+                    .any(|t| t["name"] == name && t["via"] == "workspace_read"),
+                "{name}"
+            );
+        }
+        for name in ["wake_pull", "mailbox_reply"] {
+            assert_eq!(entry(name)["annotations"]["readOnlyHint"], false);
+        }
         assert!(deferred
             .iter()
             .any(|d| d["name"] == "task_create" && d["via"] == "workspace_write"));
@@ -247,12 +268,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
             assert!(tool.get("outputSchema").is_none());
             assert!(!deferred.iter().any(|d| d["name"] == tool["name"]));
         }
-        for name in [
-            "mailbox_list",
-            "mailbox_read",
-            "mailbox_mark",
-            "mailbox_wait",
-        ] {
+        for name in ["mailbox_list", "mailbox_read", "mailbox_wait"] {
             let schema = &entry(name)["inputSchema"];
             assert!(schema["properties"]["session"].is_object());
             assert!(!schema["required"]
@@ -268,7 +284,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         assert_eq!(additional["connector_revision"], 2);
     }
     assert_eq!(
-        manager.call("workspace_read", json!({"name":"agent_list"}))["error"]["code"],
+        manager.call("workspace_read", json!({"name":"mailbox_list"}))["error"]["code"],
         "direct_tool_required"
     );
     for name in [
@@ -402,6 +418,12 @@ fn native_host_metadata_without_verified_launch_cannot_access_mailbox() {
         })
     };
     let cases = [
+        #[cfg(target_os = "macos")]
+        (
+            "claude_code",
+            json!({"sessionId":root}),
+            json!({"claudecode/toolUseId":"toolu_test"}),
+        ),
         #[cfg(windows)]
         ("qoder_windows", qoder(other), qoder(root)),
         ("qoder_cn", qoder(other), qoder(root)),
@@ -473,194 +495,6 @@ fn unsupported_zcode_desktop_connector_cannot_start_mcp() {
             .contains("需要从 NoEnding 启动并核验 ZCode 的正式桌面会话"),
         "{output:?}"
     );
-}
-
-struct Client {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: Receiver<Value>,
-    pending: HashMap<Value, Value>,
-    serial: u32,
-}
-impl Client {
-    fn start(mut command: Command) -> Self {
-        let external = command
-            .get_envs()
-            .any(|(key, value)| key == "NOENDING_EXTERNAL_HOST" && value.is_some());
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let line = line.unwrap();
-                let value = serde_json::from_str(&line)
-                    .unwrap_or_else(|error| panic!("Non-protocol stdout: {error}: {line}"));
-                if tx.send(value).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut client = Self {
-            child,
-            input,
-            output,
-            pending: HashMap::new(),
-            serial: 0,
-        };
-        let initialized = client.request(
-            "initialize",
-            json!({
-                "protocolVersion":"2025-11-25", "capabilities":{},
-                "clientInfo":{"name":"noending-integration-test","version":"1"}
-            }),
-        );
-        assert_eq!(
-            initialized["result"]["protocolVersion"], "2025-11-25",
-            "{initialized}"
-        );
-        assert_eq!(initialized["result"]["serverInfo"]["name"], "noending");
-        let guidance = initialized["result"]["instructions"].as_str().unwrap();
-        if external {
-            // Hosts can repeat these instructions for every tool they expose.
-            assert!(guidance.contains("NoEnding Skill"));
-            assert!(guidance.chars().count() <= 256, "{guidance}");
-            for phrase in [
-                "NoEnding",
-                "session_identity",
-                "permissions",
-                "user authorization",
-                "request_id",
-                "arguments",
-                "request_get",
-            ] {
-                assert!(guidance.contains(phrase), "missing {phrase}");
-            }
-        } else {
-            assert!(guidance.contains("mailbox_read") && guidance.contains("mailbox_send"));
-        }
-        client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-        client
-    }
-    fn send(&mut self, value: Value) {
-        writeln!(self.input.as_mut().unwrap(), "{value}").unwrap();
-        self.input.as_mut().unwrap().flush().unwrap();
-    }
-    fn begin(&mut self, method: &str, params: Value) -> Value {
-        self.serial += 1;
-        let id = json!(self.serial);
-        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
-        id
-    }
-    fn response(&mut self, id: Value) -> Value {
-        if let Some(value) = self.pending.remove(&id) {
-            return value;
-        }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let value = self
-                .output
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("MCP response timed out or stdout closed");
-            if value["id"] == id {
-                return value;
-            }
-            if value.get("id").is_some() {
-                self.pending.insert(value["id"].clone(), value);
-            }
-        }
-    }
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.begin(method, params);
-        self.response(id)
-    }
-    fn call(&mut self, name: &str, arguments: Value) -> Value {
-        // Exercise the same on-demand envelope as an embedded host. Direct tools
-        // remain direct and malformed public calls use request() below.
-        let via = match name {
-            "agent_health" | "session_resolve" | "session_terminals" | "schedule_list"
-            | "mailbox_peers" | "summary_context" | "summary_input" | "task_get"
-            | "task_targets" | "task_projects" | "task_list" => "workspace_read",
-            "session_resume"
-            | "session_start"
-            | "agent_session_start"
-            | "schedule_create"
-            | "mailbox_reply"
-            | "summary_submit"
-            | "task_create"
-            | "task_update"
-            | "task_transfer"
-            | "item_create"
-            | "item_update"
-            | "task_review"
-            | "task_assign"
-            | "task_stop" => "workspace_write",
-            _ => return self.call_with_meta(name, arguments, None),
-        };
-        let mut args = arguments;
-        let id = args.as_object_mut().unwrap().remove("request_id");
-        let mut envelope = json!({"name":name,"arguments":args});
-        if let Some(id) = id {
-            envelope["request_id"] = id;
-        }
-        self.call_with_meta(via, envelope, None)
-    }
-    fn call_with_meta(&mut self, name: &str, arguments: Value, meta: Option<Value>) -> Value {
-        let mut params = json!({"name":name,"arguments":arguments});
-        if let Some(meta) = meta {
-            params["_meta"] = meta;
-        }
-        let response = self.request("tools/call", params);
-        assert!(response.get("error").is_none(), "{response}");
-        let result = &response["result"];
-        let content = result["structuredContent"].clone();
-        assert_eq!(
-            result["isError"],
-            !content["ok"].as_bool().unwrap(),
-            "{response}"
-        );
-        let text: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text, content);
-        content
-    }
-    fn ok(&mut self, name: &str, arguments: Value) -> Value {
-        let value = self.call(name, arguments);
-        assert_eq!(value["ok"], true, "{name}: {value}");
-        value["data"].clone()
-    }
-    fn finish(&mut self) {
-        drop(self.input.take());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(status.success(), "MCP exited with {status}");
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "MCP did not exit after stdin closed"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        while let Ok(value) = self.output.try_recv() {
-            assert!(
-                value.get("jsonrpc").is_some(),
-                "Unexpected trailing output: {value}"
-            );
-        }
-    }
-}
-impl Drop for Client {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[test]
@@ -799,7 +633,7 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
 }
 
 #[test]
-fn mcp_session_controls_share_desktop_receipts_with_cli() {
+fn mcp_session_controls_replay_desktop_receipts_across_connections() {
     use noending_lib::session_control::{ControlCommand, DesktopHost};
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -821,6 +655,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
         ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
         |ControlCommand::AgentSessionStatus{..}|ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        ControlCommand::UpgradeInstall{verified_session,package}=>Ok(json!({"owner":verified_session,"terminal":sender_terminal,"package":package,"run":noending_lib::storage::new_id()})),
         ControlCommand::Schedule{verified_session,operation}=>Ok(json!({"owner":verified_session,"operation":operation,"run":noending_lib::storage::new_id()})),
         ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
@@ -838,32 +673,33 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         "sender"
     );
     // The scheduler gets the signed caller, and the same logical write
-    // through CLI and MCP must not result in a second call.
+    // through two MCP connections must not result in a second call.
     let created = client.ok(
         "schedule_create",
         json!({"name":"复核","description":"检查进展","request_id":"cross-schedule"}),
     );
     assert_eq!(created["owner"], "sender");
     assert_eq!(created["operation"]["op"], "create");
-    let replay = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
-        .env("NOENDING_HOME", &f.home.root)
-        .args([
-            "schedule",
-            "create",
-            "--name",
-            "复核",
-            "--message",
-            "检查进展",
-            "--request-id",
-            "cross-schedule",
-        ])
-        .output()
-        .unwrap();
-    let response: Value = serde_json::from_slice(&replay.stdout).unwrap();
-    assert!(replay.status.success(), "{response}");
-    let mut expected = created;
-    expected["request_id"] = json!("cross-schedule");
-    assert_eq!(response["data"], expected, "{response}");
+    let mut reconnected =
+        Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "caller-terminal");
+    let upgrade = json!({"package":"/test/NoEnding.app","request_id":"install-1"});
+    let accepted = client.ok("upgrade_install", upgrade.clone());
+    assert_eq!(accepted["owner"], "sender");
+    assert_eq!(accepted["terminal"], "caller-terminal");
+    assert_eq!(reconnected.ok("upgrade_install", upgrade), accepted);
+    assert_eq!(
+        client.call(
+            "upgrade_install",
+            json!({"package":"/other","verified_session":"other","request_id":"install-2"})
+        )["ok"],
+        false
+    );
+    let response = reconnected.call(
+        "schedule_create",
+        json!({"name":"复核","description":"检查进展","request_id":"cross-schedule"}),
+    );
+    assert_eq!(response["request_id"], "cross-schedule");
+    assert_eq!(response["data"], created, "{response}");
     assert_eq!(client.ok("schedule_list", json!({}))["owner"], "sender");
     let cwd = f.root.to_str().unwrap();
     let arguments = json!({
@@ -880,13 +716,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         start["options"]["cwd"],
         noending_lib::workspace::resolver::physical_directory(cwd).unwrap()
     );
-    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
-        .env("NOENDING_HOME", &f.home.root)
-        .args(["request", "show", "mcp-start"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let receipt = reconnected.call("request_get", json!({"id":"mcp-start"}));
     assert_eq!(
         receipt["data"]["response"]["data"]["terminal_id"],
         start["terminal_id"]
@@ -947,20 +777,12 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
         json!({"id":own_session,"request_id":"own-resume"}),
     );
     assert_eq!(resumed["session"], own_session);
-    let replay = support::command_as(env!("CARGO_BIN_EXE_ne"), "caller-terminal")
-        .env("NOENDING_HOME", &f.home.root)
-        .args([
-            "session",
-            "resume",
-            &own_session,
-            "--request-id",
-            "own-resume",
-        ])
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&replay.stdout).unwrap();
-    assert!(replay.status.success(), "{reply}");
-    assert_eq!(reply["data"]["request_id"], "own-resume");
+    let reply = reconnected.call(
+        "session_resume",
+        json!({"id":own_session,"request_id":"own-resume"}),
+    );
+    reconnected.finish();
+    assert_eq!(reply["request_id"], "own-resume");
     assert_eq!(reply["data"]["session"], own_session);
     assert_eq!(reply["data"]["terminal_id"], resumed["terminal_id"]);
     db.write()
@@ -991,7 +813,7 @@ fn mcp_session_controls_share_desktop_receipts_with_cli() {
 }
 
 #[test]
-fn mailbox_peers_preserve_remote_scope_across_cli_and_mcp_without_local_authority() {
+fn mailbox_peers_preserve_remote_scope_without_local_authority() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     let actor = noending_lib::storage::new_id();
@@ -1002,22 +824,6 @@ fn mailbox_peers_preserve_remote_scope_across_cli_and_mcp_without_local_authorit
     let mut local = f.start_as(&actor);
     let empty = local.ok("mailbox_peers", json!({}));
     assert_eq!(empty, json!({"contacts":[],"sent":[]}));
-    let cli = support::command_as(env!("CARGO_BIN_EXE_ne"), &actor)
-        .arg("--home")
-        .arg(&f.home.root)
-        .args(["mailbox", "peers"])
-        .output()
-        .unwrap();
-    assert!(
-        cli.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli.stdout)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&cli.stdout).unwrap()["data"],
-        empty
-    );
-
     // Even an identical UUID in both Homes is never a local sender.
     for (seq, kind, label) in [
         (1, "remote_session", "远程会话"),
@@ -1187,6 +993,12 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         sender.call("mailbox_send", json!({"message":"missing recipient"}))["error"]["code"],
         "invalid_arguments"
     );
+    assert_eq!(db.mailbox_unread("target").unwrap(), 1);
+    assert_eq!(
+        recipient.call("mailbox_read", json!({"message_id":mid,"peek":true}))["ok"],
+        false
+    );
+    assert_eq!(db.mailbox_unread("target").unwrap(), 1);
     let mail = recipient.ok("mailbox_read", read.clone());
     assert_eq!(
         mail,
@@ -1250,27 +1062,13 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         recipient.call("mailbox_reply", once)["error"]["code"],
         "request_conflict"
     );
-    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
-    assert!(mail["read_at"].is_null());
-    let mark =
-        json!({"session":"target","message_id":mid,"revision":mail["revision"],"state":"read"});
+    assert_eq!(db.mailbox_unread("sender").unwrap(), 0);
+    assert!(mail["read_at"].is_string());
+    assert_eq!(mail["revision"], 2);
     assert_eq!(
-        sender.call("mailbox_mark", mark.clone())["error"]["code"],
-        "identity_mismatch"
-    );
-    let mut old_mark = mark.clone();
-    old_mark["from_session"] = json!("target");
-    assert_eq!(
-        recipient.call("mailbox_mark", old_mark)["error"]["code"],
-        "invalid_arguments"
-    );
-    let mut explicit = mark;
-    explicit["request_id"] = json!("mark-once");
-    let mut implicit = explicit.clone();
-    implicit.as_object_mut().unwrap().remove("session");
-    assert_eq!(
-        recipient.ok("mailbox_mark", implicit),
-        recipient.ok("mailbox_mark", explicit)
+        recipient.request("tools/call", json!({"name":"mailbox_mark","arguments":{}}))["error"]
+            ["code"],
+        -32602
     );
     assert_eq!(
         recipient.ok("mailbox_list", json!({"session":"target"}))["unread"],
@@ -1286,7 +1084,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         )["ok"],
         false
     );
-    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
+    assert_eq!(db.mailbox_unread("sender").unwrap(), 0);
     sender.finish();
     recipient.finish();
     public.finish();
@@ -1321,7 +1119,7 @@ fn mailbox_wait_returns_unread_immediately_and_reports_server_timeout_without_ma
     let waited = c.ok("mailbox_wait", json!({"timeout_seconds":30}));
     assert_eq!(waited["status"], "messages");
     assert_eq!(waited["items"][0]["id"], sent["message_id"]);
-    assert_eq!(waited["items"][0]["body"], "等待后返回");
+    assert!(waited["items"][0].get("body").is_none());
     assert!(waited["items"][0]["read_at"].is_null());
     assert_eq!(
         db.mailbox_list("target", "unread", None, 50)
@@ -1361,10 +1159,11 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
     );
     assert_eq!(waited["status"], "messages");
     assert_eq!(waited["items"][0]["id"], sent["message_id"]);
-    c.ok(
-        "mailbox_mark",
-        json!({"session":"target","message_id":waited["items"][0]["id"],"revision":waited["items"][0]["revision"],"state":"read"}),
+    let opened = c.ok(
+        "mailbox_read",
+        json!({"message_id":waited["items"][0]["id"]}),
     );
+    assert!(opened["read_at"].is_string());
     let _id = c.begin(
         "tools/call",
         json!({"name":"mailbox_wait","arguments":{"session":"target"}}),
@@ -1594,20 +1393,8 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
     assert_eq!(card["contacts"], json!([]));
     client.finish();
 
-    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &session)
-        .args([
-            "--home",
-            f.home.root.to_str().unwrap(),
-            "agent",
-            "list",
-            "--name",
-            "交付",
-        ])
-        .output()
-        .unwrap();
-    let listing: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(output.status.success(), "{listing}");
-    assert_eq!(listing["data"], matches);
+    let mut again = f.start_as(&session);
+    assert_eq!(again.ok("agent_list", json!({"name":"交付"})), matches);
 }
 
 // This starts a real desktop service. Keep its binaries and all tool roots in
@@ -1709,7 +1496,8 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
         "workspace_read",
         "workspace_write",
         "session_permissions",
-        "agent_get",
+        "mailbox_reply",
+        "wake_pull",
     ] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
     }
@@ -1843,7 +1631,6 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
         "workspace_read",
         "workspace_write",
         "mailbox_list",
-        "mailbox_mark",
         "mailbox_read",
         "mailbox_send",
         "request_get",
@@ -1988,11 +1775,15 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
         let mut client = Client::start(command);
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|t| t["name"] == "mailbox_mark"));
         if external {
+            let read = tools.iter().find(|t| t["name"] == "mailbox_read").unwrap();
+            assert_eq!(read["annotations"]["readOnlyHint"], false);
+            assert_eq!(read["annotations"]["destructiveHint"], false);
             for (name, term) in [
                 ("mailbox_read", "mailbox_reply"),
                 ("mailbox_send", "mailbox_peers"),
-                ("mailbox_mark", "revision"),
+                ("mailbox_read", "mark it read"),
                 ("workspace_tools", "session permissions"),
             ] {
                 let tool = tools.iter().find(|t| t["name"] == name).unwrap();
@@ -2234,11 +2025,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
         "permission_denied"
     );
     let pull = |recipient: &mut Client, request: &str| {
-        recipient.ok(
-            "workspace_write",
-            json!({"name":"wake_pull","arguments":{},"request_id":request}),
-        )["events"]
-            .clone()
+        recipient.ok("wake_pull", json!({"request_id":request}))["events"].clone()
     };
     let events = pull(&mut next, "pull-handoff");
     assert_eq!(events.as_array().unwrap().len(), 1);
@@ -2256,19 +2043,8 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(pull(&mut next, "pull-again"), json!([]));
     assert_eq!(pull(&mut worker, "pull-other"), json!([]));
 
-    let cli_transfer =
-        json!({"lead_session_id":"worker","version":current["version"],"text":"back to project"});
-    let output = support::command_as(env!("CARGO_BIN_EXE_ne"), "next")
-        .env("NOENDING_HOME", &f.home.root)
-        .args(["task", "transfer", id, "--input", &cli_transfer.to_string()])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let events = pull(&mut worker, "pull-cli-handoff");
+    next.ok("task_transfer",json!({"task_id":id,"lead_session_id":"worker","version":current["version"],"text":"back to project"}));
+    let events = pull(&mut worker, "pull-return-handoff");
     assert_eq!(events.as_array().unwrap().len(), 1);
     let letter = worker.ok(
         "mailbox_read",
@@ -2388,24 +2164,12 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
     cancel["reason"] = json!("changed scope");
     assert_eq!(manager.ok("task_stop", cancel)["delivery"], "revoked");
 
-    let cli = |command: &[&str]| {
-        let response = support::command_as(env!("CARGO_BIN_EXE_ne"), "worker")
-            .env("NOENDING_HOME", &f.home.root)
-            .args(command)
-            .output()
-            .unwrap();
-        serde_json::from_slice::<Value>(&response.stdout).unwrap()
-    };
     let round = queued["dispatch_id"].as_str().unwrap();
     assert_eq!(
-        cli(&[
-            "task",
-            "list",
-            "--dispatch-id",
-            round,
-            "--visibility",
-            "normal"
-        ])["data"]["items"][0]["id"],
+        worker.ok(
+            "task_list",
+            json!({"dispatch_id":round,"visibility":"normal"})
+        )["items"][0]["id"],
         task
     );
     assert_eq!(
@@ -2422,19 +2186,11 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
     assert!(!visible(&mut worker, "task_get"));
     for failure in [
         worker.call("task_get", query),
-        cli(&["task", "show", task]),
-        cli(&[
-            "task",
-            "item",
-            "create",
-            task,
-            "--input",
-            r#"{"title":"forged"}"#,
-        ]),
+        worker.call("item_create", json!({"task_id":task,"title":"forged"})),
     ] {
         assert_eq!(failure["error"]["code"], "permission_denied", "{failure}");
     }
-    assert_eq!(cli(&["task", "list"])["data"]["items"], json!([]));
+    assert_eq!(worker.ok("task_list", json!({}))["items"], json!([]));
     assert_eq!(
         manager.ok("task_get", json!({"task_id":task}))["items"]
             .as_array()
@@ -2477,7 +2233,7 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
 }
 
 #[test]
-fn cli_and_mcp_require_full_letter_ids_for_read_mark_and_reply_even_when_prefixes_match() {
+fn mcp_requires_full_letter_ids_for_read_and_reply_even_when_prefixes_match() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     let first = "acde0012-1111-4000-8111-111111111111";
@@ -2491,44 +2247,12 @@ fn cli_and_mcp_require_full_letter_ids_for_read_mark_and_reply_even_when_prefixe
     }
     let _desktop = support::session_desktop(&f.home, &["reader"]);
     let mut reader = f.start_as("reader");
-    let cli = |action: &str, id: &str, extra: &[&str]| {
-        let response = support::command_as(env!("CARGO_BIN_EXE_ne"), "reader")
-            .env("NOENDING_HOME", &f.home.root)
-            .args([
-                "mailbox",
-                action,
-                if action == "reply" {
-                    "--reply-to"
-                } else {
-                    "--message-id"
-                },
-                id,
-            ])
-            .args(extra)
-            .output()
-            .unwrap();
-        serde_json::from_slice::<Value>(&response.stdout).unwrap()
-    };
     let read = reader.ok("mailbox_read", json!({"message_id":first}));
     assert_eq!(read["body"], "one");
-    let other = cli("read", second, &[]);
+    let other = reader.call("mailbox_read", json!({"message_id":second}));
     assert_eq!(other["data"]["body"], "two");
-    let mark = [
-        "--revision",
-        &other["data"]["revision"].to_string(),
-        "--state",
-        "read",
-    ];
-    let reply = ["--message", "checked"];
     for failure in [
-        cli("read", short, &[]),
-        cli("mark", short, &mark),
-        cli("reply", short, &reply),
         reader.call("mailbox_read", json!({"message_id":short})),
-        reader.call(
-            "mailbox_mark",
-            json!({"message_id":short,"revision":read["revision"],"state":"read"}),
-        ),
         reader.call(
             "mailbox_reply",
             json!({"reply_to":short,"message":"checked"}),
@@ -2536,23 +2260,21 @@ fn cli_and_mcp_require_full_letter_ids_for_read_mark_and_reply_even_when_prefixe
     ] {
         assert_eq!(failure["error"]["code"], "invalid_arguments", "{failure}");
     }
-    assert_eq!(db.mailbox_unread("reader").unwrap(), 2);
+    assert_eq!(db.mailbox_unread("reader").unwrap(), 0);
     assert_eq!(
         db.mailbox_unread("one").unwrap() + db.mailbox_unread("two").unwrap(),
         0
     );
-    reader.ok(
-        "mailbox_mark",
-        json!({"message_id":first,"state":"read","revision":read["revision"]}),
-    );
-    assert!(db.mailbox_read("reader", second).unwrap().read_at.is_none());
-    assert_eq!(cli("mark", second, &mark)["ok"], true);
-    assert_eq!(db.mailbox_unread("reader").unwrap(), 0);
+    assert!(read["read_at"].is_string());
+    assert!(other["data"]["read_at"].is_string());
     let a = reader.ok(
         "mailbox_reply",
         json!({"reply_to":first,"message":"checked"}),
     );
-    let b = cli("reply", second, &reply)["data"].clone();
+    let b = reader.ok(
+        "mailbox_reply",
+        json!({"reply_to":second,"message":"checked"}),
+    );
     assert_eq!(a["session"], "one");
     assert_eq!(b["session"], "two");
     assert_ne!(a["message_id"], b["message_id"]);

@@ -128,6 +128,8 @@ fn state(session: &Session, terminals: Option<&[Value]>, observable: bool) -> &'
         return "unknown";
     }
     let loaded = match session.agent {
+        #[cfg(target_os = "macos")]
+        AgentTool::ClaudeCode if crate::external_session::claude_loaded(session) => Ok(true),
         AgentTool::Codex => codex::inbox::loaded(session).map(|v| v.is_some()),
         AgentTool::Antigravity
             if matches!(

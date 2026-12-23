@@ -1,4 +1,6 @@
 interface:
   display_name: "回顾历史"
   short_description: "从 NoEnding 会话摘要和历史原文找回决定、依据与上下文"
-  default_prompt: "$ne-recall 回顾本会话最近的决定和未完成事项。"
+  default_prompt: "$noending:ne-recall 回顾本会话最近的决定和未完成事项。"
+policy:
+  allow_implicit_invocation: false

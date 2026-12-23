@@ -128,7 +128,6 @@ impl Service {
             MailboxPeers
             | MailboxList(_)
             | MailboxRead(_)
-            | MailboxMark(_)
             | MailboxSend(_)
             | MailboxReply(_)
             | MailboxWait(_)
@@ -144,7 +143,7 @@ impl Service {
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
             WakePull {}
             | SessionControl {
-                command: ControlCommand::Schedule { .. },
+                command: ControlCommand::Schedule { .. } | ControlCommand::UpgradeInstall { .. },
             } => require(access.active_session),
             SessionControl {
                 command: ControlCommand::Resume { session },

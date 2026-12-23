@@ -7,7 +7,6 @@ use std::{
 pub struct RuntimeFile {
     root: PathBuf,
     path: PathBuf,
-    cleanup: bool,
 }
 impl RuntimeFile {
     pub fn create(bytes: &[u8], extension: &str) -> std::io::Result<Self> {
@@ -25,7 +24,6 @@ impl RuntimeFile {
         let file = Self {
             path: root.join(format!("message.{extension}")),
             root,
-            cleanup: true,
         };
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -40,15 +38,9 @@ impl RuntimeFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    /// External terminals may outlive NoEnding; leave their files to OS temp cleanup.
-    pub fn keep(mut self) {
-        self.cleanup = false;
-    }
 }
 impl Drop for RuntimeFile {
     fn drop(&mut self) {
-        if self.cleanup {
-            let _ = fs::remove_dir_all(&self.root);
-        }
+        let _ = fs::remove_dir_all(&self.root);
     }
 }

@@ -543,16 +543,12 @@ fn agent_project_lists_its_sessions_without_granting_identity_to_attached_paths(
         .agent
         .unwrap();
     let _desktop = support::session_desktop(&f.home, &[&sid]);
-    let resolve = |path: &str| {
-        let output = support::command_as(env!("CARGO_BIN_EXE_ne"), &sid)
-            .env("NOENDING_HOME", &f.home.root)
-            .args(["project", "resolve", "--path", path])
-            .output()
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert!(output.status.success(), "{value}");
-        assert_eq!(value["data"]["project"]["id"], profile.project.id);
-        value["data"].clone()
+    let mut client =
+        support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &sid);
+    let mut resolve = |path: &str| {
+        let result = client.ok("project_resolve", serde_json::json!({"path":path}));
+        assert_eq!(result["project"]["id"], profile.project.id);
+        result
     };
     let resolved = resolve(&profile.workspace_path.canonical_path);
     assert_eq!(resolved["agent"]["id"], archive.id.to_string());

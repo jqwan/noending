@@ -8,13 +8,15 @@
 
 同一智能体的分身共享一份运行指南 `AGENTS.md`，各有独立的会话 ID、上下文和信箱。用户在智能体详情页编辑指南，约定如何澄清需求、组织工作和验收。普通项目会话沿用本项目的规则。
 
+预置指南建议简单事项直接处理，需要分工、持续跟进或独立验收时用 `workspace_tools {"guide":"tasks"}` 获取协作流程。收到【唤醒】时调用 `wake_pull`。这些操作都不要求预先加载技能。
+
 档案目录位于 `<NoEnding Home>/agents/<智能体 ID>/`。档案只管理运行指南。NoEnding 另行维护 Claude Code 入口 `CLAUDE.md`。内置技能由官方插件提供。档案目录或指南缺失时，可在详情页点击「修复档案」。
 
 姓名、智能体 ID 和联系方式由 NoEnding 根据工作区登记和会话状态提供。编辑指南不会改变身份或权限。
 
 每个有效的未归档档案会话都会自动列入本工作区的联系方式。归档即移除，恢复后重新列出。用户在智能体详情的会话列表里选择具体会话写信。列表中的会话名称仅供用户辨认，联系方式接口不返回会话名。跨工作区共享仍需单独授权。
 
-通过 `ne agent list` 或 MCP `agent_list` 浏览姓名和 ID。通过 `ne agent show ID` 或 MCP `agent_get {id}` 查阅名片，根据已承担的工作和运行状态选择收件会话。档案会话可以用 `ne agent self` 或 `agent_get {}` 核实自己的姓名和智能体 ID。要确认当前会话 ID，用 `ne session identity` 或 `session_identity {}`。公开联系方式不授予阅读消息或摘要的权限。
+以下 MCP 查询通过 `workspace_read {name,arguments}` 调用。通过 MCP `agent_list` 浏览姓名和 ID。通过 MCP `agent_get {id}` 查阅名片，根据已承担的工作和运行状态选择收件会话。档案会话可以用 `agent_get {}` 核实自己的姓名和智能体 ID。要确认当前会话 ID，用 `ne session identity` 或 `session_identity {}`。公开联系方式不授予阅读消息或摘要的权限。
 
 ## 智能体模板
 

@@ -8,8 +8,6 @@
 //! remount) never touches the running agent tool.
 //!
 //! Closing a WebView detaches output. Full service shutdown ends embedded agents.
-//! An agent tool that must outlive the app belongs in the external terminal,
-//! which keeps working exactly as before.
 
 pub(crate) mod activity;
 #[cfg(windows)]
@@ -1338,6 +1336,35 @@ impl TerminalRegistry {
         Ok(())
     }
 
+    /// Called after draining launches and saving the original activity. Send
+    /// one interrupt to working tools only, then give hooks time to flush.
+    pub(crate) fn interrupt_before_exit(&self) {
+        let Ok(records) = self.records.lock() else {
+            return;
+        };
+        let writers: Vec<_> = records
+            .values()
+            .filter_map(|record| {
+                let r = record.lock().ok()?;
+                (r.summary.live
+                    && r.summary.activity.state == activity::ActivityState::Working
+                    && !r.notification.writing)
+                    .then(|| r.writer.clone())
+                    .flatten()
+            })
+            .collect();
+        drop(records);
+        if writers.is_empty() {
+            return;
+        }
+        for writer in writers {
+            if let Ok(mut w) = writer.try_lock() {
+                let _ = w.write_all(&[3]).and_then(|_| w.flush());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
     /// App exit: end every embedded agent tool. Children die with the PTY master
     /// on Unix anyway; killing explicitly makes it true on ConPTY too.
     pub fn kill_all(&self) {
@@ -1398,7 +1425,13 @@ impl TerminalRegistry {
         // The wake owner handles its initial batch. agy receives the
         // startup message through the same PTY once it accepts paste.
         let mut notification = notifications::NotificationState::default();
-        notification.managed = true;
+        notification.managed = self
+            .app
+            .as_ref()
+            .and_then(|app| {
+                crate::background::recovery::managed(app, summary.session_id.as_deref()?)
+            })
+            .unwrap_or(true);
         if self.app.is_some()
             && summary.agent == AgentTool::Antigravity
             && summary.session_id.is_some()
@@ -1625,10 +1658,7 @@ pub struct EmbeddedTarget<'a> {
     pub agent: AgentTool,
 }
 
-/// The embedded spawn step of `launch_prepared`: run the resume command
-/// inside a backend PTY instead of an external terminal window. Signature
-/// mirrors the launcher's injected `spawn`/`open` functions so tests can
-/// substitute it the same way.
+/// Start the tool in a backend PTY and register it for attachment.
 pub fn spawn_embedded(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
@@ -1719,8 +1749,17 @@ fn spawn_prepared(
     };
     #[cfg(target_os = "macos")]
     let prepared_identity = match &secured {
-        Some((_, _, _, state)) => {
-            identity::prepare_isolated(cmd, target.agent, &terminal_id, state.home())?
+        Some((db, _, _, state)) => {
+            let mut prepared =
+                identity::prepare_isolated(cmd, target.agent, &terminal_id, state.home())?;
+            if matches!(target.agent, AgentTool::Pi | AgentTool::ClaudeCode)
+                && crate::packages::official::enabled(db, target.agent)
+            {
+                if let Some(bridge) = &mut prepared {
+                    bridge.attach_mcp(target.agent, &crate::cli::executable()?)?;
+                }
+            }
+            prepared
         }
         None if app.is_some() => identity::prepare(cmd, target.agent, &terminal_id)?,
         None => None,
@@ -1943,7 +1982,7 @@ fn spawn_prepared(
         launched_via: "内嵌终端".into(),
         command_line: cmd.display(),
         pid,
-        terminal_id: Some(summary.terminal_id),
+        terminal_id: summary.terminal_id,
     })
 }
 
@@ -2008,8 +2047,7 @@ mod tests {
             "process.stdout.write('\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h'); process.stdin.setRawMode(true); process.stdout.write('MOUSE-READY\\x1b[4;3H\\x1b[?25l'); process.stdin.on('data',d=>process.stdout.write('HEX='+d.toString('hex'))); setInterval(()=>{},1000);".into()], cwd: None };
         let id = spawn_embedded(&cmd, &target(&registry, "windows-mouse"))
             .unwrap()
-            .terminal_id
-            .unwrap();
+            .terminal_id;
         let mut replied_through = 0;
         let mut focus_reported = false;
         let mut wait_for = |marker: &str, timeout: Duration| {
@@ -2078,7 +2116,7 @@ mod tests {
             cwd: None,
         };
         let launched = spawn_embedded(&cmd, &target(&registry, "windows-probe")).unwrap();
-        let id = launched.terminal_id.unwrap();
+        let id = launched.terminal_id;
         let output = until_for("ConPTY child ready", CONPTY_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
             let bytes = base64::engine::general_purpose::STANDARD
@@ -2144,8 +2182,7 @@ mod tests {
         };
         let id = spawn_embedded(&cmd, &target(&registry, "unviewed-probe"))
             .unwrap()
-            .terminal_id
-            .unwrap();
+            .terminal_id;
         let mut answered = false;
         until_for("unviewed child ready", CONPTY_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
@@ -2203,8 +2240,7 @@ mod tests {
         };
         let id = spawn_embedded(&cmd, &target(&registry, "flow-probe"))
             .unwrap()
-            .terminal_id
-            .unwrap();
+            .terminal_id;
         registry.attach_output(&id, "test").unwrap();
         let mut answered = false;
         let stalled = until("high output watermark", || {
@@ -2750,7 +2786,7 @@ mod tests {
             },
         )
         .unwrap();
-        let id = outcome.terminal_id.unwrap();
+        let id = outcome.terminal_id;
         let initial = registry.attach(&id).unwrap().summary;
         assert!(initial.session_id.is_none());
         until("spawned terminal to exit", || {
@@ -3349,7 +3385,7 @@ mod tests {
             cwd: None,
         };
         let outcome = spawn_embedded(&cmd, &target(&registry, "s-conpty")).unwrap();
-        let id = outcome.terminal_id.unwrap();
+        let id = outcome.terminal_id;
         struct Cleanup<'a>(&'a TerminalRegistry);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
@@ -3390,7 +3426,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let id = outcome.terminal_id.clone().unwrap();
+        let id = outcome.terminal_id.clone();
 
         until("terminal to report exit", || {
             registry.attach(&id).ok().filter(|s| !s.summary.live)
@@ -3419,7 +3455,7 @@ mod tests {
             &target(&registry, "s-bytes"),
         )
         .unwrap();
-        let id = outcome.terminal_id.unwrap();
+        let id = outcome.terminal_id;
         let output = || {
             let snapshot = registry.attach(&id).ok()?;
             let bytes = base64::engine::general_purpose::STANDARD
@@ -3457,7 +3493,7 @@ mod tests {
             &target(&registry, "s-term"),
         )
         .unwrap();
-        let id = outcome.terminal_id.unwrap();
+        let id = outcome.terminal_id;
         until("terminal environment output", || {
             let snapshot = registry.attach(&id).ok()?;
             let bytes = base64::engine::general_purpose::STANDARD
@@ -3482,8 +3518,7 @@ mod tests {
             &launch,
         )
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
         until("Pi version check override", || {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(registry.attach(&id).ok()?.scrollback)
@@ -3499,7 +3534,7 @@ mod tests {
     fn a_managed_spawn_preserves_a_live_terminal_and_manages_its_replacement() {
         let registry = registry();
         let live = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
-        let live_id = live.terminal_id.as_deref().unwrap();
+        let live_id = live.terminal_id.as_str();
         let current = registry.notification_state(live_id).unwrap();
         assert!(current.managed);
         registry
@@ -3511,7 +3546,7 @@ mod tests {
         assert_eq!(registry.list().len(), 1);
         registry.close(live_id).unwrap();
         let replacement = spawn_embedded(&sh("sleep 30"), &target(&registry, "s-two")).unwrap();
-        let replacement_id = replacement.terminal_id.as_deref().unwrap();
+        let replacement_id = replacement.terminal_id.as_str();
         assert_eq!(
             registry.for_session("s-two").unwrap().terminal_id,
             replacement_id
@@ -3540,7 +3575,7 @@ mod tests {
             },
         )
         .unwrap();
-        let id = outcome.terminal_id.clone().unwrap();
+        let id = outcome.terminal_id.clone();
 
         let root = std::env::temp_dir().join(format!(
             "noending-term-prespec-{}",
@@ -3593,7 +3628,7 @@ mod tests {
             },
         )
         .unwrap();
-        let id = outcome.terminal_id.clone().unwrap();
+        let id = outcome.terminal_id.clone();
         assert!(registry.has_live("s-live"));
 
         registry.resize(&id, 120, 40).unwrap();
@@ -3749,8 +3784,7 @@ mod tests {
             target.root_native_session_id = None;
             let id = spawn_embedded(&sh("sleep 30"), &target)
                 .unwrap()
-                .terminal_id
-                .unwrap();
+                .terminal_id;
             let initial = registry.notification_state(&id).unwrap();
             assert!(initial.managed);
             if takeover {
@@ -3861,7 +3895,7 @@ mod tests {
                 ],
                 cwd: None,
             };
-            let id = spawn_embedded(&cmd, &target).unwrap().terminal_id.unwrap();
+            let id = spawn_embedded(&cmd, &target).unwrap().terminal_id;
             until_for("managed child ready", CONPTY_STARTUP, || {
                 let snapshot = registry.attach(&id).unwrap();
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -3889,7 +3923,8 @@ mod tests {
         }
     }
 
-    const EXPECTED_MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+    const EXPECTED_MANUAL_MAIL_REMINDER: &str =
+        "用 NoEnding 查收未读信件，核对来源，按已有授权处理。";
 
     #[test]
     fn pi_late_startup_cannot_clear_a_live_turn_or_rebind() {

@@ -18,7 +18,7 @@ pub struct MailboxMessage {
     pub kind: String,
     pub id: String,
     pub recipient_session_id: String,
-    /// None is the desktop user; CLI/MCP must always provide a valid Session.
+    /// None is the desktop user; MCP must always provide a valid Session.
     pub sender_session_id: Option<String>,
     /// Desktop read projection; never persisted as a copy of Session metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -822,6 +822,48 @@ impl Db {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
+    /// Only an authenticated MCP body read consumes mail. The dashboard,
+    /// delivery checks and reply lookups must remain observational. Commit an
+    /// instruction's separate authority check and the read receipt together.
+    pub(crate) fn confirm_mailbox_read(
+        &self,
+        mail: &mut MailboxMessage,
+        instruction: bool,
+    ) -> Result<bool> {
+        if mail.read_at.is_some() && !instruction {
+            return Ok(false);
+        }
+        let mut c = self.write();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let session = &mail.recipient_session_id;
+        let id = &mail.id;
+        let current = message(&tx, session, id)?;
+        // A concurrent reader may already have opened this exact revision.
+        // Never consume a replacement body or overwrite a newer unread mark.
+        if current.revision != mail.revision
+            && !(mail.read_at.is_none()
+                && current.read_at.is_some()
+                && current.revision == mail.revision + 1
+                && current.body == mail.body)
+        {
+            return Err(other("消息已变化，请重新读取"));
+        }
+        let actionable =
+            instruction && crate::workspace::dispatch::automatic::acknowledge_in(&tx, session, id)?;
+        let (read_at, revision) = match current.read_at {
+            Some(at) => (at, current.revision),
+            None => {
+                let at = now();
+                tx.execute("UPDATE mailbox_messages SET read_at=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,at])?;
+                (at, current.revision + 1)
+            }
+        };
+        tx.commit()?;
+        mail.read_at = Some(read_at);
+        mail.revision = revision;
+        Ok(actionable)
+    }
+
     pub fn mailbox_mark(
         &self,
         session: &str,

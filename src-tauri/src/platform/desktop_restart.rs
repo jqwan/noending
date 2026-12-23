@@ -11,6 +11,8 @@ use tokio::sync::MutexGuard;
 impl ExternalHost {
     pub(crate) fn app_name(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => "Claude Code",
             Self::Codex => "ChatGPT",
             Self::Dsh => "DeepSeek Harness",
             Self::ZCode => "ZCode",
@@ -31,6 +33,8 @@ pub(crate) fn begin_open(host: ExternalHost) -> Result<MutexGuard<'static, ()>> 
     static ANTIGRAVITY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static WORKBUDDY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let opening = match host {
+        #[cfg(target_os = "macos")]
+        ExternalHost::ClaudeCode => return Err(other("Claude Code 仅支持终端接入")),
         ExternalHost::Codex => &CODEX,
         ExternalHost::Dsh => &DSH,
         ExternalHost::ZCode => &ZCODE,

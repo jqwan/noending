@@ -555,18 +555,25 @@ fn dispatch_uncertain(db: &Db, id: &str) -> Result<()> {
 
 /// A read by the authenticated recipient is the acknowledgement. Desktop
 /// previews and list/wait calls never use this path.
+#[cfg(test)]
 pub(crate) fn acknowledge(db: &Db, session: &str, mid: &str) -> Result<bool> {
-    db.tx(|c|{
- if !super::actionable(c,session,mid)?{return Ok(false)}
- let id:String=c.query_row("SELECT id FROM dispatches WHERE message_id=?",[mid],|r|r.get(0))?;
- let at=now();
- let changed=c.execute("UPDATE dispatch_control SET accepted_at=?2,last_progress=?2,issue='' WHERE dispatch_id=?1 AND accepted_at IS NULL",params![id,at])?;
- if changed!=0{
- c.execute("UPDATE dispatches SET delivery='delivered',updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信' WHERE id=?1",params![id,at])?;
- record(c,&id,"dispatch_accepted")?;
- }
- Ok(true)
- })
+    db.tx(|c| acknowledge_in(c, session, mid))
+}
+
+pub(crate) fn acknowledge_in(c: &Connection, session: &str, mid: &str) -> Result<bool> {
+    if !super::actionable(c, session, mid)? {
+        return Ok(false);
+    }
+    let id: String = c.query_row("SELECT id FROM dispatches WHERE message_id=?", [mid], |r| {
+        r.get(0)
+    })?;
+    let at = now();
+    let changed = c.execute("UPDATE dispatch_control SET accepted_at=?2,last_progress=?2,issue='' WHERE dispatch_id=?1 AND accepted_at IS NULL",params![id,at])?;
+    if changed != 0 {
+        c.execute("UPDATE dispatches SET delivery='delivered',updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信' WHERE id=?1",params![id,at])?;
+        record(c, &id, "dispatch_accepted")?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -880,7 +887,11 @@ mod tests {
             crate::workspace::home::NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
         let mail = crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).unwrap();
         assert_eq!(mail["sender_authority"]["actionable"], true);
+        assert!(mail["read_at"].is_string());
         let accepted = stamp().unwrap();
+        let again = crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).unwrap();
+        assert_eq!(again["read_at"], mail["read_at"]);
+        assert_eq!(again["revision"], mail["revision"]);
         assert!(acknowledge(&db, "x", mid(&o)).unwrap());
         assert_eq!(stamp(), Some(accepted));
         assert!(dispatch::pending(&db).unwrap().is_empty());

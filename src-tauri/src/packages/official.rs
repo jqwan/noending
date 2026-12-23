@@ -274,30 +274,25 @@ pub(crate) fn change(
 #[cfg(test)]
 mod tests;
 
-// Verified hosts without a native Skill loader use this same embedded copy.
-// Never read an arbitrary path or reveal the private launcher configuration.
+// Embedded public text only. The page name is never a path.
 pub(crate) fn guide(page: &str) -> CliResult<serde_json::Value> {
-    let mut pages = Vec::new();
-    let mut selected = None;
-    for skill in guides::SKILLS {
-        for &(path, body) in skill.files {
-            let page_name = if path == "SKILL.md" {
-                skill.entry
-            } else if let Some(name) = path
-                .strip_prefix("references/")
-                .and_then(|s| s.strip_suffix(".md"))
-            {
-                name
-            } else {
-                continue;
-            };
-            pages.push(page_name);
-            if page_name == page {
-                selected = Some((skill.name, body));
-            }
-        }
+    let (_, body) = guides::PAGES
+        .iter()
+        .find(|(key, _)| *key == page)
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_arguments",
+                "请先用 guide=index 或 ne guide 查看指南目录",
+            )
+        })?;
+    let name = guides::SKILLS
+        .iter()
+        .find(|s| s.entry == page)
+        .map_or(page, |s| s.name);
+    let mut result = serde_json::json!({"name":name,"version":VERSION,"page":page,"body":body});
+    if page == "index" {
+        result["pages"] =
+            serde_json::json!(guides::PAGES.iter().map(|(key, _)| key).collect::<Vec<_>>());
     }
-    let (name, body) = selected
-        .ok_or_else(|| CliError::new("invalid_arguments", "请先用 guide=index 查看内置技能目录"))?;
-    Ok(serde_json::json!({"name":name,"version":VERSION,"page":page,"body":body,"pages":pages}))
+    Ok(result)
 }

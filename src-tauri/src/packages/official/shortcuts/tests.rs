@@ -44,8 +44,8 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
         assert!(!root.join("skills").exists());
         project(root, *tool, true).unwrap();
         let parent = root.join("skills");
-        assert_eq!(fs::read_dir(&parent).unwrap().count(), 5);
-        for name in ["ne-mail", "ne-brief", "ne-recall", "ne-extract", "ne-task"] {
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 3);
+        for name in ["ne-recall", "ne-extract", "ne-task"] {
             let dir = parent.join(name);
             assert!(!skills::shortcuts::is_link(&dir));
             let body = fs::read_to_string(dir.join("SKILL.md")).unwrap();
@@ -62,14 +62,28 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
             }
         }
         let refs = parent.join("ne-task/references");
-        let access: serde_json::Value =
-            serde_json::from_slice(&fs::read(refs.join("access.json")).unwrap()).unwrap();
-        assert_eq!(access, serde_json::json!({"cli":null,"home":null}));
-        let entry = parent.join("ne-mail/SKILL.md");
+        assert!(!refs.exists());
+        let old = BundledSkill {
+            name: "ne-task",
+            entry: "tasks",
+            files: &[
+                ("SKILL.md", "previous"),
+                ("references/review.md", "review"),
+                ("references/planning.md", "planning"),
+            ],
+        };
+        project_skill(&parent, *tool, &old, true).unwrap();
+        fs::write(refs.join("planning.md"), "edited").unwrap();
+        let entry = parent.join("ne-extract/SKILL.md");
         let before = entry.metadata().unwrap().modified().unwrap();
-        fs::remove_file(refs.join("review.md")).unwrap();
+
         project(root, *tool, true).unwrap();
-        assert!(refs.join("review.md").exists());
+        assert!(!refs.join("review.md").exists());
+        assert_eq!(
+            fs::read_to_string(refs.join("planning.md")).unwrap(),
+            "edited"
+        );
+        fs::remove_file(refs.join("planning.md")).unwrap();
         assert_eq!(entry.metadata().unwrap().modified().unwrap(), before);
     }
     assert!(skills::list(&roots, None).resources.is_empty());
@@ -81,7 +95,7 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
             assert!(other.join("skills/ne-task/SKILL.md").exists());
         }
         project(root, *tool, true).unwrap();
-        assert!(root.join("skills/ne-mail/SKILL.md").exists());
+        assert!(root.join("skills/ne-extract/SKILL.md").exists());
     }
 }
 
@@ -91,15 +105,15 @@ fn preserve_overlapping_user_skills_prompts_and_edits() {
     let roots = roots(tmp.path());
     let root = &roots.pi;
     let parent = root.join("skills");
-    let user = parent.join("ne-mail");
-    let prompt = root.join("prompts/ne-recall.md");
+    let user = parent.join("ne-extract");
+    let prompt = root.join("prompts/ne-task.md");
     fs::create_dir_all(&user).unwrap();
     fs::create_dir_all(prompt.parent().unwrap()).unwrap();
     fs::write(&prompt, "custom prompt").unwrap();
     fs::write(user.join("SKILL.md"), "user skill").unwrap();
     assert!(project(root, AgentTool::Pi, true).is_err());
-    assert!(!root.join("prompts/ne-mail.md").exists());
-    let edit = parent.join("ne-brief/SKILL.md");
+    assert!(!root.join("prompts/ne-extract.md").exists());
+    let edit = parent.join("ne-recall/SKILL.md");
     let note = parent.join("ne-task/note");
     fs::write(&edit, "user edit").unwrap();
     fs::write(&note, "note").unwrap();
@@ -113,7 +127,7 @@ fn preserve_overlapping_user_skills_prompts_and_edits() {
         "user skill"
     );
     assert!(!parent.join("ne-task/SKILL.md").exists());
-    assert!(!root.join("prompts/ne-brief.md").exists());
+    assert!(!root.join("prompts/ne-recall.md").exists());
 }
 
 #[cfg(unix)]
@@ -125,9 +139,10 @@ fn redirected_resources_are_never_replaced_or_removed() {
     project(root, AgentTool::Pi, true).unwrap();
     let refs = root.join("skills/ne-task/references");
     let private = root.join("private");
-    fs::rename(&refs, &private).unwrap();
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("review.md"), "private").unwrap();
     symlink(&private, &refs).unwrap();
-    let alias = root.join("prompts/ne-mail.md");
+    let alias = root.join("prompts/ne-extract.md");
     fs::remove_file(&alias).unwrap();
     symlink(private.join("review.md"), &alias).unwrap();
     for active in [true, false] {
@@ -135,4 +150,66 @@ fn redirected_resources_are_never_replaced_or_removed() {
         assert!(private.join("review.md").exists());
         assert!(alias.is_symlink());
     }
+}
+
+#[test]
+fn retired_skills_drop_only_owned_entries_and_unchanged_pi_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let tool = AgentTool::Pi;
+    for old in RETIRED {
+        let skill = BundledSkill {
+            name: old.name,
+            entry: "old",
+            files: &[("SKILL.md", "original")],
+        };
+        fs::create_dir_all(root.join("skills")).unwrap();
+        project_skill(&root.join("skills"), tool, &skill, true).unwrap();
+        pi_prompt(root, old.name, old.title, true).unwrap();
+    }
+    let edited = root.join("skills/ne-brief/SKILL.md");
+    let note = root.join("skills/ne-mail/my-note");
+    let prompt = root.join("prompts/ne-brief.md");
+    fs::write(&edited, "mine").unwrap();
+    fs::write(&note, "keep").unwrap();
+    fs::write(&prompt, "custom").unwrap();
+    for active in [true, false] {
+        project(root, tool, active).unwrap();
+        assert!(!root.join("skills/ne-mail/SKILL.md").exists());
+        assert!(!root.join("skills/ne-mail").join(NATIVE_MARKER).exists());
+        assert!(!root.join("prompts/ne-mail.md").exists());
+        assert_eq!(fs::read_to_string(&note).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&prompt).unwrap(), "custom");
+    }
+}
+
+#[test]
+fn codex_keeps_only_three_manual_shortcuts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let base = root.join("official-plugins/codex/skills");
+    let links = root.join("skills/noending-official");
+    for name in SKILLS
+        .iter()
+        .map(|s| s.name)
+        .chain(["ne-mail", "ne-brief", "noending"])
+    {
+        fs::create_dir_all(base.join(name)).unwrap();
+    }
+    skills::shortcuts::project(root, &base, &["ne-mail", "ne-brief", "noending"], true).unwrap();
+    fs::write(links.join("note"), "keep").unwrap();
+    project_codex(root, &base, true).unwrap();
+    for name in ["ne-task", "ne-recall", "ne-extract"] {
+        assert_eq!(
+            links.join(name).canonicalize().unwrap(),
+            base.join(name).canonicalize().unwrap()
+        );
+    }
+    for name in ["noending", "ne-mail", "ne-brief"] {
+        assert!(fs::symlink_metadata(links.join(name)).is_err());
+    }
+    project_codex(root, &base, false).unwrap();
+    assert!(!links.join("ne-task").exists());
+    assert_eq!(fs::read_to_string(links.join("note")).unwrap(), "keep");
 }

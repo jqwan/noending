@@ -111,6 +111,13 @@ pub enum ServiceOperation {
     Restart,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeInstall {
+    /// Absolute path of the locally approved application bundle or distribution folder.
+    pub package: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlCommand {
@@ -148,6 +155,11 @@ pub enum ControlCommand {
     CallExternalSession {
         call: crate::external_session::Call,
     },
+    UpgradeInstall {
+        package: String,
+        #[serde(skip)]
+        verified_session: Option<String>,
+    },
     Schedule {
         operation: ScheduleCommand,
         // A caller cannot choose the target, even through raw session RPC.
@@ -167,7 +179,8 @@ impl ControlCommand {
     fn requires_session(&self) -> bool {
         matches!(
             self,
-            Self::Schedule { .. }
+            Self::UpgradeInstall { .. }
+                | Self::Schedule { .. }
                 | Self::Start(_)
                 | Self::StartAgent(_)
                 | Self::Resume { .. }
@@ -885,6 +898,19 @@ pub(crate) fn dispatch_verified(
         }
         return Ok(json!({"session_id":session}));
     }
+    if let ControlCommand::UpgradeInstall {
+        verified_session, ..
+    } = &mut command
+    {
+        crate::schedules::api::require_active(&db.read(), session)?;
+        *verified_session = Some(session.into());
+        let id =
+            request_id.ok_or_else(|| CliError::new("invalid_arguments", "升级请求需要请求编号"))?;
+        let payload = serde_json::to_vec(&Command::SessionControl {
+            command: command.clone(),
+        })?;
+        return receipts::execute_for(home, id, Some(session), &payload, || run(command));
+    }
     if let ControlCommand::Schedule {
         verified_session,
         operation,
@@ -1052,6 +1078,15 @@ pub(crate) fn dispatch(
     let registry = app.state::<crate::terminal::TerminalRegistry>();
     let state = app.state::<crate::commands::AppState>();
     match command {
+        ControlCommand::UpgradeInstall {
+            package,
+            verified_session,
+        } => {
+            let terminal = sender_terminal.ok_or_else(crate::cli::access::denied)?;
+            let session = verified_session.ok_or_else(crate::cli::access::denied)?;
+            sender_session(&registry, &state.db, Some(terminal), Some(&session))?;
+            crate::background::upgrade::submit(app, &session, terminal, &package)
+        }
         ControlCommand::Schedule {
             verified_session,
             operation,

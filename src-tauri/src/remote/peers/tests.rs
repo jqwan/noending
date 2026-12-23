@@ -180,7 +180,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
             ["sender_authority"]["kind"],
         "remote_session"
     );
-    a.db.mailbox_mark(&a.id, &msg.id, 1, true).unwrap();
+    assert_eq!(a.db.mailbox_unread(&a.id).unwrap(), 0);
     b.allow(&id, true);
     a.send("reply", true);
     b.exchange(&a);
@@ -189,11 +189,6 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert!(uuid(&reply.id));
     assert_eq!(reply.body, "reply");
     assert!(!b.db.has_unread_user_mail(&b.id).unwrap());
-    assert_eq!(
-        crate::mailbox::read_with_context(&b.db, &b.home, &b.id, &reply.id).unwrap()
-            ["sender_authority"]["kind"],
-        "remote_user"
-    );
     use crate::terminal::notifications::allows_cold_wake;
     let cold =
         |msg: &String| allows_cold_wake(&b.db, Some(&b.home), &b.id, std::slice::from_ref(msg));
@@ -208,6 +203,11 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert!(!cold(&reply.id));
     b.allow(&id, true);
     assert!(!cold(&reply.id));
+    assert_eq!(
+        crate::mailbox::read_with_context(&b.db, &b.home, &b.id, &reply.id).unwrap()
+            ["sender_authority"]["kind"],
+        "remote_user"
+    );
     let local = b.db.mailbox_send(&b.id, None, "local").unwrap();
     assert!(cold(&local.id));
     b.db.mailbox_mark(&b.id, &local.id, 1, true).unwrap();
@@ -218,7 +218,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
         &[local.id, reply.id.clone()]
     ));
     b.exchange(&a);
-    assert_eq!(a.status(), "delivered");
+    assert_eq!(a.status(), "read");
 }
 
 #[test]

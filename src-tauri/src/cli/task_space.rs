@@ -270,8 +270,7 @@ impl Scope {
 }
 
 #[test]
-fn task_assign_cli_preserves_exclusions_per_assignment() {
-    use super::arguments::{parse, Invocation};
+fn task_assign_preserves_exclusions_per_assignment() {
     use serde_json::json;
 
     let assignments = json!([
@@ -279,11 +278,13 @@ fn task_assign_cli_preserves_exclusions_per_assignment() {
         {"item_id":"b","project_id":"p"},
         {"item_id":"c","session_id":"s1"}
     ]);
-    let input = json!({"assignments":assignments}).to_string();
-    let args = ["task", "assign", "t", "--input", &input].map(String::from);
-    let Invocation::Request { command, .. } = parse(&args).unwrap() else {
+    let Command::TaskSpaceWrite { name, args } = command(
+        "task_assign",
+        json!({"task_id":"t","assignments":assignments}),
+    )
+    .unwrap() else {
         panic!("expected a task assignment request")
     };
-    assert_eq!(command["command"]["name"], "task_assign");
-    assert_eq!(command["command"]["args"]["assignments"], assignments);
+    assert_eq!(name, "task_assign");
+    assert_eq!(args["assignments"], assignments);
 }

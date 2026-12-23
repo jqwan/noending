@@ -4,7 +4,7 @@
 use super::{
     bundle::Bundle,
     enabled,
-    guides::{BundledSkill, SKILLS},
+    guides::{BundledSkill, RETIRED, SKILLS},
     AgentTool, Db, NoEndingHome, MUTATION,
 };
 use crate::{
@@ -102,6 +102,33 @@ fn project_skill(parent: &Path, tool: AgentTool, skill: &BundledSkill, active: b
                 return Err(conflict(&file));
             }
         }
+        // Previous releases copied task guides alongside the shortcut.
+        // Allow only the fixed old paths and keep modified copies intact.
+        if skill.name == "ne-task" && dir.join("references").is_dir() {
+            for name in [
+                "planning.md",
+                "dispatch.md",
+                "execution.md",
+                "review.md",
+                "handoff.md",
+                "commands.md",
+                "access.json",
+            ] {
+                let rel = format!("references/{name}");
+                let path = dir.join(&rel);
+                if let Some(hash) = prev.files.get(&rel) {
+                    if !skills::shortcuts::is_link(&path)
+                        && path
+                            .metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+                        && fs::read(&path).is_ok_and(|bytes| skills::key(bytes) == *hash)
+                    {
+                        fs::remove_file(path)?;
+                    }
+                }
+            }
+            let _ = fs::remove_dir(dir.join("references"));
+        }
         if !active {
             for (rel, _) in &entries {
                 let file = dir.join(rel);
@@ -111,12 +138,6 @@ fn project_skill(parent: &Path, tool: AgentTool, skill: &BundledSkill, active: b
             }
             fs::remove_file(dir.join(NATIVE_MARKER))?;
             // Other files and non-empty directories belong to the user.
-            if entries
-                .iter()
-                .any(|(rel, _)| rel.starts_with("references/"))
-            {
-                let _ = fs::remove_dir(dir.join("references"));
-            }
             let _ = fs::remove_dir(&dir);
             return Ok(());
         }
@@ -143,23 +164,14 @@ fn project_skill(parent: &Path, tool: AgentTool, skill: &BundledSkill, active: b
 
 // Pi's /skill:name form is native. A prompt template adds the shorter /name
 // without duplicating the skill body or losing trailing user arguments.
-fn pi_prompt(root: &Path, skill: &BundledSkill, active: bool) -> Result<()> {
+fn pi_prompt(root: &Path, name: &str, title: &str, active: bool) -> Result<()> {
     let prompts = root.join("prompts");
     if !plain_dir(&prompts, active)? {
         return Ok(());
     }
-    let path = prompts.join(format!("{}.md", skill.name));
-    let title = match skill.entry {
-        "mailbox" => "查收信件",
-        "tasks" => "任务协作",
-        "brief" => "工作简报",
-        "memory" => "回顾历史",
-        "extraction" => "提取摘要",
-        _ => return Ok(()),
-    };
+    let path = prompts.join(format!("{name}.md"));
     let content = format!(
-        "---\ndescription: NoEnding · {title}\n---\n先读取 NoEnding 技能 `{}` 的 SKILL.md，再按技能默认行为或以下要求处理。\n$ARGUMENTS\n",
-        skill.name
+        "---\ndescription: NoEnding · {title}\n---\n先读取 NoEnding 技能 `{name}` 的 SKILL.md，再按技能默认行为或以下要求处理。\n$ARGUMENTS\n"
     );
     if fs::symlink_metadata(&path).is_ok() {
         if skills::shortcuts::is_link(&path)
@@ -200,14 +212,31 @@ fn project(root: &Path, tool: AgentTool, active: bool) -> Result<()> {
     let parent = root.join("skills");
     let has_parent = plain_dir(&parent, active)?;
     let mut warnings = Vec::new();
-    for skill in SKILLS.iter().filter(|s| s.name.starts_with("ne-")) {
+    for retired in RETIRED {
+        let dir = parent.join(retired.name);
+        if has_parent && skills::shortcuts::managed_native(&dir, tool) {
+            fs::remove_file(dir.join("SKILL.md"))?;
+            fs::remove_file(dir.join(NATIVE_MARKER))?;
+            let _ = fs::remove_dir(dir);
+        }
+        if tool == AgentTool::Pi {
+            pi_prompt(root, retired.name, retired.title, false)?;
+        }
+    }
+    for skill in SKILLS {
         let result = if has_parent {
             project_skill(&parent, tool, skill, active)
         } else {
             Ok(())
         };
         if tool == AgentTool::Pi {
-            if let Err(err) = pi_prompt(root, skill, active && result.is_ok()) {
+            let title = match skill.entry {
+                "tasks" => "任务协作",
+                "memory" => "回顾历史",
+                "extraction" => "提取摘要",
+                _ => continue,
+            };
+            if let Err(err) = pi_prompt(root, skill.name, title, active && result.is_ok()) {
                 warnings.push(err.to_string())
             }
         }
@@ -220,6 +249,14 @@ fn project(root: &Path, tool: AgentTool, active: bool) -> Result<()> {
     } else {
         Err(other(warnings.join("\n")))
     }
+}
+
+fn project_codex(root: &Path, base: &Path, active: bool) -> Result<()> {
+    let retired: Vec<_> = RETIRED.iter().map(|s| s.name).chain(["noending"]).collect();
+    let cleanup = skills::shortcuts::project(root, base, &retired, false);
+    let names: Vec<_> = SKILLS.iter().map(|s| s.name).collect();
+    skills::shortcuts::project(root, base, &names, active)?;
+    cleanup
 }
 
 pub(crate) fn sync(db: &Db, home: &NoEndingHome, only: Option<AgentTool>) -> Result<()> {
@@ -245,12 +282,7 @@ pub(crate) fn sync(db: &Db, home: &NoEndingHome, only: Option<AgentTool>) -> Res
             };
         for root in roots_for(&roots, tool) {
             let result = if tool == AgentTool::Codex {
-                let names: Vec<_> = SKILLS
-                    .iter()
-                    .filter(|s| s.name.starts_with("ne-"))
-                    .map(|s| s.name)
-                    .collect();
-                skills::shortcuts::project(&root, &bundle.root().join("skills"), &names, active)
+                project_codex(&root, &bundle.root().join("skills"), active)
             } else {
                 let _guard = skills::MUTATION
                     .lock()

@@ -20,7 +20,7 @@ use tauri::Manager;
 const WAIT: Duration = Duration::from_secs(30);
 const PING: Duration = Duration::from_secs(2);
 
-fn fingerprint(path: &Path) -> io::Result<String> {
+pub(super) fn fingerprint(path: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
     io::copy(&mut File::open(path)?, &mut hash)?;
     Ok(format!("{:x}", hash.finalize()))
@@ -54,7 +54,7 @@ pub(crate) fn held(path: &Path) -> CliResult<bool> {
     }
 }
 
-fn owner(home: &NoEndingHome) -> CliResult<bool> {
+pub(super) fn owner(home: &NoEndingHome) -> CliResult<bool> {
     held(&home.root.join(".access/background.lock"))
 }
 

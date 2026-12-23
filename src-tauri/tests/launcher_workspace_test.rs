@@ -98,13 +98,28 @@ fn count(db: &Db, sql: &str) -> i64 {
         .unwrap()
 }
 
-/// Echoes the directory it was asked to start in, so a test can prove *which*
-/// cwd reached the OS. A `fn` pointer cannot capture, and a shared counter
-/// would race across this binary's parallel test threads.
-fn fake_open(_uri: &str) -> Result<()> {
-    Ok(())
+fn launch(
+    db: &Db,
+    prepared: &noending::launcher::PreparedLaunch,
+    workspace: &LaunchWorkspace,
+    inspect: fn(&AgentToolCommand) -> Result<LaunchOutcome>,
+) -> Result<noending::launcher::LaunchResult> {
+    let registry = noending::terminal::TerminalRegistry::new(None);
+    SessionLauncher.launch_prepared_with_in(
+        db,
+        prepared,
+        workspace,
+        |_| panic!("unexpected desktop launch"),
+        Some(&noending::launcher::EmbeddedSpawn {
+            registry: &registry,
+            user_initiated: true,
+            reconnect: None,
+            spawn: &|cmd, _| inspect(cmd),
+        }),
+    )
 }
 
+/// Echo the directory passed to the embedded tool.
 fn fake_spawn(cmd: &AgentToolCommand) -> Result<LaunchOutcome> {
     Ok(LaunchOutcome {
         launched_via: "test-spawn".into(),
@@ -116,7 +131,7 @@ fn fake_spawn(cmd: &AgentToolCommand) -> Result<LaunchOutcome> {
                 .unwrap_or_else(|| "<none>".into())
         ),
         pid: Some(4242),
-        terminal_id: None,
+        terminal_id: "fake-terminal".into(),
     })
 }
 
@@ -182,15 +197,7 @@ fn a_home_change_makes_a_prepared_launch_stale() {
         .expect_err("a launcher with no Home must not launch a Home-bound preview");
     assert!(is_stale(&err.to_string()), "got: {err}");
 
-    let same = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &workspace(Some(&before)),
-            fake_spawn,
-            fake_open,
-            None,
-        )
+    let same = launch(&db, &prepared, &workspace(Some(&before)), fake_spawn)
         .expect("the unchanged Home still satisfies the preview");
     assert!(same.command_line.ends_with(&before));
 }
@@ -215,15 +222,7 @@ fn a_resume_launches_in_the_sessions_own_cwd() {
     assert!(!prepared.cwd_resolution.fallback);
     assert!(prepared.cwd_resolution.note.is_none());
 
-    let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &LaunchWorkspace::default(),
-            fake_spawn,
-            fake_open,
-            None,
-        )
+    let result = launch(&db, &prepared, &LaunchWorkspace::default(), fake_spawn)
         .expect("a resume with its own directory launches");
     assert!(result.command_line.ends_with(&home_dir));
 }
@@ -272,15 +271,7 @@ fn a_cwd_drift_after_preview_makes_a_resume_plan_stale() {
         .prepare_resume_in(&db, &s.id, &LaunchWorkspace::default())
         .unwrap();
     assert_eq!(fresh.cwd.as_deref(), Some(moved.as_str()));
-    let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &fresh,
-            &LaunchWorkspace::default(),
-            fake_spawn,
-            fake_open,
-            None,
-        )
+    let result = launch(&db, &fresh, &LaunchWorkspace::default(), fake_spawn)
         .expect("re-previewed under the new cwd the launch proceeds");
     assert!(result.command_line.ends_with(&moved));
 }
@@ -368,15 +359,7 @@ fn a_launch_creates_no_phantom_session_or_path_before_discovery() {
         "prepare may not grow a Workstream's path list"
     );
 
-    let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &LaunchWorkspace::default(),
-            fake_spawn,
-            fake_open,
-            None,
-        )
+    let result = launch(&db, &prepared, &LaunchWorkspace::default(), fake_spawn)
         .expect("the launch proceeds");
     assert_eq!(result.launched_via, "test-spawn");
 
@@ -427,15 +410,11 @@ fn standalone_launch_uses_the_explicit_directory_and_rechecks_it() {
     assert!(prepared.runtime.is_default());
     assert_eq!(prepared.cwd_resolution.source, CwdSource::Explicit);
     assert_eq!(prepared.cwd.as_deref(), Some(primary.as_str()));
-    let result = launcher
-        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
-        .unwrap();
+    let result = launch(&db, &prepared, &workspace, fake_spawn).unwrap();
     assert_eq!(result.launched_via, "test-spawn");
     assert!(result.command_line.ends_with(&primary));
     std::fs::remove_dir(&primary).unwrap();
-    assert!(launcher
-        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
-        .is_err());
+    assert!(launch(&db, &prepared, &workspace, fake_spawn).is_err());
 }
 
 #[test]
@@ -486,8 +465,7 @@ fn one_time_runtime_reaches_spawn_without_mutating_saved_settings() {
             .any(|a| a == "model_reasoning_effort=\"low\""));
         fake_spawn(cmd)
     }
-    l.launch_prepared_with_in(&db, &prepared, &ws, assert_custom, fake_open, None)
-        .unwrap();
+    launch(&db, &prepared, &ws, assert_custom).unwrap();
     let native = l
         .prepare_new_with_runtime_in(
             &db,
@@ -504,8 +482,7 @@ fn one_time_runtime_reaches_spawn_without_mutating_saved_settings() {
             .any(|a| a == "-m" || a.contains("model_reasoning_effort")));
         fake_spawn(cmd)
     }
-    l.launch_prepared_with_in(&db, &native, &ws, assert_native, fake_open, None)
-        .unwrap();
+    launch(&db, &native, &ws, assert_native).unwrap();
     assert_eq!(
         get_runtime_overrides(&db, AgentTool::Codex)
             .unwrap()
@@ -533,12 +510,9 @@ fn disabling_new_launches_rejects_new_and_prepared_new_but_allows_resume() {
     assert!(l
         .prepare_new_in(&db, AgentTool::Codex, Some(&cwd), &ws)
         .is_err());
-    assert!(l
-        .launch_prepared_with_in(&db, &prepared, &ws, fake_spawn, fake_open, None)
-        .is_err());
+    assert!(launch(&db, &prepared, &ws, fake_spawn).is_err());
     let resume = l.prepare_resume_in(&db, &session.id, &ws).unwrap();
-    l.launch_prepared_with_in(&db, &resume, &ws, fake_spawn, fake_open, None)
-        .unwrap();
+    launch(&db, &resume, &ws, fake_spawn).unwrap();
     set_launch_enabled(&db, AgentTool::Codex, true).unwrap();
     assert!(l
         .prepare_new_in(&db, AgentTool::Codex, Some(&cwd), &ws)

@@ -280,7 +280,7 @@ fn letter(
             body.push_str(&format!("\n\n{label}\n{}", content.trim()));
         }
     }
-    body.push_str(&format!("\n\n按 ne-task 执行本轮事项（需要时查 workspace_tools guide=execution）。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请用 workspace_write 调用 mailbox_reply，arguments 传 reply_to={id}、message，外层传唯一 request_id。交付加 kind=review，写明改动、已验证和未验证项。受阻加 kind=blocked 并说明原因。普通反馈省略 kind。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
+    body.push_str(&format!("\n\n用 workspace_tools guide=execution 查本轮执行指南。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请调用 mailbox_reply，传 reply_to={id}、message 和唯一 request_id。交付加 kind=review，写明改动、已验证和未验证项。受阻加 kind=blocked 并说明原因。普通反馈省略 kind。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
     let text = body.replace("\r\n", "\n");
     if text.len() > 65536
         || text
@@ -1213,7 +1213,7 @@ pub(crate) mod tests {
             let page = poll_mail(&db);
             assert_eq!(page["status"], "messages");
             assert_eq!(page["items"][0]["id"], fresh.id);
-            assert_eq!(page["items"][0]["body"], "ordinary mail");
+            assert!(page["items"][0].get("body").is_none());
             assert_eq!(page["items"][0]["dispatch_answered"], false);
             assert_eq!(
                 (page["total"].as_i64(), page["unread"].as_i64()),

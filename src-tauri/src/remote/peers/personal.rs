@@ -727,8 +727,8 @@ mod tests {
             b.routes()["contacts"][0]["address"]
         );
         let reply = msg["sender_session_id"].as_str().unwrap();
-        b.db.mailbox_mark(&b.session, msg["id"].as_str().unwrap(), 1, true)
-            .unwrap();
+        assert!(msg["read_at"].is_string());
+        assert_eq!(b.db.mailbox_unread(&b.session).unwrap(), 0);
         let by_id = || {
             crate::mailbox::reply_as(
                 &b.db,
@@ -776,7 +776,14 @@ mod tests {
         let sent = a.send(&address, false).unwrap();
         assert!(b.pull(&a));
         assert!(!b.pull(&a));
-        let id = b.read()["id"].as_str().unwrap().to_owned();
+        let latest = || {
+            b.db.mailbox_list_latest(&b.session, "all", None, 1)
+                .unwrap()
+                .items[0]
+                .id
+                .clone()
+        };
+        let id = latest();
         let wake = |id: &String| {
             allows_cold_wake(&b.db, Some(&b.home), &b.session, std::slice::from_ref(id))
         };
@@ -802,16 +809,16 @@ mod tests {
         a.pull(&b);
         a.send(&address, true).unwrap();
         assert!(b.pull(&a));
-        let next = b.read()["id"].as_str().unwrap().to_owned();
+        let next = latest();
         assert_ne!(id, next);
         assert!(!wake(&id));
         assert!(wake(&next));
-        b.db.mailbox_mark(&b.session, &next, 1, true).unwrap();
+        assert_eq!(b.read()["id"], next);
         assert!(!wake(&next));
         a.pull(&b);
         a.send(&address, false).unwrap();
         assert!(b.pull(&a));
-        let last = b.read()["id"].as_str().unwrap().to_owned();
+        let last = latest();
         assert!(wake(&last));
         pause(&b.home);
         assert!(!wake(&last));

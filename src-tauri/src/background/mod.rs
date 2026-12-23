@@ -7,9 +7,11 @@ mod lifecycle;
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::LAUNCHED;
+pub(crate) mod recovery;
 mod restart;
 pub(crate) mod service;
 mod settings_link;
+pub(crate) mod upgrade;
 pub(crate) use instance::handoff_lock_path;
 pub(crate) use lifecycle::{begin_terminal, hold_reply};
 
@@ -73,6 +75,8 @@ pub(crate) struct BackgroundStatus {
     build_id: &'static str,
     terminals: usize,
     terminal_ids: BTreeSet<String>,
+    approved_upgrade: Option<String>,
+    recovery_failures: Vec<serde_json::Value>,
     ready: bool,
 }
 
@@ -92,6 +96,8 @@ pub(crate) fn background_status(
         build_id: service::build_id(),
         terminals: terminal_ids.len(),
         terminal_ids,
+        approved_upgrade: upgrade::approved(&app.state::<NoEndingHome>()),
+        recovery_failures: recovery::failures(&app.state::<NoEndingHome>())?,
         ready: runtime.lifecycle.ready(),
     })
 }
@@ -133,9 +139,13 @@ fn open_settings(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) fn background_quit(app: AppHandle) {
-    // Only the explicitly confirmed desktop action may end active sessions.
-    app.exit(0);
+pub(crate) fn background_quit(
+    app: AppHandle,
+    restore: bool,
+    confirmed_terminals: BTreeSet<String>,
+) -> Result<()> {
+    let _reply = hold_reply();
+    schedule_exit(&app, ExitRequest::Quit(confirmed_terminals, restore))
 }
 
 pub(crate) fn ready(app: &AppHandle) -> bool {
@@ -183,14 +193,21 @@ enum ExitRequest {
     Restart,
     // Only the desktop confirmation may authorize interrupting these terminals.
     ConfirmedRestart(BTreeSet<String>),
+    Quit(BTreeSet<String>, bool),
 }
 
 impl ExitRequest {
     fn blocking_terminals(&self, live: &BTreeSet<String>, busy: usize) -> Result<usize> {
         match self {
             Self::Stop | Self::Restart => Ok(busy),
-            Self::ConfirmedRestart(confirmed) if live.is_subset(confirmed) => Ok(0),
-            Self::ConfirmedRestart(_) => Err(other("有新的内嵌终端正在运行，请重新确认重启。")),
+            Self::ConfirmedRestart(confirmed) | Self::Quit(confirmed, _)
+                if live.is_subset(confirmed) =>
+            {
+                Ok(0)
+            }
+            Self::ConfirmedRestart(_) | Self::Quit(_, _) => {
+                Err(other("有新的内嵌终端正在运行，请重新确认。"))
+            }
         }
     }
 }
@@ -203,7 +220,10 @@ fn schedule_exit(app: &AppHandle, request: ExitRequest) -> Result<()> {
         let (live, busy) = terminal_snapshot(app)?;
         request.blocking_terminals(&live, busy)
     })?;
-    let candidate = if !matches!(request, ExitRequest::Stop) {
+    let candidate = if matches!(
+        request,
+        ExitRequest::Restart | ExitRequest::ConfirmedRestart(_)
+    ) {
         let home = app
             .try_state::<NoEndingHome>()
             .ok_or_else(|| other("工作区尚未就绪。"))?;
@@ -212,19 +232,28 @@ fn schedule_exit(app: &AppHandle, request: ExitRequest) -> Result<()> {
     } else {
         None
     };
+    let restore = !matches!(request, ExitRequest::Quit(_, false));
     let wait = lifecycle::wait_before_exit();
     let app = app.clone();
     std::thread::Builder::new()
         .name("background-exit".into())
         .spawn(move || {
             wait();
+            if let Err(err) = recovery::save(&app, restore, None) {
+                drop(drain);
+                alert(&app, err);
+                return;
+            }
             if let Some(candidate) = candidate {
                 if let Err(e) = candidate.commit() {
+                    let _ = recovery::save(&app, false, None);
                     drop(drain);
                     alert(&app, e);
                     return;
                 }
             }
+            app.state::<crate::terminal::TerminalRegistry>()
+                .interrupt_before_exit();
             drain.commit();
             app.exit(0);
         })?;
@@ -258,7 +287,8 @@ fn confirm_exit(app: &AppHandle, restart: bool) {
         return;
     }
     let handle = app.clone();
-    let (title, action, message, confirmed) = if restart {
+    let app_for_dialog = app.clone();
+    let (title, action, message, confirmed) = {
         let live = match terminal_snapshot(app) {
             Ok((live, _)) => live,
             Err(err) => {
@@ -270,19 +300,21 @@ fn confirm_exit(app: &AppHandle, restart: bool) {
         let mut message = String::new();
         if !live.is_empty() {
             message = format!(
-                "重启将结束 {} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后需手动续接会话。\n\n",
+                "重启将结束 {} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后恢复工作中和等待输入的会话。\n\n",
                 live.len()
             );
         }
         message.push_str("会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。");
-        ("重启后台？", "确认重启", message, Some(live))
-    } else {
-        (
-            "完全退出 NoEnding？",
-            "确认退出",
-            "正在运行的内嵌终端将结束，后台服务和远程联机将停止。".into(),
-            None,
-        )
+        if restart {
+            ("重启后台？", "确认重启", message, live)
+        } else {
+            (
+                "完全退出 NoEnding？",
+                "确认退出",
+                "正在运行的内嵌终端将结束。退出后可选择下次是否恢复工作中和等待输入的会话。".into(),
+                live,
+            )
+        }
     };
     app.dialog()
         .message(message)
@@ -300,14 +332,31 @@ fn confirm_exit(app: &AppHandle, restart: bool) {
             if !accepted {
                 return;
             }
-            if let Some(ids) = confirmed {
+            if restart {
+                let ids = confirmed;
                 tauri::async_runtime::spawn_blocking(move || {
                     if let Err(err) = schedule_exit(&handle, ExitRequest::ConfirmedRestart(ids)) {
                         alert(&handle, err);
                     }
                 });
             } else {
-                background_quit(handle);
+                let quit = move |restore| {
+                    if let Err(e) = background_quit(handle.clone(), restore, confirmed) {
+                        alert(&handle, e);
+                    }
+                };
+                if live_terminals(&app_for_dialog) > 0 {
+                    app_for_dialog
+                        .dialog()
+                        .message("下次启动时恢复工作中和等待输入的会话？")
+                        .buttons(MessageDialogButtons::OkCancelCustom(
+                            "恢复".into(),
+                            "不恢复".into(),
+                        ))
+                        .show(quit);
+                } else {
+                    quit(false)
+                }
             }
         });
 }
@@ -433,6 +482,9 @@ pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
         show(app).map_err(other)?;
     }
     runtime.lifecycle.started();
+    if let Err(err) = recovery::start(app, None) {
+        alert(app, err);
+    }
     eprintln!(
         "[noending] background service {} ready (quiet={quiet})",
         std::process::id()

@@ -560,14 +560,14 @@ impl Desktop {
                 Some(external_cli::verify(
                     host,
                     identity,
-                    &request.native_id,
+                    &mut request.native_id,
                     request
                         .turn
                         .take()
                         .ok_or_else(|| external_cli::missing_turn(host))?,
                 )?)
             } else {
-                if !listener.verify_origin(host, &identity) {
+                if host == ExternalHost::ClaudeCode || !listener.verify_origin(host, &identity) {
                     return Err(denied());
                 }
                 None

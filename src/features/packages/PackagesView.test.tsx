@@ -428,7 +428,7 @@ it("manages the official plugin once per tool and checks the bundled version wit
   inventory.packages=[pkg,entry()];
   let current=false;
   vi.mocked(api.getPackageDetail).mockImplementation(async id => id===pkg.id ? {
-    ...detailOf(pkg),contents:{skills:["ne-brief","ne-extract","ne-mail","ne-recall","ne-task","noending"],mcp_files:["mcp.json"]},official:{current,skill:true,cli:true,enabled:pkg.scopes[0].state==="enabled",desktop:true,connected:false,
+    ...detailOf(pkg),contents:{skills:["ne-extract","ne-recall","ne-task"],mcp_files:["mcp.json"]},official:{current,skill:true,cli:true,enabled:pkg.scopes[0].state==="enabled",desktop:true,connected:false,
       mcp:current,hook:"Codex 生命周期钩子",version:pkg.version,fingerprint:"rev"},
   }:null);
   vi.mocked(api.repairOfficialPackage).mockImplementation(async () => {current=true;return {message:"修复完成"};});
@@ -451,7 +451,9 @@ it("manages the official plugin once per tool and checks the bundled version wit
   render(<PackageDetailView packageId={pkg.id} navigate={navigation} />);
   fireEvent.click(await screen.findByRole("button",{name:"停用"}));
   await screen.findByText("已暂停");
-  screen.getByText("Skill · noending");
+  expect(screen.queryByText("Skill · noending")).toBeNull();
+  screen.getByText("Skill · ne-recall");
+  screen.getByText("Skill · ne-extract");
   screen.getByText("Skill · ne-task");
   expect(screen.queryByRole("button",{name:"卸载插件包"})).toBeNull();
   expect(screen.getByRole("button",{name:"启用"})).toBeTruthy();

@@ -1,12 +1,12 @@
 # 产品帮助
 
-- 「设置 → 后台运行」控制关窗保留后台（默认开）和登录启动（默认关）。完全退出会结束终端。[后台状态](service.md)
+- 「设置 → 后台运行」控制关窗保留后台（默认开）和登录启动（默认关）。完全退出会结束终端。后台状态（`guide=service`）
 - 「设置 → 远程联机」配置连接与启动恢复，关窗后保持后台。「运行工具」检查来源、安装和连接，模型是否可用以实际调用为准。
 - 「设置 → 数据存储目录」登记空目录，保存工作、停止相关 CLI、MCP 与原生会话，完全退出后重开并核对 Home。
 - 顶部查找按名称或目录定位。「会话 → 已归档」可取消归档。项目、会话和终端右栏可只读浏览文件，支持 `路径:行:列`。
 - 「智能体 → 新建会话」使用档案目录，分身共享运行指南 `AGENTS.md`。「任务」看目标、进展、阻碍和验收，可按事项追溯调度与反馈。「技能」或项目详情配置技能。
-- 回顾历史用 `ne-recall`。提取并保存会话摘要用 `ne-extract`，也能从会话详情发信委托。
+- 回顾历史用 `guide=memory`。提取并保存会话摘要用 `guide=extraction`，也能从会话详情发信委托。
 
 ## 统计与进展
 
-`object_list {kind:"project",count_only:true}` 统计可见未归档项目，`count` 包含智能体项目 `agent_count`。`scope:"all"` 包括归档。会话用 `session`，可带 `project`。计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `ne-recall` 的历史覆盖和 `ne-task` 中的事项核对。
+`object_list {kind:"project",count_only:true}` 统计可见未归档项目，`count` 包含智能体项目 `agent_count`。`scope:"all"` 包括归档。会话用 `session`，可带 `project`。计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `guide=memory` 的历史覆盖和 `guide=tasks` 中的事项核对。

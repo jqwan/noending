@@ -34,6 +34,11 @@ impl ProcessIdentity {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn started_millis(&self) -> u64 {
+        self.started_seconds * 1000 + self.started_microseconds / 1000
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn parent(&self) -> Option<Self> {
         imp::parent(self)
     }

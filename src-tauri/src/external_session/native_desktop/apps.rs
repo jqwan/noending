@@ -27,6 +27,7 @@ impl AppSpec {
 
 pub(super) fn spec(host: ExternalHost) -> Option<&'static AppSpec> {
     match host {
+        ExternalHost::ClaudeCode => None,
         ExternalHost::ZCode => Some(&ZCODE),
         ExternalHost::QoderCn => Some(&QODER_CN),
         ExternalHost::Antigravity => Some(&ANTIGRAVITY),

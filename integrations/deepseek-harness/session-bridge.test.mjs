@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { apply } from "./session-bridge.mjs";
 
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
@@ -28,7 +29,7 @@ function mockConnector(tools, data) {
         calls.push(params);
         result.structuredContent = { ok: true, data };
         result.content = [{ type: "text", text: JSON.stringify(result.structuredContent) }];
-        if (params.name === "team_show" && calls.length === 1) result.content.push({ type: "text", text: notice });
+        if (params.name === "workspace_read" && calls.length === 1) result.content.push({ type: "text", text: notice });
       }
       child.stdout.write(JSON.stringify({ id, result }) + "\n");
     });
@@ -37,10 +38,12 @@ function mockConnector(tools, data) {
   return calls;
 }
 
-const notice = "【来信提醒】查收未读来信";
+// Use the same signal as the Rust connector to catch a stale bridge prefix.
+const source = readFileSync(new URL("../../src-tauri/src/terminal/notifications.rs", import.meta.url), "utf8");
+const notice = JSON.parse(source.match(/const MAIL_CONTEXT: &str = (".*?");/)[1]);
 test("DSH renders the separate mail hint only on the query that received it", async () => {
-  const data = { name: "团队", mailbox_hint: true };
-  const calls = mockConnector([{ name: "team_show", inputSchema: { type: "object" } }], data);
+  const data = { name: "项目", mailbox_hint: true };
+  const calls = mockConnector([{ name: "workspace_read", inputSchema: { type: "object" } }], data);
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
@@ -48,22 +51,37 @@ test("DSH renders the separate mail hint only on the query that received it", as
     const value = await tool.execute({}, { agent: { session: { id: "fixture" } } });
     return JSON.parse(tool.output.render({}, value)[0].text);
   }
-  expect(await query()).toEqual({ ...data, noending_mail_notice: notice });
+  expect(await query()).toEqual({ ...data, noending_mail_notice: expect.stringContaining("noending_wake_pull") });
   expect(await query()).toEqual(data);
   expect(calls.map(c => c._meta.sessionId)).toEqual(["fixture", "fixture"]);
 });
 
-test("DSH uses the host identity without an extra mailbox lookup", async () => {
+test.each(["mailbox_list","mailbox_read"])("DSH uses the host identity for %s without an extra lookup", async name => {
   const calls = mockConnector([{
-    name: "mailbox_list",
+    name,
     inputSchema: { properties: { session: { type: "string" } }, required: [] },
   }], { session_id: "verified" });
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
   expect(tool.parameters.properties).not.toHaveProperty("session");
-  await tool.execute({}, { agent: { session: { id: "host" } } });
-  expect(calls.map(c => c.name)).toEqual(["mailbox_list"]);
-  expect(calls.at(-1).arguments).toEqual({});
+  const args = name === "mailbox_list" ? {} : { message_id: "letter" };
+  await tool.execute(args, { agent: { session: { id: "host" } } });
+  expect(calls.map(c => c.name)).toEqual([name]);
+  expect(calls.at(-1).arguments).toEqual(args);
   expect(calls.at(-1)._meta.sessionId).toBe("host");
+});
+
+
+test("DSH forwards only the host session and preserves the wake request ID", async () => {
+  const calls = mockConnector([{ name: "wake_pull", inputSchema: { type: "object" } }], { events: [] });
+  const register = vi.fn();
+  await apply({ tools: { register } });
+  const [[tool]] = register.mock.calls;
+  expect(tool.name).toBe("noending_wake_pull");
+  const input = { request_id: "wake-1" };
+  await expect(tool.execute(input, {})).rejects.toThrow("session ID");
+  expect(calls).toHaveLength(0);
+  await expect(tool.execute(input, { agent: { session: { id: "host" } } })).resolves.toEqual({ events: [] });
+  expect(calls).toEqual([{ name: "wake_pull", arguments: input, _meta: { sessionId: "host" } }]);
 });

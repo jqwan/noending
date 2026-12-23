@@ -122,6 +122,9 @@ impl Admission {
         };
         let mut prepared =
             identity::prepare(tool, binding.agent, terminal_id)?.ok_or_else(invalid)?;
+        if crate::packages::official::enabled(&binding.db, binding.agent) {
+            prepared.attach_mcp(binding.agent, &crate::cli::executable()?)?;
+        }
         prepared.command.args.splice(
             0..0,
             [

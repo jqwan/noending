@@ -205,6 +205,8 @@ export interface BackgroundStatus {
   ready: boolean;
   terminals: number;
   terminal_ids: string[];
+  approved_upgrade?: string | null;
+  recovery_failures?: {session:string; error:string}[];
 }
 
 /** Workspace settings surface (backend: get_workspace_settings). */

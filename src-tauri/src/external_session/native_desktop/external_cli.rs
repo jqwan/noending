@@ -1,5 +1,6 @@
 //! Per-call evidence for system terminals. Managed daemons can
 //! multiplex threads, so neither the parent PID nor its cwd is an identity.
+mod claude;
 use super::*;
 use crate::external_session::turn::{live_turn, pending};
 pub(in crate::external_session) use crate::external_session::turn::{
@@ -28,6 +29,11 @@ extern "C" {
 }
 
 pub(in crate::external_session) fn configured(host: ExternalHost) -> bool {
+    if host == ExternalHost::ClaudeCode {
+        return crate::platform::paths::resolve_agent_data_dir(AgentTool::ClaudeCode)
+            .is_some_and(|root| root.is_dir())
+            && crate::platform::exec_resolver::resolve_executable("claude").is_some();
+    }
     if host == ExternalHost::Antigravity {
         return crate::platform::paths::resolve_antigravity_cli_dir().is_some_and(|p| p.is_dir())
             && crate::platform::exec_resolver::resolve_executable("agy").is_some();
@@ -52,19 +58,39 @@ fn denied() -> CliError {
 // GUI workers may never fall back to the terminal verifier.
 pub(super) fn standalone(host: ExternalHost, path: &Path) -> bool {
     let name = match host {
+        ExternalHost::ClaudeCode => "claude",
         ExternalHost::Codex => "codex",
         ExternalHost::Antigravity => "agy",
         _ => return false,
     };
-    path.file_name().is_some_and(|n| n == name)
+    (path.file_name().is_some_and(|n| n == name)
+        || (host == ExternalHost::ClaudeCode
+            && crate::platform::exec_resolver::resolve_executable("claude")
+                .and_then(|p| p.canonicalize().ok())
+                .as_deref()
+                == Some(path)))
         && !path
             .ancestors()
             .any(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("app")))
 }
 
+// Presence only prevents a second writer. It never authorizes an MCP call.
+pub(crate) fn claude_loaded(session: &Session) -> bool {
+    session.agent == AgentTool::ClaudeCode && claude::loaded(&session.root_native_session_id)
+}
+
 fn signed_worker(host: ExternalHost, connector: &ProcessIdentity) -> Option<ProcessIdentity> {
     let worker = connector.parent()?;
     let path = process_path(&worker)?;
+    if host == ExternalHost::ClaudeCode {
+        // Bun can use a socketpair or pipes depending on the client build.
+        let pair = |pipes| unsafe {
+            noending_native_desktop_match_stdio(connector.pid() as _, worker.pid() as _, pipes)
+        };
+        return (standalone(host, &path) && (pair(false) || pair(true))
+            && signed_process(&worker, &path, "anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""))
+            .then_some(worker);
+    }
     let profile = spec(host)?;
     if !standalone(host, &path) || !paired_stdio(connector, &worker, profile) {
         return None;
@@ -158,7 +184,7 @@ impl Record {
     }
 }
 
-fn agy_cwd(worker: &ProcessIdentity) -> Option<PathBuf> {
+fn worker_cwd(worker: &ProcessIdentity) -> Option<PathBuf> {
     let mut buf = [0u8; libc::PATH_MAX as usize];
     if !unsafe { noending_external_cli_cwd(worker.pid() as _, buf.as_mut_ptr().cast(), buf.len()) }
     {
@@ -172,6 +198,7 @@ fn agy_cwd(worker: &ProcessIdentity) -> Option<PathBuf> {
 impl Turn {
     fn host(&self) -> ExternalHost {
         match self {
+            Self::ClaudeCode { .. } => ExternalHost::ClaudeCode,
             Self::Codex(_) => ExternalHost::Codex,
             Self::Antigravity { .. } => ExternalHost::Antigravity,
         }
@@ -183,6 +210,7 @@ impl Turn {
             return None;
         }
         match self {
+            Self::ClaudeCode { .. } => None,
             Self::Codex(_) => {
                 let root = paths::resolve_agent_data_dir(AgentTool::Codex)?
                     .canonicalize()
@@ -205,8 +233,27 @@ impl Turn {
     fn cwd(&self, record: &Record, id: &str, worker: &ProcessIdentity) -> CliResult<PathBuf> {
         let file = record.open().ok_or_else(pending)?;
         match self {
+            Self::ClaudeCode {
+                call,
+                tool,
+                arguments,
+            } => {
+                let active = claude::active(worker)?;
+                if active.id != id {
+                    return Err(denied());
+                }
+                claude::check(
+                    file,
+                    &active,
+                    call,
+                    tool,
+                    arguments,
+                    worker.started_millis(),
+                )?;
+                Ok(active.cwd)
+            }
             Self::Codex(turn) => live_turn(file, id, turn),
-            Self::Antigravity { .. } => agy_cwd(worker).ok_or_else(pending),
+            Self::Antigravity { .. } => worker_cwd(worker).ok_or_else(pending),
         }
     }
 }
@@ -214,13 +261,30 @@ impl Turn {
 pub(super) fn verify(
     host: ExternalHost,
     connector: ProcessIdentity,
-    thread: &str,
+    thread: &mut String,
     proof: Turn,
 ) -> CliResult<Source> {
     if proof.host() != host {
         return Err(denied());
     }
     let worker = signed_worker(host, &connector).ok_or_else(denied)?;
+    if let Turn::ClaudeCode { call, .. } = &proof {
+        // Claude supplies the tool-use ID, not a trusted session ID.
+        if call != thread {
+            return Err(denied());
+        }
+        let active = claude::active(&worker)?;
+        let record = claude::transcript(&active)?;
+        let cwd = proof.cwd(&record, &active.id, &worker)?;
+        *thread = active.id;
+        return Ok(Source {
+            worker,
+            connector,
+            record,
+            cwd,
+            proof,
+        });
+    }
     let path = proof.record_path(thread).ok_or_else(denied)?;
     let record = recording(&worker, &path).ok_or_else(denied)?;
     // agy writes conversation_summaries asynchronously, after opening
@@ -316,9 +380,10 @@ impl Source {
                 != Some(&cwd)
             || !matches_projection(home, s, &self.record.path)
             || !self.record.accepts(home, s)
-            || !recording(&self.worker, &self.record.path).is_some_and(|now| {
-                now.dev == self.record.dev && now.ino == self.record.ino && now.accepts(home, s)
-            })
+            || !matches!(self.proof, Turn::ClaudeCode { .. })
+                && !recording(&self.worker, &self.record.path).is_some_and(|now| {
+                    now.dev == self.record.dev && now.ino == self.record.ino && now.accepts(home, s)
+                })
             || signed_worker(self.proof.host(), &self.connector).as_ref() != Some(&self.worker)
             || self.proof.cwd(&self.record, id, &self.worker).ok().as_ref() != Some(&self.cwd)
         {

@@ -42,8 +42,9 @@ async function verifyMcp() {
   const { tools } = await rpc(4, "tools/list", {})
   assert.deepEqual(tools.map(tool => tool.name).filter(name => name.startsWith("service_")), ["service_status"])
   assert.ok((await call(5, "workspace_tools", {})).data.tools.some(t => t.name === "schedule_list" && t.via === "workspace_read"))
-  assert.equal((await call(6, "workspace_read", {name: "agent_list"})).error.code, "direct_tool_required")
+  assert.equal((await call(6, "workspace_read", {name: "mailbox_list"})).error.code, "direct_tool_required")
   assert.equal((await call(7, "workspace_write", {name: "service_stop"})).error.code, "tool_unavailable")
+  assert.equal((await call(8, "mailbox_send", {to:"target", message:"fixture", request_id:"job-mail"})).ok, true)
   child.stdin.end()
 }
 
@@ -81,7 +82,6 @@ process.stdin.once("data", async bytes => {
   const nested = spawnSync(process.execPath, ["-e", "try {require('fs').readFileSync(process.argv[1]);process.exit(1)} catch(e) {if(!['EPERM','EACCES'].includes(e.code))throw e}", path.join(home, credential)])
   assert.equal(nested.status, 0)
   assert.equal(cli("session","identity").session_id, "chief")
-  cli("mailbox","send","--to","target","--message","fixture","--request-id","job-mail")
   await verifyMcp()
   fs.writeFileSync("done", "ok")
   process.exit(0)

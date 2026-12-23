@@ -280,7 +280,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         command
             .args
             .extend(["--mode".into(), "rpc".into(), "--offline".into()]);
-        let identity = crate::terminal::identity::prepare_isolated(
+        let mut identity = crate::terminal::identity::prepare_isolated(
             &command,
             AgentTool::Pi,
             &terminal,
@@ -295,7 +295,8 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let ne = PathBuf::from(
             std::env::var_os("NE_TEST_NE").expect("NE_TEST_NE points to the built ne CLI"),
         );
-        // The server checks the terminal token for every CLI operation.
+        identity.attach_mcp(AgentTool::Pi, &ne).unwrap();
+        // The server checks the terminal token for every operation.
         let assigned = existing_session
             .clone()
             .unwrap_or_else(crate::storage::new_id);

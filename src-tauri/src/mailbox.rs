@@ -72,16 +72,6 @@ pub struct Send {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Mark {
-    /// Optional assertion. Must match the verified session if supplied.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    pub message_id: String,
-    pub revision: i64,
-    pub state: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Wait {
     /// Optional assertion. Must match the verified session if supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,7 +98,7 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Resolve appointments at read time so recipients can evaluate a request against
 /// the current division of work. Local mail includes user letters and room invites.
 /// Only the single-message read supplies the body and current sender authority.
-/// Desktop inboxes and blocking waits retain their full-message contract.
+/// Lists and blocking waits return headers only. Desktop inboxes use a separate API.
 pub(crate) fn list_headers(db: &Db, session: &str, input: List) -> CliResult<serde_json::Value> {
     Ok(serde_json::to_value(db.mailbox_headers(
         session,
@@ -168,16 +158,18 @@ pub(crate) fn read_with_context(
             }
         }
     };
-    if let Some(dispatch) = &message.dispatch_id {
-        if matches!(
-            authority["kind"].as_str(),
-            Some("session" | "agent" | "remote_session")
-        ) {
+    let verified_sender = matches!(
+        authority["kind"].as_str(),
+        Some("session" | "agent" | "remote_session")
+    );
+    let instruction =
+        verified_sender && message.dispatch_id.is_some() && message.kind == "instruction";
+    let actionable = db.confirm_mailbox_read(&mut message, instruction)?;
+    if verified_sender {
+        if let Some(dispatch) = &message.dispatch_id {
             authority["dispatch_id"] = json!(dispatch);
-            if message.kind == "instruction" {
-                authority["actionable"] = json!(
-                    crate::workspace::dispatch::automatic::acknowledge(db, session, message_id)?
-                );
+            if instruction {
+                authority["actionable"] = json!(actionable);
             }
         }
     }
@@ -294,39 +286,7 @@ pub(crate) fn reply_as(
     }
 }
 
-pub(crate) fn mark_as(
-    db: &Db,
-    home: &NoEndingHome,
-    current: &str,
-    mut p: Mark,
-    request_id: Option<&str>,
-) -> CliResult<serde_json::Value> {
-    if let Some(claim) = p.session.as_deref() {
-        require_session(current, claim)?;
-    }
-    // The same request must replay across explicit and implicit session IDs.
-    p.session = Some(current.into());
-    let read = match p.state.as_str() {
-        "read" => true,
-        "unread" => false,
-        _ => {
-            return Err(CliError::new(
-                "invalid_arguments",
-                "state 只能为 read 或 unread",
-            ))
-        }
-    };
-    let mark = || {
-        let m = db.mailbox_mark(current, &p.message_id, p.revision, read)?;
-        Ok(serde_json::json!({"message_id":m.id,"revision":m.revision,"read_at":m.read_at}))
-    };
-    if let Some(id) = request_id {
-        let payload = serde_json::to_vec(&Command::MailboxMark(p.clone()))?;
-        receipts::execute_for(home, id, Some(current), &payload, mark)
-    } else {
-        mark()
-    }
-}
+type WaitPage = crate::storage::mailbox::MailboxPage<crate::storage::mailbox::MailboxHeader>;
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 pub(crate) fn wait(
     db: &Db,
@@ -347,7 +307,7 @@ pub(crate) fn wait(
         .transpose()?;
     let mut fetch = || {
         authorize()?;
-        db.mailbox_list(session, "unread", None, p.limit)
+        db.mailbox_headers(session, "unread", None, p.limit)
             .map_err(CliError::from)
     };
     wait_loop(db, session, deadline, &mut fetch)
@@ -356,7 +316,7 @@ fn wait_loop(
     db: &Db,
     session: &str,
     deadline: Option<std::time::Instant>,
-    fetch: &mut dyn FnMut() -> CliResult<crate::storage::mailbox::MailboxPage>,
+    fetch: &mut dyn FnMut() -> CliResult<WaitPage>,
 ) -> CliResult<serde_json::Value> {
     loop {
         crate::platform::cancellation::check().map_err(CliError::from)?;
@@ -394,7 +354,7 @@ fn recipient_deleted(session: &str) -> CliError {
         format!("session {session} 不存在或已删除，等待结束"),
     )
 }
-fn wait_value(status: &str, page: &crate::storage::mailbox::MailboxPage) -> serde_json::Value {
+fn wait_value(status: &str, page: &WaitPage) -> serde_json::Value {
     serde_json::json!({
         "status":status,
         "items":page.items,
@@ -429,6 +389,29 @@ mod wait_tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
+    #[test]
+    fn opening_one_revision_is_idempotent_and_never_marks_a_later_edit() {
+        let t = TempDb::new();
+        let db = t.db();
+        let mut stale = db.mailbox_send("a", None, "before").unwrap();
+        let mut opened = db
+            .mailbox_edit("a", &stale.id, stale.revision, "after")
+            .unwrap();
+        assert!(db.confirm_mailbox_read(&mut stale, false).is_err());
+        assert_eq!(db.mailbox_unread("a").unwrap(), 1);
+        let mut concurrent = opened.clone();
+        db.confirm_mailbox_read(&mut opened, false).unwrap();
+        db.confirm_mailbox_read(&mut concurrent, false).unwrap();
+        assert_eq!(concurrent.read_at, opened.read_at);
+        assert_eq!(concurrent.revision, opened.revision);
+        assert!(opened.read_at.is_some());
+        assert_eq!(db.mailbox_unread("a").unwrap(), 0);
+        db.mailbox_mark("a", &opened.id, opened.revision, false)
+            .unwrap();
+        assert!(db.confirm_mailbox_read(&mut stale, false).is_err());
+        assert_eq!(db.mailbox_unread("a").unwrap(), 1);
+    }
+
     #[test]
     fn local_mail_recovers_after_commit_before_receipt_sync_without_a_second_wake() {
         use sha2::{Digest, Sha256};
@@ -510,13 +493,7 @@ mod wait_tests {
         let deliver = AtomicBool::new(false);
         let mut fetch = || {
             if deliver.load(Ordering::SeqCst) {
-                let message = t.db().mailbox_read("a", &mail.id).unwrap();
-                Ok(MailboxPage {
-                    items: vec![message],
-                    total: 1,
-                    unread: 1,
-                    next_cursor: None,
-                })
+                Ok(t.db().mailbox_headers("a", "unread", None, 1).unwrap())
             } else {
                 // The probe reported the unread message, but the page came back
                 // empty because it was consumed elsewhere in between.
@@ -538,7 +515,8 @@ mod wait_tests {
             deliver.store(true, Ordering::SeqCst);
             let value = handle.join().unwrap().unwrap();
             assert_eq!(value["status"], "messages");
-            assert_eq!(value["items"][0]["body"], "稍纵即逝");
+            assert_eq!(value["items"][0]["id"], mail.id);
+            assert!(value["items"][0].get("body").is_none());
         });
     }
     #[test]
@@ -567,7 +545,7 @@ mod wait_tests {
                 .execute("DELETE FROM sessions WHERE id='a'", [])
                 .unwrap();
             t.db()
-                .mailbox_list("a", "unread", None, 50)
+                .mailbox_headers("a", "unread", None, 50)
                 .map_err(CliError::from)
         };
         let error = wait_loop(t.db(), "a", None, &mut fetch).unwrap_err();

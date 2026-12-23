@@ -373,3 +373,5 @@ pub fn search_messages(
 }
 
 pub mod summary;
+
+pub mod mcp;

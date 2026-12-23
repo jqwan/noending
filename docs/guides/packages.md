@@ -12,7 +12,7 @@
 
 | 组件 | 接入方式 |
 | --- | --- |
-| Skill | 包含 `noending`、`ne-task`、`ne-mail`、`ne-brief`、`ne-recall` 和 `ne-extract`。在 MCP 用 `workspace_tools {"guide":"index"}` 读基础入口，`{"guide":"tasks"}` 读任务入口。包内技能在插件详情的「包内内容」中展示，随当前工具的插件统一启停。 |
+| Skill | 提供三个手动快捷指令。完整指南用 MCP 的 `workspace_tools {"guide":"index"}` 或 CLI 的 `ne guide` 按需查看。包内技能在插件详情的「包内内容」中展示，随当前工具的插件统一启停。 |
 | MCP | 复用每个工具的受管连接器或内嵌终端通道。桌面已连接表示宿主连接已核验，每次操作仍需验证会话和权限。 |
 | Hook | 内嵌 Codex、Claude Code、Pi 和 Antigravity 启动时加载各自的钩子或扩展。其他工具不注入终端钩子。 |
 | CLI | 包内 `bin/ne` 或 `bin/ne.cmd` 指向当前应用，固定到当前工作区。不更改 PATH，独立安装的命令可继续使用。 |
@@ -25,26 +25,26 @@
 
 | 运行工具 | 调用方式 | 默认用户目录 |
 | --- | --- | --- |
-| Codex | 桌面端输入 `$ne-` 选择技能，CLI 用 `/skills` 搜索 `ne-`。选中后可能显示 `$noending:ne-mail` | `~/.codex/skills/noending-official` |
+| Codex | 从技能菜单选择，或输入完整名称，如 `$noending:ne-task`。CLI 可用 `/skills` 搜索 `ne-` | `~/.codex/skills/noending-official` |
 | Claude Code | 输入 `/ne-` 选择技能 | `~/.claude/skills` |
-| Pi | 输入 `/ne-mail` 等短命令，也可以用原生 `/skill:ne-mail` | `~/.pi/agent/skills` 和 `~/.pi/agent/prompts` |
+| Pi | 输入 `/ne-task` 等短命令，也可以用原生 `/skill:ne-task` | `~/.pi/agent/skills` 和 `~/.pi/agent/prompts` |
 | Antigravity | 在斜杠菜单找 `ne-` 技能 | `~/.gemini/config/skills` |
 | DeepSeek Harness | 在技能列表中查找 `ne-` | `~/.dsh/skills` |
 | WorkBuddy | 在技能列表中查找 `ne-` | `~/.workbuddy/skills` |
 | Qoder | 在技能列表中查找 `ne-` | `~/.qoder-cn/skills` 或 `~/.qoder/skills` |
 | ZCode | 在技能列表中查找 `ne-` | `~/.zcode/skills` |
 
-不同版本的斜杠菜单可能只列内置命令。也可以直接说「用 ne-mail 查信，保持未读」。技能只提供操作指南，读写工作区仍需通过当前会话身份核验。没有 MCP 工具时可在支持身份核验的终端使用 CLI。
+不同版本的斜杠菜单可能只列内置命令。可以直接说「查一下信箱」，无需单独的查信技能。技能只提供操作指南，读写工作区仍需通过当前会话身份核验。没有 MCP 时，`ne guide` 仍可查阅指南，工作区业务操作需先恢复 MCP。
+
+Codex 默认不把这三个快捷指令列入模型上下文。手动输入时用 `$noending:ne-task`、`$noending:ne-recall` 或 `$noending:ne-extract`。其他工具的显示方式取决于宿主对手动调用设置的支持。查信直接调用信箱工具，读正文即已读。
 
 | 技能名 | 单独调用时 | MCP 指南页 |
 | --- | --- | --- |
-| `ne-mail` | 查看未读信件，保留未读状态 | `mailbox` |
 | `ne-task` | 查看当前负责的任务。附加协作需求可组织派工 | `tasks` |
-| `ne-brief` | 只读汇总任务、受阻和未读信件 | `brief` |
 | `ne-recall` | 回顾本会话，可附关键词和查询范围 | `memory` |
 | `ne-extract` | 增量提取并保存本会话摘要，可指定有写权限的目标会话 ID | `extraction` |
 
-正式工作区启动、启用或修复官方插件时，为已有配置目录的工具同步快捷入口。Codex 使用插件链接，其余工具只复制公开指南。停用时仅移除对应工具的受管入口，保留同名自建内容和用户修改。首次使用运行工具后，可在 NoEnding 中修复该工具的官方插件，再刷新工具的技能列表。显式指定 `NOENDING_HOME` 的调试实例不修改用户目录。
+正式工作区启动、启用或修复官方插件时，为已有配置目录的工具同步快捷入口。Codex 使用插件链接，其余工具只复制公开指南。升级时撤下受管的基础技能、查信和工作简报入口。停用时仅移除对应工具的受管入口，保留同名自建内容和用户修改。首次使用运行工具后，可在 NoEnding 中修复该工具的官方插件，再刷新工具的技能列表。显式指定 `NOENDING_HOME` 的调试实例不修改用户目录。
 
 升级时会取消旧版内置技能的独立注册，并清理指向旧副本的用户级和已登记项目链接。带有原应用归属标记的旧目录会备份到原技能库旁的 `.retired-<技能名>-<编号>`，以便找回手动编辑。自建的同名技能保持原样。
 

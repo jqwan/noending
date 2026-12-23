@@ -136,7 +136,7 @@ fn lease(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn handoff_lock(home: &NoEndingHome) -> io::Result<File> {
+pub(super) fn handoff_lock(home: &NoEndingHome) -> io::Result<File> {
     let file = control_file(&handoff_lock_path(home), true)?;
     // On macOS flock and fcntl conflict even in one process. The kernel
     // record lock both serializes launchers and identifies the requesting PID.

@@ -144,13 +144,10 @@ impl<'a> Bundle<'a> {
     fn skill_files(&self) -> impl Iterator<Item = (PathBuf, String)> + '_ {
         SKILLS.iter().flat_map(move |skill| {
             skill.files.iter().map(move |&(name, body)| {
-                let text = if name == "references/access.json" {
-                    json!({"home":self.home.root_str(),"cli":self.root().join(cli_path())})
-                        .to_string()
-                } else {
-                    body.into()
-                };
-                (self.root().join("skills").join(skill.name).join(name), text)
+                (
+                    self.root().join("skills").join(skill.name).join(name),
+                    body.into(),
+                )
             })
         })
     }
@@ -229,7 +226,10 @@ impl<'a> Bundle<'a> {
                 }
             }
         }
-        super::guides::retire_old_pages(&root.join("skills/noending/references"))?;
+        super::guides::retire_shortcuts(&root.join("skills"))?;
+        let legacy_access =
+            json!({"home":self.home.root_str(),"cli":root.join(cli_path())}).to_string();
+        super::guides::retire_guides(&root.join("skills"), &legacy_access)?;
         if let Some((path, content)) = self.native() {
             publish(&root.join(path), &content)?;
         }

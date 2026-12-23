@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 struct Lookup {
     /// Omit for a compact list. Supply an exact name for its argument schema.
     name: Option<String>,
-    /// Read an official Skill page on demand, e.g. index, tasks, execution or mailbox.
+    /// Read a guide on demand: index, tasks, execution, memory or extraction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guide: Option<String>,
 }
@@ -55,7 +55,7 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","List on-demand tools, pass name for its schema, or guide=index for NoEnding guides (mailbox, tasks, brief, memory, extraction). Available actions follow current session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
+        Spec::new("workspace_tools","Discover tasks, projects, sessions, history, agents and schedules. Pass name for schema, guide=tasks for collaboration or guide=index for all guides. Results follow session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
         Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
         Spec::new("workspace_write","Run an authorized change from workspace_tools. Keep request_id outside arguments.",true,true, |p:Invocation| wrap(Operation::Write(p))),
     ]
@@ -130,7 +130,10 @@ impl BridgeRequest {
             if !scope.allows(name) {
                 return Err(crate::cli::access::denied());
             }
-            if !tools::on_demand(spec) {
+            // Already loaded wake/assignment instructions can use the same
+            // verified write envelope. Never list these direct tools twice.
+            if !tools::on_demand(spec) && !(write && matches!(name, "mailbox_reply" | "wake_pull"))
+            {
                 return Err(CliError::new("direct_tool_required", "此工具请直接调用"));
             }
             Ok(spec)
@@ -372,22 +375,29 @@ mod tests {
     #[test]
     fn wake_pull_accepts_only_empty_arguments_and_an_outer_write_id() {
         let scope = Scope::default();
-        let target = json!({"name":"wake_pull"});
-        let Resolution::Catalog(wake) = resolve("workspace_tools", target, scope).unwrap() else {
-            panic!()
-        };
-        assert_eq!(wake["tool"]["via"], "workspace_write");
-        let schema = &wake["tool"]["arguments_schema"];
-        assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"], json!({}));
-
+        let direct = catalog()
+            .iter()
+            .find(|s| s.tool.name == "wake_pull")
+            .unwrap();
+        assert!(direct.command(json!({})).is_err());
+        assert!(direct
+            .command(json!({"request_id":"batch","session":"other"}))
+            .is_err());
+        let (command, id) = direct.command(json!({"request_id":"batch"})).unwrap();
+        assert!(matches!(command, Command::WakePull {}));
+        assert_eq!(id.as_deref(), Some("batch"));
         let pull = json!({"name":"wake_pull","arguments":{}});
-        for via in ["workspace_read", "workspace_write"] {
-            assert_eq!(
-                resolve(via, pull.clone(), scope).err().unwrap().code,
-                "invalid_arguments"
-            );
-        }
+        assert_eq!(
+            resolve("workspace_read", pull.clone(), scope)
+                .err()
+                .unwrap()
+                .code,
+            "direct_tool_required"
+        );
+        assert_eq!(
+            resolve("workspace_write", pull, scope).err().unwrap().code,
+            "invalid_arguments"
+        );
         let write = |args| {
             resolve(
                 "workspace_write",
@@ -442,8 +452,8 @@ mod tests {
                 ("task_assign", scope.manages),
                 ("task_transfer", scope.manages),
                 ("session_start", scope.agent || scope.manages),
-                ("mailbox_reply", true),
-                ("wake_pull", true),
+                ("agent_list", true),
+                ("session_messages", true),
             ] {
                 assert_eq!(
                     index["tools"]

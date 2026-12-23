@@ -19,6 +19,6 @@
 {"task_id":"任务ID","assignments":[{"item_id":"复核事项ID","project_id":"项目ID","exclude_session_ids":["开发会话ID"]}]}
 ```
 
-逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行会话[读取并核验本轮原信](execution.md)才算接单，勿另发提醒。
+逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行会话读取并核验本轮原信（`guide=execution`）才算接单，勿另发提醒。
 
 自动派工仅在确认未发出时重试，限原项目，最多一次。收到异常通知用 `task_get` 核对 `dispatches` 和原会话状态。可能已发出时勿重投，尊重手动接管和草稿。

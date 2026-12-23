@@ -209,7 +209,7 @@ impl Due {
             Ok(Delivery::Submitted) => "已投递".to_owned(),
             Err(error) => format!("投递失败：{error}"),
             Ok(Delivery::Waiting(reason)) => {
-                // Avoid rotating the CLI/MCP revision every poll. A claim may
+                // Avoid rotating the MCP revision every poll. A claim may
                 // need undoing if ownership changed at the final write check.
                 let changed = db.write().execute(
                     "UPDATE session_schedules SET wake_at=CASE WHEN ?7 THEN NULL ELSE wake_at END,next_at=?1,finished=0,last_at=?2,last_result=?3

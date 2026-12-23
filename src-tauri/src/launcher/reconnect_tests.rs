@@ -76,10 +76,7 @@ fn reconnect_fixture(
         },
     )
     .unwrap();
-    registry
-        .attach(result.terminal_id.as_deref().unwrap())
-        .unwrap()
-        .summary
+    registry.attach(&result.terminal_id).unwrap().summary
 }
 
 fn controlled_reconnect_spawn(
@@ -100,14 +97,12 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
     let workspace = LaunchWorkspace::default();
     let registry = crate::terminal::TerminalRegistry::new(None);
     let expected = reconnect_fixture(&registry, &db, &sid);
-    let mut prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    prepared.embedded = true;
+    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
     let result = launcher
         .launch_prepared_with_in(
             &db,
             &prepared,
             &workspace,
-            |_| unreachable!("expected embedded launch"),
             |_| unreachable!("expected embedded launch"),
             Some(&crate::launcher::EmbeddedSpawn {
                 user_initiated: true,
@@ -134,13 +129,11 @@ fn reconnect_failure_keeps_the_stopped_terminal_and_releases_the_reservation() {
     let workspace = LaunchWorkspace::default();
     let registry = crate::terminal::TerminalRegistry::new(None);
     let expected = reconnect_fixture(&registry, &db, &sid);
-    let mut prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    prepared.embedded = true;
+    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
     let result = launcher.launch_prepared_with_in(
         &db,
         &prepared,
         &workspace,
-        |_| unreachable!("expected embedded launch"),
         |_| unreachable!("expected embedded launch"),
         Some(&crate::launcher::EmbeddedSpawn {
             user_initiated: true,
@@ -169,8 +162,7 @@ fn reconnect_validates_archive_state_before_stopping_the_terminal() {
     let workspace = LaunchWorkspace::default();
     let registry = crate::terminal::TerminalRegistry::new(None);
     let expected = reconnect_fixture(&registry, &db, &sid);
-    let mut prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    prepared.embedded = true;
+    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
     db.write()
         .execute("UPDATE sessions SET archived_at='now' WHERE id=?1", [&sid])
         .unwrap();
@@ -178,7 +170,6 @@ fn reconnect_validates_archive_state_before_stopping_the_terminal() {
         &db,
         &prepared,
         &workspace,
-        |_| unreachable!("expected embedded launch"),
         |_| unreachable!("expected embedded launch"),
         Some(&crate::launcher::EmbeddedSpawn {
             user_initiated: true,

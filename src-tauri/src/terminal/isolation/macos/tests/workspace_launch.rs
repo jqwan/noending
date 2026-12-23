@@ -692,8 +692,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             "external-mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
         ),
-        ("external-schedule", "【定时指令】\n\n外部测试"),
-        ("schedule", "【定时指令】\n\n本地验证"),
+        ("external-schedule", "【唤醒】"),
+        ("schedule", "【唤醒】"),
         ("work", order.as_str()),
     ] {
         // Keep the provider port, control socket, trust and client caches
@@ -759,7 +759,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                     .automatic_when_idle(
                         &db,
                         &stored.id,
-                        (case != "external-mail").then_some(prompt),
+                        // An automatic delivery must never put private schedule text in the turn.
+                        (case != "external-mail").then_some("private-schedule-body"),
                         || true,
                         || Ok(()),
                     )
@@ -1161,6 +1162,7 @@ fn check_codex_prompt(
             for line in fs::read_to_string(source.path()).unwrap().lines() {
                 let value: Value = serde_json::from_str(line).unwrap();
                 let item = &value["payload"];
+                assert!(!line.contains("private-schedule-body"));
                 if value["type"] == "response_item" && item["output"] == prompt {
                     assert_eq!(item["type"], "function_call_output");
                     assert_eq!(item["namespace"], "noending");
@@ -1272,6 +1274,29 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
             assert_eq!(entry["env_vars"].as_array().unwrap().len(), 3);
         }
         assert_eq!(fs::read_to_string(&src).unwrap(), original);
+
+        let state = state_under(&root, AgentTool::ClaudeCode);
+        let src = host.home.join(".claude.json");
+        let claude = json!({"mcpServers":{"keep":{"command":"unrelated"},"noending":{
+            "command":cmd,"args":["--home",home.root_str(),"mcp","serve"],
+            "env":{"NOENDING_EXTERNAL_HOST":"claude_code"}
+        }}});
+        fs::write(&src, claude.to_string()).unwrap();
+        workspace_trust::stage_for_home(
+            Some(&home),
+            AgentTool::ClaudeCode,
+            &host,
+            &root,
+            &state.user_home,
+            &state.tool_home,
+        )
+        .unwrap();
+        let staged: Value =
+            serde_json::from_slice(&fs::read(state.tool_home.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(staged["mcpServers"].get("noending").is_none(), managed);
+        assert_eq!(staged["mcpServers"]["keep"], claude["mcpServers"]["keep"]);
+        assert_eq!(fs::read_to_string(&src).unwrap(), claude.to_string());
 
         let state = state_under(&root, AgentTool::Antigravity);
         let rel = ".gemini/config/mcp_config.json";

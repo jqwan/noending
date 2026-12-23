@@ -12,6 +12,8 @@ vi.mock("../../api", () => ({
     backgroundRestart: vi.fn().mockResolvedValue(undefined),
     backgroundSetKeepRunning: vi.fn().mockResolvedValue(undefined),
     backgroundSetStartOnLogin: vi.fn().mockResolvedValue(undefined),
+    backgroundApproveUpgrade: vi.fn().mockResolvedValue(undefined),
+    backgroundRetryRecovery: vi.fn().mockResolvedValue(undefined),
     backgroundQuit: vi.fn().mockResolvedValue(undefined),
     getWorkspaceSettings: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
@@ -85,6 +87,7 @@ it("controls window close and OS login separately, and confirms the full shutdow
   fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
   fireEvent.click(screen.getByRole("button", { name: "确认退出" }));
   expect(api.backgroundQuit).toHaveBeenCalledTimes(1);
+  expect(api.backgroundQuit).toHaveBeenCalledWith(true, []);
 });
 
 it("confirms interruption of the reviewed terminals and keeps full quit separate", async () => {
@@ -103,6 +106,10 @@ it("confirms interruption of the reviewed terminals and keeps full quit separate
   expect(screen.getByTitle("abcdef123456").textContent).toContain("abcdef12");
   fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
   expect(screen.getByText(/正在运行的内嵌终端将结束/)).toBeTruthy();
+  const restore = screen.getByRole("checkbox", { name: /下次启动时恢复/ }) as HTMLInputElement;
+  expect(restore.checked).toBe(true);
+  fireEvent.click(restore);
+  expect(restore.checked).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   fireEvent.click(restart);
   expect(screen.getByRole("dialog", { name: "重启后台？" }).textContent).toContain("重启将结束 1 个内嵌终端");

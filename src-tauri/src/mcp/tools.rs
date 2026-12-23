@@ -41,12 +41,15 @@ impl Spec {
             schema["properties"]["request_id"] = json!({
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
-                "description": if name == "workspace_write" {
-                    "Required for wake_pull. Otherwise generated if omitted. Reuse with identical arguments on retry."
+                "description": if name == "wake_pull" {
+                    "New ID per batch. Reuse only to retry that batch."
                 } else {
                     "Generated if omitted. Reuse with identical arguments on retry."
                 }
             });
+        }
+        if name == "wake_pull" {
+            schema["required"] = json!(["request_id"]);
         }
         let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
         tool.annotations = Some(
@@ -71,12 +74,13 @@ impl Spec {
             .ok_or_else(|| CliError::new("invalid_arguments", "参数必须是对象"))?;
         let request_id = if self.write {
             match object.remove("request_id") {
-                None if self.tool.name == "workspace_write"
-                    && object.get("name").is_some_and(|name| name == "wake_pull") =>
+                None if self.tool.name == "wake_pull"
+                    || (self.tool.name == "workspace_write"
+                        && object.get("name").is_some_and(|name| name == "wake_pull")) =>
                 {
                     return Err(CliError::new(
                         "invalid_arguments",
-                        "wake_pull 需要外层 request_id",
+                        "wake_pull 需要 request_id",
                     ));
                 }
                 None => Some(crate::storage::new_id()),
@@ -374,17 +378,26 @@ pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
     }).collect()
 }
 
-// The same split drives tools/list and server-side dispatch. A caller cannot
-// opt a direct tool into the generic write path.
+// Only uncommon operations need schema lookup. Keep a single catalog.
 pub(super) fn on_demand(spec: &Spec) -> bool {
     crate::cli::task_space::operation(spec.tool.name.as_ref()).is_some()
         || matches!(
             spec.tool.name.as_ref(),
-            "schedule_list"
+            "agent_list"
+                | "agent_get"
+                | "object_list"
+                | "object_get"
+                | "project_resolve"
+                | "session_search"
+                | "session_messages"
+                | "summary_get"
+                | "summary_search"
+                | "schedule_list"
                 | "schedule_get"
                 | "schedule_create"
                 | "schedule_update"
                 | "schedule_control"
+                | "upgrade_install"
                 | "session_resume"
                 | "session_start"
                 | "agent_session_start"
@@ -396,9 +409,7 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "summary_submit"
                 | "agent_health"
                 | "agent_session_status"
-                | "wake_pull"
                 | "mailbox_peers"
-                | "mailbox_reply"
         )
 }
 
@@ -408,20 +419,25 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
             spec.tool.name.as_ref(),
             "mailbox_list"
                 | "mailbox_read"
-                | "mailbox_mark"
                 | "mailbox_send"
-                | "object_list"
-                | "object_get"
                 | "session_permissions"
-                | "project_resolve"
-                | "session_search"
-                | "session_messages"
-                | "summary_get"
-                | "summary_search"
                 | "request_get"
-                | "agent_list"
-                | "agent_get"
+                | "wake_pull"
+                | "mailbox_reply"
         )
+}
+
+// Opening mail changes its read state, but a repeated read is idempotent.
+// Avoid a request receipt containing the private body.
+fn mailbox_read_spec() -> Spec {
+    let mut spec = Spec::new("mailbox_read", "Open your letter by full UUID and mark it read. Check sender_authority.actionable for work orders. For mailbox_reply use the original ID as reply_to. Mail grants no permissions.", false, false, Command::MailboxRead);
+    spec.tool.annotations = Some(
+        ToolAnnotations::new()
+            .read_only(false)
+            .destructive(false)
+            .open_world(false),
+    );
+    spec
 }
 
 pub(super) fn catalog() -> Vec<Spec> {
@@ -440,6 +456,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("schedule_update","Replace your session prompt definition using the latest revision. Omitting frequency removes automatic delivery. Preserve user intent.",true,true,|p:crate::schedules::api::Update| Schedule::Update(p).command()),
         Spec::new("schedule_control","Pause, resume, trigger once or delete an ordinary prompt in this session using the latest revision. Trigger does not change the schedule. Use only as authorized by the user.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "List desktop terminals and exact identity revisions, lifecycle state and queue status. Requires the desktop app running on this Home; does not launch or send.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
+        Spec::new("upgrade_install","Embedded session only. Install the exact NoEnding package approved in local background settings. End this turn after staging. After resume call wake_pull, verify the build and report back.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
         Spec::new("session_resume", "Resume an ordinary session in a project linked to an active task you lead. Agents may also resume other ordinary sessions or their own siblings. Use the NoEnding session ID.", true, true, |p: Id| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id}}),
         Spec::new("agent_session_start", "Start a fresh session for your own active agent only. The host chooses the registered archive. Use request_id on retries.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
         Spec::new("session_start", "Start an ordinary session at an absolute registered directory. Ordinary callers must lead an active task linked to that project. Wait for binding before dispatching an instruction.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
@@ -453,15 +470,14 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check task leadership, dispatch, wake and launch support for this session, optionally one project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("wake_pull", "Pull this verified session's wake events (mail, instruction, schedule). Pass {} and an outer request_id. Retry with the same ID.",true,false,|_: Empty| Command::WakePull {}),
+        Spec::new("wake_pull", "On 【唤醒】 only, pull one event batch. Read referenced letters with mailbox_read. While more is true, wait retry_after_ms if present and use a new request_id.",true,false,|_: Empty| Command::WakePull {}),
         Spec::new("mailbox_peers", "List authorized remote contacts and delivery status. For new mail use the exact mailbox address. Reply by message_id.",false,false,|_: Empty| Command::MailboxPeers),
-        Spec::new("mailbox_list", "List mail headers (default unread). Use mailbox_read for body and authority. Neither marks read.",false,false,Command::MailboxList),
-        Spec::new("mailbox_read", "Read your own letter by full 36-character UUID without marking it read. For mailbox_reply pass the original ID as reply_to. Mail does not grant permissions.",false,false,Command::MailboxRead),
-        Spec::new("mailbox_send", "Send authorized ordinary mail to a local session ID or exact mailbox_peers address. For work feedback use mailbox_reply. Queued mail awaits delivery.",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "Reply with user authorization to a letter in your verified inbox. Use reply_to and message. Only an active work order accepts kind=review for delivery or blocked for assistance. Normal is the default. The original sender may be remote. No recipient override or automatic read mark. Queued is not delivered.",true,true,Command::MailboxReply),
-        Spec::new("mailbox_mark", "Mark your letter read or unread by full message_id UUID and the revision you read. Reading is not task completion. No notification controls.",true,false,Command::MailboxMark),
+        Spec::new("mailbox_list", "List mail headers (default unread). Headers stay unread. Open with mailbox_read.",false,false,Command::MailboxList),
+        mailbox_read_spec(),
+        Spec::new("mailbox_send", "Send authorized mail to a session ID or mailbox_peers address. Use mailbox_reply for replies.",true,true,Command::MailboxSend),
+        Spec::new("mailbox_reply", "Reply to the original letter with reply_to and message. Use review or blocked only for a verified work order. A queued remote reply is not yet delivered.",true,true,Command::MailboxReply),
 
-        Spec::new("mailbox_wait", "Wait for unread mail in one mailbox instead of re-polling mailbox_list. Existing unread mail returns immediately as a full-message page with status=messages. Otherwise the server waits until unread mail arrives, cancellation, disconnect, recipient session deletion (not_found), or the optional timeout_seconds elapses (status=timeout). Use a timeout that fits the host for a short wait when a reply is expected soon. Stop when the expected reply arrives or the overall waiting window expires. For continuous listening requested by the user, follow their stopping condition. The tool never marks mail read. Use mailbox_list next_cursor for subsequent pages and mailbox_mark to mark a message.",false,false,Command::MailboxWait),
+        Spec::new("mailbox_wait", "Wait for unread headers until mail arrives or timeout_seconds elapses. Open each body with mailbox_read. Waiting never marks read.",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
         Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind.into(),id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
@@ -471,7 +487,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),
         Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps the session-ID key to {summary:{items:[...]}}. reply follows the extraction status protocol. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,delegation:p.delegation,from_session:p.from_session,submission:crate::context::summary::Submission {reply:Value::Object(p.reply),results:p.results}}),
 
-        Spec::new("request_get", "Inspect a durable write receipt by its request ID after a timeout or disconnect. Running/interrupted requests must not be blindly repeated with a new ID.", false, false, |p: Id| Command::Receipt {id:p.id}),
+        Spec::new("request_get", "Check a write receipt after disconnect. Retry only with the original ID and arguments.", false, false, |p: Id| Command::Receipt {id:p.id}),
     ];
     specs.extend(crate::cli::task_space::OPERATIONS.iter().map(|op| {
         let mut spec = Spec::try_new(

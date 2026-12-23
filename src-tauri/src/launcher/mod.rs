@@ -127,8 +127,6 @@ pub struct PreparedLaunch {
     pub runtime_override: Option<AgentRuntimeOverrides>,
     /// Desktop route selected for the root member's source format.
     pub desktop_open: Option<DesktopResume>,
-    /// Run the CLI in an embedded terminal. Desktop routes take precedence.
-    pub embedded: bool,
     /// User-provided first message or follow-up.
     pub initial_message: Option<String>,
     pub(crate) work: Option<crate::workspace::dispatch::Delivery>,
@@ -146,11 +144,7 @@ pub struct LaunchResult {
     pub terminal_id: Option<String>,
 }
 
-/// The embedded spawn step made available to `launch_prepared`: the backend
-/// terminal registry plus the spawn function (`crate::terminal::spawn_embedded`
-/// in production, a fake in tests). `None` means this launch path has no
-/// embedded surface at all — an `embedded` prepared launch must then be
-/// refused, never silently downgraded to an external window.
+/// A terminal launch requires a registry. Desktop URI dispatch does not.
 pub struct EmbeddedSpawn<'a> {
     pub registry: &'a crate::terminal::TerminalRegistry,
     pub reconnect: Option<&'a crate::terminal::TerminalSummary>,
@@ -219,7 +213,6 @@ impl SessionLauncher {
             runtime,
             runtime_override: runtime_override.map(AgentRuntimeOverrides::normalized),
             desktop_open: None,
-            embedded: false,
             initial_message: None,
             state_fingerprint: fingerprint,
         })
@@ -302,7 +295,6 @@ impl SessionLauncher {
             // terminal registry for the double-open refusal); a launcher-level
             // prepare resolves the route only, and embedded rides the same
             // terminal route as the default.
-            embedded: false,
             initial_message: None,
             state_fingerprint: fingerprint,
         })
@@ -333,28 +325,17 @@ impl SessionLauncher {
             db,
             prepared,
             workspace,
-            crate::platform::launcher::launch,
             crate::platform::launcher::open_uri,
             embedded,
         )
     }
 
-    /// `launch_prepared` with the *process spawn* steps injected.
-    ///
-    /// The injected functions replace ONLY the OS calls: `spawn` opens a
-    /// terminal and runs the agent tool CLI, `open` dispatches a desktop-open URI
-    /// (deep link / app activation). Every integrity gate stays on the same
-    /// path, including the state fingerprint check.
-    ///
-    /// Exists so integration tests can drive the whole
-    /// prepare → launch_prepared chain without opening a real Terminal
-    /// window or activating a real desktop app on the developer's machine.
+    /// Tests inject desktop URI handling alongside the embedded PTY.
     pub fn launch_prepared_with_in(
         &self,
         db: &Db,
         prepared: &PreparedLaunch,
         workspace: &LaunchWorkspace,
-        spawn: fn(&AgentToolCommand) -> Result<crate::platform::launcher::LaunchOutcome>,
         open: fn(&str) -> Result<()>,
         embedded: Option<&EmbeddedSpawn<'_>>,
     ) -> Result<LaunchResult> {
@@ -381,7 +362,7 @@ impl SessionLauncher {
         // whatever Settings holds right now.
         let mut runtime_opts = prepared.runtime.exec_options();
 
-        let mut initial = prepared
+        let initial = prepared
             .initial_message
             .as_deref()
             .filter(|m| !m.trim().is_empty())
@@ -417,43 +398,30 @@ impl SessionLauncher {
             // An embedded NEW launch spawns into NoEnding's own PTY with no
             // session identity yet: the registry entry starts unbound and
             // binds when discovery supplies the same native identity
-            // (prespecified or reported by the agent tool). External
-            // spawns stay the default when no embedded surface is provided.
-            let outcome = if prepared.embedded {
-                let embedded =
-                    embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
-                (embedded.spawn)(
-                    &cmd,
-                    &crate::terminal::EmbeddedTarget {
-                        registry: embedded.registry,
-                        user_initiated: embedded.user_initiated,
-                        session_id: None,
-                        launch_agent_id,
-                        require_cwd: true,
-                        root_native_session_id: expected_root_session_id.as_deref(),
-                        agent: prepared.agent,
-                    },
-                )?
-            } else {
-                spawn(&cmd)?
-            };
-
-            if let Some(file) = initial.as_mut().and_then(|m| m.file.take()) {
-                if let Some(id) = outcome.terminal_id.as_deref() {
-                    if let Some(embedded) = embedded {
-                        embedded.registry.retain_runtime_file(id, file)?;
-                    } else {
-                        file.keep();
-                    }
-                } else {
-                    file.keep();
-                }
+            // (prespecified or reported by the agent tool).
+            let embedded = embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
+            let outcome = (embedded.spawn)(
+                &cmd,
+                &crate::terminal::EmbeddedTarget {
+                    registry: embedded.registry,
+                    user_initiated: embedded.user_initiated,
+                    session_id: None,
+                    launch_agent_id,
+                    require_cwd: true,
+                    root_native_session_id: expected_root_session_id.as_deref(),
+                    agent: prepared.agent,
+                },
+            )?;
+            if let Some(file) = initial.and_then(|m| m.file) {
+                embedded
+                    .registry
+                    .retain_runtime_file(&outcome.terminal_id, file)?;
             }
             Ok(LaunchResult {
                 launched_via: outcome.launched_via,
                 command_line: public_command_line.unwrap_or(outcome.command_line),
                 note: "已启动会话。".into(),
-                terminal_id: outcome.terminal_id,
+                terminal_id: Some(outcome.terminal_id),
             })
         } else {
             let session_id = prepared
@@ -512,95 +480,81 @@ impl SessionLauncher {
                     }
                     display.display()
                 });
-            // The embedded flag is the frozen preview fact; the spawn surface
-            // must exist to honor it. No silent downgrade to an external
-            // window: the user previewed "inside NoEnding".
-            let outcome = if prepared.embedded {
-                let embedded =
-                    embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
-                // Discovery may already have ingested a NEW terminal's
-                // session. Resolve that binding before atomically reserving
-                // this resume, and hold the reservation through spawn and
-                // registry registration to exclude concurrent resumes.
-                embedded.registry.bind_discovered(db);
-                let reservation = if let Some(expected) = embedded.reconnect {
-                    embedded.registry.reserve_reconnect(expected, session_id)?
-                } else {
-                    embedded.registry.reserve_resume(session_id)?
-                };
-                // The embedded tool may use an isolated CODEX_HOME. Check
-                // the native writer again after reserving a new terminal.
-                if embedded.reconnect.is_none()
-                    && crate::adapters::codex::inbox::loaded(&session)?.is_some()
-                {
-                    return Err(crate::error::AppError::SessionOccupied(
-                        "该会话已在外部 Codex 中打开，请先在原处结束会话再续接",
-                    ));
-                }
-                if embedded.reconnect.is_none()
-                    && crate::adapters::antigravity::cli_writer_active(&session)?
-                {
-                    return Err(crate::error::AppError::SessionOccupied(
-                        "该会话已在外部 Antigravity CLI 中打开，请先在原处结束会话再续接",
-                    ));
-                }
-                if let Some(work) = &prepared.work {
-                    if work.target_session_id != session_id
-                        || work.native_id != session.root_native_session_id
-                        || work.tool != session.agent.as_str()
-                    {
-                        return Err(other("工作指令的目标已变化"));
-                    }
-                    if matches!(session.agent, AgentTool::ClaudeCode | AgentTool::Pi)
-                        && !matches!(crate::platform::work_presence::Writers::inspect(embedded.registry), Ok(w) if !w.busy(&session))
-                    {
-                        return Err(crate::error::AppError::SessionOccupied(
-                            "无法排除外部工具占用原会话",
-                        ));
-                    }
-                    // The durable claim is made after platform preparation.
-                    if !crate::workspace::dispatch::eligible(db, work)? {
-                        return Err(other("用户已退出托管"));
-                    }
-                }
-                let outcome = (embedded.spawn)(
-                    &cmd,
-                    &crate::terminal::EmbeddedTarget {
-                        registry: embedded.registry,
-                        user_initiated: embedded.user_initiated,
-                        session_id: Some(session_id),
-                        launch_agent_id: None,
-                        require_cwd: true,
-                        root_native_session_id: Some(&session.root_native_session_id),
-                        agent: session.agent,
-                    },
-                )?;
-                reservation.finish_reconnect();
-                outcome
+            let embedded = embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
+            // Discovery may already have ingested a NEW terminal's
+            // session. Resolve that binding before atomically reserving
+            // this resume, and hold the reservation through spawn and
+            // registry registration to exclude concurrent resumes.
+            embedded.registry.bind_discovered(db);
+            let reservation = if let Some(expected) = embedded.reconnect {
+                embedded.registry.reserve_reconnect(expected, session_id)?
             } else {
-                spawn(&cmd)?
+                embedded.registry.reserve_resume(session_id)?
             };
-
-            if let Some(file) = initial.as_mut().and_then(|m| m.file.take()) {
-                if let Some(id) = outcome.terminal_id.as_deref() {
-                    if let Some(embedded) = embedded {
-                        embedded.registry.retain_runtime_file(id, file)?;
-                    } else {
-                        file.keep();
-                    }
-                } else {
-                    file.keep();
+            // The embedded tool may use an isolated CODEX_HOME. Check
+            // the native writer again after reserving a new terminal.
+            if embedded.reconnect.is_none()
+                && crate::adapters::codex::inbox::loaded(&session)?.is_some()
+            {
+                return Err(crate::error::AppError::SessionOccupied(
+                    "该会话已在外部 Codex 中打开，请先在原处结束会话再续接",
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            if embedded.reconnect.is_none() && crate::external_session::claude_loaded(&session) {
+                return Err(crate::error::AppError::SessionOccupied(
+                    "该会话已在外部 Claude Code 中打开，请先在原处结束会话再续接",
+                ));
+            }
+            if embedded.reconnect.is_none()
+                && crate::adapters::antigravity::cli_writer_active(&session)?
+            {
+                return Err(crate::error::AppError::SessionOccupied(
+                    "该会话已在外部 Antigravity CLI 中打开，请先在原处结束会话再续接",
+                ));
+            }
+            if let Some(work) = &prepared.work {
+                if work.target_session_id != session_id
+                    || work.native_id != session.root_native_session_id
+                    || work.tool != session.agent.as_str()
+                {
+                    return Err(other("工作指令的目标已变化"));
                 }
+                if matches!(session.agent, AgentTool::ClaudeCode | AgentTool::Pi)
+                    && !matches!(crate::platform::work_presence::Writers::inspect(embedded.registry), Ok(w) if !w.busy(&session))
+                {
+                    return Err(crate::error::AppError::SessionOccupied(
+                        "无法排除外部工具占用原会话",
+                    ));
+                }
+                // The durable claim is made after platform preparation.
+                if !crate::workspace::dispatch::eligible(db, work)? {
+                    return Err(other("用户已退出托管"));
+                }
+            }
+            let outcome = (embedded.spawn)(
+                &cmd,
+                &crate::terminal::EmbeddedTarget {
+                    registry: embedded.registry,
+                    user_initiated: embedded.user_initiated,
+                    session_id: Some(session_id),
+                    launch_agent_id: None,
+                    require_cwd: true,
+                    root_native_session_id: Some(&session.root_native_session_id),
+                    agent: session.agent,
+                },
+            )?;
+            reservation.finish_reconnect();
+            if let Some(file) = initial.and_then(|m| m.file) {
+                embedded
+                    .registry
+                    .retain_runtime_file(&outcome.terminal_id, file)?;
             }
             Ok(LaunchResult {
                 launched_via: outcome.launched_via,
                 command_line: public_command_line.unwrap_or(outcome.command_line),
-                note: if prepared.embedded {
-                    "已在内嵌终端恢复该会话。".into()
-                } else {
-                    "已直接在原工作目录恢复该会话。".into()
-                },
-                terminal_id: outcome.terminal_id,
+                note: "已在内嵌终端恢复该会话。".into(),
+                terminal_id: Some(outcome.terminal_id),
             })
         }
     }

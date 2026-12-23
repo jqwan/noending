@@ -135,7 +135,7 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
     let result = fence
         .launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target)
         .unwrap();
-    let id = result.terminal_id.unwrap();
+    let id = result.terminal_id;
     let start = Instant::now();
     loop {
         let snapshot = registry.attach(&id).unwrap();
@@ -281,8 +281,7 @@ exit $LASTEXITCODE
             &registry,
         )
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
     let start = Instant::now();
     loop {
         let snapshot = registry.attach(&id).unwrap();
@@ -351,8 +350,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     let id = fence
         .launch(&cmd, worker, &host, &target)
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
     take_over(&registry, &db, &id);
     let mut owner = Some(fence);
     let start = Instant::now();
@@ -411,8 +409,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     let id = recovered
         .launch(&listening, worker, &host, &target)
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
     let start = Instant::now();
     let mut sent = false;
     let mut child = None;
@@ -572,8 +569,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         let id = fence
             .launch(&tool, worker, &host, &target)
             .unwrap()
-            .terminal_id
-            .unwrap();
+            .terminal_id;
         let start = Instant::now();
         let mut switched = false;
         let mut requested = false;
@@ -755,7 +751,6 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
             .launch(&cmd, worker, &host, &target)
             .unwrap()
             .terminal_id
-            .unwrap()
     };
     let wait = |id: &str, expected: &str| {
         let start = Instant::now();
@@ -880,8 +875,7 @@ trust_level="trusted"
             &registry,
         )
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
 
     let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
     fn find(p: &Path) -> Option<std::path::PathBuf> {
@@ -938,8 +932,7 @@ trust_level="trusted"
             &registry,
         )
         .unwrap()
-        .terminal_id
-        .unwrap();
+        .terminal_id;
 
     registry.initialize_mailboxes(&db).unwrap();
     db.mailbox_send("test", None, "fixture").unwrap();
@@ -1069,8 +1062,7 @@ fn main() {
                 &registry,
             )
             .unwrap()
-            .terminal_id
-            .unwrap();
+            .terminal_id;
         let deadline = Instant::now() + Duration::from_secs(25);
         while registry.attach(&id).unwrap().summary.live {
             assert!(Instant::now() < deadline);

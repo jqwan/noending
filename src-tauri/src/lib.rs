@@ -32,6 +32,8 @@ pub mod workspace;
 
 use tauri::{Emitter, Manager};
 
+pub use background::upgrade::run_helper as run_upgrade_helper;
+
 pub fn run() {
     let quiet =
         std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(platform::login::ARG));
@@ -245,6 +247,8 @@ pub fn run() {
             background::background_set_start_on_login,
             background::background_restart,
             background::background_quit,
+            background::upgrade::background_approve_upgrade,
+            background::recovery::background_retry_recovery,
             commands::skills::list_skills,
             commands::skills::list_skill_catalog,
             commands::skills::get_skill_detail,

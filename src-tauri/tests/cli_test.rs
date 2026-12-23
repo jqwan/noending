@@ -8,6 +8,7 @@ use std::{
     process::Command,
     sync::Arc,
 };
+use support::mcp::Client;
 
 struct Fixture {
     root: PathBuf,
@@ -91,6 +92,12 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         assert!(success);
         assert_eq!(help["schema_version"], 1);
         assert_eq!(help["ok"], true);
+        let (success, guide) = f.run(Path::new(exe), &["guide", "tasks"]);
+        assert!(success, "{guide}");
+        assert_eq!(guide["data"]["body"], include_str!("../guides/tasks.md"));
+        let (success, error) = f.run(Path::new(exe), &["guide", "../AGENTS.md"]);
+        assert!(!success);
+        assert_eq!(error["error"]["code"], "invalid_arguments");
         let (success, status) = f.run(Path::new(exe), &["status"]);
         assert!(success);
         assert_eq!(status["data"]["connected"], true);
@@ -101,20 +108,18 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
             .unwrap()
             .iter()
             .any(|capability| capability == "dispatch"));
-        let (success, freshness) = f.run(Path::new(exe), &["freshness"]);
-        assert!(success, "{freshness}");
-        assert_eq!(freshness["data"]["id"], "manager");
-        let (success, error) = f.run(Path::new(exe), &["session", "delete", "unknown"]);
-        assert!(!success);
-        assert_eq!(error["ok"], false);
-        assert_eq!(error["error"]["code"], "invalid_arguments");
-        let (success, summary_help) = f.run(Path::new(exe), &["summary", "--help"]);
-        assert!(success);
-        let usage = summary_help["data"]["usage"].as_array().unwrap();
-        assert!(usage
-            .iter()
-            .any(|entry| entry.as_str().unwrap().starts_with("ne summary context ")));
         for args in [
+            &["summary", "--help"][..],
+            &["session", "messages", "x"],
+            &["agent", "self"],
+            &["search", "--query", "x"],
+            &["project", "list"],
+            &["schedule", "list"],
+            &["task", "list"],
+            &["freshness"],
+            &["wake", "pull", "--request-id", "a"],
+            &["mailbox", "list"],
+            &["request", "show", "a"],
             &["extraction", "--help"][..],
             &["--connection", "unused", "extraction", "inputs"],
             &["--connection", "unused", "status"],
@@ -124,149 +129,64 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
             assert_eq!(error["error"]["code"], "invalid_arguments");
         }
     }
-    // Native executable arguments retain multiline content on both platforms.
+    let mut client = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
+    let mut desktop = Client::for_session(env!("CARGO_BIN_EXE_noending"), &f.home.root, "manager");
+    assert_eq!(client.ok("freshness", json!({}))["id"], "manager");
     let content = "literal $() `text`\n中文 ' quotes";
-    let (_, added) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &[
-            "task",
-            "create",
-            "--input",
-            &json!({"title":content,"description":"","project_ids":[]}).to_string(),
-            "--request-id",
-            "task-process",
-        ],
-    );
+    let args =
+        json!({"title":content,"description":"clear","project_ids":[],"request_id":"task-process"});
+    let task = client.ok("task_create", args.clone());
+    let id = task["task_id"].as_str().unwrap();
+    assert_eq!(desktop.ok("task_create", args)["task_id"], id);
     assert_eq!(
-        f.db.as_ref()
-            .unwrap()
-            .get_workstream(added["data"]["task_id"].as_str().unwrap())
-            .unwrap()
-            .unwrap()
-            .title,
-        content
+        client.ok("request_get", json!({"id":"task-process"}))["response"]["data"]["task_id"],
+        id
     );
-    let (success, repeated) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_noending")),
-        &[
-            "task",
-            "create",
-            "--input",
-            &json!({"title":content,"description":"","project_ids":[]}).to_string(),
-            "--request-id",
-            "task-process",
-        ],
+    let update = desktop.call(
+        "task_update",
+        json!({"task_id":id,"description":"","version":1,"request_id":"process-clear"}),
     );
-    assert!(success);
-    assert_eq!(repeated["data"]["task_id"], added["data"]["task_id"]);
-    let (success, receipt) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &["request", "show", "task-process"],
-    );
-    assert!(success);
-    assert_eq!(
-        receipt["data"]["response"]["data"]["task_id"],
-        added["data"]["task_id"]
-    );
-    assert_eq!(
-        f.db.as_ref().unwrap().list_workstreams(None).unwrap().len(),
-        1
-    );
-    let (success, created) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &[
-            "task",
-            "create",
-            "--input",
-            r#"{"title":"ProcessTask","description":"Clear me","project_ids":[]}"#,
-        ],
-    );
-    assert!(success);
-    let tid = created["data"]["task_id"].as_str().unwrap();
-    let (success, updated) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_noending")),
-        &[
-            "task",
-            "update",
-            tid,
-            "--input",
-            r#"{"description":"","version":1}"#,
-            "--request-id",
-            "process-clear",
-        ],
-    );
-    assert!(success);
-    assert_eq!(updated["data"]["request_id"], "process-clear");
-    let persisted = f.db.as_ref().unwrap().get_workstream(tid).unwrap().unwrap();
-    assert_eq!(persisted.title, "ProcessTask");
+    assert_eq!(update["request_id"], "process-clear", "{update}");
+    let persisted = f.db.as_ref().unwrap().get_workstream(id).unwrap().unwrap();
+    assert_eq!(persisted.title, content);
     assert_eq!(persisted.description, "");
 }
+
 #[test]
-fn task_project_options_preserve_multiple_projects_and_reject_ambiguous_filters() {
+fn task_project_updates_preserve_multiple_projects_and_reject_stale_versions() {
     let f = Fixture::managed();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let mut projects = Vec::new();
-    for name in ["first", "second"] {
-        let path = f.root.join(name);
-        std::fs::create_dir_all(&path).unwrap();
-        let registered = support::register_directory(f.db.as_ref().unwrap(), &f.home, &path);
-        projects.push(registered.project_id);
-    }
-    let (ok, created) = f.run(
-        exe,
-        &[
-            "task",
-            "create",
-            "--input",
-            &json!({"title":"Cross-project review","description":"verify","project_ids":projects})
-                .to_string(),
-        ],
-    );
-    assert!(ok, "{created}");
-    let task = created["data"]["task_id"].as_str().unwrap();
+    let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
+    let projects: Vec<_> = ["first", "second"]
+        .map(|name| {
+            let path = f.root.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            support::register_directory(f.db.as_ref().unwrap(), &f.home, &path).project_id
+        })
+        .into();
+    let task = c.ok(
+        "task_create",
+        json!({"title":"review","description":"verify","project_ids":projects}),
+    )["task_id"]
+        .clone();
     for (version, linked) in [(1, &projects[..1]), (2, &projects[..])] {
-        let (ok, result) = f.run(
-            exe,
-            &[
-                "task",
-                "update",
-                task,
-                "--input",
-                &json!({"version":version,"project_ids":linked}).to_string(),
-            ],
+        c.ok(
+            "task_update",
+            json!({"task_id":task,"version":version,"project_ids":linked}),
         );
-        assert!(ok, "{result}");
-        let (ok, view) = f.run(exe, &["task", "show", task]);
-        assert!(ok, "{view}");
         let mut expected = linked.to_vec();
         expected.sort();
-        assert_eq!(view["data"]["project_ids"], json!(expected));
+        assert_eq!(
+            c.ok("task_get", json!({"task_id":task}))["project_ids"],
+            json!(expected)
+        );
     }
-    let (ok, stale) = f.run(
-        exe,
-        &[
-            "task",
-            "update",
-            task,
-            "--input",
-            r#"{"version":1,"project_ids":[]}"#,
-        ],
+    assert_eq!(
+        c.call(
+            "task_update",
+            json!({"task_id":task,"version":1,"project_ids":[]})
+        )["error"]["code"],
+        "version_conflict"
     );
-    assert!(!ok);
-    assert_eq!(stale["error"]["code"], "version_conflict");
-    let (ok, ambiguous) = f.run(
-        exe,
-        &[
-            "task",
-            "list",
-            "--project",
-            &projects[0],
-            "--project",
-            &projects[1],
-        ],
-    );
-    assert!(!ok, "{ambiguous}");
-    assert_eq!(ambiguous["error"]["code"], "invalid_arguments");
 }
 
 #[test]
@@ -430,33 +350,19 @@ fn workspace_launchers_use_their_explicit_home_and_literal_arguments() {
         Path::new(env!("CARGO_BIN_EXE_ne")),
     )
     .unwrap();
-    // Batch files cannot carry CR/LF arguments; the native entries cover those above.
     let content = "literal $() `text` 中文 ' quotes";
     for name in ["ne", "noending"] {
         let mut command = installed_command(&directory, name);
         support::session_credentials(&mut command, "manager");
-        let output = command
-            .args([
-                "task",
-                "create",
-                "--input",
-                &json!({"title":content,"description":"","project_ids":[]}).to_string(),
-                "--request-id",
-                "assistant-launcher",
-            ])
-            .env("NOENDING_HOME", f.root.join("wrong-home"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        command
+            .args(["mcp", "serve"])
+            .env("NOENDING_HOME", f.root.join("wrong-home"));
+        let mut c = Client::start(command);
+        let result=c.ok("task_create",json!({"title":content,"description":"","project_ids":[],"request_id":"assistant-launcher"}));
         assert_eq!(
             f.db.as_ref()
                 .unwrap()
-                .get_workstream(result["data"]["task_id"].as_str().unwrap())
+                .get_workstream(result["task_id"].as_str().unwrap())
                 .unwrap()
                 .unwrap()
                 .title,
@@ -468,7 +374,6 @@ fn workspace_launchers_use_their_explicit_home_and_literal_arguments() {
         1
     );
 }
-
 #[test]
 fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes() {
     let f = Fixture::new();
@@ -496,61 +401,30 @@ fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes
     isolated.ensure_dirs().unwrap();
     support::workspace_manager(&Db::open(&isolated.db_path).unwrap(), &isolated, "manager");
     let _host = support::session_desktop(&isolated, &["manager"]);
-    let mut f = f;
-    f.actor = Some("manager".into());
-    let children: Vec<_> = (0..6)
+    let request = json!({"title":"One durable task","description":"","project_ids":[],"request_id":"parallel-task"});
+    let attempts: Vec<_> = (0..6)
         .map(|_| {
-            support::command_as(env!("CARGO_BIN_EXE_ne"), "manager")
-                .arg("--home")
-                .arg(&home)
-                .args([
-                    "task",
-                    "create",
-                    "--input",
-                    r#"{"title":"One durable task","description":"","project_ids":[]}"#,
-                    "--request-id",
-                    "parallel-task",
-                ])
-                .env("NOENDING_HOME", &f.home.root)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap()
+            let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &home, "manager");
+            let args = request.clone();
+            std::thread::spawn(move || c.call("task_create", args))
         })
         .collect();
     let mut completed = Vec::new();
-    for child in children {
-        let output = child.wait_with_output().unwrap();
-        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        if output.status.success() {
-            completed.push(value["data"]["task_id"].as_str().unwrap().to_owned());
+    for attempt in attempts {
+        let value = attempt.join().unwrap();
+        if value["ok"] == true {
+            completed.push(value["data"]["task_id"].clone())
         } else {
-            assert_eq!(value["error"]["code"], "request_running", "{value}");
+            assert_eq!(value["error"]["code"], "request_running", "{value}")
         }
     }
     assert!(!completed.is_empty());
-    let (success, replay) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_noending")),
-        &[
-            "--home",
-            home.to_str().unwrap(),
-            "task",
-            "create",
-            "--input",
-            r#"{"title":"One durable task","description":"","project_ids":[]}"#,
-            "--request-id",
-            "parallel-task",
-        ],
-    );
-    assert!(success, "{replay}");
+    let mut c = Client::for_session(env!("CARGO_BIN_EXE_noending"), &home, "manager");
+    let replay = c.ok("task_create", request);
     for id in completed {
-        assert_eq!(replay["data"]["task_id"], id);
+        assert_eq!(id, replay["task_id"]);
     }
-    let (success, listed) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &["--home", home.to_str().unwrap(), "task", "list"],
-    );
-    assert!(success, "{listed}");
+    let listed = c.call("task_list", json!({}));
     assert_eq!(listed["data"]["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["data"]["items"][0]["title"], "One durable task");
     assert!(f
@@ -604,7 +478,8 @@ fn explicit_sync_ingests_only_the_selected_source_then_refreshes_one_session() {
     })
     .unwrap();
     let _host = support::session_desktop(&f.home, &[sid]);
-    let (_, view) = f.run_as(exe, &["session", "show", sid], Some(sid));
+    let mut c = Client::for_session(exe, &f.home.root, sid);
+    let view = c.call("object_get", json!({"kind":"session","id":sid}));
     assert_eq!(view["data"]["working_directory"], cwd.to_str().unwrap());
     assert_eq!(view["data"]["project_id"], project.project_id);
     let mut file = std::fs::OpenOptions::new()
@@ -613,16 +488,16 @@ fn explicit_sync_ingests_only_the_selected_source_then_refreshes_one_session() {
         .unwrap();
     writeln!(file, "{}", message("m2", "New memory")).unwrap();
     drop(file);
-    let (_, old) = f.run_as(exe, &["session", "messages", sid], Some(sid));
+    let old = c.call("session_messages", json!({"id":sid}));
     assert_eq!(old["data"]["through_sequence"], 1);
     assert_eq!(noending::ingestion::refresh_session(db, sid).unwrap(), 1);
-    let (_, latest) = f.run_as(exe, &["session", "messages", sid], Some(sid));
+    let latest = c.call("session_messages", json!({"id":sid}));
     assert_eq!(latest["data"]["through_sequence"], 2);
     assert_eq!(latest["data"]["messages"][1]["content"], "New memory");
 }
 
 #[test]
-fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database() {
+fn desktop_observer_sees_mcp_commits_and_cli_preserves_an_unsupported_database() {
     use std::time::Duration;
     let f = Fixture::managed();
     let (send, receive) = std::sync::mpsc::channel();
@@ -632,16 +507,10 @@ fn desktop_observer_sees_cli_commits_and_cli_preserves_an_unsupported_database()
     });
     db.set_setting("local-change", "desktop").unwrap();
     assert!(receive.recv_timeout(Duration::from_millis(650)).is_err());
-    let (success, added) = f.run(
-        Path::new(env!("CARGO_BIN_EXE_ne")),
-        &[
-            "task",
-            "create",
-            "--input",
-            r#"{"title":"Visible outside the CLI","description":"","project_ids":[]}"#,
-        ],
+    Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager").ok(
+        "task_create",
+        json!({"title":"Visible outside the CLI","description":"","project_ids":[]}),
     );
-    assert!(success, "{added}");
     receive
         .recv_timeout(Duration::from_secs(5))
         .expect("desktop refresh after external commit");
@@ -734,10 +603,16 @@ exit 1
     assert!(!model_started.exists());
 }
 
+fn rpc(client: &mut Client, name: &str, args: Value) -> (bool, Value) {
+    let result = client.call(name, args);
+    (result["ok"] == true, result)
+}
+
 #[test]
-fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_records() {
+fn project_resolution_uses_explicit_directory_and_nearest_registered_path_without_creating_records()
+{
     let f = Fixture::managed();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
     let outer = f.root.join("outer");
     let inner = outer.join("inner");
     let nested = inner.join("src/components");
@@ -746,25 +621,15 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     support::register_directory(db, &f.home, &outer);
     let second = support::register_directory(db, &f.home, &inner);
     let pid = second.project_id.as_str();
-    let (success, exact) = f.run(
-        exe,
-        &["project", "resolve", "--path", inner.to_str().unwrap()],
+    let (success, exact) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":inner.to_str().unwrap()}),
     );
     assert!(success, "{exact}");
     assert_eq!(exact["data"]["project"]["id"], pid);
     assert_eq!(exact["data"]["matched_by"], "exact_path");
-    let output = support::command_as(exe, "manager")
-        .args(["project", "resolve"])
-        .current_dir(&nested)
-        .env("NOENDING_HOME", &f.home.root)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = c.call("project_resolve", json!({"path":nested}));
     // Windows can report the working directory with its 8.3 spelling.
     let query_path = result["data"]["query_path"].as_str().unwrap();
     assert_eq!(
@@ -775,51 +640,49 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
     assert_eq!(result["data"]["matched_path"], inner.to_str().unwrap());
     assert_eq!(result["data"]["matched_by"], "ancestor_path");
     noending::workspace::project::set_project_archived(db, pid, true).unwrap();
-    let (_, archived) = f.run(
-        exe,
-        &["project", "resolve", "--path", nested.to_str().unwrap()],
+    let (_, archived) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":nested.to_str().unwrap()}),
     );
     assert_eq!(archived["error"]["code"], "permission_denied");
     assert_eq!(
-        f.run(exe, &["project", "show", pid]).1["error"]["code"],
+        rpc(&mut c, "object_get", json!({"kind":"project","id":pid})).1["error"]["code"],
         "permission_denied"
     );
     noending::workspace::project::set_project_archived(db, pid, false).unwrap();
-    let (_, unchanged) = f.run(exe, &["project", "show", pid]);
+    let (_, unchanged) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
     assert_eq!(unchanged["data"]["paths"].as_array().unwrap().len(), 1);
     assert_eq!(
         unchanged["data"]["paths"][0]["canonical_path"],
         inner.to_str().unwrap()
     );
-    let (_, unknown) = f.run(
-        exe,
-        &["project", "resolve", "--path", f.root.to_str().unwrap()],
+    let (_, unknown) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":f.root.to_str().unwrap()}),
     );
     assert_eq!(unknown["data"]["found"], false);
-    let (success, reserved) = f.run(
-        exe,
-        &[
-            "project",
-            "resolve",
-            "--path",
-            f.home.data_dir.to_str().unwrap(),
-        ],
+    let (success, reserved) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":f.home.data_dir.to_str().unwrap()}),
     );
     assert!(success);
     assert_eq!(reserved["data"]["found"], false);
     assert_eq!(reserved["data"]["reason"], "not_registered");
-    let (success, missing) = f.run(
-        exe,
-        &[
-            "project",
-            "resolve",
-            "--path",
-            f.root.join("missing").to_str().unwrap(),
-        ],
+    let (success, missing) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":f.root.join("missing").to_str().unwrap()}),
     );
     assert!(!success);
     assert_eq!(missing["error"]["code"], "invalid_arguments");
-    let (_, projects) = f.run(exe, &["project", "list", "--scope", "all"]);
+    let (_, projects) = rpc(
+        &mut c,
+        "object_list",
+        json!({"kind":"project","scope":"all"}),
+    );
     assert!(projects["data"]["items"]
         .as_array()
         .unwrap()
@@ -832,15 +695,17 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
         std::os::unix::fs::symlink(&inner, &alias).unwrap();
         std::os::unix::fs::symlink(&inner, &query).unwrap();
         support::register_directory(db, &f.home, &alias);
-        let (_, ambiguous) = f.run(
-            exe,
-            &["project", "resolve", "--path", query.to_str().unwrap()],
+        let (_, ambiguous) = rpc(
+            &mut c,
+            "project_resolve",
+            json!({"path":query.to_str().unwrap()}),
         );
         assert_eq!(ambiguous["data"]["found"], false);
         assert_eq!(ambiguous["data"]["reason"], "ambiguous_paths");
-        let (_, explicit) = f.run(
-            exe,
-            &["project", "resolve", "--path", inner.to_str().unwrap()],
+        let (_, explicit) = rpc(
+            &mut c,
+            "project_resolve",
+            json!({"path":inner.to_str().unwrap()}),
         );
         assert_eq!(explicit["data"]["project"]["id"], pid);
     }
@@ -851,7 +716,7 @@ fn project_resolution_uses_cwd_and_nearest_registered_path_without_creating_reco
 #[test]
 fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees() {
     let f = Fixture::managed();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
     let git = noending::platform::exec_resolver::resolve_executable("git")
         .expect("Git is required for repository boundary tests");
     let run_git = |cwd: &Path, args: &[&str]| {
@@ -873,9 +738,10 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     let db = f.db.as_ref().unwrap();
     support::register_directory(db, &f.home, &parent);
     run_git(&repository, &["init"]);
-    let (success, blocked) = f.run(
-        exe,
-        &["project", "resolve", "--path", deep.to_str().unwrap()],
+    let (success, blocked) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":deep.to_str().unwrap()}),
     );
     assert!(success, "{blocked}");
     assert_eq!(blocked["data"]["found"], false);
@@ -902,17 +768,18 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     );
     let child = worktree.join("src");
     std::fs::create_dir_all(&child).unwrap();
-    let (_, before_lookup) = f.run(exe, &["project", "show", pid]);
-    let (success, resolved) = f.run(
-        exe,
-        &["project", "resolve", "--path", child.to_str().unwrap()],
+    let (_, before_lookup) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
+    let (success, resolved) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":child.to_str().unwrap()}),
     );
     assert!(success, "{resolved}");
     assert_eq!(resolved["data"]["found"], true);
     assert_eq!(resolved["data"]["project"]["id"], pid);
     assert_eq!(resolved["data"]["matched_by"], "git_family");
     assert_eq!(resolved["data"]["matched_path"], worktree.to_str().unwrap());
-    let (_, unchanged) = f.run(exe, &["project", "show", pid]);
+    let (_, unchanged) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
     assert_eq!(unchanged["data"]["paths"], before_lookup["data"]["paths"]);
     assert!(unchanged["data"]["paths"]
         .as_array()
@@ -928,9 +795,10 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     let broken = parent.join("broken-repo");
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join(".git"), "gitdir: missing-git-dir\n").unwrap();
-    let (success, unresolved) = f.run(
-        exe,
-        &["project", "resolve", "--path", broken.to_str().unwrap()],
+    let (success, unresolved) = rpc(
+        &mut c,
+        "project_resolve",
+        json!({"path":broken.to_str().unwrap()}),
     );
     assert!(success, "{unresolved}");
     assert_eq!(unresolved["data"]["found"], false);
@@ -949,7 +817,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         &f.root.canonicalize().unwrap(),
     );
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let (ok, missing) = f.run_as(exe, &["session", "terminals"], Some("bound-terminal"));
+    let (ok, missing) = f.run_as(exe, &["session", "identity"], Some("bound-terminal"));
     assert!(!ok);
     assert_eq!(missing["error"]["code"], "desktop_unavailable");
     let (ok, missing_context) = f.run(exe, &["session", "identity"]);
@@ -994,6 +862,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }
         }
         ControlCommand::Schedule { .. }
+        | ControlCommand::UpgradeInstall { .. }
         | ControlCommand::Resume { .. }
         | ControlCommand::AgentSessionStatus { .. }
         | ControlCommand::StartAgent(_)
@@ -1042,23 +911,14 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             ("pending-terminal", Some("sender_unbound")),
             ("closed-terminal", Some("session_access_denied")),
         ] {
-            let mut command = Command::new(executable);
-            command.args([
-                "mailbox",
-                "send",
-                "--to",
-                "target",
-                "--message",
-                "bound sender message",
-            ]);
-            support::session_credentials(&mut command, terminal);
-            let output = command.env("NOENDING_HOME", &f.home.root).output().unwrap();
-            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let value = Client::for_session(executable, &f.home.root, terminal).call(
+                "mailbox_send",
+                json!({"to":"target","message":"bound sender message"}),
+            );
             if let Some(code) = expected {
-                assert!(!output.status.success(), "{value}");
-                assert_eq!(value["error"]["code"], code);
+                assert_eq!(value["error"]["code"], code, "{value}");
             } else {
-                assert!(output.status.success(), "{value}");
+                assert_eq!(value["ok"], true, "{value}");
             }
         }
     }
@@ -1080,285 +940,48 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         assert!(!ok);
         assert_eq!(rejected["error"]["code"], "invalid_arguments");
     }
-    let (ok, list) = f.run(exe, &["session", "terminals", "--session", "bound-session"]);
-    assert!(ok, "{list}");
-    assert_eq!(list["data"]["session"], "bound-session");
-    let (ok, literal_option) = f.run(
-        exe,
-        &[
-            "session",
-            "new",
-            "--tool",
-            "codex",
-            "--cwd",
-            f.root.to_str().unwrap(),
-            "--message",
-            "--model is message text",
-        ],
-    );
-    assert!(ok, "{literal_option}");
+    let mut c = Client::for_session(exe, &f.home.root, "bound-terminal");
     assert_eq!(
-        literal_option["data"]["options"]["message"],
-        "--model is message text"
+        c.ok("session_terminals", json!({"session":"bound-session"}))["session"],
+        "bound-session"
     );
-    assert!(literal_option["data"]["options"]["runtime"].is_null());
-    let file = f.root.join("消息.txt");
     let literal = "中文😀\n$(echo inert) `text` 'quotes' --option";
-    std::fs::write(&file, literal).unwrap();
-    let args = [
-        "session",
-        "new",
-        "--tool",
-        "codex",
-        "--cwd",
-        f.root.to_str().unwrap(),
-        "--model",
-        "test-model",
-        "--file",
-        file.to_str().unwrap(),
-        "--request-id",
-        "start-once",
-    ];
-    let (ok, first) = f.run(exe, &args);
-    assert!(ok, "{first}");
-    assert_eq!(first["data"]["options"]["message"], literal);
-    assert_eq!(first["data"]["options"]["runtime"]["model"], "test-model");
-    let (ok, replay) = f.run(Path::new(env!("CARGO_BIN_EXE_noending")), &args);
-    assert!(ok, "{replay}");
-    assert_eq!(first["data"]["terminal_id"], replay["data"]["terminal_id"]);
-    let (ok, receipt) = f.run(exe, &["request", "show", "start-once"]);
-    assert!(ok, "{receipt}");
-    assert_eq!(
-        receipt["data"]["response"]["data"]["terminal_id"],
-        first["data"]["terminal_id"]
+    let args = json!({"tool":"codex","cwd":f.root,"message":literal,"runtime":{"model":"test-model"},"request_id":"start-once"});
+    let first = c.ok("session_start", args.clone());
+    assert_eq!(first["options"]["message"], literal);
+    assert_eq!(first["options"]["runtime"]["model"], "test-model");
+    let mut again = Client::for_session(
+        env!("CARGO_BIN_EXE_noending"),
+        &f.home.root,
+        "bound-terminal",
     );
-    let disconnect_args = [
-        "session",
-        "new",
-        "--tool",
-        "codex",
-        "--cwd",
-        f.root.to_str().unwrap(),
-        "--message",
-        "disconnect fixture",
-        "--request-id",
-        "disconnected-launch",
-    ];
-    let mut disconnected = support::command_as(exe, "bound-terminal")
-        .args(disconnect_args)
-        .env("NOENDING_HOME", &f.home.root)
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    assert_eq!(
+        again.ok("session_start", args)["terminal_id"],
+        first["terminal_id"]
+    );
+    assert_eq!(
+        c.ok("request_get", json!({"id":"start-once"}))["response"]["data"]["terminal_id"],
+        first["terminal_id"]
+    );
+    let params = json!({"tool":"codex","cwd":f.root,"message":"disconnect fixture"});
+    again.begin("tools/call",json!({"name":"workspace_write","arguments":{"name":"session_start","arguments":params,"request_id":"disconnected-launch"}}));
     let launched_id = submitted_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    disconnected.kill().unwrap();
-    disconnected.wait().unwrap();
-    let (ok, recovered) = f.run(exe, &disconnect_args);
-    assert!(ok, "{recovered}");
-    assert_eq!(
-        recovered["data"]["terminal_id"], launched_id,
-        "disconnecting the client must not repeat the desktop action"
-    );
+    drop(again);
+    let mut params = params;
+    params["request_id"] = json!("disconnected-launch");
+    let recovered = c.ok("session_start", params);
+    assert_eq!(recovered["terminal_id"], launched_id);
+    drop(c);
     let other = Fixture::new();
-    let (ok, wrong_home) = other.run_as(exe, &["session", "terminals"], Some("bound-terminal"));
+    let (ok, wrong_home) = other.run_as(exe, &["session", "identity"], Some("bound-terminal"));
     assert!(!ok);
     assert_eq!(wrong_home["error"]["code"], "desktop_unavailable");
     drop(host);
-    let (ok, closed) = f.run(exe, &["session", "terminals"]);
+    let (ok, closed) = f.run_as(exe, &["session", "identity"], Some("bound-terminal"));
     assert!(!ok);
     assert_eq!(closed["error"]["code"], "desktop_unavailable");
-}
-
-#[test]
-fn mailbox_cli_authenticates_ordinary_sessions_and_attributes_sends() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let db = f.db.as_ref().unwrap();
-    let (_, denied) = f.run(&exe, &["mailbox", "peers"]);
-    assert_eq!(denied["error"]["code"], "session_access_required");
-    let (_, invalid) = f.run_as(
-        &exe,
-        &["mailbox", "peers", "--session", "target"],
-        Some("sender"),
-    );
-    assert_eq!(invalid["error"]["code"], "invalid_arguments");
-    let send = [
-        "mailbox",
-        "send",
-        "--to",
-        "target",
-        "--message",
-        "中文 body",
-        "--request-id",
-        "mail-once",
-    ];
-    let (ok, err) = f.run(&exe, &send);
-    assert!(!ok);
-    assert_eq!(err["error"]["code"], "session_access_required");
-    let mut old_send = send.to_vec();
-    old_send.extend(["--from-session", "sender"]);
-    let (ok, rejected) = f.run_as(&exe, &old_send, Some("sender"));
-    assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "invalid_arguments");
-    let (_, self_mail) = f.run_as(
-        &exe,
-        &[
-            "mailbox",
-            "send",
-            "--to",
-            "sender",
-            "--message",
-            "self mail",
-        ],
-        Some("sender"),
-    );
-    assert_eq!(self_mail["error"]["code"], "operation_rejected");
-    assert!(self_mail["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("不能给自己"));
-    assert_eq!(db.mailbox_list("target", "all", None, 50).unwrap().total, 0);
-
-    let (ok, sent) = f.run_as(&exe, &send, Some("sender"));
-    assert!(ok, "{sent}");
-    let (ok, replay) = f.run_as(&exe, &send, Some("sender"));
-    assert!(ok, "{replay}");
-    assert_eq!(sent["data"], replay["data"]);
-    let mid = sent["data"]["message_id"].as_str().unwrap();
-    let read_args = [
-        "mailbox",
-        "read",
-        "--session",
-        "target",
-        "--message-id",
-        mid,
-    ];
-    let (_, denied) = f.run_as(&exe, &read_args, Some("sender"));
-    assert_eq!(denied["error"]["code"], "identity_mismatch");
-    let (ok, read) = f.run_as(&exe, &read_args, Some("target"));
-    assert!(ok, "{read}");
-    assert_eq!(read["data"]["sender_session_id"], "sender");
-    assert_eq!(read["data"]["body"], "中文 body");
-    let reply = [
-        "mailbox",
-        "reply",
-        "--reply-to",
-        mid,
-        "--message",
-        "原路回复",
-        "--request-id",
-        "cli-reply",
-    ];
-    let mut forged = reply.to_vec();
-    forged.extend(["--session", "sender"]);
-    assert_eq!(
-        f.run_as(&exe, &forged, Some("target")).1["error"]["code"],
-        "invalid_arguments"
-    );
-    let (ok, receipt) = f.run_as(&exe, &reply, Some("target"));
-    assert!(ok, "{receipt}");
-    assert_eq!(receipt["data"]["session"], "sender");
-    assert_eq!(f.run_as(&exe, &reply, Some("target")).1, receipt);
-    assert_eq!(db.mailbox_unread("sender").unwrap(), 1);
-    let answer = db
-        .mailbox_read("sender", receipt["data"]["message_id"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(answer.sender_session_id.as_deref(), Some("target"));
-    assert_eq!(answer.body, "原路回复");
-    assert!(read["data"]["read_at"].is_null());
-
-    let mark = [
-        "mailbox",
-        "mark",
-        "--session",
-        "target",
-        "--message-id",
-        mid,
-        "--revision",
-        "1",
-        "--state",
-        "read",
-    ];
-    let mut old_mark = mark.to_vec();
-    old_mark.extend(["--from-session", "target"]);
-    let (ok, rejected) = f.run_as(&exe, &old_mark, Some("target"));
-    assert!(!ok);
-    assert_eq!(rejected["error"]["code"], "invalid_arguments");
-    let (ok, implicit) = f.run_as(
-        &exe,
-        &["mailbox", "read", "--message-id", mid],
-        Some("target"),
-    );
-    assert!(ok, "{implicit}");
-    assert_eq!(implicit, read);
-    let implicit_mark = [&mark[..2], &mark[4..]].concat();
-    let (ok, marked) = f.run_as(&exe, &implicit_mark, Some("target"));
-    assert!(ok, "{marked}");
-    let (ok, page) = f.run_as(
-        &exe,
-        &["mailbox", "list", "--session", "target"],
-        Some("target"),
-    );
-    assert!(ok, "{page}");
-    assert_eq!(page["data"]["unread"], 0);
-    assert_eq!(page["data"]["total"], 1);
-    assert_eq!(f.run_as(&exe, &["mailbox", "list"], Some("target")).1, page);
-}
-
-fn mailbox_wait_fixture() -> (Fixture, PathBuf, noending::session_control::DesktopHost) {
-    let f = Fixture::new();
-    f.db
-        .as_ref()
-        .unwrap()
-        .write()
-        .execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('sender','codex','sender','jsonl','/sender'),('target','codex','target','jsonl','/target')")
-        .unwrap();
-    let host = support::session_desktop(&f.home, &["sender", "target"]);
-    (f, PathBuf::from(env!("CARGO_BIN_EXE_ne")), host)
-}
-
-fn spawn_mailbox_wait(exe: &Path, f: &Fixture, timeout: Option<&str>) -> std::process::Child {
-    let mut args = vec!["mailbox", "wait", "--session", "target"];
-    args.extend(timeout.iter().flat_map(|t| ["--timeout", t]));
-    let mut command = Command::new(exe);
-    support::session_credentials(&mut command, "target");
-    command
-        .args(&args)
-        .env("NOENDING_HOME", &f.home.root)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap()
-}
-
-fn wait_for_exit(
-    child: &mut std::process::Child,
-    bound: std::time::Duration,
-) -> std::process::ExitStatus {
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        assert!(
-            start.elapsed() < bound,
-            "mailbox wait did not finish within {bound:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-fn child_stdout(child: &mut std::process::Child) -> String {
-    use std::io::Read;
-    let mut text = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
 }
 
 #[test]
@@ -1402,7 +1025,6 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
             .unwrap();
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    let home = f.home.root.to_str().unwrap();
     assert_eq!(
         run(&["service", "status"], "manager")["data"]["state"],
         "running"
@@ -1413,356 +1035,15 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
             "permission_denied"
         );
     }
-    let created = run(
-        &[
-            "--home",
-            home,
-            "task",
-            "create",
-            "--input",
-            r#"{"title":"受限终端任务","description":"","project_ids":[]}"#,
-        ],
-        "manager",
-    );
-    assert_eq!(created["ok"], true, "{created}");
-    assert_eq!(created["data"]["status"], "active");
-    let listed = run(&["task", "list", "--mine", "--pending-changes"], "manager");
-    assert_eq!(listed["data"]["items"][0]["id"], created["data"]["task_id"]);
     assert_eq!(
         run(&["session", "identity"], "manager")["data"]["session_id"],
         "manager"
     );
+    assert_eq!(run(&["session", "permissions"], "manager")["ok"], true);
     assert_eq!(
-        run(&["mailbox", "list", "--session", "target"], "manager")["error"]["code"],
-        "identity_mismatch"
+        run(&["mailbox", "list"], "manager")["error"]["code"],
+        "invalid_arguments"
     );
-    assert_eq!(
-        run(&["--home", "/wrong-home", "status"], "manager")["error"]["code"],
-        "identity_mismatch"
-    );
-
-    let mut waiter = support::restricted_session_command(&f.home, &host, exe, "target")
-        .args(["mailbox", "wait", "--session", "target", "--timeout", "10"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(waiter.try_wait().unwrap().is_none());
-    let (changed, changed_event) = std::sync::mpsc::channel();
-    let _watcher = cli::watch_changes(db.clone(), move || {
-        let _ = changed.send(());
-    });
-    let args = [
-        "mailbox",
-        "send",
-        "--to",
-        "target",
-        "--message",
-        "通过桌面转交",
-        "--request-id",
-        "terminal-rpc-send",
-    ];
-    let sent = run(&args, "manager");
-    assert_eq!(sent["ok"], true, "{sent}");
-    assert_eq!(run(&args, "manager")["data"], sent["data"]);
-    assert!(wait_for_exit(&mut waiter, std::time::Duration::from_secs(5)).success());
-    let received: Value = serde_json::from_str(&child_stdout(&mut waiter)).unwrap();
-    assert_eq!(received["data"]["items"][0]["sender_session_id"], "manager");
-    assert_eq!(received["data"]["items"].as_array().unwrap().len(), 1);
-    changed_event
-        .recv_timeout(std::time::Duration::from_secs(3))
-        .expect("desktop did not observe the proxied mail write");
-
-    let denied = support::restricted_session_command(&f.home, &host, exe, "manager")
-        .env("NOENDING_SESSION_ACCESS", "wrong-proof")
-        .arg("status")
-        .output()
-        .unwrap();
-    assert!(!denied.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&denied.stdout).unwrap()["error"]["code"],
-        "session_access_denied"
-    );
-    let mut stale = support::restricted_session_command(&f.home, &host, exe, "manager");
-    drop(host);
-    let stopped = stale.arg("status").output().unwrap();
-    assert!(!stopped.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["error"]["code"],
-        "desktop_unavailable"
-    );
-    assert!(!f.home.root.join("wrong-home").exists());
-}
-
-#[test]
-fn mailbox_wait_returns_existing_unread_immediately_and_leaves_them_unread() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let db = f.db.as_ref().unwrap();
-    db.mailbox_send("target", Some("sender"), "第一封").unwrap();
-    db.mailbox_send("target", Some("sender"), "second").unwrap();
-    let started = std::time::Instant::now();
-    let (ok, waited) = f.run_as(
-        &exe,
-        &["mailbox", "wait", "--timeout", "30"],
-        Some("target"),
-    );
-    assert!(ok, "{waited}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
-        "existing unread must return without waiting for the bound"
-    );
-    assert_eq!(waited["data"]["status"], "messages");
-    let items = waited["data"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["body"], "第一封");
-    assert!(items[0]["read_at"].is_null());
-    assert!(items[0]["revision"].is_i64());
-    assert_eq!(
-        db.mailbox_list("target", "unread", None, 50)
-            .unwrap()
-            .unread,
-        2
-    );
-}
-
-#[test]
-fn mailbox_wait_sleeps_until_another_process_delivers_and_prints_only_the_final_batch() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let mut child = spawn_mailbox_wait(&exe, &f, None);
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "an empty mailbox must keep waiting instead of returning an empty result"
-    );
-    let sent_at = std::time::Instant::now();
-    let (ok, sent) = f.run_as(
-        &exe,
-        &[
-            "mailbox",
-            "send",
-            "--to",
-            "target",
-            "--message",
-            "跨进程投递",
-        ],
-        Some("sender"),
-    );
-    assert!(ok, "{sent}");
-    let status = wait_for_exit(&mut child, std::time::Duration::from_secs(10));
-    assert!(status.success());
-    assert!(
-        sent_at.elapsed() < std::time::Duration::from_secs(5),
-        "delivery must wake the waiter promptly, not on a long period"
-    );
-    let stdout = child_stdout(&mut child);
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(
-        lines.len(),
-        1,
-        "waiting must not print periodic output: {stdout}"
-    );
-    let value: Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(value["data"]["status"], "messages");
-    assert_eq!(value["data"]["items"][0]["body"], "跨进程投递");
-    assert_eq!(value["data"]["unread"], 1);
-}
-
-#[test]
-fn mailbox_wait_validates_limit_and_timeout_at_entry_instead_of_waiting() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    for limit in ["0", "101"] {
-        let (ok, rejected) = f.run_as(
-            &exe,
-            &[
-                "mailbox",
-                "wait",
-                "--session",
-                "target",
-                "--timeout",
-                "1",
-                "--limit",
-                limit,
-            ],
-            Some("target"),
-        );
-        assert!(!ok, "limit {limit}: {rejected}");
-        assert_eq!(rejected["error"]["code"], "invalid_arguments");
-    }
-    let (ok, rejected) = f.run_as(
-        &exe,
-        &[
-            "mailbox",
-            "wait",
-            "--session",
-            "target",
-            "--timeout",
-            "18446744073709551615",
-        ],
-        Some("target"),
-    );
-    assert!(!ok, "{rejected}");
-    assert_eq!(rejected["error"]["code"], "invalid_arguments");
-}
-
-#[test]
-fn mailbox_wait_reports_timeout_after_the_server_bound_without_empty_progress() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let started = std::time::Instant::now();
-    let (ok, waited) = f.run_as(
-        &exe,
-        &["mailbox", "wait", "--session", "target", "--timeout", "1"],
-        Some("target"),
-    );
-    assert!(ok, "{waited}");
-    assert!(
-        started.elapsed() >= std::time::Duration::from_millis(900),
-        "the server-side bound must actually wait"
-    );
-    assert_eq!(waited["data"]["status"], "timeout");
-    assert_eq!(waited["data"]["items"].as_array().unwrap().len(), 0);
-    assert_eq!(waited["data"]["unread"], 0);
-}
-
-#[test]
-#[cfg(unix)]
-fn mailbox_wait_ends_as_cancelled_on_interrupt_and_keeps_unread_for_later_requests() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let db = f.db.as_ref().unwrap();
-    let mut child = spawn_mailbox_wait(&exe, &f, Some("60"));
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "the waiter must still be waiting when interrupted"
-    );
-    unsafe extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    assert_eq!(unsafe { kill(child.id() as i32, 2) }, 0, "SIGINT delivery");
-    let status = wait_for_exit(&mut child, std::time::Duration::from_secs(5));
-    assert!(!status.success());
-    let value: Value = serde_json::from_str(&child_stdout(&mut child)).unwrap();
-    assert_eq!(value["error"]["code"], "cancelled");
-    db.mailbox_send("target", Some("sender"), "取消后投递不丢失")
-        .unwrap();
-    assert_eq!(
-        db.mailbox_list("target", "unread", None, 50)
-            .unwrap()
-            .unread,
-        1
-    );
-    let (ok, waited) = f.run_as(
-        &exe,
-        &["mailbox", "wait", "--session", "target", "--timeout", "30"],
-        Some("target"),
-    );
-    assert!(ok, "{waited}");
-    assert_eq!(waited["data"]["status"], "messages");
-    assert_eq!(waited["data"]["items"][0]["body"], "取消后投递不丢失");
-}
-
-#[test]
-fn mailbox_wait_fails_clearly_when_the_recipient_session_is_deleted_mid_wait() {
-    let (f, exe, _host) = mailbox_wait_fixture();
-    let db = f.db.as_ref().unwrap();
-    let mut child = spawn_mailbox_wait(&exe, &f, Some("60"));
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    db.write()
-        .execute("DELETE FROM sessions WHERE id='target'", [])
-        .unwrap();
-    let status = wait_for_exit(&mut child, std::time::Duration::from_secs(5));
-    assert!(!status.success());
-    let value: Value = serde_json::from_str(&child_stdout(&mut child)).unwrap();
-    assert_eq!(value["error"]["code"], "not_found");
-}
-
-#[test]
-fn cli_session_start_forwards_working_directory_and_rejects_task_options() {
-    use noending::session_control::{ControlCommand, DesktopHost};
-
-    let mut f = Fixture::new();
-    support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "manager");
-    support::register_directory(
-        f.db.as_ref().unwrap(),
-        &f.home,
-        &f.root.canonicalize().unwrap(),
-    );
-    f.actor = Some("manager".into());
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let cwd = f.root.to_str().unwrap();
-    let (success, missing) = f.run(exe, &["session", "new", "--tool", "pi"]);
-    assert!(!success);
-    assert_eq!(missing["error"]["code"], "invalid_arguments");
-    assert!(missing["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("cwd"));
-    let (success, unsupported) = f.run(exe, &["assistant", "list"]);
-    assert!(!success, "{unsupported}");
-    assert_eq!(unsupported["error"]["code"], "invalid_arguments");
-
-    let (success, unsupported) = f.run(
-        exe,
-        &[
-            "session",
-            "new",
-            "--agent-id",
-            "project-id",
-            "--tool",
-            "pi",
-            "--cwd",
-            cwd,
-        ],
-    );
-    assert!(!success, "{unsupported}");
-    assert_eq!(unsupported["error"]["code"], "invalid_arguments");
-    assert!(unsupported["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("agent-id"));
-
-    let (success, unsupported) = f.run(
-        exe,
-        &[
-            "session", "new", "--tool", "pi", "--task", "task-id", "--cwd", cwd,
-        ],
-    );
-    assert!(!success, "{unsupported}");
-    assert_eq!(unsupported["error"]["code"], "invalid_arguments");
-    assert!(unsupported["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("task"));
-
-    let _host = DesktopHost::start(&f.home, |command, caller| match command {
-        ControlCommand::VerifyAgentSession { access }
-            if caller.as_deref() == Some("manager") && access == "test-access-manager" =>
-        {
-            Ok(serde_json::json!({"session_id":"manager","identity_revision":0,"agent_id":null}))
-        }
-        ControlCommand::Start(options) => Ok(serde_json::to_value(options).unwrap()),
-        _ => panic!("unexpected control request"),
-    })
-    .unwrap();
-    let (success, started) = f.run(
-        exe,
-        &[
-            "session",
-            "new",
-            "--cwd",
-            cwd,
-            "--tool",
-            "pi",
-            "--model",
-            "one-time-model",
-        ],
-    );
-    assert!(success, "{started}");
-    assert_eq!(
-        started["data"]["cwd"],
-        noending_lib::workspace::resolver::physical_directory(cwd).unwrap()
-    );
-    assert_eq!(started["data"]["tool"], "pi");
-    assert_eq!(started["data"]["runtime"]["model"], "one-time-model");
 }
 
 #[test]
@@ -1810,48 +1091,35 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
 #[test]
 fn agent_session_start_rejects_other_agents_and_forged_launch_context() {
     let f = Fixture::managed();
+    let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
     let member =
         f.db.as_ref()
             .unwrap()
             .get_setting("agent.preset.mora.id")
             .unwrap()
             .unwrap();
-    let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
-    let reject = |actor: &str, target: &str, args: &[&str], code: &str| {
-        let mut command = vec!["agent", "start", target];
-        command.extend_from_slice(args);
-        let (ok, result) = f.run_as(exe, &command, Some(actor));
-        assert!(!ok, "{result}");
-        assert_eq!(
-            result["error"]["code"], code,
-            "{actor} {command:?}: {result}"
-        );
+    let valid = json!({"tool":"codex","message":"验证会话启动","agent_id":member});
+    let mut reject = |patch: Value, code: &str| {
+        let mut args = valid.clone();
+        for (k, v) in patch.as_object().unwrap() {
+            args[k] = v.clone()
+        }
+        let result = c.call("agent_session_start", args);
+        assert_eq!(result["error"]["code"], code, "{patch}: {result}");
     };
-    let valid = ["--tool", "codex", "--message", "验证会话启动"];
     reject(
-        "manager",
-        &noending::storage::new_id(),
-        &valid,
+        json!({"agent_id":noending::storage::new_id()}),
         "permission_denied",
     );
-    reject("manager", "not-an-id", &valid, "invalid_arguments");
-    for args in [
-        &["--tool", "codex"][..],
-        &["--message", "任务"],
-        &["--tool", "codex", "--message", "  "],
-        &["--tool", "unknown", "--message", "任务"],
-    ] {
-        reject("manager", &member, args, "invalid_arguments");
-    }
     for extra in [
-        ["--cwd", f.root.to_str().unwrap()],
-        ["--runtime", "{}"],
-        ["--from-session-id", "manager"],
-        ["--sender-agent-id", &member],
-        ["--file", "another.txt"],
+        json!({"agent_id":"not-an-id"}),
+        json!({"message":""}),
+        json!({"tool":"unknown"}),
+        json!({"cwd":f.root}),
+        json!({"runtime":{}}),
+        json!({"from_session_id":"manager"}),
+        json!({"sender_agent_id":member}),
     ] {
-        let mut args = valid.to_vec();
-        args.extend(extra);
-        reject("manager", &member, &args, "invalid_arguments");
+        reject(extra, "invalid_arguments");
     }
 }

@@ -138,10 +138,11 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     b.reply(&d.message_id, "first", crate::mailbox::ReplyKind::Blocked);
     a.work(&b);
     a.work(&b);
+    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
     let feedback = a.read();
     assert_eq!(feedback["kind"], "blocked");
     assert_eq!(feedback["body"], "first");
-    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
+    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
     let review = |id: &Value, approved: bool| {
         a.change("task_review",json!({"task_id":task,"item_id":item,"reply_id":id,"approved":approved,"text":(!approved).then_some("check again")}))
     };

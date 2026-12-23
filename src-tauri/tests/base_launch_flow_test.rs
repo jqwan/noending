@@ -39,24 +39,9 @@ fn real_dir(tag: &str, name: &str) -> String {
     normalize_path(&dir.to_string_lossy()).expect("fixture path normalizes")
 }
 
-/// Records nothing: tests assert on `LaunchResult::launched_via`, which proves
-/// the spawn step was reached *and* that no real Terminal was opened
-/// (`crate::platform::launcher::launch` would report "Terminal"/"PowerShell").
-/// A shared counter would race across the parallel test threads.
 fn fake_open(_uri: &str) -> Result<()> {
     Ok(())
 }
-
-fn fake_spawn(_cmd: &AgentToolCommand) -> Result<LaunchOutcome> {
-    Ok(LaunchOutcome {
-        launched_via: FAKE_SPAWN_TAG.into(),
-        command_line: "test spawn — no process started".into(),
-        pid: Some(4242),
-        terminal_id: None,
-    })
-}
-
-const FAKE_SPAWN_TAG: &str = "test-spawn";
 
 /// An embedded NEW launch goes through the same seam with an UNBOUND
 /// terminal: the LaunchResult carries the terminal id and the target's
@@ -78,14 +63,12 @@ fn an_embedded_new_launch_spawns_unbound() {
             let mut prepared = launcher
                 .prepare_new_in(&db, agent, Some(&cwd), &LaunchWorkspace::default())
                 .expect("prepare");
-            prepared.embedded = true;
             prepared.initial_message = message;
             let result = launcher
                 .launch_prepared_with_in(
                     &db,
                     &prepared,
                     &LaunchWorkspace::default(),
-                    fake_spawn,
                     fake_open,
                     Some(&noending::launcher::EmbeddedSpawn {
                         user_initiated: true,
@@ -118,42 +101,36 @@ fn new_launch_transports_long_messages_as_files_for_all_interactive_agents() {
         let mut prepared = launcher
             .prepare_new_in(&db, agent, Some(&real_dir("transport", "cwd")), &workspace)
             .unwrap();
+        let registry = noending::terminal::TerminalRegistry::new(None);
+        let long_path = std::cell::RefCell::new(None);
+        let spawn = |command: &AgentToolCommand, target: &noending::terminal::EmbeddedTarget| {
+            let wire = command.args.last().unwrap();
+            let inline = "中".repeat(1998) + "😀";
+            if wire == &inline {
+                return fake_embedded_spawn(command, target);
+            }
+            assert!(wire.encode_utf16().count() <= 2000);
+            let path = std::path::PathBuf::from(wire.lines().last().unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), inline + "!");
+            long_path.replace(Some(path));
+            Err(noending::error::other("simulated spawn failure"))
+        };
+        let embedded = noending::launcher::EmbeddedSpawn {
+            registry: &registry,
+            reconnect: None,
+            user_initiated: true,
+            spawn: &spawn,
+        };
         prepared.initial_message = Some("中".repeat(1998) + "😀");
         launcher
-            .launch_prepared_with_in(
-                &db,
-                &prepared,
-                &workspace,
-                |command| {
-                    assert_eq!(command.args.last().unwrap(), &("中".repeat(1998) + "😀"));
-                    fake_spawn(command)
-                },
-                fake_open,
-                None,
-            )
+            .launch_prepared_in(&db, &prepared, &workspace, Some(&embedded))
             .unwrap();
         prepared.initial_message.as_mut().unwrap().push('!');
-        launcher
-            .launch_prepared_with_in(
-                &db,
-                &prepared,
-                &workspace,
-                |command| {
-                    let wire = command.args.last().unwrap();
-                    assert!(wire.encode_utf16().count() <= 2000);
-                    let path = std::path::Path::new(wire.lines().last().unwrap());
-                    assert_eq!(
-                        std::fs::read_to_string(path).unwrap(),
-                        "中".repeat(1998) + "😀!"
-                    );
-                    let result = fake_spawn(command);
-                    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-                    result
-                },
-                fake_open,
-                None,
-            )
-            .unwrap();
+        let error = launcher
+            .launch_prepared_in(&db, &prepared, &workspace, Some(&embedded))
+            .unwrap_err();
+        assert!(error.to_string().contains("simulated spawn failure"));
+        assert!(!long_path.into_inner().unwrap().exists());
     }
 }
 
@@ -177,7 +154,7 @@ fn capture_embedded_new_message(
         launched_via: "captured-embedded-new".into(),
         command_line: cmd.display(),
         pid: Some(77),
-        terminal_id: Some("term-first-message".into()),
+        terminal_id: "term-first-message".into(),
     })
 }
 
@@ -198,7 +175,6 @@ fn embedded_new_launch_passes_the_first_user_message_to_each_cli() {
             .prepare_new_with_runtime_in(&db, agent, Some(&cwd), &workspace, None)
             .unwrap();
         assert!(prepared.initial_message.is_none());
-        prepared.embedded = true;
         prepared.initial_message = Some(FIRST_MESSAGE.into());
 
         let registry = noending::terminal::TerminalRegistry::new(None);
@@ -207,7 +183,6 @@ fn embedded_new_launch_passes_the_first_user_message_to_each_cli() {
                 &db,
                 &prepared,
                 &workspace,
-                fake_spawn,
                 fake_open,
                 Some(&noending::launcher::EmbeddedSpawn {
                     user_initiated: true,
@@ -405,7 +380,7 @@ fn a_desktop_open_resume_dispatches_the_uri_instead_of_the_terminal() {
     });
 
     let result = launcher
-        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_open, None)
         .expect("desktop-open launch");
     assert_eq!(result.launched_via, "desktop app");
     assert_eq!(result.command_line, "workbuddy://chat/test-session");
@@ -456,9 +431,6 @@ fn antigravity_cli_source_is_terminal_resumable() {
 
 // ---------------- Embedded terminal resume ----------------
 
-/// Records nothing (fn pointers cannot capture); its distinct tag and the
-/// frozen terminal id are the assertions: an embedded launch must come out
-/// of THIS seam, never the external one.
 fn fake_embedded_spawn(
     _cmd: &AgentToolCommand,
     target: &noending::terminal::EmbeddedTarget,
@@ -474,7 +446,7 @@ fn fake_embedded_spawn(
         launched_via: "test-embedded-spawn".into(),
         command_line: format!("embedded session={:?}", target.session_id),
         pid: Some(77),
-        terminal_id: Some("term-test-1".into()),
+        terminal_id: "term-test-1".into(),
     })
 }
 
@@ -503,7 +475,7 @@ fn unbound_embedded_spawn(
         launched_via: "test-embedded-spawn".into(),
         command_line: format!("embedded session={:?}", target.session_id),
         pid: Some(77),
-        terminal_id: Some("term-test-1".into()),
+        terminal_id: "term-test-1".into(),
     })
 }
 
@@ -540,17 +512,13 @@ fn embedded_resume_requires_the_embedded_surface_and_releases_its_reservation() 
     let workspace = LaunchWorkspace::default();
     let sid = codex_resume_session(&db, "launch");
 
-    let mut prepared = launcher
+    let prepared = launcher
         .prepare_resume_in(&db, &sid, &workspace)
         .expect("prepare");
-    // The command layer (launch_embedded_resume) forces this flag — the
-    // launcher-level prepare resolves only the route; the test freezes it
-    // the same way.
-    prepared.embedded = true;
     assert!(prepared.desktop_open.is_none());
 
     let err = launcher
-        .launch_prepared_with_in(&db, &prepared, &workspace, fake_spawn, fake_open, None)
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_open, None)
         .expect_err("embedded without a registry must refuse");
     assert!(err.to_string().contains("内嵌终端"));
 
@@ -562,14 +530,7 @@ fn embedded_resume_requires_the_embedded_surface_and_releases_its_reservation() 
         spawn: &fake_embedded_spawn,
     };
     let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &workspace,
-            fake_spawn,
-            fake_open,
-            Some(&embedded),
-        )
+        .launch_prepared_with_in(&db, &prepared, &workspace, fake_open, Some(&embedded))
         .expect("embedded prepared launch");
     assert_eq!(result.launched_via, "test-embedded-spawn");
     assert_eq!(result.terminal_id.as_deref(), Some("term-test-1"));
@@ -596,8 +557,7 @@ fn an_embedded_resume_launch_refuses_an_existing_reservation_before_spawn() {
     let launcher = SessionLauncher;
     let workspace = LaunchWorkspace::default();
     let sid = codex_resume_session(&db, "pending");
-    let mut prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    prepared.embedded = true;
+    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
 
     let registry = noending::terminal::TerminalRegistry::new(None);
     let _existing = registry.reserve_resume(&sid).unwrap();
@@ -606,7 +566,6 @@ fn an_embedded_resume_launch_refuses_an_existing_reservation_before_spawn() {
             &db,
             &prepared,
             &workspace,
-            fake_spawn,
             fake_open,
             Some(&noending::launcher::EmbeddedSpawn {
                 user_initiated: true,
@@ -642,8 +601,7 @@ fn an_embedded_resume_launch_releases_its_reservation_after_spawn_failure() {
     let launcher = SessionLauncher;
     let workspace = LaunchWorkspace::default();
     let sid = codex_resume_session(&db, "failed");
-    let mut prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    prepared.embedded = true;
+    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
 
     let registry = noending::terminal::TerminalRegistry::new(None);
     let error = launcher
@@ -651,7 +609,6 @@ fn an_embedded_resume_launch_releases_its_reservation_after_spawn_failure() {
             &db,
             &prepared,
             &workspace,
-            fake_spawn,
             fake_open,
             Some(&noending::launcher::EmbeddedSpawn {
                 user_initiated: true,
@@ -666,37 +623,6 @@ fn an_embedded_resume_launch_releases_its_reservation_after_spawn_failure() {
         registry.reserve_resume(&sid).is_ok(),
         "a failed spawn must not leave the session reserved"
     );
-}
-
-#[test]
-fn an_external_resume_does_not_consume_an_embedded_reservation() {
-    let db = open_db("external-resume-pending");
-    seed_installation(&db, AgentTool::Codex);
-    let launcher = SessionLauncher;
-    let workspace = LaunchWorkspace::default();
-    let sid = codex_resume_session(&db, "external");
-    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
-    assert!(!prepared.embedded);
-
-    let registry = noending::terminal::TerminalRegistry::new(None);
-    let _existing = registry.reserve_resume(&sid).unwrap();
-    let result = launcher
-        .launch_prepared_with_in(
-            &db,
-            &prepared,
-            &workspace,
-            fake_spawn,
-            fake_open,
-            Some(&noending::launcher::EmbeddedSpawn {
-                user_initiated: true,
-                reconnect: None,
-                registry: &registry,
-                spawn: &unexpected_embedded_spawn,
-            }),
-        )
-        .expect("external resumes do not use the embedded registry");
-    assert_eq!(result.launched_via, FAKE_SPAWN_TAG);
-    assert!(registry.reserve_resume(&sid).is_err());
 }
 
 #[test]
@@ -736,21 +662,17 @@ fn resume_followup_uses_existing_identity_and_redacts_the_prompt() {
             &db,
             &prepared,
             &workspace,
-            |command| {
-                assert_eq!(
-                    command.args.last().map(String::as_str),
-                    Some("中文😀 literal $(id)\nnext line")
-                );
-                assert!(command.args.contains(&"emb-root-followup".to_string()));
-                Ok(LaunchOutcome {
-                    launched_via: "fake".into(),
-                    command_line: "must be redacted".into(),
-                    pid: None,
-                    terminal_id: None,
-                })
-            },
             fake_open,
-            None,
+            Some(&noending::launcher::EmbeddedSpawn {
+                user_initiated: true,
+                reconnect: None,
+                registry: &noending::terminal::TerminalRegistry::new(None),
+                spawn: &|command, target| {
+                    assert_eq!(command.args.last(), prepared.initial_message.as_ref());
+                    assert!(command.args.contains(&"emb-root-followup".to_string()));
+                    fake_embedded_spawn(command, target)
+                },
+            }),
         )
         .unwrap();
     assert!(result.command_line.contains("[启动消息]"));

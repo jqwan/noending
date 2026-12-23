@@ -120,6 +120,8 @@ fn external_connector() -> CliResult<Option<Arc<Connector>>> {
         ExternalHost::QoderWindows,
         ExternalHost::Antigravity,
         ExternalHost::WorkBuddy,
+        #[cfg(target_os = "macos")]
+        ExternalHost::ClaudeCode,
     ]
     .into_iter()
     .find(|host| host.connector_name() == name)
@@ -201,20 +203,13 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
-        const GUIDE: &str = "NoEnding Skill 协作用 ne-task (guide=tasks)。【唤醒】用 workspace_write 调 wake_pull，arguments={}，外层传 request_id。";
-        if self.backend.connector().is_some() {
-            // Some hosts append initialize.instructions to every tool. Keep
-            // domain-specific guidance in the corresponding tool descriptions.
-            return config.with_instructions(format!(
-                "Check session_identity, permissions and user authorization. workspace_tools guide=index. Retry same request_id and arguments after request_get. {GUIDE}"
-            ));
-        }
-        let more = if self.backend.has_verified_identity() {
-            format!(" Discover more via workspace_tools. {GUIDE}")
+        if self.backend.has_verified_identity() {
+            config.with_instructions(
+                "收到【唤醒】调用 wake_pull，按返回指引处理。需要组织多会话协作时，用 workspace_tools {\"guide\":\"tasks\"} 获取指南。",
+            )
         } else {
-            String::new()
-        };
-        config.with_instructions(format!("NoEnding checks session identity and permissions. Only act with user authorization. mailbox_read does not mark read. mailbox_send stores a letter. Retry writes with identical request_id and arguments, check request_get after disconnects.{more}"))
+            config
+        }
     }
 
     async fn list_tools(
@@ -265,6 +260,14 @@ impl ServerHandler for Server {
                 return Some(Turn::Antigravity {
                     artifacts: m.get("antigravity.google/artifacts_dir")?.as_str()?.into(),
                 });
+            }
+            #[cfg(target_os = "macos")]
+            if c.host() == ExternalHost::ClaudeCode {
+                return Turn::claude(
+                    m.get(c.host().metadata_key())?.as_str()?,
+                    &request.name,
+                    args.clone(),
+                );
             }
             if c.host() != ExternalHost::Codex {
                 return None;
@@ -482,4 +485,13 @@ fn mailbox_hint_keeps_the_ordinary_result_and_receipt_byte_for_byte() {
         }
         assert_eq!(actual, ordinary);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_command(name: &str, args: Value) -> CliResult<(Command, Option<String>)> {
+    tools::catalog()
+        .into_iter()
+        .find(|s| s.tool.name == name)
+        .ok_or_else(|| CliError::new("tool_unavailable", name))?
+        .command(args)
 }

@@ -14,7 +14,7 @@
 
 NoEnding 把这条链路收敛到一处：
 
-![上下文流转：各家运行工具的历史经摄入进入本地库，按需提取成摘要与事项，再通过会话界面、CLI 或 MCP 查阅](docs/assets/context-flow.png)
+![上下文流转：各家运行工具的历史经摄入进入本地库，按需提取成摘要与事项，再通过会话界面或 MCP 查阅](docs/assets/context-flow.png)
 
 会话会结束，上下文不会。
 
@@ -24,11 +24,11 @@ NoEnding 把这条链路收敛到一处：
 - **围绕项目和任务协作**：组织 Git 仓库、worktree 和普通目录；一个任务可关联多个项目，独立任务事项记录进展、验证结果和待解决的问题。
 - **积累工作上下文**：按需整理会话摘要，保留结论、细节与后续；支持展开细则和复制。
 - **统一管理技能**：发现本地 Skill，选择迁移到 NoEnding 技能库或引用原目录，设置用户级和项目级启用范围。
-- **[任务协作技能](src-tauri/skills/ne-task/SKILL.md)** 让已核验的会话直接组织分工。普通项目、无项目和智能体会话都能发起。负责会话可在关联普通项目里自动派工，或指定具备执行能力的其他会话，随后跟进回信并验收。
+- **[任务协作指南](src-tauri/guides/tasks.md)** 让已核验的会话直接组织分工。普通项目、无项目和智能体会话都能发起。负责会话可在关联普通项目里自动派工，或指定具备执行能力的其他会话，随后跟进回信并验收。
 - **长期智能体**可以从同一档案目录启动多个会话，每个会话分别负责自己的任务。
-- **在会话中使用上下文**：在内嵌终端或已授权的桌面会话中使用 CLI 或 MCP。NoEnding 核验当前会话后，按当前项目、智能体身份和任务责任开放历史、摘要和工作工具。
+- **在会话中使用上下文**：在内嵌终端或已授权的桌面会话中使用 MCP。NoEnding 核验当前会话后，按当前项目、智能体身份和任务责任开放历史、摘要和工作工具。
 
-会话历史和工作数据保存在本机；AI 摘要可通过你自己的运行工具 CLI 提取，也可由已启用提取技能的当前会话完成。
+会话历史和工作数据保存在本机。已核验会话通过 MCP 提取并保存摘要，也可手动调用 `ne-extract`。
 
 ![会话看板：浏览不同运行工具的会话及其项目和工作目录](docs/assets/app-sessions.png)
 
@@ -128,16 +128,16 @@ done
 
 在「运行工具」或「插件包」中打开 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件)，可以按工具检查和修复 Skill、MCP、Hook 和 CLI 接入，启停选择随工作区保留。
 
-通过 CLI 或 MCP，已核验的普通项目会话可以查阅本项目关联的任务，按指令执行并回复原信。负责会话管理任务、调度和验收。`ne` 与 `noending` 使用同一套命令。NoEnding 会核验当前会话身份，无项目会话也可以发起协作。内嵌终端的启动与查信提醒由桌面端负责。支持的应用默认开启[桌面会话授权](docs/guides/mcp.md#桌面会话授权)，可在运行工具详情页查看接入状态。macOS 和 Windows 的[系统终端会话](docs/guides/mcp.md#macos-和-windows-系统终端中的会话)也可通过受管 MCP 核验身份。
+通过 MCP，已核验的普通项目会话可以查阅本项目关联的任务，按指令执行并回复原信。负责会话管理任务、调度和验收。`ne` 与 `noending` 使用同一套命令。NoEnding 会核验当前会话身份，无项目会话也可以发起协作。内嵌终端的启动与查信提醒由桌面端负责。支持的应用默认开启[桌面会话授权](docs/guides/mcp.md#桌面会话授权)，可在运行工具详情页查看接入状态。macOS 和 Windows 的[系统终端会话](docs/guides/mcp.md#macos-和-windows-系统终端中的会话)也可通过受管 MCP 核验身份。
 
-内置的 `noending` 技能提供产品帮助和会话核验指引。可用它[排查后台状态](src-tauri/skills/noending/references/service.md#后台管理)，或核对[会话权限](src-tauri/skills/noending/references/identity.md#会话权限)。
+用 `workspace_tools {"guide":"index"}` 或 `ne guide` 查看指南目录，可按需[排查后台状态](src-tauri/guides/service.md#后台管理)，或核对[会话权限](src-tauri/guides/identity.md#会话权限)。
 
-`ne-task` 技能负责规划、派工、回信、交接和验收。包内技能随 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件) 按运行工具统一启停，在插件详情中查看。
+手动快捷指令只有任务协作 `ne-task`、历史回顾 `ne-recall` 和摘要提取 `ne-extract`。包内技能随 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件) 按运行工具统一启停，在插件详情中查看。
 
 ## 文档
 
-- [CLI 使用说明](docs/guides/cli.md)：命令安装、查询、同步、摘要提取与更新状态。
+- [CLI 使用说明](docs/guides/cli.md)：安装、后台管理、运行工具检查和身份诊断。
 - [MCP 接入说明](docs/guides/mcp.md)：服务配置和工具用法。
 - [智能体档案与会话权限](docs/guides/agents.md)介绍智能体分身和终端文件权限。
 - [任务、调度和验收](docs/guides/tasks.md)介绍自办、并行执行、原信反馈与验收。
-- [工作区技能](src-tauri/skills/noending/SKILL.md)和[任务协作技能](src-tauri/skills/ne-task/SKILL.md)提供分步操作指南。
+- [工作区指南](src-tauri/guides/index.md)和[任务协作指南](src-tauri/guides/tasks.md)提供分步操作指南。

@@ -164,6 +164,62 @@ pub struct PreparedIdentityBridge {
     pub environment: Vec<(String, String)>,
 }
 
+impl PreparedIdentityBridge {
+    /// Attach the stdio server to this launch only. No credentials in argv,
+    /// generated files or user settings. The RPC broker verifies every call.
+    pub(super) fn attach_mcp(&mut self, agent: AgentTool, executable: &Path) -> Result<()> {
+        use crate::session_control::{
+            CALLER_TERMINAL_ENV, SESSION_ACCESS_ENV, TERMINAL_RPC_SOCKET_ENV,
+        };
+        let mut env = serde_json::Map::new();
+        for key in [
+            CALLER_TERMINAL_ENV,
+            SESSION_ACCESS_ENV,
+            TERMINAL_RPC_SOCKET_ENV,
+        ] {
+            env.insert(
+                key.to_owned(),
+                serde_json::Value::String(format!("${{{key}}}")),
+            );
+        }
+        let server = serde_json::json!({
+            "command": executable,
+            "args": ["mcp", "serve"],
+            "env": env,
+        });
+        let root = &self.bridge.resource_dir;
+        let name = crate::external_session::MCP_SERVER;
+        let (flag, path) = match agent {
+            AgentTool::ClaudeCode => {
+                let path = root.join("noending-mcp.json");
+                let config = serde_json::json!({ "mcpServers": { (name): server } });
+                write_private(&path, &serde_json::to_vec(&config)?)?;
+                ("--mcp-config", path)
+            }
+            AgentTool::Pi => {
+                let path = root.join("noending-mcp.mjs");
+                let mut config = server;
+                config["exposure"] = serde_json::json!("deferred");
+                config["toolExposure"] = serde_json::json!({
+                    "wake_pull":"direct", "workspace_tools":"direct"
+                });
+                let script = format!(
+                    "export default function(pi) {{ pi.registerMcpServer({}, {}); }}\n",
+                    serde_json::to_string(name)?,
+                    config
+                );
+                write_private(&path, script.as_bytes())?;
+                ("--extension", path)
+            }
+            _ => return Ok(()),
+        };
+        self.command
+            .args
+            .splice(0..0, [flag.to_owned(), path.to_string_lossy().into_owned()]);
+        Ok(())
+    }
+}
+
 /// Add lifecycle observation to supported CLIs without changing their prompt
 /// argument or replacing the user's hooks/extensions.
 pub fn prepare(
@@ -1136,7 +1192,46 @@ mod tests {
     fn identity_injection_preserves_original_arguments_and_cleans_up_resources() {
         for agent in [AgentTool::ClaudeCode, AgentTool::Codex, AgentTool::Pi] {
             let original = command();
-            let prepared = prepare(&original, agent, "terminal").unwrap().unwrap();
+            let mut prepared = prepare(&original, agent, "terminal").unwrap().unwrap();
+            let before = prepared.command.args.clone();
+            let exe = std::env::current_exe().unwrap();
+            prepared.attach_mcp(agent, &exe).unwrap();
+            if agent == AgentTool::Codex {
+                assert_eq!(prepared.command.args, before);
+            } else {
+                assert_eq!(prepared.command.args[2..], before);
+                let resource = Path::new(&prepared.command.args[1]);
+                assert_eq!(
+                    resource.parent(),
+                    Some(prepared.bridge.resource_dir.as_path())
+                );
+                let text = std::fs::read_to_string(resource).unwrap();
+                let server = if agent == AgentTool::Pi {
+                    assert_eq!(prepared.command.args[0], "--extension");
+                    let config = text
+                        .split_once("pi.registerMcpServer(\"noending\", ")
+                        .unwrap()
+                        .1
+                        .split_once("); }")
+                        .unwrap()
+                        .0;
+                    serde_json::from_str::<serde_json::Value>(config).unwrap()
+                } else {
+                    assert_eq!(prepared.command.args[0], "--mcp-config");
+                    serde_json::from_str::<serde_json::Value>(&text).unwrap()["mcpServers"]
+                        ["noending"]
+                        .clone()
+                };
+                assert_eq!(server["args"], serde_json::json!(["mcp", "serve"]));
+                assert_eq!(server["command"], serde_json::json!(exe));
+                for key in [
+                    "NOENDING_SESSION_ACCESS",
+                    "NOENDING_TERMINAL_RPC_SOCKET",
+                    "NOENDING_TERMINAL_ID",
+                ] {
+                    assert_eq!(server["env"][key], format!("${{{key}}}"));
+                }
+            }
             assert_eq!(prepared.command.args.last(), original.args.last());
             assert_eq!(
                 &prepared.command.args[prepared.command.args.len() - 2..],
@@ -1221,7 +1316,7 @@ mod tests {
         };
         // Budget the PS invocation too, including literal quoting, with room
         // for cmd.exe and the npm shim's node/script paths below 8191.
-        let length = crate::platform::launcher::render_ps(&command)
+        let length = super::super::spawn::powershell_invocation(&command)
             .encode_utf16()
             .count();
         assert!(

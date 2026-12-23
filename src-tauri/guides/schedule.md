@@ -4,7 +4,7 @@
 
 ## 操作
 
-通过[按需调用](service.md)执行。`schedule_list {}` 定位，`schedule_get {id}` 取完整正文和最新字符串 `revision`。列表及写入响应省略正文。
+通过按需调用（`guide=service`）执行。`schedule_list {}` 定位，`schedule_get {id}` 取完整正文和最新字符串 `revision`。列表及写入响应省略正文。
 
 - `schedule_create {name,description,frequency?}`，名称和投递正文均不能为空。
 - `schedule_update {id,revision,definition:{name,description,frequency?}}` 完整替换，**省略频率会变为手动**。

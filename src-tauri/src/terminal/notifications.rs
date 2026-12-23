@@ -177,10 +177,9 @@ impl ReminderKind<'_> {
         !state.manual_input && (self.user_initiated() || state.managed)
     }
 }
-pub(crate) const MAIL_CONTEXT: &str =
-    "【唤醒】用 NoEnding workspace_write 调用 wake_pull，arguments 为 {}，使用新 request_id。";
+pub(crate) const MAIL_CONTEXT: &str = "【唤醒】调用 NoEnding wake_pull，传入新的 request_id。";
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "【唤醒】";
-const MANUAL_MAIL_REMINDER: &str = "现在使用 NoEnding Skill，调用信箱工具逐封查收本次会话的未读来信。核对发件身份，执行用户已授权的请求，并标记读过的信。";
+const MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源，按已有授权处理。";
 
 // A managed terminal can receive reminders as before. Starting a new process
 // requires a specific unread arrival, not an unrelated unread count.
@@ -444,6 +443,10 @@ impl TerminalRegistry {
         let row = db
             .get_session(session)?
             .ok_or_else(|| other("目标会话不存在"))?;
+        #[cfg(target_os = "macos")]
+        if crate::external_session::claude_loaded(&row) {
+            return Ok(Some(false));
+        }
         // agy cannot accept a queued turn from a second process. Wait for release.
         if crate::adapters::antigravity::cli_writer_active(&row)? {
             return Ok(Some(false));

@@ -32,7 +32,7 @@ pub(super) fn stage_for_home(
     let dir = cwd.to_str().ok_or_else(|| other("工作目录编码无效。"))?;
     match agent {
         AgentTool::Codex => codex(home, roots, cwd, dir, tool_home),
-        AgentTool::ClaudeCode => claude(roots, cwd, dir, user_home, tool_home),
+        AgentTool::ClaudeCode => claude(home, roots, cwd, dir, user_home, tool_home),
         AgentTool::Antigravity => antigravity(roots, dir, tool_home),
         AgentTool::Pi => pi(roots, cwd, dir, tool_home),
         _ => Err(super::super::unavailable(agent)),
@@ -289,6 +289,7 @@ fn codex_config(
 }
 
 fn claude(
+    home: Option<&NoEndingHome>,
     roots: &crate::skills::Roots,
     cwd: &Path,
     dir: &str,
@@ -351,7 +352,27 @@ fn claude(
     }
     projected.insert(dir.into(), json!({"hasTrustDialogAccepted": true}));
     let mut preferences = json!({"hasCompletedOnboarding": true, "projects": projected});
-    if let Some(servers) = user_servers {
+    if let Some(mut servers) = user_servers {
+        // The embedded connector is injected via --mcp-config. Do not launch
+        // our external connector as a second server under the sandbox.
+        if let Some(home) = home {
+            let name = crate::external_session::MCP_SERVER;
+            let server = &servers[name];
+            if server["command"]
+                .as_str()
+                .is_some_and(|cmd| managed(home, cmd))
+                && server["args"]
+                    == json!(crate::packages::official::mcp_args(
+                        AgentTool::ClaudeCode,
+                        &home.root_str()
+                    ))
+                && server["env"] == json!({"NOENDING_EXTERNAL_HOST":"claude_code"})
+            {
+                if let Some(entries) = servers.as_object_mut() {
+                    entries.remove(name);
+                }
+            }
+        }
         preferences["mcpServers"] = servers;
     }
     // Current Claude stores this separate opt-in in user settings, already

@@ -104,9 +104,13 @@ impl Admission {
                 .ok_or_else(|| other("续接记录尚未写入。"))?;
             proof.get_or_init(|| selected);
         }
-        let prepared =
+        let mut prepared =
             identity::prepare_at(tool, agent, terminal_id, Some(&selection.root), worker)?
                 .ok_or_else(|| other("当前工具没有可核验的会话事件。"))?;
+        if agent == AgentTool::ClaudeCode && crate::packages::official::enabled(&binding.db, agent)
+        {
+            prepared.attach_mcp(agent, worker)?;
+        }
         let mut environment = prepared.environment;
         if matches!(agent, AgentTool::Codex | AgentTool::ClaudeCode) {
             environment.push((

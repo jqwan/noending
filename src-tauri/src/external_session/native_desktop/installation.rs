@@ -668,8 +668,7 @@ pub(crate) fn refresh_installed_desktop() -> CliResult<bool> {
     // The host may restart before the next desktop launch. Refresh existing
     // entries here too. A config conflict must not roll back a valid desktop
     // handoff or delete a binary still named by that configuration.
-    let hosts: Vec<_> = ExternalHost::NATIVE
-        .into_iter()
+    let hosts: Vec<_> = ExternalHost::native_endpoints()
         .filter(|&h| managed_profile(&home, h))
         .collect();
     if !hosts.is_empty() {

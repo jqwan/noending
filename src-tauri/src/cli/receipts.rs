@@ -258,13 +258,15 @@ pub(super) fn execute_wake(request: Request<'_>, command: &[u8]) -> CliResult<Va
         session,
         id,
     } = request;
-    execute_record(
+    let batch = execute_record(
         &path(home, id, Some(session))?,
         command,
         None,
         Some((request, Recovery::Wake)),
-        || crate::wake::pull(db, session, id),
-    )
+        || crate::wake::pull_for(db, session, id, Some(home)),
+    )?;
+    crate::background::recovery::delivered(home, session, &batch);
+    Ok(batch)
 }
 
 pub(super) fn execute_task(

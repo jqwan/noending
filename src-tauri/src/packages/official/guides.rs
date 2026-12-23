@@ -1,6 +1,29 @@
-//! The official plugin and on-demand MCP guides use the same embedded pages.
+//! Native shortcuts are opt-in. The MCP and CLI read the same embedded pages.
 use crate::error::Result;
 use std::{fs, path::Path};
+
+macro_rules! pages {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../../../guides/", $name, ".md"))),)*]
+    };
+}
+
+pub(super) const PAGES: &[(&str, &str)] = pages![
+    "index",
+    "tasks",
+    "planning",
+    "dispatch",
+    "execution",
+    "review",
+    "handoff",
+    "memory",
+    "extraction",
+    "identity",
+    "schedule",
+    "service",
+    "product",
+    "cli",
+];
 
 #[derive(serde::Serialize)]
 pub(crate) struct BundledSkill {
@@ -23,38 +46,36 @@ macro_rules! skill {
 }
 
 pub(crate) const SKILLS: &[BundledSkill] = &[
-    skill!(
-        "noending",
-        "index",
-        "references/access.json",
-        "references/cli.md",
-        "references/service.md",
-        "references/identity.md",
-        "references/product.md",
-        "references/schedule.md",
-    ),
-    skill!("ne-mail", "mailbox", "agents/openai.yaml"),
-    skill!(
-        "ne-task",
-        "tasks",
-        "agents/openai.yaml",
-        "references/access.json",
-        "references/planning.md",
-        "references/dispatch.md",
-        "references/execution.md",
-        "references/review.md",
-        "references/handoff.md",
-        "references/commands.md",
-    ),
-    skill!("ne-brief", "brief", "agents/openai.yaml"),
+    skill!("ne-task", "tasks", "agents/openai.yaml"),
     skill!("ne-recall", "memory", "agents/openai.yaml"),
     skill!("ne-extract", "extraction", "agents/openai.yaml"),
 ];
 
+pub(super) struct RetiredSkill {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub entry: &'static str,
+    pub interface: &'static str,
+}
+
+pub(super) const RETIRED: &[RetiredSkill] = &[
+    RetiredSkill {
+        name: "ne-mail",
+        title: "查收信件",
+        entry: "8c9523ffcc837e75bce2ecd6892f61b78c58cb1412bdbe2d46eeec7a2b2657b4",
+        interface: "3d76d30634fef3be13275163cecd495987b2bcff39e9e44b1b03f3c04979457f",
+    },
+    RetiredSkill {
+        name: "ne-brief",
+        title: "工作简报",
+        entry: "82083664f68f054d7035de3d1c4b7dc2211cc7e268452fba8c2450e6389e7f7c",
+        interface: "3d53c4f3d00bce03b71dce62c7c9e47e93aa0a18aa35f9019c10b91579aa19f1",
+    },
+];
+
 // Retire only byte-identical bundled pages, allowing for Windows line endings.
 // Custom notes and symlinks in the support directory belong to the user.
-pub(crate) fn retire_old_pages(references: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
+fn retire_old_pages(references: &Path) -> Result<()> {
     for (name, digest) in [
         (
             "memory.md",
@@ -105,16 +126,129 @@ pub(crate) fn retire_old_pages(references: &Path) -> Result<()> {
             "7a3e0c3b2604cbe7e90db7d22210631006a026ef6cea537f75fda412e91cc1f1",
         ),
     ] {
-        let path = references.join(name);
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() < 65536) {
+        remove_bundled_file(&references.join(name), digest)?;
+    }
+    Ok(())
+}
+
+fn remove_bundled_file(path: &Path, digest: &str) -> Result<()> {
+    if !crate::skills::shortcuts::is_link(path)
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < 65536)
+        && fs::read_to_string(path)
+            .is_ok_and(|s| crate::skills::key(s.replace("\r\n", "\n")) == digest)
+    {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn retire_shortcuts(parent: &Path) -> Result<()> {
+    for skill in RETIRED {
+        let dir = parent.join(skill.name);
+        if crate::skills::shortcuts::is_link(&dir) || !dir.is_dir() {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        remove_bundled_file(&dir.join("SKILL.md"), skill.entry)?;
+        let agents = dir.join("agents");
+        if !crate::skills::shortcuts::is_link(&agents) && agents.is_dir() {
+            remove_bundled_file(&agents.join("openai.yaml"), skill.interface)?;
+            let _ = fs::remove_dir(agents);
+        }
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
+// Only remove known files from the former bundled guide trees. Never follow
+// a redirected parent, or interpret a filename supplied by a local stamp.
+pub(super) fn retire_guides(parent: &Path, access: &str) -> Result<()> {
+    for name in ["noending", "ne-task"] {
+        let dir = parent.join(name);
+        if crate::skills::shortcuts::is_link(&dir) || !dir.is_dir() {
             continue;
-        };
-        if format!("{:x}", Sha256::digest(text.replace("\r\n", "\n"))) == digest {
-            fs::remove_file(path)?;
+        }
+        if name == "noending" {
+            for digest in [
+                "4cf7706f68f0d695ca0c00d0e9adc1477105189cb81048a3d350e5f22f72931d",
+                "d51eef42ec1a4e078f318487fa5fd0f72eac3eae35dfc0b7bc9d04d89fa1b82f",
+            ] {
+                remove_bundled_file(&dir.join("SKILL.md"), digest)?;
+            }
+        }
+        let references = dir.join("references");
+        if !crate::skills::shortcuts::is_link(&references) && references.is_dir() {
+            if name == "noending" {
+                retire_old_pages(&references)?;
+            }
+            for &(owner, file, digest) in LEGACY_PAGES {
+                if name == owner {
+                    remove_bundled_file(&references.join(file), digest)?;
+                }
+            }
+            remove_bundled_file(&references.join("access.json"), &crate::skills::key(access))?;
+            let _ = fs::remove_dir(references);
+        }
+        if name == "noending" {
+            let _ = fs::remove_dir(dir);
         }
     }
     Ok(())
 }
+
+const LEGACY_PAGES: &[(&str, &str, &str)] = &[
+    (
+        "noending",
+        "cli.md",
+        "b5dccc23dd2ff5415bcce60c3640e2810f58428ff6c298530463fa2293452159",
+    ),
+    (
+        "noending",
+        "identity.md",
+        "637c2638482c1f657b6b7a36c8f2cac74f4e7ee101837022aa3de00dceb97081",
+    ),
+    (
+        "noending",
+        "product.md",
+        "15d4471b6617a4a990fd8109cd814a2e7907f9acaa632703ae545c579ac5e45a",
+    ),
+    (
+        "noending",
+        "schedule.md",
+        "c0e2312518cae9ffaba447c3f4438dfeafaf163d1de2d266ed1c1f398f9d4798",
+    ),
+    (
+        "noending",
+        "service.md",
+        "13861709d2422a84de71ec4d48f0a6d02d93fb9b643626f8c218eb4ef981c82a",
+    ),
+    (
+        "ne-task",
+        "commands.md",
+        "e34baf8a887438a4d0671c4509bfa3665b7d9687abf16a6e193d160033f29438",
+    ),
+    (
+        "ne-task",
+        "dispatch.md",
+        "7d51306fd5373b087690c86646a53e4702fedcbb8a2a9961f90f9c6f2a452c3a",
+    ),
+    (
+        "ne-task",
+        "execution.md",
+        "5a686ec2e7837a2e9f4cc89e8b64cd2ee16c3b07079ff78333648b387a80d73c",
+    ),
+    (
+        "ne-task",
+        "handoff.md",
+        "0c776a780a848d34af957c243b487b1439db7c8f191b4aaf50c8fe910ede06c1",
+    ),
+    (
+        "ne-task",
+        "planning.md",
+        "130e9ba2fb57f0791b13da5bc3d81627c01a1f435e79cca494629479a81b5d45",
+    ),
+    (
+        "ne-task",
+        "review.md",
+        "b528c8a7072c4b78aca769e9a86fe011e42682d9823b1c8cf886ed9ea6775e82",
+    ),
+];

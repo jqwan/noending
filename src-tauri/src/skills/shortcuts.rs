@@ -28,7 +28,7 @@ pub(crate) fn stamp(dir: &Path) -> Option<Stamp> {
     serde_json::from_slice(&fs::read(marker).ok()?).ok()
 }
 
-pub(super) fn managed_native(dir: &Path, tool: AgentTool) -> bool {
+pub(crate) fn managed_native(dir: &Path, tool: AgentTool) -> bool {
     dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         n.starts_with("ne-")
             && stamp(dir).is_some_and(|s| {
@@ -109,7 +109,7 @@ mod tests {
     fn shortcuts_follow_plugin_enablement_and_home_without_touching_user_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let names = ["ne-mail", "ne-recall"];
+        let names = ["ne-extract", "ne-recall"];
         let target = |home: &str| {
             let base = root.join(home).join("official-plugins/codex/skills");
             for name in names {
@@ -135,11 +135,11 @@ mod tests {
         }
         fs::write(dir.join("notes"), "user").unwrap();
         project(root, &second, &names, false).unwrap();
-        assert!(!dir.join("ne-mail").exists());
-        assert!(second.join("ne-mail/SKILL.md").exists());
+        assert!(!dir.join("ne-extract").exists());
+        assert!(second.join("ne-extract/SKILL.md").exists());
         assert_eq!(fs::read_to_string(dir.join("notes")).unwrap(), "user");
         fs::remove_file(dir.join(MARKER)).unwrap();
         assert!(project(root, &first, &names, true).is_err());
-        assert!(!dir.join("ne-mail").exists());
+        assert!(!dir.join("ne-extract").exists());
     }
 }

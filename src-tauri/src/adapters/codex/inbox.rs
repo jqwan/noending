@@ -596,16 +596,14 @@ exit /b 0
         // loads the thread. Reject it at the spawn boundary even in that race.
         use crate::launcher::{EmbeddedSpawn, LaunchWorkspace, SessionLauncher};
         let workspace = LaunchWorkspace::from_home(&home);
-        let mut prepared = SessionLauncher
+        let prepared = SessionLauncher
             .prepare_resume_in(&db, &s, &workspace)
             .unwrap();
-        prepared.embedded = true;
         let launch = || {
             SessionLauncher.launch_prepared_with_in(
                 &db,
                 &prepared,
                 &workspace,
-                |_| panic!("unexpected external spawn"),
                 |_| panic!("unexpected desktop launch"),
                 Some(&EmbeddedSpawn {
                     user_initiated: false,

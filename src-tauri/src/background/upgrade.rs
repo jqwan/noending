@@ -1,0 +1,612 @@
+//! The session may request only a package already selected by the local user.
+//! The application owns staging, shutdown, backup and validation. No shell,
+//! interpreter, destination or restart arguments come from the requester.
+use super::*;
+use crate::{
+    cli::{CliError, CliResult},
+    platform::connector_process::ProcessIdentity,
+    terminal::TerminalRegistry,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const HELPER: &str = "--apply-staged-upgrade";
+const PERMIT: &str = "approved-upgrade.json";
+#[cfg(windows)]
+const FILES: &[&str] = &["ne.exe", "conpty-bundle", "noending.exe"];
+#[cfg(not(windows))]
+const FILES: &[&str] = &["NoEnding.app"];
+#[cfg(windows)]
+const PROGRAM: &str = "noending.exe";
+#[cfg(not(windows))]
+const PROGRAM: &str = "NoEnding.app/Contents/MacOS/noending";
+#[cfg(windows)]
+const WORKER: &str = "noending-update.exe";
+#[cfg(not(windows))]
+const WORKER: &str = "noending-update";
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+struct Permit {
+    package: PathBuf,
+    digest: String,
+    build: String,
+    previous: String,
+    interrupt: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Job {
+    permit: Permit,
+    home: String,
+    parent: ProcessIdentity,
+    quiet: bool,
+}
+
+fn ordinary(path: &Path) -> Result<fs::Metadata> {
+    let meta = path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(other("升级目录不能包含重解析点"));
+        }
+    }
+    if meta.is_symlink() || !(meta.is_file() || meta.is_dir()) {
+        return Err(other("升级目录不能包含链接或特殊文件"));
+    }
+    Ok(meta)
+}
+
+fn tree(root: &Path, relative: &Path, hash: &mut Sha256, dest: Option<&Path>) -> Result<()> {
+    let path = root.join(relative);
+    let meta = ordinary(&path)?;
+    let name = relative
+        .to_str()
+        .ok_or_else(|| other("升级目录包含无效文件名"))?;
+    hash.update((name.len() as u64).to_le_bytes());
+    hash.update(name.as_bytes());
+    hash.update([meta.is_dir() as u8]);
+    if meta.is_dir() {
+        if let Some(to) = dest {
+            fs::create_dir(to.join(relative))?
+        }
+        let mut entries = fs::read_dir(&path)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort();
+        for entry in entries {
+            tree(root, &relative.join(entry), hash, dest)?
+        }
+    } else {
+        hash.update(meta.len().to_le_bytes());
+        hash.update(service::fingerprint(&path)?);
+        if let Some(to) = dest {
+            fs::copy(&path, to.join(relative))?;
+        }
+    }
+    Ok(())
+}
+
+fn package_digest(root: &Path, dest: Option<&Path>) -> Result<String> {
+    let mut hash = Sha256::new();
+    for entry in FILES {
+        tree(root, Path::new(entry), &mut hash, dest)?;
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn validate(root: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        for item in ["NoEnding.app", "NoEnding.app/Contents/MacOS/ne"] {
+            let status = Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(root.join(item))
+                .status()?;
+            if !status.success() {
+                return Err(other("NoEnding 签名验证失败。"));
+            }
+        }
+        let plist = plist::Value::from_file(root.join("NoEnding.app/Contents/Info.plist"))
+            .map_err(other)?;
+        if plist
+            .as_dictionary()
+            .and_then(|d| d.get("CFBundleIdentifier"))
+            .and_then(plist::Value::as_string)
+            != Some("app.noending.desktop")
+        {
+            return Err(other("应用标识不匹配"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for item in [
+            "noending.exe",
+            "ne.exe",
+            "conpty-bundle/OpenConsole.exe",
+            "conpty-bundle/conpty.dll",
+        ] {
+            let mut magic = [0u8; 2];
+            fs::File::open(root.join(item))?.read_exact(&mut magic)?;
+            if &magic != b"MZ" {
+                return Err(other("Windows 应用包不完整"));
+            }
+        }
+    }
+    if !root.join(PROGRAM).is_file() {
+        return Err(other("未找到 NoEnding 主程序"));
+    }
+    Ok(())
+}
+
+fn install_root() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let root = exe
+        .ancestors()
+        .nth(Path::new(PROGRAM).components().count())
+        .ok_or_else(|| other("未找到当前安装目录"))?;
+    if cfg!(debug_assertions)
+        || root.join(PROGRAM) != exe
+        || !cfg!(any(target_os = "macos", windows))
+    {
+        return Err(other("仅支持已安装的 Mac 或 Windows 正式版"));
+    }
+    Ok(root.to_owned())
+}
+fn source(path: &Path) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if path.file_name() == Some("NoEnding.app".as_ref()) {
+        return Ok(path
+            .parent()
+            .ok_or_else(|| other("无效的应用包"))?
+            .to_owned());
+    }
+    Ok(path.to_owned())
+}
+fn inspect(path: &Path, interrupt: bool) -> Result<Permit> {
+    if !path.is_absolute() {
+        return Err(other("请指定本机绝对路径"));
+    }
+    let package = path.canonicalize()?;
+    let root = source(&package)?;
+    if root == install_root()? {
+        return Err(other("请选择新构建的应用包"));
+    }
+    let digest = package_digest(&root, None)?;
+    validate(&root)?;
+    let build = service::fingerprint(&root.join(PROGRAM))?;
+    let previous = service::build_id().to_string();
+    if build == previous || previous.is_empty() {
+        return Err(other("所选构建与当前版本相同，或无法核对当前构建。"));
+    }
+    Ok(Permit {
+        package,
+        digest,
+        build,
+        previous,
+        interrupt,
+    })
+}
+
+fn read_permit(home: &NoEndingHome) -> Result<Option<Permit>> {
+    let path = home.runtime_dir.join(PERMIT);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    ordinary(&path)?;
+    Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+}
+pub(super) fn approved(home: &NoEndingHome) -> Option<String> {
+    read_permit(home)
+        .ok()
+        .flatten()
+        .filter(|p| p.previous == service::build_id())
+        .map(|p| p.package.display().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn background_approve_upgrade(
+    app: AppHandle,
+    package: Option<String>,
+    interrupt: bool,
+) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = app.state::<NoEndingHome>();
+        let path = home.runtime_dir.join(PERMIT);
+        if !ready(&app) {
+            return Err(other("后台正在切换"));
+        }
+        let Some(package) = package else {
+            if path.try_exists()? {
+                fs::remove_file(path)?
+            }
+            return Ok(());
+        };
+        let permit = inspect(Path::new(&package), interrupt)?;
+        crate::cli::transport::publish_private(&path, &serde_json::to_string(&permit)?)
+            .map_err(other)
+    })
+    .await
+    .map_err(other)?
+}
+
+pub(crate) fn submit(
+    app: &AppHandle,
+    session: &str,
+    terminal: &str,
+    package: &str,
+) -> CliResult<Value> {
+    let home = app.state::<NoEndingHome>();
+    let permit = read_permit(&home)?.ok_or_else(|| {
+        CliError::new(
+            "upgrade_approval_required",
+            "请在本机设置的后台运行中授权此构建。",
+        )
+    })?;
+    if !Path::new(package).is_absolute()
+        || Path::new(package).canonicalize()? != permit.package
+        || permit.previous != service::build_id()
+    {
+        return Err(CliError::new(
+            "upgrade_not_approved",
+            "升级包或当前构建与授权不符",
+        ));
+    }
+    let registry = app.state::<TerminalRegistry>();
+    let live = registry
+        .for_session(session)
+        .filter(|t| t.terminal_id == terminal)
+        .ok_or_else(|| CliError::new("sender_unavailable", "升级只能由本机已核验的内嵌终端发起"))?;
+    let state = app.state::<AppState>();
+    let row = state
+        .db
+        .get_session(session)?
+        .ok_or_else(|| other("找不到升级会话"))?;
+    crate::launcher::availability::validate_resume_session(&row)?;
+    let runtime = app.state::<Runtime>();
+    runtime.program.verify()?;
+    let root = install_root()?;
+    let tmp = tempfile::Builder::new()
+        .prefix(".noending-upgrade-")
+        .tempdir_in(&root)?;
+    let stage = tmp.path();
+    let next = stage.join("new");
+    fs::create_dir(&next)?;
+    let src = source(&permit.package)?;
+    if FILES.iter().any(|p| stage.starts_with(src.join(p))) {
+        return Err(other("暂存位置与应用包冲突").into());
+    }
+    if package_digest(&src, Some(&next))? != permit.digest
+        || package_digest(&next, None)? != permit.digest
+        || service::fingerprint(&next.join(PROGRAM))? != permit.build
+    {
+        return Err(CliError::new(
+            "upgrade_changed",
+            "授权后安装包已变化，请重新选择构建",
+        ));
+    }
+    validate(&next)?;
+    let worker = stage.join(WORKER);
+    fs::copy(root.join(PROGRAM), &worker)?;
+    if service::fingerprint(&worker)? != permit.previous {
+        return Err(other("当前安装已变化").into());
+    }
+    let drain = runtime
+        .lifecycle
+        .drain(|| {
+            let mut busy = 0;
+            for t in registry.list().into_iter().filter(|t| t.live) {
+                let n = registry.notification_state(&t.terminal_id)?;
+                if n.writing
+                    || (!permit.interrupt
+                        && t.terminal_id != terminal
+                        && t.activity.state == crate::terminal::activity::ActivityState::Working)
+                {
+                    busy += 1
+                }
+            }
+            Ok(busy)
+        })
+        .map_err(|e| CliError::new("service_busy", e.to_string()))?;
+    if !registry
+        .for_session(session)
+        .is_some_and(|t| t.terminal_id == terminal && t.identity_revision == live.identity_revision)
+        || read_permit(&home)?.as_ref() != Some(&permit)
+    {
+        return Err(other("升级授权或发起会话发生变化").into());
+    }
+    let parent =
+        ProcessIdentity::for_pid(std::process::id()).ok_or_else(|| other("无法核验当前进程"))?;
+    let job = Job {
+        permit: permit.clone(),
+        home: home.root_str(),
+        parent,
+        quiet: app.get_webview_window("main").is_none(),
+    };
+    let mut child = Command::new(&worker)
+        .current_dir(stage)
+        .arg(HELPER)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut pipe = child.stdin.take().ok_or_else(|| other("升级进程不可用"))?;
+    let mut response = child.stdout.take().ok_or_else(|| other("升级进程不可用"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ready = [0];
+        let _ = tx.send(response.read_exact(&mut ready).is_ok() && ready == [1]);
+    });
+    serde_json::to_writer(&mut pipe, &job)?;
+    pipe.write_all(b"\n")?;
+    if rx.recv_timeout(Duration::from_secs(12)) != Ok(true) {
+        return Err(other("升级进程未就绪，已保留原后台").into());
+    }
+    recovery::save(
+        app,
+        true,
+        Some((
+            session,
+            recovery::Reason::Upgrade {
+                expected: permit.build.clone(),
+                previous: permit.previous.clone(),
+            },
+        )),
+    )?;
+    fs::remove_file(home.runtime_dir.join(PERMIT))?;
+    let stage = tmp.keep();
+    let wait = lifecycle::wait_before_exit();
+    let owner = app.clone();
+    std::thread::Builder::new()
+        .name("upgrade-commit".into())
+        .spawn(move || {
+            wait();
+            std::thread::sleep(Duration::from_millis(750));
+            if pipe.write_all(&[1]).is_err() {
+                drop(drain);
+                let _ = recovery::save(&owner, false, None);
+                alert(&owner, "升级程序无响应，安装已取消。");
+                return;
+            }
+            owner.state::<TerminalRegistry>().interrupt_before_exit();
+            drain.commit();
+            owner.exit(0);
+        })?;
+    Ok(
+        json!({"status":"staged","session_id":session,"build_id":permit.build,"backup":stage,"next":"结束本轮。恢复后用 wake_pull 核对升级结果并回复原委托会话。"}),
+    )
+}
+
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    for attempt in 0..60 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if cfg!(windows)
+                    && attempt < 59
+                    && matches!(err.raw_os_error(), Some(5 | 32 | 33)) =>
+            {
+                std::thread::sleep(Duration::from_millis(150))
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(other("安装文件仍被占用"))
+}
+
+// Only replace the application and its bundled tools. Preserve uninstallers,
+// shortcuts and unrelated siblings in the Windows installation directory.
+fn swap(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for name in items {
+        let installed = root.join(name);
+        for (from, to) in [
+            (installed.clone(), stage.join("old").join(name)),
+            (stage.join("new").join(name), installed),
+        ] {
+            if let Err(error) = rename(&from, &to) {
+                for (old, new) in moved.into_iter().rev() {
+                    rename(&new, &old)?
+                }
+                return Err(error);
+            }
+            moved.push((from, to));
+        }
+    }
+    Ok(())
+}
+
+fn restore(root: &Path, stage: &Path, items: &[&str]) -> Result<()> {
+    for name in items.iter().rev() {
+        rename(&root.join(name), &stage.join("new").join(name))?;
+        rename(&stage.join("old").join(name), &root.join(name))?;
+    }
+    Ok(())
+}
+
+fn boot(home: &NoEndingHome, root: &Path, expected: &str, quiet: bool) -> Result<()> {
+    let exe = root.join(PROGRAM);
+    if service::fingerprint(&exe)? != expected {
+        return Err(other("安装后的应用文件不匹配"));
+    }
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if quiet {
+        cmd.arg(login::ARG);
+    }
+    let mut child = cmd.spawn()?;
+    let limit = Instant::now() + Duration::from_secs(90);
+    loop {
+        if service::probe(home).is_ok_and(|v| v["state"] == "running" && v["build_id"] == expected)
+        {
+            return Ok(());
+        }
+        if child.try_wait()?.is_some_and(|s| !s.success()) {
+            return Err(other("新后台启动失败"));
+        }
+        if Instant::now() > limit {
+            return Err(other("未确认新后台就绪"));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn apply(stage: &Path) -> Result<()> {
+    use std::io::BufRead;
+    let mut input = std::io::stdin().lock();
+    let mut line = String::new();
+    input.by_ref().take(65536).read_line(&mut line)?;
+    let job: Job = serde_json::from_str(&line)?;
+    let home = NoEndingHome::new(&job.home, None).ok_or_else(|| other("工作区路径无效"))?;
+    let root = stage.parent().ok_or_else(|| other("缺少安装目录"))?;
+    if !job.parent.is_live()
+        || read_permit(&home)?.as_ref() != Some(&job.permit)
+        || service::fingerprint(&root.join(PROGRAM))? != job.permit.previous
+        || service::build_id() != job.permit.previous
+        || package_digest(&stage.join("new"), None)? != job.permit.digest
+    {
+        return Err(other("升级交接校验未通过"));
+    }
+    let lock = instance::handoff_lock(&home)?;
+    fs::create_dir(stage.join("old"))?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&[1])?;
+    out.flush()?;
+    let mut commit = [0];
+    input.read_exact(&mut commit)?;
+    if commit != [1] {
+        return Err(other("升级交接已取消"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while job.parent.is_live() || service::owner(&home).map_err(other)? {
+        if Instant::now() >= deadline {
+            return Err(other("原后台未退出，未替换应用"));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let install = (|| -> Result<()> {
+        if package_digest(&stage.join("new"), None)? != job.permit.digest
+            || service::fingerprint(&root.join(PROGRAM))? != job.permit.previous
+        {
+            return Err(other("交接期间构建发生变化"));
+        }
+        let backup = home
+            .runtime_dir
+            .join(format!("pre-upgrade-{}.sqlite", crate::storage::new_id()));
+        let db = rusqlite::Connection::open_with_flags(
+            &home.db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.backup(rusqlite::DatabaseName::Main, &backup, None)?;
+        let check = rusqlite::Connection::open_with_flags(
+            &backup,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        if check.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? != "ok" {
+            return Err(other("数据库备份检查未通过"));
+        }
+        swap(root, stage, FILES)
+    })();
+    drop(lock);
+    let result = match install {
+        Ok(()) => boot(&home, root, &job.permit.build, job.quiet),
+        Err(error) => {
+            boot(&home, root, &job.permit.previous, job.quiet)?;
+            return Err(error);
+        }
+    };
+    if let Err(error) = result {
+        let lock = instance::handoff_lock(&home)?;
+        if service::owner(&home).map_err(other)? {
+            return Err(error);
+        }
+        restore(root, stage, FILES)?;
+        drop(lock);
+        boot(&home, root, &job.permit.previous, job.quiet)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn run_helper() -> bool {
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(HELPER)) {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let Some(stage) = exe.parent() else {
+        return true;
+    };
+    if service::in_terminal()
+        || exe != stage.join(WORKER)
+        || !stage
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".noending-upgrade-"))
+    {
+        return true;
+    }
+    let result = apply(stage);
+    let message = result
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "ok".into());
+    let _ = fs::write(stage.join("result.txt"), message);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn swap_restores_prior_files_on_failure_and_keeps_unrelated_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let stage = root.join("stage");
+        fs::create_dir_all(stage.join("new")).unwrap();
+        fs::create_dir(stage.join("old")).unwrap();
+        for f in ["one", "two", "other"] {
+            fs::write(root.join(f), "old").unwrap()
+        }
+        fs::write(stage.join("new/one"), "new").unwrap();
+        assert!(swap(root, &stage, &["one", "two"]).is_err());
+        for f in ["one", "two", "other"] {
+            assert_eq!(fs::read(root.join(f)).unwrap(), b"old");
+        }
+        fs::write(stage.join("new/two"), "new").unwrap();
+        swap(root, &stage, &["one", "two"]).unwrap();
+        assert_eq!(fs::read(root.join("one")).unwrap(), b"new");
+        assert_eq!(fs::read(root.join("other")).unwrap(), b"old");
+        restore(root, &stage, &["one", "two"]).unwrap();
+        assert_eq!(fs::read(root.join("two")).unwrap(), b"old");
+    }
+    #[test]
+    fn digest_covers_the_companion_and_disallows_redirected_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for entry in FILES {
+            fs::write(dir.join(entry), "before").unwrap()
+        }
+        let before = package_digest(dir, None).unwrap();
+        fs::write(dir.join(FILES[0]), "after").unwrap();
+        assert_ne!(before, package_digest(dir, None).unwrap());
+        #[cfg(unix)]
+        {
+            fs::remove_file(dir.join(FILES[0])).unwrap();
+            std::os::unix::fs::symlink(dir, dir.join(FILES[0])).unwrap();
+            assert!(package_digest(dir, None).is_err());
+        }
+    }
+}

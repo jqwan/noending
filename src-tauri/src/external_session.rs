@@ -6,6 +6,8 @@ pub(crate) mod dsh_desktop;
 pub(crate) mod mcp_config;
 #[cfg(target_os = "macos")]
 pub(crate) mod native_desktop;
+#[cfg(target_os = "macos")]
+pub(crate) use native_desktop::external_cli::claude_loaded;
 pub(crate) mod trusted_launch;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod turn;
@@ -57,6 +59,8 @@ pub(crate) enum ExternalHost {
     QoderWindows,
     Antigravity,
     WorkBuddy,
+    #[cfg(target_os = "macos")]
+    ClaudeCode,
 }
 
 impl ExternalHost {
@@ -75,6 +79,12 @@ impl ExternalHost {
         Self::Antigravity,
         Self::WorkBuddy,
     ];
+
+    // External Claude Code is terminal-only, never a desktop application.
+    #[cfg(target_os = "macos")]
+    fn native_endpoints() -> impl Iterator<Item = Self> {
+        Self::NATIVE.into_iter().chain([Self::ClaudeCode])
+    }
 
     pub(crate) fn for_tool(tool: AgentTool) -> CliResult<Self> {
         match tool {
@@ -100,6 +110,8 @@ impl ExternalHost {
             #[cfg(windows)]
             Self::QoderWindows => AgentTool::Qoder,
             Self::Antigravity => AgentTool::Antigravity,
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => AgentTool::ClaudeCode,
             Self::WorkBuddy => AgentTool::WorkBuddy,
         }
     }
@@ -113,6 +125,8 @@ impl ExternalHost {
             #[cfg(windows)]
             Self::QoderWindows => "com.qoder/turnContext",
             Self::Antigravity => "antigravity.google/root_conversation_id",
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => "claudecode/toolUseId",
             Self::WorkBuddy => "workbuddy.ai/conversationId",
         }
     }
@@ -134,6 +148,8 @@ impl ExternalHost {
             #[cfg(windows)]
             Self::QoderWindows => "qoder-windows-desktop-mailbox",
             Self::Antigravity => "antigravity-native-session",
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => "claude-code-terminal",
             Self::WorkBuddy => "workbuddy-native-session",
         }
     }
@@ -160,6 +176,8 @@ impl ExternalHost {
             #[cfg(windows)]
             Self::QoderWindows => "qoder_windows",
             Self::Antigravity => "antigravity",
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => "claude_code",
             Self::WorkBuddy => "workbuddy",
         }
     }
@@ -179,6 +197,9 @@ impl ExternalHost {
     #[cfg(any(windows, target_os = "macos"))]
     fn accepts_native_uri(self, uri: &str) -> bool {
         let scheme = match self {
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => return false,
+
             Self::Codex => "codex",
             Self::Dsh => "dsh",
             Self::ZCode => "zcode",
@@ -194,6 +215,8 @@ impl ExternalHost {
     #[cfg(any(windows, target_os = "macos"))]
     fn owns_native_session(self, session: &Session) -> bool {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::ClaudeCode => session.agent == AgentTool::ClaudeCode,
             Self::Codex | Self::Dsh => session.agent == self.tool(),
             Self::ZCode => session.agent == AgentTool::ZCode,
             #[cfg(windows)]
@@ -990,7 +1013,7 @@ impl ExternalSessions {
     pub(crate) fn refresh_desktop_configs(&self) {
         let mut complete = true;
         let batch = native_desktop::InstallBatch::default();
-        for host in ExternalHost::NATIVE {
+        for host in ExternalHost::native_endpoints() {
             if !crate::packages::official::enabled(&self.db, host.tool()) {
                 complete = false;
                 continue;
@@ -1019,7 +1042,7 @@ impl ExternalSessions {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn restore_native_desktops(&self) {
-        for host in ExternalHost::NATIVE {
+        for host in ExternalHost::native_endpoints() {
             if let Err(error) = self.native_desktop.restore(&self.home, host) {
                 eprintln!(
                     "[noending] Could not restore the {host:?} desktop authorization: {error:?}"
@@ -1039,7 +1062,7 @@ impl ExternalSessions {
         on_mailbox_sent: impl Fn(),
         control: &impl Fn(ControlCommand) -> CliResult<Value>,
     ) {
-        for host in ExternalHost::NATIVE {
+        for host in ExternalHost::native_endpoints() {
             self.native_desktop.serve_pending(
                 &self.home,
                 host,
@@ -1182,9 +1205,6 @@ impl ExternalSessions {
                 Some(request_id()?),
                 on_mailbox_sent,
             ),
-            Command::MailboxMark(input) => {
-                mailbox::mark_as(db, home, &session, input, Some(request_id()?))
-            }
             Command::MailboxPeers => crate::remote::peers::routes(db, home, &session),
             Command::MailboxList(input) => {
                 if let Some(claim) = input.session.as_deref() {
@@ -1196,7 +1216,9 @@ impl ExternalSessions {
                 if let Some(claim) = input.session.as_deref() {
                     mailbox::require_session(&session, claim)?;
                 }
-                mailbox::read_with_context(db, home, &session, &input.message_id)
+                let opened = mailbox::read_with_context(db, home, &session, &input.message_id)?;
+                on_mailbox_sent();
+                Ok(opened)
             }
             Command::AgentSelf => {
                 let agent = crate::agent::session_agent_id(db, &session)?.ok_or_else(|| {

@@ -74,9 +74,8 @@ pub(crate) fn send(
     let mail = new_id();
     let body = format!(
         "请{action} NoEnding 中的会话摘要（会话 ID {target}，模式 {mode}）。\n\
-         按 NoEnding 的 ne-extract 技能读取材料，自行提取并核对保存回执。最终提交命令为\n\
-         ne summary submit CONTEXT_ID --file FILE --delegation {mail} --from-session {recipient} --request-id REQUEST_ID\n\
-         使用 MCP 时，在 summary_submit 中传入相同的 delegation 和 from_session。\
+         调用 workspace_tools guide=extraction 读取指南，提取摘要并核对保存回执。\n\
+         用 workspace_write 调用 summary_submit，参数中指定 delegation={mail} 和 from_session={recipient}，外层传 request_id。\
          无法完成时用同一委托提交 failed 和具体原因。"
     );
     if !tx.query_row(

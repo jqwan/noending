@@ -21,7 +21,7 @@ export async function apply(ctx) {
   const catalog = await withConnector(executable, home, AbortSignal.timeout(CALL_TIMEOUT_MS),
     request => request("tools/list", {}));
   for (const tool of catalog.tools) {
-    const ownMailbox = ["mailbox_list", "mailbox_read", "mailbox_mark"].includes(tool.name);
+    const ownMailbox = ["mailbox_list", "mailbox_read"].includes(tool.name);
     const parameters = structuredClone(tool.inputSchema);
     if (ownMailbox) {
       delete parameters.properties.session;
@@ -48,11 +48,12 @@ export async function apply(ctx) {
             // The first MCP block mirrors structuredContent. Only the
             // connector's separate notice can add a hint, never tool data.
             const notice = reply.content?.[1];
-            if (notice?.type === "text" && notice.text?.startsWith("【来信提醒】")) {
+            if (notice?.type === "text" && notice.text?.startsWith("【唤醒】")) {
+              const hint = notice.text.replace(/\bwake_pull\b/g, "noending_wake_pull");
               const data = result.data;
               return data && typeof data === "object" && !Array.isArray(data)
-                ? { ...data, noending_mail_notice: notice.text }
-                : { data, noending_mail_notice: notice.text };
+                ? { ...data, noending_mail_notice: hint }
+                : { data, noending_mail_notice: hint };
             }
             return result.data;
           }

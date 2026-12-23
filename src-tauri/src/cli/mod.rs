@@ -170,37 +170,15 @@ fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
             operation,
             watch,
         } => crate::background::service::cli(home.as_deref(), operation, watch),
-        arguments::Invocation::Request {
-            home,
-            command,
-            request_id,
-        } => {
-            let result = (|| {
-                if let Some(client) =
-                    crate::session_control::terminal_rpc::Client::from_environment(
-                        home.as_deref(),
-                        false,
-                    )?
-                {
-                    return client.call(serde_json::from_value(command)?);
-                }
-                let home = resolve_home(home.as_deref())?;
-                let service = service::Service::open(home)?;
-                service.dispatch(serde_json::from_value(command)?)
-            })();
-            result
-                .map(|mut value| {
-                    if let Some(id) = &request_id {
-                        value["request_id"] = json!(id);
-                    }
-                    value
-                })
-                .map_err(|mut error| {
-                    if let Some(id) = &request_id {
-                        error.details.get_or_insert_with(|| json!({}))["request_id"] = json!(id);
-                    }
-                    error
-                })
+        arguments::Invocation::Request { home, command } => {
+            if let Some(client) = crate::session_control::terminal_rpc::Client::from_environment(
+                home.as_deref(),
+                false,
+            )? {
+                return client.call(command);
+            }
+            let home = resolve_home(home.as_deref())?;
+            service::Service::open(home)?.dispatch(command)
         }
     }
 }

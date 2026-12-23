@@ -13,7 +13,15 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(crate) enum Turn {
     Codex(CodexTurn),
-    Antigravity { artifacts: PathBuf },
+    #[cfg(target_os = "macos")]
+    ClaudeCode {
+        call: String,
+        tool: String,
+        arguments: [u8; 32],
+    },
+    Antigravity {
+        artifacts: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,12 +37,24 @@ pub(crate) struct CodexTurn {
     arguments: [u8; 32],
 }
 
-fn digest(mut args: Value) -> Option<[u8; 32]> {
+pub(super) fn digest(mut args: Value) -> Option<[u8; 32]> {
     args.sort_all_objects();
     Some(Sha256::digest(serde_json::to_vec(&args).ok()?).into())
 }
 
 impl Turn {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn claude(call: &str, tool: &str, args: Value) -> Option<Self> {
+        if call.is_empty() || call.len() > 256 {
+            return None;
+        }
+        Some(Self::ClaudeCode {
+            call: call.into(),
+            tool: format!("mcp__noending__{tool}"),
+            arguments: digest(args)?,
+        })
+    }
+
     pub(crate) fn capture(
         thread: &str,
         session: &Value,
