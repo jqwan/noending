@@ -28,7 +28,9 @@
 
 Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动派工先从运行中已托管、明确空闲且没有草稿或排队输入的会话中随机选择，再从可安全续接的已关闭会话中随机选择，都没有才新建。跳过手动接管或状态未知的运行中会话。
 
-续接时只投递一次查信指令。自动派工会跳过当前记录已压缩、无法直接续接的 Codex 会话。早期分页已压缩但当前记录仍可写的会话可以参与。Codex 和 Antigravity 会检查原生会话占用。Claude Code 和 Pi 检测到不能排除冲突的同类外部进程时会暂停续接，可能影响该工具的其他已关闭会话。启动成功不代表已接单。
+指定已有的内嵌 Codex 或 Pi 会话时，NoEnding 通过原生事件或扩展发送一次 📩。如果会话已关闭，先不带提示词续接，原会话就绪后再发送。工作正文由会话调用 `mailbox_receive` 查收。Claude Code、Antigravity 以及只支持排队输入的外部 Codex 宿主仍可能将 📩 记为用户输入。
+
+自动派工会跳过当前记录已压缩、无法直接续接的 Codex 会话。早期分页已压缩但当前记录仍可写的会话可以参与。Codex 和 Antigravity 会检查原生会话占用。Claude Code 和 Pi 检测到不能排除冲突的同类外部进程时会暂停续接，可能影响该工具的其他已关闭会话。启动成功不代表已接单。
 
 互联会话回信后，负责人验收并将本轮结束状态同步到执行设备，原会话才可再次参与自动派工。两端升级后，执行设备会按原信 ID 自动补查旧派工，只有负责人设备明确确认收尾才会放行。仍在执行、投递存疑且未确认收尾、被外部程序占用的会话不会因此放行。
 
@@ -46,7 +48,7 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 ## 判断进展
 
-派出的新事项接单后从待处理转为进行中。无法继续时，指定 `kind=blocked` 回复原信，说明原因和需要的协助。交付时指定 `kind=review` 回复原信，写明改动、已验证和未验证项。系统只按当前轮次最新有效回信显示标记。新的普通反馈会清除先前的标记，旧轮次只接受普通回信并留作历史。验收通过才算完成。
+派出的新事项接单后从待处理转为进行中。无法继续时，指定 `feedback=blocked` 回复原信，说明原因和需要的协助。交付时指定 `feedback=review` 回复原信，写明改动、已验证和未验证项。系统只按当前轮次最新有效回信显示标记。新的普通反馈会清除先前的标记，旧轮次只接受普通回信并留作历史。验收通过才算完成。
 
 | 看到的状态 | 含义与下一步 |
 | --- | --- |
@@ -84,7 +86,9 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 ## 事项和调度的存储
 
-`mailbox_messages.kind` 区分普通信件 `normal`、工作指令 `instruction`、送验 `review` 和受阻 `blocked`。回信通过 `reply_to` 指向原信。只有派工能创建工作指令，正文里的标签不改变信件类型。
+`mailbox_messages.kind` 区分普通信件 `normal`、工作指令 `instruction`、定时信 `schedule` 和系统信 `system`。回信为 `normal`，可用 `feedback` 标注送验 `review` 或受阻 `blocked`。回信通过 `reply_to` 指向原信。只有派工能创建工作指令，正文里的标签不改变信件类型。
+
+每封信的正文在本工作区仅存于 `mailbox_messages.body`。派工通过 `dispatches.message_id` 引用工作信。自动派工尚未选定执行会话、目标在其他工作区或未投递的指令被撤销时，工作信没有本地收件人，不进入任何会话的收件箱。重新选择执行会话沿用原信。跨设备发送的普通信件在发件端暂存到确认送达为止。
 
 `task_items` 保存 `id, task_id, title, description, status, conclusion, revision, created_at, updated_at`。其中 `status` 仅存 `pending`、`active`、`completed` 或 `cancelled`，`conclusion` 只记录自办完成结论或取消原因。查询时根据回信派生待验收状态 `review` 或受阻标记 `blocked`。受阻事项仍计入进行中。
 

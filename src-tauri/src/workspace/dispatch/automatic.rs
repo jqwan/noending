@@ -81,14 +81,13 @@ struct Order {
     scope: String,
     selection: Selection,
     mid: String,
-    body: String,
 }
 impl Order {
     fn load(c: &Connection, id: &str) -> Result<Self> {
-        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,k.scope,k.requested_tool,d.message_id,d.instruction
+        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,k.scope,k.requested_tool,d.message_id
  FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
  WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.automatic=1 AND d.project_id NOT LIKE 'peer:%'",
- [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?,body:r.get(8)?})).optional()?.ok_or_else(denied)
+ [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
         if let (Some(task),Some(item))=(&self.task,&self.item){
@@ -176,14 +175,15 @@ impl Order {
         if n != 1 {
             return Err(denied());
         }
-        insert_instruction(
-            c,
-            &self.mid,
-            session,
-            &self.lead,
-            &self.body,
-            self.task.is_none().then_some(self.link.as_str()),
-        )?;
+        if c.execute(
+            "UPDATE mailbox_messages SET recipient_session_id=?1
+             WHERE id=?2 AND kind='instruction' AND sender_session_id=?3
+               AND recipient_session_id IS NULL AND read_at IS NULL",
+            params![session, self.mid, self.lead],
+        )? != 1
+        {
+            return Err(denied());
+        }
         c.execute("UPDATE dispatch_control SET launch_terminal=NULL,observed_terminal=?2,model=?3,issue='' WHERE dispatch_id=?1",params![self.id,terminal,model])?;
         record(c, &self.id, "dispatch_bound")
     }
@@ -439,7 +439,7 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
     }
     if attempt == 1 {
         if !to.is_empty() {
-            c.execute("DELETE FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND kind='instruction'",params![mid,to])?;
+            c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND kind='instruction' AND read_at IS NULL",params![mid,to])?;
         }
         c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
         c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
@@ -603,7 +603,7 @@ mod tests {
     fn mails(db: &Db, order: &Value) -> i64 {
         db.read()
             .query_row(
-                "SELECT count(*) FROM mailbox_messages WHERE id=?",
+                "SELECT count(*) FROM mailbox_messages WHERE id=? AND recipient_session_id IS NOT NULL",
                 [mid(order)],
                 |r| r.get(0),
             )
@@ -724,8 +724,15 @@ mod tests {
         let first = send(&db, "i");
         test_bind(&db, mid(&first), "x").unwrap();
         let next = send(&db, "j");
-        let mut order = Order::load(&db.read(), next["dispatch_id"].as_str().unwrap()).unwrap();
-        order.body = "private instruction".into();
+        let order = Order::load(&db.read(), next["dispatch_id"].as_str().unwrap()).unwrap();
+        let private: String = db
+            .read()
+            .query_row(
+                "SELECT body FROM mailbox_messages WHERE id=?",
+                [&order.mid],
+                |r| r.get(0),
+            )
+            .unwrap();
         let scan = || {
             let mut skipped = Skipped::new();
             let ids = order
@@ -761,7 +768,7 @@ mod tests {
         assert_eq!(record["message_id"], mid(&next));
         assert_eq!(record["dispatch_id"], order.id);
         assert_eq!(record["skipped"], json!({"x":"unverified_stop"}));
-        assert!(!record.to_string().contains(&order.body));
+        assert!(!record.to_string().contains(&private));
         update("task_id=NULL,item_id=NULL,sender_session_id='peer:l:s',delivery='uncertain'");
         assert_eq!(scan().1["x"], "unverified_stop");
         update("feedback='superseded'");
@@ -836,18 +843,32 @@ mod tests {
     }
 
     #[test]
-    fn definite_failure_removes_original_and_retries_once_with_task_local_exclusion() {
+    fn definite_failure_rebinds_the_same_letter_once_and_excludes_the_previous_worker() {
         let (_dir, db, _) = dispatch::tests::fixture();
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('z','codex','nz','p','test','/z')",[]).unwrap();
         let o = send(&db, "i");
         let id = o["dispatch_id"].as_str().unwrap();
+        let letter = || {
+            db.read()
+                .query_row(
+                    "SELECT seq,body FROM mailbox_messages WHERE id=? AND kind='instruction'",
+                    [mid(&o)],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        };
+        let original = letter();
+        assert_eq!(mails(&db, &o), 0);
         test_bind(&db, mid(&o), "x").unwrap();
         unsubmitted(&db, id).unwrap();
         assert_eq!(mails(&db, &o), 0);
         assert!(test_bind(&db, mid(&o), "x").is_err());
         test_bind(&db, mid(&o), "z").unwrap();
+        assert_eq!(letter(), original);
+        assert!(db.mailbox_read("x", mid(&o)).is_err());
         unsubmitted(&db, id).unwrap();
         assert_eq!(mails(&db, &o), 0);
+        assert_eq!(letter(), original);
         assert_eq!(
             db.read()
                 .query_row(

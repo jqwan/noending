@@ -1040,10 +1040,17 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
     db.write()
         .execute(
             "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
-          target_session_id,project_id,native_id,tool,path_id,instruction,message_id,
+          target_session_id,project_id,native_id,tool,path_id,message_id,
           approved,active,created_at,updated_at)
-         VALUES('d','visible','visible',1,'local','s','x','p','n','codex','p','私有指令','m',
+         VALUES('d','visible','visible',1,'local','s','x','p','n','codex','p','00000000-0000-4000-8000-000000000003',
           1,0,'t','t')",
+            [],
+        )
+        .unwrap();
+    db.write()
+        .execute(
+            "INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
+        VALUES('00000000-0000-4000-8000-000000000003','instruction','s','私有指令','t')",
             [],
         )
         .unwrap();

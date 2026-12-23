@@ -109,7 +109,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
 }
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",d.instruction,d.message_id,d.proof,d.verified_stop,d.reason"
+        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.kind='instruction') AS instruction,d.message_id,d.proof,d.verified_stop,d.reason"
     } else {
         ""
     };
@@ -156,7 +156,7 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             d["issue"] = json!("派工异常");
         }
         let fields = if user {
-            ",r.message_id,m.body,m.kind"
+            ",r.message_id,m.body,m.kind,m.feedback"
         } else {
             ""
         };

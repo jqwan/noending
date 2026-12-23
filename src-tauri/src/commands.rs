@@ -607,7 +607,7 @@ pub(crate) fn resume_work(
     resume_if_eligible(
         app,
         &work.target_session_id,
-        Some(&work.instruction),
+        (!work.resume_without_prompt()).then_some(work.instruction.as_str()),
         None,
         Some(crate::workspace::dispatch::ResumeWork {
             delivery: work,

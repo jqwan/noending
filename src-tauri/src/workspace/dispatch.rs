@@ -1,4 +1,4 @@
-//! Local, addressed work orders. The sender transaction freezes both representations.
+//! Local, addressed work orders. Each order references one immutable letter, even before assignment.
 //! Only the runtime may claim a pending order, immediately before touching the writer.
 pub(crate) mod alerts;
 pub(crate) mod automatic;
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
  workspace_id TEXT NOT NULL, sender_session_id TEXT NOT NULL, target_session_id TEXT NOT NULL,
  project_id TEXT NOT NULL,
  native_id TEXT NOT NULL, tool TEXT NOT NULL, path_id TEXT NOT NULL,
- instruction TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE,
+ message_id TEXT NOT NULL UNIQUE,
  delivery TEXT NOT NULL DEFAULT 'queued' CHECK(delivery IN ('queued','sending','delivered','uncertain','failed','revoked')),
  feedback TEXT NOT NULL DEFAULT 'none' CHECK(feedback IN ('none','replied','ended','superseded')),
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
@@ -86,12 +86,22 @@ CREATE INDEX IF NOT EXISTS dispatch_feedback ON dispatch_replies(dispatch_id,cre
 CREATE TABLE IF NOT EXISTS dispatch_reconcile (
  message_id TEXT PRIMARY KEY, original_id TEXT NOT NULL,created_at TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS instruction_immutable BEFORE UPDATE OF body,kind,sender_session_id ON mailbox_messages
+ WHEN old.kind='instruction' OR new.kind='instruction' BEGIN
+ SELECT RAISE(ABORT,'immutable instruction');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_delete_letter AFTER DELETE ON dispatches BEGIN
+ DELETE FROM mailbox_messages WHERE id=old.message_id AND kind='instruction';
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_detach_session BEFORE DELETE ON sessions BEGIN
+ UPDATE mailbox_messages SET recipient_session_id=NULL WHERE recipient_session_id=old.id AND kind='instruction';
+END;
 CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON dispatches
  WHEN new.delivery IN ('failed','revoked') AND new.attempted_at IS NULL AND new.confirmed_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=new.id AND accepted_at IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM dispatch_replies WHERE dispatch_id=new.id)
  BEGIN
- DELETE FROM mailbox_messages WHERE id=new.message_id AND recipient_session_id=new.target_session_id
+ UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=new.message_id AND recipient_session_id=new.target_session_id
  AND read_at IS NULL AND kind='instruction';
  END;
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
@@ -103,8 +113,8 @@ CREATE VIEW IF NOT EXISTS visible_mailbox_messages AS
  SELECT m.*,coalesce(d.id,r.dispatch_id) AS dispatch_id
  FROM mailbox_messages m LEFT JOIN dispatches d ON d.message_id=m.id
  LEFT JOIN dispatch_replies r ON r.message_id=m.id
- WHERE (d.id IS NULL AND m.kind!='instruction')
- OR d.delivery='delivered' OR d.confirmed_at IS NOT NULL;
+ WHERE m.recipient_session_id IS NOT NULL AND ((d.id IS NULL AND m.kind!='instruction')
+ OR d.delivery='delivered' OR d.confirmed_at IS NOT NULL);
 "#;
 
 fn field<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
@@ -247,7 +257,7 @@ pub(crate) fn prompt() -> String {
 pub(super) fn insert_instruction(
     c: &Connection,
     id: &str,
-    to: &str,
+    to: Option<&str>,
     from: &str,
     body: &str,
     link: Option<&str>,
@@ -280,7 +290,7 @@ fn letter(
             body.push_str(&format!("\n\n{label}\n{}", content.trim()));
         }
     }
-    body.push_str(&format!("\n\n用 workspace_tools guide=execution 查本轮执行指南。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请调用 mailbox_reply，传 reply_to={id}、message 和唯一 request_id。交付加 kind=review，写明改动、已验证和未验证项。受阻加 kind=blocked 并说明原因。普通反馈省略 kind。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
+    body.push_str(&format!("\n\n用 workspace_tools guide=execution 查本轮执行指南。按项目规则执行，不自行再派工。与用户要求冲突、范围不清或无法回信时停止相关操作。\n请调用 mailbox_reply，传 reply_to={id}、message 和唯一 request_id。交付加 feedback=review，写明改动、已验证和未验证项。受阻加 feedback=blocked 并说明原因。普通反馈省略 feedback。回执不明先查 request_get，不重复发送。未送达不得声称已回信。"));
     let text = body.replace("\r\n", "\n");
     if text.len() > 65536
         || text
@@ -410,12 +420,12 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let id = new_id();
     let mid = new_id();
     let input = letter(tx, task, item, args, &mid, round)?;
-    if auto.is_none() && !to.starts_with("peer:") {
-        insert_instruction(tx, &mid, to, session, &input, None)?;
-    }
-    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,instruction,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12,?13,?14)",
- params![id,task,item,round,session,to,project,input,mid,at,workspace,tool,native,path])?;
+    // An unassigned order or an outgoing peer order has no local inbox yet.
+    let recipient = (auto.is_none() && !to.starts_with("peer:")).then_some(to);
+    insert_instruction(tx, &mid, recipient, session, &input, None)?;
+    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13)",
+ params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path])?;
     if let Some(selection) = selection {
         tx.execute(
             "UPDATE dispatch_control SET automatic=1,requested_tool=?2 WHERE dispatch_id=?1",
@@ -437,6 +447,16 @@ pub(crate) struct Delivery {
     pub tool: String,
     pub resumed: bool,
     pub automatic: bool,
+}
+
+impl Delivery {
+    /// An addressed Codex or Pi terminal can be resumed without entering
+    /// a user turn. Wait for its verified event channel before claiming mail.
+    pub(crate) fn resume_without_prompt(&self) -> bool {
+        cfg!(any(target_os = "macos", windows))
+            && !self.automatic
+            && matches!(self.tool.as_str(), "codex" | "pi")
+    }
 }
 
 // Resuming must reserve this exact order only at the first operation
@@ -501,7 +521,7 @@ fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
  "SELECT coalesce(task_id,''),coalesce(item_id,''),sender_session_id,workspace_id,project_id,path_id FROM dispatches
  WHERE id=?1 AND message_id=?2 AND target_session_id=?3 AND active=1
  AND ((?4 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?4 AND delivery='queued' AND attempted_at IS NULL))
- AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.kind='instruction' AND m.body=dispatches.instruction AND m.sender_session_id=dispatches.sender_session_id)",
+ AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.kind='instruction' AND m.sender_session_id=dispatches.sender_session_id)",
  params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
     check_selection(c, &d.message_id, &d.target_session_id)?;
     if task.is_empty() {
@@ -538,12 +558,30 @@ pub(crate) fn verify_submission(db: &Db, d: &Delivery) -> Result<()> {
     Ok(())
 }
 
+/// Reserve the launch only. Without an attempted_at the order remains
+/// invisible to mailbox_receive until the original terminal is ready.
+pub(crate) fn reserve_native_resume(db: &Db, d: &Delivery) -> Result<()> {
+    db.tx(|c| {
+        verify(c, d, false)?;
+        if unmanaged(c, &d.target_session_id)? {
+            return Err(other("用户已退出托管"));
+        }
+        let changed = c.execute(
+            "UPDATE dispatches SET resumed=1 WHERE id=? AND resumed=0",
+            [&d.id],
+        )?;
+        if changed != 1 {
+            return Err(other("工作指令已启动原终端"));
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn claim(db: &Db, d: &Delivery, resume: bool) -> Result<()> {
     db.tx(|c|{
  verify(c,d,false)?;
  if unmanaged(c,&d.target_session_id)? {return Err(other("用户已退出托管"))}
- // A cold launch now carries the work letter, so it consumes the same
- // one-shot claim as a live submission, without exposing any task data.
+ // Only claim a cold launch here when it actually carries the prompt.
  let changed=c.execute("UPDATE dispatches SET delivery='sending',reason='',updated_at=?2,attempted_at=?2,
  resumed=?4
  WHERE id=?1 AND (?4=0 OR resumed=0) AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=?3 AND x.active=1
@@ -805,7 +843,7 @@ fn valid_instruction(
          FROM dispatches d JOIN mailbox_messages m ON m.id=d.message_id
          WHERE d.message_id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL
          AND d.delivery IN ('sending','queued','uncertain','delivered') AND (d.feedback='none' OR (?3 AND d.feedback='replied'))
-         AND m.kind='instruction' AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id AND m.body=d.instruction
+         AND m.kind='instruction' AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id
          AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=m.id)",
          params![message,session,follow_up], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
             (r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?)))).optional()?;
@@ -955,6 +993,13 @@ pub(crate) mod tests {
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
         assert!(db.mailbox_read("x", &d.message_id).is_err());
         assert!(db.mailbox_reply_local("x", &d.message_id, "early").is_err());
+        assert!(db
+            .write()
+            .execute(
+                "UPDATE mailbox_messages SET body='changed' WHERE id=?",
+                [&d.message_id]
+            )
+            .is_err());
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());
         assert!(eligible(&db, &d).unwrap());
         db.write()
@@ -1018,6 +1063,11 @@ pub(crate) mod tests {
         let (_dir, db, a) = fixture();
         create(&db, &a).unwrap();
         let d = next(&db).unwrap().unwrap();
+        reserve_native_resume(&db, &d).unwrap();
+        assert!(reserve_native_resume(&db, &d).is_err());
+        assert!(next(&db).unwrap().unwrap().resumed);
+        assert!(!actionable(&db.read(), "x", &d.message_id).unwrap());
+        assert!(db.mailbox_read("x", &d.message_id).is_err());
         let age = |id: &str| {
             db.write()
                 .execute(
@@ -1427,6 +1477,16 @@ pub(crate) mod tests {
             .unwrap();
         assert!(db.mailbox_read("x", &d.message_id).is_err());
         assert!(db.mailbox_reply_local("x", &d.message_id, "late").is_err());
+        assert_eq!(
+            db.read()
+                .query_row(
+                    "SELECT count(*) FROM mailbox_messages WHERE id=?",
+                    [&d.message_id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
         assert_eq!(db.mailbox_unread("x").unwrap(), 0);
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());

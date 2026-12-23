@@ -180,7 +180,7 @@ pub(super) fn enqueue(
     to: &str,
     message: &str,
     user: bool,
-    reply_to: Option<(&str, crate::mailbox::ReplyKind)>,
+    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
 ) -> CliResult<Option<Value>> {
     if !exists(home) {
         return Ok(None);
@@ -735,7 +735,7 @@ mod tests {
                 &b.home,
                 &b.session,
                 crate::mailbox::Reply {
-                    kind: crate::mailbox::ReplyKind::Normal,
+                    feedback: None,
                     reply_to: msg["id"].as_str().unwrap().into(),
                     message: "reply".into(),
                 },

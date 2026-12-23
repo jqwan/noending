@@ -20,7 +20,7 @@ export interface Dispatch extends DispatchState {
   id:string; item_id:string; round:number; sender_session_id:string;
   project_id?:string|null; instruction?:string; message_id?:string;
   reason?:string; proof?:string; confirmed_at?:string; created_at:string;
-  replies?: {kind?:import("../sessions/mailboxOrigin").MailKind; message_id:string; late:boolean; created_at:string; body?:string}[];
+  replies?: {kind?:import("../sessions/mailboxOrigin").MailKind; feedback?:import("../sessions/mailboxOrigin").MailFeedback | null; message_id:string; late:boolean; created_at:string; body?:string}[];
 }
 export function unresolved(d: Dispatch) {
   return d.active || (["uncertain","delivered"].includes(d.delivery) && !stopVerified(d));

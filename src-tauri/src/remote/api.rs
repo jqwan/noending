@@ -751,17 +751,19 @@ mod tests {
         db.write()
             .execute(
                 "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,
-                    target_session_id,project_id,native_id,tool,path_id,instruction,
+                    target_session_id,project_id,native_id,tool,path_id,
                     message_id,proof,reason,active,created_at,updated_at)
-                 VALUES('old',?1,'item',1,'local','lead','target','p','','','','','old-mail','','',0,?2,?2),
-                       ('auto',?1,'item',2,'local','lead','','p','','','','私密原信','private-mail',
+                 VALUES('old',?1,'item',1,'local','lead','target','p','','','','old-mail','','',0,?2,?2),
+                       ('auto',?1,'item',2,'local','lead','','p','','','','00000000-0000-4000-8000-000000000002',
                         '私密证明','私密原因',1,?2,?2)",
                 rusqlite::params![task, at],
             )
             .unwrap();
         db.write()
             .execute_batch(
-                "DELETE FROM dispatch_control WHERE dispatch_id='old';
+                "INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
+                 VALUES('00000000-0000-4000-8000-000000000002','instruction','lead','私密原信','now');
+                 DELETE FROM dispatch_control WHERE dispatch_id='old';
                  UPDATE dispatch_control SET automatic=1,attempt=2,issue='暂无可用会话'
                  WHERE dispatch_id='auto';",
             )
@@ -805,7 +807,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(local["instruction"], "私密原信");
-        assert_eq!(local["message_id"], "private-mail");
+        assert_eq!(local["message_id"], "00000000-0000-4000-8000-000000000002");
         assert_eq!(local["accepted_at"], accepted);
         assert_eq!(local["automatic"], true);
         assert_eq!(local["issue"], "派工异常");
@@ -847,14 +849,16 @@ mod tests {
             )
             .unwrap();
         db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
-            project_id,native_id,tool,path_id,instruction,message_id,proof,created_at,updated_at)
-            VALUES('dispatch',?1,'blocked',1,'local','sender','target','p','native','codex','path','私密工作指令','private-mail','内部投递证明',?2,?2)",
+            project_id,native_id,tool,path_id,message_id,proof,created_at,updated_at)
+            VALUES('dispatch',?1,'blocked',1,'local','sender','target','p','native','codex','path','00000000-0000-4000-8000-000000000002','内部投递证明',?2,?2)",
             rusqlite::params![task,crate::storage::now()]).unwrap();
         db.write().execute_batch(
             "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
              VALUES('sender','codex','native','test','test');
-             INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,kind,reply_to,sender_session_id)
-             VALUES('00000000-0000-4000-8000-000000000001','sender','硬件缺失','now','blocked','private-mail','target');
+             INSERT INTO mailbox_messages(id,kind,sender_session_id,body,created_at)
+             VALUES('00000000-0000-4000-8000-000000000002','instruction','sender','私密工作指令','now');
+             INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,feedback,reply_to,sender_session_id)
+             VALUES('00000000-0000-4000-8000-000000000001','sender','硬件缺失','now','blocked','00000000-0000-4000-8000-000000000002','target');
              INSERT INTO dispatch_replies SELECT id,'dispatch',created_at,0 FROM mailbox_messages WHERE recipient_session_id='sender';
              UPDATE dispatches SET delivery='delivered',feedback='replied' WHERE id='dispatch';"
         ).unwrap();
@@ -880,7 +884,11 @@ mod tests {
         assert!(listed.get("items").is_none());
         assert_eq!(listed["counts"], summary["counts"]);
         assert!(listed.get("dispatches").is_none());
-        for text in ["私密工作指令", "内部投递证明", "private-mail"] {
+        for text in [
+            "私密工作指令",
+            "内部投递证明",
+            "00000000-0000-4000-8000-000000000002",
+        ] {
             assert!(!list.to_string().contains(text));
             assert!(!summary.to_string().contains(text));
         }

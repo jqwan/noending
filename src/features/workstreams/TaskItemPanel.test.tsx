@@ -24,8 +24,8 @@ it("keeps the latest on-time reply separate from late and earlier replies and ex
     instruction: "核实断线后的状态", proof: "已确认查收", created_at,
     replies: [
       { message_id: "early", kind: "normal", late: false, created_at, body: "开始验证" },
-      { message_id: "blocked-letter", kind: "blocked", late: false, created_at, body: "设备离线" },
-      { message_id: "late", kind: "review", late: true, created_at, body: "补充记录" },
+      { message_id: "blocked-letter", kind: "normal", feedback: "blocked", late: false, created_at, body: "设备离线" },
+      { message_id: "late", kind: "normal", feedback: "review", late: true, created_at, body: "补充记录" },
     ],
   };
   const task: Overview = {

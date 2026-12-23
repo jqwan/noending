@@ -121,7 +121,8 @@ fn export_conn(
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT message_id,sender_session_id,target_session_id,project_id,native_id,round,instruction,task_id,k.automatic,k.requested_tool FROM dispatches d
+    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.automatic,k.requested_tool FROM dispatches d
+ JOIN mailbox_messages m ON m.id=d.message_id AND m.kind='instruction'
  JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
  AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')
@@ -255,8 +256,11 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         }
         let id = new_id();
         let valid = local.projects.contains_key(project);
-        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
-        VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?10,?10)", params![id,round,link,sender,project,body,message,if valid{"queued"}else{"failed"},valid,now()])?;
+        if valid {
+            dispatch::insert_instruction(c, message, None, &sender, body, Some(link))?;
+        }
+        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?9)", params![id,round,link,sender,project,message,if valid{"queued"}else{"failed"},valid,now()])?;
         let selection = Selection {
             tool: auto.tool.clone(),
             exclude_session_ids: auto.exclude_session_ids.clone(),
@@ -278,11 +282,11 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     };
     let stamp = now();
     if accepted {
-        dispatch::insert_instruction(c, message, to, &sender, body, Some(link))?;
+        dispatch::insert_instruction(c, message, Some(to), &sender, body, Some(link))?;
     }
-    c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,instruction,message_id,delivery,active,created_at,updated_at)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?14)",
- params![new_id(),round,link,sender,to,project,native,tool,path,if accepted{body.as_str()}else{""},message,if accepted{"queued"}else{"failed"},accepted,stamp])?;
+    c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
+ params![new_id(),round,link,sender,to,project,native,tool,path,message,if accepted{"queued"}else{"failed"},accepted,stamp])?;
     Ok(true)
 }
 

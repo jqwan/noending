@@ -77,7 +77,7 @@ function Round({ d, task, navigate, focused, previewId }: {
       </div>)}
     {replies?.map(r => <details key={r.message_id}>
       <summary>
-        {r.late ? "迟到回复" : (r.kind && mailKindLabel({ kind: r.kind })) || "原信回复"} · <time dateTime={r.created_at}>{taskDate(r.created_at)}</time>
+        {r.late ? "迟到回复" : (r.kind && mailKindLabel({ kind: r.kind, feedback: r.feedback })) || "原信回复"} · <time dateTime={r.created_at}>{taskDate(r.created_at)}</time>
       </summary>
       <div className="flow-wrap">{r.body}</div>
       <MailId id={r.message_id} label="回信 ID" />
@@ -118,7 +118,7 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   const pending = task.reconcile_pending?.some(r => rounds.some(d => d.id === r.dispatch_id));
   const editable = !pending && !rounds.some(unresolved) && item.status !== "review" && !item.blocked;
   const reopen = item.status === "completed" || item.status === "cancelled";
-  const replyKind = latest?.kind && mailKindLabel({ kind: latest.kind });
+  const replyKind = latest?.kind && mailKindLabel({ kind: latest.kind, feedback: latest.feedback });
   const editLabel = reopen ? "重新打开事项" : "更新事项";
   const lead = task.lead_session_id;
   return <div className="task-inspector flow-fields" role="region" aria-label="事项详情">

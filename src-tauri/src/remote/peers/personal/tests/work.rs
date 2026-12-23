@@ -67,13 +67,13 @@ impl Site {
     fn change(&self, name: &str, args: Value) -> Value {
         task_space::write(&self.db, Some(&self.session), name, &args, &new_id()).unwrap()
     }
-    fn reply(&self, id: &str, body: &str, kind: crate::mailbox::ReplyKind) {
+    fn reply(&self, id: &str, body: &str, feedback: Option<crate::mailbox::Feedback>) {
         crate::mailbox::reply_as(
             &self.db,
             &self.home,
             &self.session,
             crate::mailbox::Reply {
-                kind,
+                feedback,
                 reply_to: id.into(),
                 message: body.into(),
             },
@@ -146,7 +146,11 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(accepted["project_ids"], json!([local]));
     assert_eq!(accepted["items"][0]["status"], "active");
     assert_eq!(accepted["counts"]["active"], 1);
-    b.reply(&d.message_id, "first", crate::mailbox::ReplyKind::Blocked);
+    b.reply(
+        &d.message_id,
+        "first",
+        Some(crate::mailbox::Feedback::Blocked),
+    );
     a.work(&b);
     a.work(&b);
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
@@ -158,7 +162,8 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(receive(&a, "replies-after-sync"), json!([]));
     let feedback = a.read();
     assert_eq!(replies[0]["id"], feedback["id"]);
-    assert_eq!(feedback["kind"], "blocked");
+    assert_eq!(feedback["kind"], "normal");
+    assert_eq!(feedback["feedback"], "blocked");
     assert_eq!(feedback["body"], "first");
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
     let review = |id: &Value, approved: bool| {
@@ -181,11 +186,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         read("task_get", json!({"task_id":task})).unwrap()["dispatches"][1]["delivery"],
         "delivered"
     );
-    b.reply(
-        &next.message_id,
-        "verified",
-        crate::mailbox::ReplyKind::Normal,
-    );
+    b.reply(&next.message_id, "verified", None);
     a.work(&b);
     let feedback = a.read();
     assert_eq!(feedback["body"], "verified");
@@ -262,11 +263,12 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         b.reply(
             &delivery.message_id,
             "verified",
-            crate::mailbox::ReplyKind::Review,
+            Some(crate::mailbox::Feedback::Review),
         );
         a.work(&b);
         let feedback = a.read();
-        assert_eq!(feedback["kind"], "review");
+        assert_eq!(feedback["kind"], "normal");
+        assert_eq!(feedback["feedback"], "review");
         let accepted = a.change(
             "task_review",
             json!({"task_id":task["id"],"item_id":item,"reply_id":feedback["id"],"approved":true}),
@@ -374,7 +376,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
     // Acceptance and the result can arrive together on the very first exchange.
-    b.reply(mid, "done", crate::mailbox::ReplyKind::Review);
+    b.reply(mid, "done", Some(crate::mailbox::Feedback::Review));
     a.work(&b);
     a.work(&b);
     let result = info();
@@ -385,7 +387,8 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert!(result["accepted_at"].is_string(), "{result}");
     assert_eq!(result["feedback"], "replied");
     let reply = a.read();
-    assert_eq!(reply["kind"], "review");
+    assert_eq!(reply["kind"], "normal");
+    assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
     assert_eq!(detail()["items"][0]["status"], "review");
     assert_eq!(detail()["counts"]["review"], 1);
@@ -427,7 +430,7 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
     dispatch::claim(&b.db, &order, false).unwrap();
     dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
-    b.reply(&sent, "checked", crate::mailbox::ReplyKind::Review);
+    b.reply(&sent, "checked", Some(crate::mailbox::Feedback::Review));
     // Simulate losing only the project grant, leaving active rounds in place.
     a.db.write()
         .execute(
@@ -486,10 +489,11 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     dispatch::claim(&worker.db, &delivery, false).unwrap();
     dispatch::finish(&worker.db, &delivery.id, "delivered", "mock").unwrap();
     assert_eq!(worker.read()["sender_authority"]["actionable"], true);
-    worker.reply(&mid, "done", crate::mailbox::ReplyKind::Review);
+    worker.reply(&mid, "done", Some(crate::mailbox::Feedback::Review));
     lead.work(&worker);
     let reply = lead.read();
-    assert_eq!(reply["kind"], "review");
+    assert_eq!(reply["kind"], "normal");
+    assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
 
     // The owner can temporarily stop advertising an order before review.

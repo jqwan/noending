@@ -430,11 +430,11 @@ fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_lett
     dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
     f.db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'fail'); END;").unwrap();
     let reply =
-        f.db.reply_kind(
+        f.db.reply_feedback(
             "technical",
             &d.message_id,
             "private-feedback",
-            crate::mailbox::ReplyKind::Blocked,
+            Some(crate::mailbox::Feedback::Blocked),
         )
         .unwrap();
     let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
@@ -632,11 +632,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     );
     assert_eq!(ordinary.kind, "normal");
     assert!(db
-        .reply_kind(
+        .reply_feedback(
             "technical",
             &ordinary.id,
             "wrong",
-            crate::mailbox::ReplyKind::Review
+            Some(crate::mailbox::Feedback::Review)
         )
         .is_err());
     let reply = db
@@ -666,11 +666,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         row["blocked"].clone()
     };
     assert_eq!(blocked(), false);
-    db.reply_kind(
+    db.reply_feedback(
         "technical",
         &d.message_id,
         "私有阻碍",
-        crate::mailbox::ReplyKind::Blocked,
+        Some(crate::mailbox::Feedback::Blocked),
     )
     .unwrap();
     phase("active");
@@ -679,13 +679,15 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         .unwrap();
     assert_eq!(blocked(), false);
     let more = db
-        .reply_kind(
+        .reply_feedback(
             "technical",
             &d.message_id,
             "私有成果，断网未测",
-            crate::mailbox::ReplyKind::Review,
+            Some(crate::mailbox::Feedback::Review),
         )
         .unwrap();
+    assert_eq!(more.kind, "normal");
+    assert_eq!(more.feedback.as_deref(), Some("review"));
     let revision = phase("review");
     assert_eq!(blocked(), false);
     let self_review = json!({"task_id":task,"item_id":item,"revision":revision,"approved":true,"text":"禁止自办绕过派工"});
@@ -725,11 +727,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(second.body.contains("补测断网"));
     assert_eq!(db.mailbox_unread_ids("technical").unwrap(), [ordinary.id]);
     assert!(db
-        .reply_kind(
+        .reply_feedback(
             "technical",
             &d.message_id,
             "late",
-            crate::mailbox::ReplyKind::Review
+            Some(crate::mailbox::Feedback::Review)
         )
         .is_err());
     let late = db
@@ -740,11 +742,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     review.as_object_mut().unwrap().remove("text");
     review["reply_id"] = json!(late.id);
     assert!(w("task_review", &review).is_err());
-    db.reply_kind(
+    db.reply_feedback(
         "technical",
         &again.message_id,
         "初步结果",
-        crate::mailbox::ReplyKind::Review,
+        Some(crate::mailbox::Feedback::Review),
     )
     .unwrap();
     phase("review");
@@ -752,11 +754,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         .unwrap();
     phase("active");
     let ok = db
-        .reply_kind(
+        .reply_feedback(
             "technical",
             &again.message_id,
             "断网测试已通过",
-            crate::mailbox::ReplyKind::Review,
+            Some(crate::mailbox::Feedback::Review),
         )
         .unwrap();
     phase("review");
@@ -1231,11 +1233,11 @@ fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
         )
         .is_err());
         let r = db
-            .reply_kind(
+            .reply_feedback(
                 worker,
                 &d.message_id,
                 "done",
-                crate::mailbox::ReplyKind::Review,
+                Some(crate::mailbox::Feedback::Review),
             )
             .unwrap();
         let result = w(

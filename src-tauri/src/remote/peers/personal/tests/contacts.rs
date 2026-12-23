@@ -130,7 +130,7 @@ fn downgraded_revoked_or_unverified_profiles_do_not_reuse_cached_identity() {
 }
 
 #[test]
-fn legacy_personal_receipt_never_recovers_the_private_title_after_archive() {
+fn personal_receipts_omit_content_and_resolve_titles_only_while_shared() {
     let a = Site::new("sender");
     let b = Site::new("recipient");
     attach_profile(&b.db, &b.home, &b.session);
@@ -143,10 +143,9 @@ fn legacy_personal_receipt_never_recovers_the_private_title_after_archive() {
     let receipt = a.send(&route, false).unwrap();
     b.pull_directory(&a, vec![]);
     a.pull_directory(&b, vec![]);
-    channels(&a.home, true, |all| {
-        let saved = &mut all.get_mut(&a.device.id).unwrap().link.sent[0];
-        assert_ne!(saved.title, "Helper");
-        saved.title = "PRIVATE legacy title".into();
+    channels(&a.home, false, |all| {
+        let saved = serde_json::to_value(&all[&a.device.id].link.sent[0]).unwrap();
+        assert!(saved.get("title").is_none() && saved.get("body").is_none());
         Ok(())
     })
     .unwrap();

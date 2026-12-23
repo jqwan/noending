@@ -3973,6 +3973,13 @@ mod tests {
         use crate::workspace::dispatch;
         use activity::ActivityState::*;
         let (_dir, db, args) = dispatch::tests::fixture();
+        // Exercise the keyboard path with a tool that actually uses it.
+        db.write()
+            .execute(
+                "UPDATE sessions SET agent_tool='claude_code' WHERE id='x'",
+                [],
+            )
+            .unwrap();
         let mut inbox = notifications::Delivery::open(&db).unwrap();
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
@@ -3981,7 +3988,7 @@ mod tests {
         let session = d.target_session_id.clone();
         let id = identity_terminal(
             &registry,
-            AgentTool::Codex,
+            AgentTool::ClaudeCode,
             Some(&d.native_id),
             Some(&session),
         );
@@ -4024,7 +4031,7 @@ mod tests {
             .is_some());
         denied();
         let expected =
-            messaging::paste_frame(AgentTool::Codex, &d.instruction, cfg!(windows)) + "\t";
+            messaging::paste_frame(AgentTool::ClaudeCode, &d.instruction, cfg!(windows)) + "\x18\r";
         dispatch::finish(&db, &d.id, "delivered", "test").unwrap();
         assert!(db
             .mailbox_read(&session, &d.message_id)

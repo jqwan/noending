@@ -141,6 +141,18 @@ impl Writer {
         session: &str,
         still_eligible: impl FnOnce() -> bool,
     ) -> Result<bool> {
+        self.notify_when_idle(db, session, still_eligible, || Ok(()))
+    }
+
+    /// Prefer the loaded thread's non-user channel for work and mail alike.
+    /// Queue-only external hosts still receive the fixed signal, never a body.
+    pub(crate) fn notify_when_idle(
+        &self,
+        db: &Db,
+        session: &str,
+        still_eligible: impl FnOnce() -> bool,
+        claim: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
         #[cfg(any(target_os = "macos", windows))]
         {
             let socket = self.root.join("app-server-control/app-server-control.sock");
@@ -184,6 +196,7 @@ impl Writer {
                         if !still_eligible() {
                             return Ok(true);
                         }
+                        claim()?;
                         if self.current_source(db, session)? != path
                             || source.validate().is_err()
                             || !held(&self.root, self.thread)?
@@ -199,7 +212,7 @@ impl Writer {
                 }
             }
         }
-        self.queue_when_idle(db, session, None, still_eligible, || Ok(()), || Ok(true))
+        self.queue_when_idle(db, session, None, still_eligible, claim, || Ok(true))
     }
 
     pub(crate) fn schedule_when_idle(
@@ -262,10 +275,9 @@ impl Writer {
         };
         claim()?;
         // SQLite can have been busy. Recheck after recording the claim too.
-        if prompt.is_some()
-            && (self.current_source(db, session)? != path
-                || source.validate().is_err()
-                || !held(&self.root, self.thread)?)
+        if self.current_source(db, session)? != path
+            || source.validate().is_err()
+            || !held(&self.root, self.thread)?
         {
             return Ok(false);
         }

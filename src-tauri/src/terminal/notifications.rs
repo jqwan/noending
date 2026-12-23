@@ -147,8 +147,11 @@ impl ReminderKind<'_> {
 
     fn eligible(self, state: ActivityState) -> bool {
         use ActivityState::*;
-        if matches!(self, Self::Work(..)) {
-            return matches!(state, Idle | Completed);
+        if let Self::Work(_, d) = self {
+            // A prompt-free resume may have no user hook. Only the pinned
+            // native worker can establish readiness in this state.
+            return matches!(state, Idle | Completed)
+                || (state == Unknown && d.resumed && d.resume_without_prompt());
         }
         matches!(state, Idle | Completed | Unknown)
             || self.user_initiated() && matches!(state, Working | Interrupted | Failed)
@@ -167,6 +170,8 @@ impl ReminderKind<'_> {
             && !r.session_access.is_empty()
             && r.notification.agy_paste_prefix.is_none()
             && r.notification.queued_inputs == 0
+            && (r.summary.activity.state != ActivityState::Unknown
+                || r.summary.activity.revision == 0)
             && (!d.automatic
                 || matches!(self, Self::AgyStartup(..))
                 || automatic_ready(r, &d.target_session_id).is_ok())
@@ -958,9 +963,11 @@ impl TerminalRegistry {
                     {
                         return Err(crate::error::AppError::TerminalAwaitingIdentity);
                     }
-                } else if mailbox {
-                    // A resumed Codex may have no user hook yet. Only an automatic
-                    // event can use its pinned resume proof. Route::prepare also
+                } else if mailbox
+                    || matches!(kind, ReminderKind::Work(_, d) if d.resumed && d.resume_without_prompt() && d.tool=="codex")
+                {
+                    // A resumed Codex may have no user hook yet. Only a native reminder
+                    // can use its pinned resume proof. Route::prepare also
                     // requires the private worker, loaded thread and exact rollout.
                     // This never enables manual input or session RPC.
                     if !binding.may_remind() {
@@ -1053,9 +1060,7 @@ impl TerminalRegistry {
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
         #[cfg(any(target_os = "macos", windows))]
-        if matches!(kind, ReminderKind::Work(_, d) if d.automatic || summary.agent == crate::domain::AgentTool::Pi)
-            && !route.supports_automatic_work(summary.agent)
-        {
+        if matches!(kind, ReminderKind::Work(..)) && !route.supports_work(summary.agent) {
             return Ok(None);
         }
         #[cfg(any(target_os = "macos", windows))]
@@ -1554,6 +1559,12 @@ mod dispatch_startup_tests {
         };
         assert!(ReminderKind::Work(terminal.identity_revision, &d)
             .matches_work(&record.lock().unwrap()));
+        if matches!(agent, AgentTool::Codex | AgentTool::Pi) {
+            assert!(registry
+                .submit_work(&db, &terminal, &d, || panic!("unbound addressed work"))
+                .unwrap()
+                .is_none());
+        }
         d.automatic = true;
         assert!(!registry.automatic_idle(&session));
         assert!(registry

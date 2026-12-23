@@ -1,8 +1,9 @@
 export type MailOrigin = "local" | "user" | "remote_session" | "remote_user";
 
-export type MailKind = "normal" | "instruction" | "review" | "blocked" | "schedule" | "system";
+export type MailKind = "normal" | "instruction" | "schedule" | "system";
+export type MailFeedback = "review" | "blocked";
 
-type MailSource = { kind: MailKind; origin?: MailOrigin; sender_session_id?: string | null };
+type MailSource = { kind: MailKind; feedback?: MailFeedback | null; origin?: MailOrigin; sender_session_id?: string | null };
 
 export function noEndingSender(message: MailSource) {
   if (message.origin !== "local") return null;
@@ -26,8 +27,9 @@ export function mailKindLabel(message: MailSource & { dispatch_id?: string | nul
     case "schedule": return noEndingSender(message) ? "定时指令" : null;
     case "system": return noEndingSender(message) ? "系统通知" : null;
     case "instruction": return "工作指令";
-    case "review": return "送验";
-    case "blocked": return "受阻";
-    case "normal": return message.dispatch_id ? "工作回信" : null;
+    case "normal":
+      if (message.feedback === "review") return "送验";
+      if (message.feedback === "blocked") return "受阻";
+      return message.dispatch_id ? "工作回信" : null;
   }
 }

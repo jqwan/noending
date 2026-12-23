@@ -623,15 +623,14 @@ pub(super) fn attach_profile(db: &Db, home: &NoEndingHome, session: &str) -> Str
 #[test]
 fn explicit_share_never_exports_profile_details_or_private_session_titles() {
     let (a, b, id) = paired();
-    b.send("sent before the upgrade", false);
+    b.send("private body", false);
     b.exchange(&a);
     b.exchange(&a);
     assert_eq!(b.status(), "delivered");
-    // An earlier client persisted the recipient's original session title.
-    store(&b.home, true, |s| {
-        let saved = &mut s.links.iter_mut().find(|l| l.id == id).unwrap().sent[0];
-        assert_ne!(saved.title, "alpha");
-        saved.title = "PRIVATE legacy title".into();
+    store(&b.home, false, |s| {
+        let sent = &s.links.iter().find(|l| l.id == id).unwrap().sent[0];
+        let receipt = serde_json::to_value(sent).unwrap();
+        assert!(receipt.get("title").is_none() && receipt.get("body").is_none());
         Ok(())
     })
     .unwrap();
@@ -750,7 +749,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
             received.sender_session_id.as_ref().unwrap(),
             "same reply",
             source,
-            crate::mailbox::ReplyKind::Normal,
+            None,
         )
         .unwrap()
     };
@@ -773,7 +772,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
         received.sender_session_id.as_ref().unwrap(),
         "bad",
         &received.id,
-        crate::mailbox::ReplyKind::Normal
+        None
     )
     .is_err());
     a.allow(&pair, false);

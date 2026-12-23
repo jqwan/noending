@@ -106,8 +106,8 @@ pub(super) fn join(code: &str, name: String) -> CliResult<Link> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Letter {
-    #[serde(default)]
-    kind: crate::mailbox::ReplyKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback: Option<crate::mailbox::Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     id: String,
@@ -180,7 +180,7 @@ impl Link {
             .find(|m| m.status == Status::Queued)
             .map(|m| Letter {
                 reply_to: m.reply_to.clone(),
-                kind: m.kind,
+                feedback: m.feedback,
                 id: m.id.clone(),
                 seq: m.seq,
                 from: m.from.clone(),
@@ -210,13 +210,11 @@ impl Link {
             {
                 r.status = Status::Read;
             }
-            if let Some(id) = &r.remote_id {
-                receipts.push(Receipt {
-                    id: id.clone(),
-                    seq: r.seq,
-                    status: r.status,
-                });
-            }
+            receipts.push(Receipt {
+                id: r.remote_id.clone(),
+                seq: r.seq,
+                status: r.status,
+            });
         }
         Ok(Frame::Sync {
             cards,
@@ -313,9 +311,9 @@ impl Link {
                     if let Some(old) = self
                         .received
                         .iter()
-                        .find(|r| r.seq == m.seq || r.remote_id.as_ref() == Some(&m.id))
+                        .find(|r| r.seq == m.seq || r.remote_id == m.id)
                     {
-                        if old.fingerprint.as_ref() != Some(&digest) {
+                        if old.fingerprint != digest {
                             return Err(CliError::new(
                                 "request_conflict",
                                 "互联投递标识与原信不一致",
@@ -324,8 +322,8 @@ impl Link {
                     } else if m.seq > self.through {
                         let mut receipt = Received {
                             id: None,
-                            remote_id: Some(m.id.clone()),
-                            fingerprint: Some(digest),
+                            remote_id: m.id.clone(),
+                            fingerprint: digest,
                             seq: m.seq,
                             to: m.to.clone(),
                             status: Status::Rejected,
@@ -358,7 +356,7 @@ impl Link {
                             .or_else(|| self.shared.get(&m.to))
                             .filter(|g| {
                                 g.generation == m.generation
-                                    && (m.kind == crate::mailbox::ReplyKind::Normal || work_reply)
+                                    && (m.feedback.is_none() || work_reply)
                                     && self.contacts.contains_key(&m.from)
                                     && m.reply_to.as_ref().is_none_or(|id| {
                                         work_reply
@@ -380,7 +378,7 @@ impl Link {
                                 &m.body,
                                 m.user,
                                 m.reply_to.as_deref(),
-                                m.kind,
+                                m.feedback,
                             )? {
                                 receipt.id = Some(id);
                                 inserted = fresh;

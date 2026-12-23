@@ -164,17 +164,25 @@ fn deliver(
         )?;
         return registry.submit_work(db, &terminal, d, || claim(false));
     }
+    if d.resumed {
+        return Err(other("未确认原终端就绪，请人工检查，不重复启动"));
+    }
     let home = noending_home(app).ok_or_else(|| other("工作区尚未初始化"))?;
     if let Some(sent) = registry.external_delivery(db, &home, session, |writer| {
         if d.automatic {
             return Ok(false);
         }
-        writer.schedule_when_idle(db, session, &d.instruction, || claim(false))
+        writer.notify_when_idle(
+            db,
+            session,
+            || true,
+            || {
+                claim(false)?;
+                dispatch::verify_submission(db, d)
+            },
+        )
     })? {
         return Ok(sent.then_some(WorkReceipt::Queued("已进入原生队列，等待查收原信")));
-    }
-    if d.resumed {
-        return Err(other("未确认原终端就绪，请人工检查，不重复启动"));
     }
     if !matches!(
         d.tool.as_str(),
@@ -197,11 +205,22 @@ fn deliver(
         }
     }
     require_terminal(db, session)?;
-    let terminal = resume_work(app, d, &|| claim(true))?;
+    let terminal = resume_work(app, d, &|| {
+        if d.resume_without_prompt() {
+            dispatch::reserve_native_resume(db, d)
+        } else {
+            claim(true)
+        }
+    })?;
     db.write().execute(
         "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
         rusqlite::params![d.id, terminal],
     )?;
+    if d.resume_without_prompt() {
+        // The next scheduler pass will see the bound terminal. The normal
+        // readiness timeout still applies if no event channel appears.
+        return Ok(None);
+    }
     Ok(Some(WorkReceipt::Queued(
         "已携工作指令续接，等待原会话接单",
     )))

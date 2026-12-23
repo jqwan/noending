@@ -522,8 +522,8 @@ it("shows answered work in history without presenting it as fresh or marking it 
 it("labels typed local and remote feedback without interpreting ordinary text", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [
     { ...message, body: "【送验】只是引用" },
-    { ...message, id:"block", kind:"blocked", dispatch_id:"b", reply_to:"work", body:"缺少设备" },
-    { ...remote, id:"review", origin:"remote_session", kind:"review", dispatch_id:"r", reply_to:"work", body:"验证完成" },
+    { ...message, id:"block", kind: "normal", feedback: "blocked", dispatch_id:"b", reply_to:"work", body:"缺少设备" },
+    { ...remote, id:"review", origin:"remote_session", kind: "normal", feedback: "review", dispatch_id:"r", reply_to:"work", body:"验证完成" },
   ], total:3, unread:3, next_cursor:null });
   mount();
   expect(await screen.findAllByText("送验")).toHaveLength(1);

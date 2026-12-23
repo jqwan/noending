@@ -1589,7 +1589,7 @@ mod tests {
         assert_eq!(items["items"][0]["id"], result["message_id"]);
         let reply = || {
             Command::MailboxReply(mailbox::Reply {
-                kind: crate::mailbox::ReplyKind::Normal,
+                feedback: None,
                 reply_to: result["message_id"].as_str().unwrap().into(),
                 message: "desktop reply".into(),
             })

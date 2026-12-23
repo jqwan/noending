@@ -103,11 +103,9 @@ pub(super) fn still_ready(
     })
 }
 
-fn uses_events(kind: ReminderKind<'_>, agent: AgentTool, windows: bool) -> bool {
-    matches!(kind, ReminderKind::Automatic)
-        || (agent == AgentTool::Pi && matches!(kind, ReminderKind::Work(..)))
-        || (agent == AgentTool::Codex
-            && matches!(kind, ReminderKind::Work(_, d) if windows || d.automatic))
+fn uses_events(kind: ReminderKind<'_>, agent: AgentTool) -> bool {
+    matches!(agent, AgentTool::Codex | AgentTool::Pi)
+        && matches!(kind, ReminderKind::Automatic | ReminderKind::Work(..))
 }
 
 pub(super) enum Receipt {
@@ -130,7 +128,7 @@ impl Receipt {
 impl Route {
     // Keyboard submission is a primary route only for these two tools.
     // Missing native channels must never turn into an automatic paste.
-    pub(super) fn supports_automatic_work(&self, agent: AgentTool) -> bool {
+    pub(super) fn supports_work(&self, agent: AgentTool) -> bool {
         matches!(
             (agent, self),
             (
@@ -148,7 +146,7 @@ impl Route {
         session: &str,
         kind: ReminderKind<'_>,
     ) -> Result<Self> {
-        if !uses_events(kind, summary.agent, cfg!(windows)) {
+        if !uses_events(kind, summary.agent) {
             return Ok(Self::Keyboard);
         }
         #[cfg(windows)]
@@ -345,41 +343,32 @@ fn watch_completion(
 }
 
 #[test]
-fn automatic_work_only_uses_the_terminal_queue_for_claude_and_antigravity() {
+fn explicit_and_automatic_work_share_the_native_route_on_both_platforms() {
     let (_dir, db, args) = crate::workspace::dispatch::tests::fixture();
     db.tx(|c| crate::workspace::dispatch::change(c, "s", "dispatch_create", &args))
         .unwrap();
     let mut d = crate::workspace::dispatch::next(&db).unwrap().unwrap();
     let work = ReminderKind::Work(1, &d);
-    assert!(uses_events(work, AgentTool::Codex, true));
-    assert!(!uses_events(work, AgentTool::Codex, false));
-    assert!(uses_events(work, AgentTool::Pi, true));
-    assert!(uses_events(work, AgentTool::Pi, false));
     assert!(matches!(Receipt::pi(work, true), Receipt::WorkAccepted));
     assert!(matches!(Receipt::pi(work, false), Receipt::Deferred));
     assert!(matches!(
         Receipt::pi(ReminderKind::Automatic, true),
         Receipt::Accepted
     ));
-    assert!(!uses_events(ReminderKind::Manual, AgentTool::Codex, true));
-    for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
-        assert!(!uses_events(work, agent, true));
-        assert!(!uses_events(work, agent, false));
-        assert!(Route::Keyboard.supports_automatic_work(agent));
+    for automatic in [false, true] {
+        d.automatic = automatic;
+        let work = ReminderKind::Work(1, &d);
+        assert_eq!(work.delivery(), super::messaging::MessageDelivery::Queue);
+        for agent in [AgentTool::Codex, AgentTool::Pi] {
+            assert!(uses_events(work, agent));
+            assert!(uses_events(ReminderKind::Automatic, agent));
+            assert!(!uses_events(ReminderKind::Manual, agent));
+            assert!(!Route::Keyboard.supports_work(agent));
+        }
+        for agent in [AgentTool::ClaudeCode, AgentTool::Antigravity] {
+            assert!(!uses_events(work, agent));
+            assert!(Route::Keyboard.supports_work(agent));
+        }
     }
-    for agent in [AgentTool::Pi, AgentTool::Codex, AgentTool::Qoder] {
-        assert!(!Route::Keyboard.supports_automatic_work(agent));
-    }
-    d.automatic = true;
-    let automatic = ReminderKind::Work(1, &d);
-    assert_eq!(
-        automatic.delivery(),
-        super::messaging::MessageDelivery::Queue
-    );
-    for windows in [false, true] {
-        assert!(uses_events(automatic, AgentTool::Pi, windows));
-        assert!(uses_events(automatic, AgentTool::Codex, windows));
-        assert!(!uses_events(automatic, AgentTool::ClaudeCode, windows));
-        assert!(!uses_events(automatic, AgentTool::Antigravity, windows));
-    }
+    assert!(!Route::Keyboard.supports_work(AgentTool::Qoder));
 }

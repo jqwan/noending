@@ -33,6 +33,7 @@ export type HistoryPage = {
 export type Letter = {
   dispatch_answered?: boolean;
   kind: import("../features/sessions/mailboxOrigin").MailKind;
+  feedback?: import("../features/sessions/mailboxOrigin").MailFeedback | null;
   origin: import("../features/sessions/mailboxOrigin").MailOrigin;
   dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;

@@ -477,7 +477,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("mailbox_list", "List mail headers (default unread). Headers stay unread. Open with mailbox_read.",false,false,Command::MailboxList),
         mailbox_read_spec(),
         Spec::new("mailbox_send", "Send authorized mail to a session ID or mailbox_peers address. Use mailbox_reply for replies.",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "Reply to the original letter with reply_to and message. Use review or blocked only for a verified work order. A queued remote reply is not yet delivered.",true,true,Command::MailboxReply),
+        Spec::new("mailbox_reply", "Reply to the original letter with reply_to and message. Set feedback to review or blocked only for a verified work order. A queued remote reply is not yet delivered.",true,true,Command::MailboxReply),
 
         Spec::new("mailbox_wait", "Wait for unread headers until mail arrives or timeout_seconds elapses. Open each body with mailbox_read. Waiting never marks read.",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),

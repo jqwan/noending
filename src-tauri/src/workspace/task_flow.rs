@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS task_events (
 // shared state. Expose its markers, never its text or mailbox identifiers.
 pub(crate) const ITEMS: &str = "(
     SELECT i.id,i.task_id,i.title,i.description,i.conclusion,i.revision,i.created_at,i.updated_at,
-           CASE WHEN m.kind='review' THEN 'review' ELSE i.status END AS status,
-           coalesce(m.kind='blocked',0) AS blocked
+           CASE WHEN m.feedback='review' THEN 'review' ELSE i.status END AS status,
+           coalesce(m.feedback='blocked',0) AS blocked
     FROM task_items i
     LEFT JOIN mailbox_messages m ON m.id=(
         SELECT r.message_id FROM dispatches d

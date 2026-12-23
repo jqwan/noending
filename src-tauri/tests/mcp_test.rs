@@ -1013,6 +1013,15 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     assert_eq!(mail["sender_authority"]["session_id"], "sender");
     assert_eq!(mail["body"], "persisted text");
     assert_eq!(mail["kind"], "normal");
+    for feedback in ["review", "blocked", "normal", "invalid"] {
+        assert_eq!(
+            recipient.call(
+                "mailbox_reply",
+                json!({"reply_to":mid,"message":"invalid","feedback":feedback})
+            )["ok"],
+            false
+        );
+    }
     for kind in ["instruction", "review", "blocked", "invalid"] {
         assert_eq!(
             recipient.call(
@@ -2041,6 +2050,12 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert!(
         body.contains(id) && body.contains("No profile") && body.contains("finish verification")
     );
+    f.interrupt_receipt("next", "pull-handoff");
+    assert_eq!(
+        next.ok("request_get", json!({"id":"pull-handoff"}))["response"]["data"]["items"],
+        letters
+    );
+    assert_eq!(pull(&mut next, "pull-handoff"), letters);
     assert_eq!(pull(&mut next, "pull-again"), json!([]));
     assert_eq!(pull(&mut worker, "pull-other"), json!([]));
 

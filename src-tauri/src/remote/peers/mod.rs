@@ -141,8 +141,8 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
-    #[serde(default)]
-    kind: crate::mailbox::ReplyKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback: Option<crate::mailbox::Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     id: String,
@@ -150,10 +150,10 @@ struct Sent {
     from: String,
     to: String,
     generation: String,
-    title: String,
     created_at: String,
     user: bool,
     status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
@@ -161,10 +161,8 @@ struct Received {
     // Local mailbox identity is assigned only on delivery. The authenticated
     // remote ID and sequence belong to this link, never to the local session.
     id: Option<String>,
-    #[serde(default)]
-    remote_id: Option<String>,
-    #[serde(default)]
-    fingerprint: Option<String>,
+    remote_id: String,
+    fingerprint: String,
     seq: u64,
     to: String,
     status: Status,
@@ -298,8 +296,7 @@ impl Link {
     fn address(&self, id: &str) -> String {
         format!("peer:{}:{id}", self.id)
     }
-    // A receipt outlives a contact and its grant. The legacy Sent.title may
-    // contain a private session name even after the directory was redacted.
+    // Resolve titles only from the current grant, never from a saved receipt.
     fn receipt(&self, msg: &Sent, personal_agent: bool) -> Value {
         let title = self
             .contacts
@@ -316,7 +313,7 @@ impl Link {
             .map(str::to_owned)
             .unwrap_or_else(|| receipt_placeholder(&msg.to));
         json!({"message_id":msg.id,"address":self.address(&msg.to),"workspace":self.name,
-            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to,"kind":msg.kind})
+            "title":title,"created_at":msg.created_at,"status":msg.status,"reply_to":msg.reply_to,"kind":"normal","feedback":msg.feedback})
     }
 
     fn unshare(&mut self, id: &str) {
@@ -506,7 +503,7 @@ pub(crate) fn enqueue_reply(
     address: &str,
     message: &str,
     remote_id: &str,
-    kind: crate::mailbox::ReplyKind,
+    feedback: Option<crate::mailbox::Feedback>,
 ) -> CliResult<Value> {
     if !uuid(remote_id) {
         return Err(invalid());
@@ -518,7 +515,7 @@ pub(crate) fn enqueue_reply(
         address,
         message,
         false,
-        Some((remote_id, kind)),
+        Some((remote_id, feedback)),
     )
 }
 
@@ -529,7 +526,7 @@ fn enqueue_message(
     address: &str,
     message: &str,
     user: bool,
-    reply_to: Option<(&str, crate::mailbox::ReplyKind)>,
+    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
 ) -> CliResult<Value> {
     let (pair, to) = address
         .strip_prefix("peer:")
@@ -539,10 +536,8 @@ fn enqueue_message(
     if !body_ok(message) {
         return Err(invalid());
     }
-    if let Some((id, kind)) = reply_to {
-        if kind != crate::mailbox::ReplyKind::Normal
-            && !crate::workspace::dispatch::can_report(&db.read(), session, id)?
-        {
+    if let Some((id, feedback)) = reply_to {
+        if feedback.is_some() && !crate::workspace::dispatch::can_report(&db.read(), session, id)? {
             return Err(CliError::new(
                 "invalid_state",
                 "送验或受阻必须回复本人当前有效的工作指令",
@@ -557,7 +552,7 @@ fn enqueue_message(
     if let Some(result) = personal::enqueue(db, home, session, pair, to, message, user, reply_to)? {
         return Ok(result);
     }
-    if reply_to.is_some_and(|(_, kind)| kind != crate::mailbox::ReplyKind::Normal) {
+    if reply_to.is_some_and(|(_, feedback)| feedback.is_some()) {
         return Err(denied());
     }
     store(home, true, |s| {
@@ -581,7 +576,7 @@ fn queue(
     to: &str,
     message: &str,
     user: bool,
-    reply_to: Option<(&str, crate::mailbox::ReplyKind)>,
+    reply_to: Option<(&str, Option<crate::mailbox::Feedback>)>,
 ) -> CliResult<Value> {
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
@@ -604,14 +599,12 @@ fn queue(
     }
     link.sent.push(Sent {
         reply_to: reply_to.map(|(id, _)| id.to_owned()),
-        kind: reply_to.map(|(_, kind)| kind).unwrap_or_default(),
+        feedback: reply_to.and_then(|(_, feedback)| feedback),
         id: id.clone(),
         seq: link.next,
         from: session.into(),
         to: to.into(),
         generation: contact.generation.clone(),
-        // Preserve the old on-disk field without copying a title into history.
-        title: receipt_placeholder(to),
         created_at: created_at.clone(),
         user,
         status: Status::Queued,

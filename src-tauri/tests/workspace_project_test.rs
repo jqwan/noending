@@ -699,8 +699,8 @@ fn merge_deletes_the_zero_path_project() {
             )
             .unwrap();
         db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
-            project_id,native_id,tool,path_id,instruction,message_id,delivery,created_at,updated_at)
-            VALUES(?1,'w-1',?1,1,'local','sender',?2,?3,'native','codex',?4,'build',?1,?5,?6,?6)",
+            project_id,native_id,tool,path_id,message_id,delivery,created_at,updated_at)
+            VALUES(?1,'w-1',?1,1,'local','sender',?2,?3,'native','codex',?4,?1,?5,?6,?6)",
             rusqlite::params![item,s2.id,merged_away,two.id,delivery,noending::storage::now()]).unwrap();
     }
 

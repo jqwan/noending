@@ -34,21 +34,17 @@ pub struct Read {
     pub session: Option<String>,
     pub message_id: String,
 }
-/// The only types a sender may choose when replying. Work instructions
-/// are created exclusively by the dispatch service.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Optional disposition on a normal reply to an authorized work order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ReplyKind {
-    #[default]
-    Normal,
+pub enum Feedback {
     Review,
     Blocked,
 }
 
-impl ReplyKind {
+impl Feedback {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Normal => "normal",
             Self::Review => "review",
             Self::Blocked => "blocked",
         }
@@ -61,7 +57,7 @@ pub struct Reply {
     /// ID of a letter in the verified session's own inbox.
     pub reply_to: String,
     #[serde(default)]
-    pub kind: ReplyKind,
+    pub feedback: Option<Feedback>,
     pub message: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -262,7 +258,7 @@ pub(crate) fn reply_as(
                 .ok_or_else(invalid)?;
             let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
             let receipt = crate::remote::peers::enqueue_reply(
-                db, home, current, address, &p.message, remote, p.kind,
+                db, home, current, address, &p.message, remote, p.feedback,
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
                 db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
@@ -278,7 +274,7 @@ pub(crate) fn reply_as(
         local_sent(
             db.mailbox_local(
                 current,
-                LocalTarget::Reply(&p.reply_to, p.kind),
+                LocalTarget::Reply(&p.reply_to, p.feedback),
                 &p.message,
                 event,
             ),
@@ -432,7 +428,7 @@ mod wait_tests {
         };
         let original = send_as(t.db(), &home, "a", send.clone(), Some("test"), || {}).unwrap();
         let reply = Reply {
-            kind: ReplyKind::Normal,
+            feedback: None,
             reply_to: original["message_id"].as_str().unwrap().into(),
             message: "feedback".into(),
         };

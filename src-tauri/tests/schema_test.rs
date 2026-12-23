@@ -125,6 +125,19 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     ).unwrap();
     assert_eq!(kind, ("TEXT".into(), true, "'normal'".into()));
+    for (table, column) in [
+        ("dispatches", "instruction"),
+        ("mailbox_receive_receipts", "result"),
+    ] {
+        assert!(!db
+            .read()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
     let sources = db.list_ingest_sources().unwrap();
     assert!(!sources.is_empty());
     assert!(sources.iter().all(|source| source.origin == "default"));
@@ -592,6 +605,11 @@ fn generated_letters_require_a_local_source_and_a_unique_event_per_recipient() {
             rusqlite::params![noending::storage::new_id(), recipient, kind, sender, event],
         )
     };
+    for invalid in ["review", "blocked"] {
+        assert!(insert("a", invalid, Some("sender"), Some(invalid)).is_err());
+    }
+    assert!(c.execute("INSERT INTO mailbox_messages(id,kind,feedback,sender_session_id,recipient_session_id,body,created_at)
+                        VALUES(?,'normal','review','sender','a','body','now')", [noending::storage::new_id()]).is_err());
     for (kind, sender) in [
         ("system", "noending:system"),
         ("system", "noending:dispatch"),
@@ -613,6 +631,7 @@ fn generated_letters_require_a_local_source_and_a_unique_event_per_recipient() {
         assert!(insert("a", wrong_kind, Some(sender), Some("fresh")).is_err());
     }
     for assignment in [
+        "feedback='review'",
         "origin='remote_session'",
         "origin='user'",
         "reply_to='x'",

@@ -875,6 +875,16 @@ fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
     let first = pull("pull-1").unwrap();
     assert_eq!(first["items"], json!([]));
     assert_eq!(first["request_id"], "pull-1");
+    assert!(f
+        .db()
+        .read()
+        .query_row(
+            "SELECT sequences IS NULL AND digest IS NULL AND more=0 AND retry_after_ms IS NULL
+         FROM mailbox_receive_receipts WHERE session_id=? AND request_id='pull-1'",
+            [&actor],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
     let letter = f.db().mailbox_send(&actor, None, "new mail").unwrap();
     assert_eq!(pull("pull-1").unwrap(), first);
     let next = pull("pull-2").unwrap();

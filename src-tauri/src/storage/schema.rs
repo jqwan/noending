@@ -293,7 +293,14 @@ fn validate(conn: &Connection) -> Result<()> {
         ),
         (
             "mailbox_receive_receipts",
-            &["session_id", "request_id", "result"][..],
+            &[
+                "session_id",
+                "request_id",
+                "sequences",
+                "more",
+                "retry_after_ms",
+                "digest",
+            ][..],
         ),
         ("schedule_templates", &["definition"][..]),
         (
@@ -321,6 +328,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "read_at",
                 "revision",
                 "kind",
+                "feedback",
                 "origin",
                 "reply_to",
                 "peer_id",
@@ -514,9 +522,14 @@ const CURRENT_SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS mailbox_receive_receipts (
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       request_id TEXT NOT NULL,
-      result TEXT NOT NULL CHECK(json_valid(result)),
+      sequences TEXT CHECK(sequences IS NULL OR (json_valid(sequences) AND json_type(sequences)='array')),
+      more INTEGER NOT NULL CHECK(more IN (0,1)),
+      retry_after_ms INTEGER CHECK(retry_after_ms IS NULL OR (retry_after_ms>0 AND more=1)),
+      digest BLOB,
+      CHECK((sequences IS NULL AND digest IS NULL) OR
+            (sequences IS NOT NULL AND digest IS NOT NULL AND length(digest)=32)),
       PRIMARY KEY(session_id,request_id)
-    );
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS schedule_templates (
       id TEXT PRIMARY KEY,
       definition TEXT NOT NULL
@@ -734,21 +747,25 @@ CREATE TABLE IF NOT EXISTS mailbox_messages (
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-'
       AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32
       AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
-  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','review','blocked','schedule','system')),
+  kind TEXT NOT NULL DEFAULT 'normal' CHECK(kind IN ('normal','instruction','schedule','system')),
+  feedback TEXT CHECK(feedback IN ('review','blocked')),
   origin TEXT NOT NULL DEFAULT 'local' CHECK(origin IN ('local','user','remote_session','remote_user')),
   reply_to TEXT,
   peer_id TEXT,
   remote_id TEXT,
   remote_seq INTEGER,
   event_key TEXT,
-  recipient_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  recipient_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
   sender_session_id TEXT,
   body TEXT NOT NULL CHECK(length(trim(body)) > 0),
   created_at TEXT NOT NULL,
   read_at TEXT,
   revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
-  CHECK(kind='normal' OR (sender_session_id IS NOT NULL AND origin IN ('local','remote_session')
-        AND ((kind='instruction' AND reply_to IS NULL) OR (kind IN ('review','blocked') AND reply_to IS NOT NULL)))
+  CHECK(recipient_session_id IS NOT NULL OR kind='instruction'),
+  CHECK(feedback IS NULL OR (kind='normal' AND reply_to IS NOT NULL AND sender_session_id IS NOT NULL
+        AND origin IN ('local','remote_session'))),
+  CHECK(kind='normal' OR (kind='instruction' AND sender_session_id IS NOT NULL
+        AND origin IN ('local','remote_session') AND reply_to IS NULL)
         OR (origin='local' AND sender_session_id IS NOT NULL AND reply_to IS NULL
           AND peer_id IS NULL AND remote_id IS NULL AND remote_seq IS NULL
           AND event_key IS NOT NULL AND length(trim(event_key))>0

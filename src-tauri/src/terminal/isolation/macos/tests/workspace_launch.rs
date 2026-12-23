@@ -682,7 +682,9 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         "worktree",
     )
     .unwrap();
-    let order = crate::workspace::dispatch::prompt();
+    use crate::workspace::dispatch;
+    let order = dispatch::prompt();
+    let mut lead = None;
     for (case, prompt) in [
         (
             "mail",
@@ -695,6 +697,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         ("external-schedule", "📩"),
         ("schedule", "📩"),
         ("work", order.as_str()),
+        ("resumed-work", order.as_str()),
+        ("external-work", order.as_str()),
     ] {
         // Keep the provider port, control socket, trust and client caches
         // separate. A preceding provider's endpoint must never be reused.
@@ -760,6 +764,39 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             )
             .unwrap();
         }
+        let lead = lead.get_or_insert_with(|| stored.id.clone());
+        let work = case.ends_with("work").then(|| {
+            let workspace = db.get_setting("dispatch.workspace_id").unwrap().unwrap();
+            let args = json!({
+                "task_id":case, "item_id":case, "target_session_id":stored.id,
+                "workspace_id":workspace, "version":1, "revision":1,
+                "instruction":"private-work-body"
+            });
+            db.tx(|tx| {
+                tx.execute(
+                    "INSERT INTO workstreams(id,title,created_at,updated_at,status,lead_session_id)
+                     VALUES(?1,'check','x','x','active',?2)",
+                    rusqlite::params![case, lead.as_str()],
+                )?;
+                tx.execute(
+                    "INSERT INTO task_items(id,task_id,title,created_at,updated_at)
+                     VALUES(?1,?1,'verify','x','x')",
+                    [case],
+                )?;
+                dispatch::change(tx, lead, "dispatch_create", &args)
+            })
+            .unwrap();
+            if case == "resumed-work" {
+                let order = dispatch::next(&db).unwrap().unwrap();
+                assert!(order.resume_without_prompt());
+                dispatch::reserve_native_resume(&db, &order).unwrap();
+            }
+            let queued = dispatch::next(&db).unwrap().unwrap();
+            assert!(!queued.automatic);
+            assert_eq!(queued.resumed, case == "resumed-work");
+            assert!(!dispatch::actionable(&db.read(), &stored.id, &queued.message_id).unwrap());
+            queued
+        });
         let mut reserve = || {
             let Some(writer) =
                 crate::adapters::codex::inbox::Writer::detect(&host.codex, &id).unwrap()
@@ -767,15 +804,23 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 return false;
             };
             if case.starts_with("external-") {
+                if let Some(d) = work.as_ref() {
+                    return writer
+                        .notify_when_idle(
+                            &db,
+                            &stored.id,
+                            || true,
+                            || {
+                                dispatch::claim(&db, d, false)?;
+                                dispatch::verify_submission(&db, d)
+                            },
+                        )
+                        .unwrap();
+                }
                 return writer
                     .remind_when_idle(&db, &stored.id, || {
                         db.mailbox_unread(&stored.id).unwrap() == 1
                     })
-                    .unwrap();
-            }
-            if case == "work" {
-                return writer
-                    .schedule_when_idle(&db, &stored.id, prompt, || Ok(()))
                     .unwrap();
             }
             {
@@ -797,14 +842,24 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                         .bridge,
                     ));
                     r.notification.managed = true;
+                    if case == "work" {
+                        r.summary.activity.state = crate::terminal::activity::ActivityState::Idle;
+                    }
                 }
+            }
+            if let Some(d) = work.as_ref() {
+                let summary = registry.for_session(&stored.id).unwrap();
+                return registry
+                    .submit_work(&db, &summary, d, || dispatch::claim(&db, d, false))
+                    .unwrap()
+                    .is_some();
             }
             registry.check_mailboxes(&db).unwrap();
             assert_eq!(db.mailbox_unread(&stored.id).unwrap(), 1);
             registry.for_session(&stored.id).unwrap().activity.state
                 == crate::terminal::activity::ActivityState::Working
         };
-        if case == "work" || case.starts_with("external-") {
+        if case.starts_with("external-") {
             db.write()
                 .execute(
                     "UPDATE sessions SET source_kind='codex_rollout' WHERE id=?",
@@ -826,6 +881,17 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 prompt,
             ],
         );
+        if let Some(d) = work {
+            assert!(dispatch::actionable(&db.read(), &stored.id, &d.message_id).unwrap());
+            let received =
+                crate::mailbox::receive::batch(&db, &stored.id, "receive-order").unwrap();
+            assert_eq!(received["items"][0]["id"], d.message_id);
+            assert_eq!(received["items"][0]["type"], "instruction");
+            assert_eq!(
+                crate::mailbox::receive::batch(&db, &stored.id, "again").unwrap()["items"],
+                json!([])
+            );
+        }
     }
 }
 
@@ -917,6 +983,8 @@ fn check_codex_prompt(
     expected: &[&str],
 ) {
     let prompt = *expected.last().unwrap();
+    let expect_event = case.starts_with("external-")
+        || matches!(case, "schedule" | "mail" | "work" | "resumed-work");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1082,9 +1150,7 @@ fn check_codex_prompt(
                                     .copied()
                                     .filter(|t| t.ends_with("-page-text") || *t == prompt)
                                     .collect();
-                                delivered = if case.starts_with("external-")
-                                    || matches!(case, "schedule" | "mail")
-                                {
+                                delivered = if expect_event {
                                     let events: Vec<_> = body["input"]
                                         .as_array()
                                         .unwrap()
@@ -1149,7 +1215,7 @@ fn check_codex_prompt(
         );
     }
     output.join().unwrap();
-    if case.starts_with("external-") || matches!(case, "schedule" | "mail") {
+    if expect_event {
         let mut count = 0;
         for source in fs::read_dir(host.codex.join("sessions/2026/01/02"))
             .unwrap()
@@ -1159,6 +1225,7 @@ fn check_codex_prompt(
                 let value: Value = serde_json::from_str(line).unwrap();
                 let item = &value["payload"];
                 assert!(!line.contains("private-schedule-body"));
+                assert!(!line.contains("private-work-body"));
                 if value["type"] == "response_item" && item["output"] == prompt {
                     assert_eq!(item["type"], "function_call_output");
                     assert_eq!(item["namespace"], "noending");

@@ -100,7 +100,7 @@ fn recover(
     receipt: &Receipt,
 ) -> CliResult<Option<Value>> {
     if receipt.receive {
-        return Ok(crate::mailbox::receive::receipt(&db.read(), session, id)?);
+        return crate::mailbox::receive::receipt(&db.read(), session, id);
     }
     if let Some(event) = &receipt.mail_event {
         if event != &mail_event(session, id)? {

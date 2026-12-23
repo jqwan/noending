@@ -1,6 +1,6 @@
 //! The returned letters, their read marks and any accepted orders share one commit.
 use crate::{
-    cli::CliResult,
+    cli::{CliError, CliResult},
     error::Result,
     schedules,
     storage::{now, Db},
@@ -8,6 +8,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const PAGE: usize = 50;
 const MAX_BYTES: usize = 512 * 1024;
@@ -22,15 +23,95 @@ pub(crate) fn pending(db: &Db, session: &str) -> Result<bool> {
     )",[session],|r|r.get(0))?)
 }
 
-pub(crate) fn receipt(c: &Connection, session: &str, id: &str) -> Result<Option<Value>> {
-    let raw: Option<String> = c
+const LETTER_COLUMNS: &str = "m.id,m.kind,CASE
+    WHEN m.kind IN ('system','schedule') THEN 'NoEnding'
+    WHEN m.origin IN ('user','remote_user') THEN m.origin
+    ELSE coalesce(m.sender_session_id,'user') END,m.body,m.created_at,m.reply_to,m.feedback,m.seq";
+
+struct Batch {
+    items: Vec<Letter>,
+    more: bool,
+    retry_after_ms: Option<i64>,
+}
+
+impl Batch {
+    fn value(&self) -> Value {
+        let mut result = json!({"items":self.items,"more":self.more});
+        if let Some(ms) = self.retry_after_ms {
+            result["retry_after_ms"] = json!(ms);
+        }
+        result
+    }
+
+    fn digest(&self) -> Result<Vec<u8>> {
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &self.items)?;
+        Ok(hash.finalize().to_vec())
+    }
+
+    fn save(&self, c: &Connection, session: &str, id: &str) -> Result<()> {
+        // Even an empty poll needs a request marker so retrying it cannot
+        // consume a later arrival. No message content goes into a receipt.
+        let refs = if self.items.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(
+                &self.items.iter().map(|m| m.seq).collect::<Vec<_>>(),
+            )?)
+        };
+        let digest = refs.as_ref().map(|_| self.digest()).transpose()?;
+        c.execute(
+            "INSERT INTO mailbox_receive_receipts(session_id,request_id,sequences,more,retry_after_ms,digest)
+             VALUES(?,?,?,?,?,?)",
+            params![session,id,refs,self.more,self.retry_after_ms,digest],
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) fn receipt(c: &Connection, session: &str, id: &str) -> CliResult<Option<Value>> {
+    let stored = c
         .query_row(
-            "SELECT result FROM mailbox_receive_receipts WHERE session_id=? AND request_id=?",
+            "SELECT sequences,more,retry_after_ms,digest FROM mailbox_receive_receipts
+         WHERE session_id=? AND request_id=?",
             params![session, id],
-            |r| r.get(0),
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
+                ))
+            },
         )
         .optional()?;
-    Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    let Some((refs, more, retry_after_ms, digest)) = stored else {
+        return Ok(None);
+    };
+    let mut page = Batch {
+        items: Vec::new(),
+        more,
+        retry_after_ms,
+    };
+    if let Some(refs) = refs {
+        let mut stmt = c.prepare_cached(&format!(
+            "SELECT {LETTER_COLUMNS} FROM json_each(?1) refs
+             JOIN mailbox_messages m ON m.seq=refs.value
+             WHERE m.recipient_session_id=?2 ORDER BY refs.key"
+        ))?;
+        page.items = stmt
+            .query_map(params![refs, session], letter)?
+            .collect::<rusqlite::Result<_>>()?;
+        // Never substitute edited content, skip a deleted item or deliver a
+        // replacement batch on a retry. Replay does not re-accept work.
+        if Some(page.digest()?) != digest {
+            return Err(CliError::new(
+                "request_expired",
+                "原信已变更或删除，无法重放本次收信",
+            ));
+        }
+    }
+    Ok(Some(page.value()))
 }
 
 fn binding(c: &Connection, session: &str) -> Result<bool> {
@@ -64,16 +145,15 @@ pub(crate) fn batch(db: &Db, session: &str, id: &str) -> CliResult<Value> {
         return Ok(old);
     }
     let result = collect(&tx, session, chrono::Utc::now().timestamp())?;
-    tx.execute(
-        "INSERT INTO mailbox_receive_receipts(session_id,request_id,result) VALUES(?,?,?)",
-        params![session, id, result.to_string()],
-    )?;
+    result.save(&tx, session, id)?;
     tx.commit()?;
-    Ok(result)
+    Ok(result.value())
 }
 
 #[derive(serde::Serialize)]
 struct Letter {
+    #[serde(skip)]
+    seq: i64,
     id: String,
     #[serde(rename = "type")]
     kind: String,
@@ -87,23 +167,19 @@ struct Letter {
 }
 
 fn letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<Letter> {
-    let kind: String = row.get(1)?;
-    let (kind, feedback) = match kind.as_str() {
-        "review" | "blocked" => ("normal".to_owned(), Some(kind)),
-        _ => (kind, None),
-    };
     Ok(Letter {
+        seq: row.get(7)?,
         id: row.get(0)?,
-        kind,
+        kind: row.get(1)?,
         from: row.get(2)?,
         body: row.get(3)?,
         created_at: row.get(4)?,
         reply_to: row.get(5)?,
-        feedback,
+        feedback: row.get(6)?,
     })
 }
 
-fn collect(c: &Connection, session: &str, at: i64) -> Result<Value> {
+fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
     if !schedules::active_session(c, session)? {
         return Err(crate::error::other("此会话已失效"));
     }
@@ -111,11 +187,8 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Value> {
     // Dispatches can arrive before their delivery callback. A desktop preview
     // does not accept an order, and a revoked or unbound order is never mail
     // that the session can execute. Select first, then mutate outside the scan.
-    let mut stmt = c.prepare(
-        "SELECT m.id,m.kind,CASE
-        WHEN m.kind IN ('system','schedule') THEN 'NoEnding'
-        WHEN m.origin IN ('user','remote_user') THEN m.origin
-        ELSE coalesce(m.sender_session_id,'user') END,m.body,m.created_at,m.reply_to
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT {LETTER_COLUMNS}
         FROM mailbox_messages m LEFT JOIN dispatches d ON d.message_id=m.id
         LEFT JOIN dispatch_control k ON k.dispatch_id=d.id
         WHERE m.recipient_session_id=?1 AND (
@@ -124,7 +197,7 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Value> {
          AND d.attempted_at IS NOT NULL AND k.accepted_at IS NULL AND d.feedback='none'))
         ORDER BY CASE WHEN m.kind='system' AND m.event_key LIKE 'recovery:%' THEN 0
         WHEN m.kind='instruction' THEN 1 ELSE 2 END,m.seq",
-    )?;
+    ))?;
     let mut items = Vec::new();
     let mut bytes = 0;
     let mut more = false;
@@ -151,11 +224,11 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Value> {
         c.execute("UPDATE mailbox_messages SET read_at=?,revision=revision+1 WHERE recipient_session_id=? AND id=? AND read_at IS NULL",params![stamp,session,id])?;
     }
     let waiting = binding(c, session)?;
-    let mut result = json!({"items":items,"more":more || waiting});
-    if waiting {
-        result["retry_after_ms"] = json!(1500)
-    }
-    Ok(result)
+    Ok(Batch {
+        items,
+        more: more || waiting,
+        retry_after_ms: waiting.then_some(1500),
+    })
 }
 
 #[cfg(test)]
@@ -168,7 +241,7 @@ mod tests {
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
         let d = dispatch::next(&db).unwrap().unwrap();
-        let receive = |id: &str| db.tx(|c| collect(c, id, 120)).unwrap();
+        let receive = |id: &str| db.tx(|c| collect(c, id, 120)).unwrap().value();
         assert_eq!(receive("x")["items"], json!([]));
         dispatch::claim(&db, &d, false).unwrap();
         let mail = db
@@ -211,7 +284,7 @@ mod tests {
             .unwrap();
         db.write().execute_batch("UPDATE dispatch_control SET automatic=1;
         UPDATE dispatches SET target_session_id='', delivery='sending',attempted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 seconds')").unwrap();
-        let poll = |session: &str| db.tx(|c| collect(c, session, 120)).unwrap();
+        let poll = |session: &str| db.tx(|c| collect(c, session, 120)).unwrap().value();
         assert_eq!(
             poll("x"),
             json!({"items":[],"more":true,"retry_after_ms":1500})
@@ -256,6 +329,50 @@ mod tests {
         assert_eq!(receipt(&db.read(), "y", "a").unwrap(), None);
         assert_eq!(batch(&db, "x", "new").unwrap()["items"], json!([]));
     }
+    #[test]
+    fn receipt_is_an_ordered_reference_not_a_copy_or_a_new_delivery() {
+        let (_dir, db, args) = fixture();
+        let first = db.mailbox_send("x", None, "ordinary body").unwrap();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        let page = batch(&db, "x", "order").unwrap();
+        assert_eq!(page["items"][0]["id"], d.message_id);
+        assert_eq!(page["items"][1]["id"], first.id);
+        let (refs,digest):(String,i64)=db.read().query_row(
+            "SELECT sequences,length(digest) FROM mailbox_receive_receipts WHERE request_id='order'",
+            [],|r|Ok((r.get(0)?,r.get(1)?)),
+        ).unwrap();
+        let seq: Vec<i64> = serde_json::from_str(&refs).unwrap();
+        assert_eq!(seq.len(), 2);
+        assert!(seq[0] > seq[1], "the work order is delivered first");
+        assert_eq!(digest, 32);
+        db.mailbox_reply_local("x", &d.message_id, "complete")
+            .unwrap();
+        assert_eq!(batch(&db, "x", "order").unwrap(), page);
+        let old = db.mailbox_read("x", &first.id).unwrap();
+        let unread = db
+            .mailbox_mark("x", &first.id, old.revision, false)
+            .unwrap();
+        assert_eq!(batch(&db, "x", "order").unwrap(), page);
+        assert_eq!(db.mailbox_unread("x").unwrap(), 1);
+        let changed = db
+            .mailbox_edit("x", &first.id, unread.revision, "updated")
+            .unwrap();
+        assert_eq!(
+            batch(&db, "x", "order").unwrap_err().code,
+            "request_expired"
+        );
+        db.mailbox_delete("x", &first.id, changed.revision).unwrap();
+        let new = db.mailbox_send("x", None, "new").unwrap();
+        assert_eq!(
+            batch(&db, "x", "order").unwrap_err().code,
+            "request_expired"
+        );
+        assert_eq!(batch(&db, "x", "new").unwrap()["items"][0]["id"], new.id);
+    }
+
     #[test]
     fn failure_before_receipt_keeps_letters_unread_and_size_limit_only_marks_returned_items() {
         let (_dir, db, _) = fixture();
