@@ -150,7 +150,7 @@ impl Route {
             return Ok(Self::Keyboard);
         }
         #[cfg(windows)]
-        let (binding, id) = {
+        let (binding, id, worker) = {
             let r = record.lock().unwrap();
             if !matches!(summary.agent, AgentTool::Codex | AgentTool::Pi)
                 || r.windows_binding.is_none()
@@ -176,10 +176,10 @@ impl Route {
             let Some(root) = b.native_root() else {
                 return Ok(Self::Wait);
             };
-            (Some((server, root.to_owned())), id)
+            (Some((server, root.to_owned())), id, b)
         };
         #[cfg(target_os = "macos")]
-        let (binding, id) = {
+        let (binding, id, worker) = {
             let r = record.lock().unwrap();
             if r.identity_bridge.is_none()
                 || !matches!(summary.agent, AgentTool::Codex | AgentTool::Pi)
@@ -200,6 +200,7 @@ impl Route {
                     .as_ref()
                     .and_then(|i| i.events.clone()),
                 id,
+                r.restricted_identity.as_ref().and_then(|i| i.event_store()),
             )
         };
         let (socket, root) =
@@ -210,6 +211,19 @@ impl Route {
         if row.is_archived() || row.agent != summary.agent || row.root_native_session_id != id {
             return Ok(Self::Wait);
         }
+        // A cold Codex resume expands the rollout before the next ingestion
+        // pass. Verify this transition against the launch, never by suffix alone.
+        let registered = Path::new(&row.source_path);
+        #[cfg(target_os = "macos")]
+        let source = match worker {
+            Some(store) => store.event_source(&id, registered),
+            None => Some(registered.to_owned()),
+        };
+        #[cfg(windows)]
+        let source = worker.codex_event_source(registered);
+        let Some(source) = source else {
+            return Ok(Self::Wait);
+        };
         let thread = uuid::Uuid::parse_str(&id).map_err(other)?;
         Ok(
             match Turn::prepare(
@@ -219,7 +233,7 @@ impl Route {
                 crate::adapters::codex::events::windows::Endpoint::Embedded(&socket),
                 &root,
                 thread,
-                Path::new(&row.source_path),
+                &source,
             ) {
                 Destination::Ready(turn) => Self::Codex(turn),
                 _ => Self::Wait,

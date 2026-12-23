@@ -61,7 +61,7 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
 fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
     c.execute("UPDATE dispatches SET active=0,reason=?2,updated_at=?3,
  delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
- feedback='superseded' WHERE task_id=?1 AND active=1",params![id,reason,now()])?;
+ closure='superseded' WHERE task_id=?1 AND active=1",params![id,reason,now()])?;
     Ok(())
 }
 struct Task {
@@ -135,7 +135,6 @@ impl Task {
             if self.status!="active" || !c.query_row("SELECT
     EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status='completed') AND
     NOT EXISTS(SELECT 1 FROM task_items WHERE task_id=?1 AND status NOT IN ('completed','cancelled')) AND
-    NOT EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=?1) AND
     NOT EXISTS(SELECT 1 FROM dispatches WHERE task_id=?1 AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0)))",[id],|r|r.get::<_,bool>(0))?{return Err(invalid())}
             c.execute(
                 "UPDATE workstreams SET status='completed',conclusion=? WHERE id=?",
@@ -239,7 +238,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     // Any other outstanding delivery must be resolved by the lead first.
     if a.get("title").is_some() || a.get("description").is_some() {
         c.execute(
-            "UPDATE dispatches SET active=0,feedback='superseded',reason='事项要求已变更',
+            "UPDATE dispatches SET active=0,closure='superseded',reason='事项要求已变更',
                    updated_at=?2,delivery='revoked'
                    WHERE item_id=?1 AND active=1 AND delivery='queued' AND attempted_at IS NULL",
             params![id, now()],
@@ -264,8 +263,7 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
 pub(super) fn ensure_resolved(c: &Connection, task: &str, item: &str) -> Result<()> {
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=? AND d.item_id=? AND
-          (d.active=1 OR (d.delivery IN ('uncertain','delivered') AND d.stop_verified=0)
-           OR EXISTS(SELECT 1 FROM dispatch_reconcile r WHERE r.original_id=d.message_id)))",
+          (d.active=1 OR (d.delivery IN ('uncertain','delivered') AND d.stop_verified=0)))",
         params![task, item],
         |r| r.get::<_, bool>(0),
     )? {
@@ -303,7 +301,6 @@ pub(super) fn apply(
             "due_at",
             "text",
             "reviewed_through",
-            "reconcile_message_id",
         ],
         "item_create" => &["task_id", "title", "description"],
         "item_update" => &[
@@ -372,23 +369,6 @@ pub(super) fn apply(
         if name.starts_with("task_") {
             if a["version"] != t.version {
                 return Err(stale());
-            }
-            if name == "task_update" && a.get("reconcile_message_id").is_some() {
-                let who = s.ok_or_else(denied)?;
-                if a.as_object().is_none_or(|o| o.len() != 3) {
-                    return Err(invalid());
-                }
-                let message = field(a, "reconcile_message_id")?;
-                let dispatch_id:String=c.query_row(
-                    "SELECT d.id FROM dispatches d JOIN dispatch_reconcile r ON r.original_id=d.message_id
-                     WHERE d.task_id=?1 AND r.message_id=?2
-                     UNION SELECT d.id FROM dispatches d JOIN dispatch_replies r ON d.id=r.dispatch_id
-                     WHERE d.task_id=?1 AND r.message_id=?2",params![id,message],|r|r.get(0))
-                     .optional()?.ok_or_else(denied)?;
-                dispatch::reconcile(c, who, id, &dispatch_id, message)?;
-                return Ok(
-                    json!({"reconciled":true,"dispatch_id":dispatch_id,"version":t.version}),
-                );
             }
             // The lead acknowledges only the exact snapshot the current lead inspected.
             // The acknowledgement itself must not become the next pending change.

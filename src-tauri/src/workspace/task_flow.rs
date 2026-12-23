@@ -22,12 +22,10 @@ pub(crate) const ITEMS: &str = "(
            coalesce(m.feedback='blocked',0) AS blocked
     FROM task_items i
     LEFT JOIN mailbox_messages m ON m.id=(
-        SELECT r.message_id FROM dispatches d
-        JOIN dispatch_replies r ON r.dispatch_id=d.id AND r.late=0
-        JOIN mailbox_messages reply ON reply.id=r.message_id
+        SELECT reply.id FROM dispatches d
+        JOIN mailbox_messages reply ON reply.reply_to=d.message_id AND reply.dispatch_late=0
         WHERE i.status='active' AND d.item_id=i.id AND d.task_id=i.task_id
-          AND d.active=1 AND d.delivery='delivered' AND d.feedback='replied'
-          AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile q WHERE q.original_id=d.message_id)
+          AND d.active=1 AND d.delivery='delivered'
         ORDER BY reply.seq DESC LIMIT 1
     )
 )";

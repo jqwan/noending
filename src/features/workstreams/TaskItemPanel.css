@@ -36,22 +36,25 @@
   white-space: pre-wrap;
 }
 
-.task-inspector .task-rounds h4 {
-  margin: 0;
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-semibold);
+.task-inspector .round-content .detail-fields {
+  margin-inline-end: 0;
+  padding-inline-end: 0;
+  scrollbar-gutter: auto;
 }
 
-.task-inspector .flow-log > li {
-  gap: var(--space-icon);
-}
-
-.task-inspector .detail-list-row {
-  padding-block: 0;
-}
-
-.task-inspector .task-round-status {
+.round-id {
+  display: block;
+  font-family: var(--mono);
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.task-inspector .round-record-title {
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-medium);
 }
 
 .task-inspector summary {

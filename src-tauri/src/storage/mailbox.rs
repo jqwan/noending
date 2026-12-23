@@ -862,13 +862,7 @@ impl Db {
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
         }
-        if old.dispatch_id.is_some()
-            || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM dispatch_reconcile WHERE message_id=?)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
+        if old.dispatch_id.is_some() {
             return Err(other("工作指令及其回信不可修改或删除"));
         }
         if old.revision != revision || old.read_at.is_some() {
@@ -892,13 +886,7 @@ impl Db {
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
         }
-        if old.dispatch_id.is_some()
-            || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM dispatch_reconcile WHERE message_id=?)",
-                [id],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
+        if old.dispatch_id.is_some() {
             return Err(other("工作指令及其回信不可修改或删除"));
         }
         if old.revision != revision || old.read_at.is_some() {

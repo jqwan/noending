@@ -12,7 +12,7 @@ export function peerAddress(id: string) {
 // Read-only task projections use the originating workspace's peer IDs.
 export function dispatchTarget(address: string) {
   const ref = peerAddress(address);
-  return ref ? "远程设备 " + ref.peer.slice(0, 8) + " · 会话 " + ref.id.slice(0, 8) : address;
+  return ref ? "远程设备 " + ref.peer.slice(0, 8) + " · 会话 " + ref.id.slice(0, 8) : "会话 " + address.slice(0, 8);
 }
 
 export type TaskItem = {
@@ -69,10 +69,21 @@ export function dispatchStatus(d: DispatchState) {
   return parts.join(" · ");
 }
 
-export function dispatchRecord(d: DispatchState) {
-  const issue = dispatchIssue(d);
-  return [dispatchStatus(d), d.target_session_id && dispatchTarget(d.target_session_id), issue && "异常 · " + issue]
-    .filter(Boolean).join(" · ");
+// Keep the decision or next action visible. Transport detail stays in the record.
+export function roundStatus(d: DispatchState, item: TaskItem) {
+  if (requiresCheck(d)) return "待核实";
+  if (d.approved != null) return d.approved ? "验收通过" : "退回修改";
+  if (d.delivery === "failed" || d.delivery === "revoked") return deliveries[d.delivery];
+  if (d.active && d.feedback === "replied") {
+    if (item.blocked) return "受阻";
+    if (item.status === "review") return "待验收";
+  }
+  if (d.feedback !== "none") return feedback[d.feedback];
+  if (stopVerified(d)) return "已核实停止";
+  if (!d.target_session_id && d.active) return "自动分配中";
+  if (d.accepted_at) return "已接单";
+  if (d.delivery === "delivered" && d.accepted_at === null) return "待接单";
+  return deliveries[d.delivery];
 }
 
 function itemRank(item: TaskItem) {
@@ -81,7 +92,7 @@ function itemRank(item: TaskItem) {
 }
 
 export type AttentionCounts = {
-  blocked?: number; review?: number; checks?: number; replies?: number; reconciliation?: number;
+  blocked?: number; review?: number; checks?: number; replies?: number;
 };
 
 export type TaskCounts = AttentionCounts & {
@@ -95,7 +106,6 @@ export function progressTotal(counts: Pick<TaskCounts, "total" | "cancelled">) {
 export function attention(counts?: AttentionCounts) {
   return [
     counts?.checks && "待核实",
-    counts?.reconciliation && "回信待核对",
     counts?.blocked && "受阻",
     counts?.review && "待验收",
     counts?.replies && "有回信",
@@ -110,9 +120,8 @@ type Round = DispatchState & { id: string; item_id: string; round: number };
 
 // One row per item, even if more than one round needs attention.
 export function itemRows<I extends TaskItem, D extends Round>(
-  items: I[], rounds: D[] = [], pending: { dispatch_id: string }[] = [],
+  items: I[], rounds: D[] = [],
 ) {
-  const unmatched = new Set(pending.map(r => r.dispatch_id));
   const byItem = new Map<string, D[]>();
   for (const round of rounds) {
     const list = byItem.get(round.item_id);
@@ -123,15 +132,14 @@ export function itemRows<I extends TaskItem, D extends Round>(
     const history = (byItem.get(item.id) ?? []).sort((a,b) => b.round - a.round);
     const active = history.find(d => d.active);
     const check = history.find(requiresCheck);
-    const unlinked = history.find(d => unmatched.has(d.id));
     const flags = attention({
-      checks: Number(!!check), reconciliation: Number(!!unlinked),
+      checks: Number(!!check),
       replies: Number(active?.feedback === "replied" && !item.blocked && item.status !== "review"),
       blocked: Number(!!item.blocked), review: Number(item.status === "review"),
     });
     const stage = item.status && itemStatus[item.status];
     const states = stage ? [stage, ...flags.filter(f => f !== stage)] : flags;
-    return { item, history, active, check, unlinked, flags, states };
+    return { item, history, active, check, flags, states };
   }).sort((a,b) => Number(!!b.flags.length) - Number(!!a.flags.length) || itemRank(a.item) - itemRank(b.item));
 }
 

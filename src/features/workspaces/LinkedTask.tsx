@@ -1,5 +1,6 @@
+import { SharedRounds } from "../workstreams/ExecutionRounds";
 import { ItemFilter, TaskInfo, TaskOverview } from "../workstreams/TaskOverview";
-import {dispatchRecord,taskLeadLabel,needsStopCheck,itemRows,filterItems} from "../../taskLabels";
+import {taskLeadLabel,needsStopCheck,itemRows,filterItems} from "../../taskLabels";
 import { useState } from "react";
 import { DetailLayout } from "../../components/DetailLayout";
 import { DetailContent, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
@@ -19,7 +20,7 @@ function Item({ item, rounds, states }: { states: string[]; rounds: TaskDetail["
     actions={states.map(state => <span key={state} className="task-state" data-state={state}>{state}</span>)}>
     <DetailContent label="事项详情" className="linked-prose">
       {item.description}
-      {rounds?.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
+      <SharedRounds item={item} rounds={rounds} />
       {item.conclusion && <p><strong>{item.status === "cancelled" ? "取消原因" : "完成结论"}</strong>{"\n"}{item.conclusion}</p>}
     </DetailContent>
   </DetailSection>;

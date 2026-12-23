@@ -29,8 +29,8 @@ pub(crate) fn limited(db: &Db, session: &str, terminal: &str) -> Result<()> {
     db.tx(|c| limit_conn(c, session, terminal))
 }
 fn limit_conn(c: &Connection, session: &str, terminal: &str) -> Result<()> {
-    let ids=c.prepare("SELECT d.id,k.model FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE d.target_session_id=?1 AND d.active=1 AND d.attempted_at IS NOT NULL AND d.feedback='none' AND k.observed_terminal=?2")?
+    let ids=c.prepare("SELECT d.id,k.model FROM dispatch_state d JOIN dispatch_control k ON d.id=k.dispatch_id
+ WHERE d.target_session_id=?1 AND d.active=1 AND d.attempted_at IS NOT NULL AND d.feedback='none' AND k.terminal_id=?2")?
  .query_map(params![session,terminal],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, key) in ids {
         if !key.is_empty() {
@@ -56,9 +56,9 @@ pub(crate) fn follow_recovery(
     terminal: &str,
 ) -> Result<()> {
     db.write().execute(
-        "UPDATE dispatch_control SET observed_terminal=?3
-         WHERE observed_terminal IS NOT NULL AND (?2 IS NULL OR observed_terminal=?2)
-           AND dispatch_id IN (SELECT id FROM dispatches WHERE target_session_id=?1
+        "UPDATE dispatch_control SET terminal_id=?3
+         WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
+           AND dispatch_id IN (SELECT id FROM dispatch_state WHERE target_session_id=?1
                AND active=1 AND feedback='none' AND attempted_at IS NOT NULL)",
         params![session, previous, terminal],
     )?;
@@ -114,11 +114,11 @@ fn observe(
  (scope!='' AND scope NOT LIKE 'peer:%' AND NOT EXISTS(SELECT 1 FROM workstreams w WHERE w.id=scope AND w.status IN ('active','paused') AND w.visibility='normal'))",[])?;
     // Only the originating device can observe process state. A missing receipt
     // on the lead's device never permits a second claim.
-    let mut q=c.prepare("SELECT d.id,d.target_session_id,d.delivery,k.issue,k.observed_terminal,k.accepted_at,
+    let mut q=c.prepare("SELECT d.id,d.target_session_id,d.delivery,k.issue,k.terminal_id,k.accepted_at,
  coalesce(s.latest_message_seq,0),k.last_seq,coalesce(unixepoch()-unixepoch(k.last_progress),0),
  d.project_id LIKE 'peer:%',NOT EXISTS(SELECT 1 FROM task_peer_cache p WHERE d.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15),
- k.scope,k.model,d.attempted_at FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id LEFT JOIN sessions s ON d.target_session_id=s.id
- WHERE d.feedback='none' AND (d.active=1 OR (d.delivery='failed' AND k.notified=''))")?;
+ d.exclusion_scope,k.model,d.attempted_at FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id LEFT JOIN sessions s ON d.target_session_id=s.id
+ WHERE d.feedback='none' AND (d.active=1 OR (d.delivery='failed' AND k.notified='[]'))")?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
@@ -156,7 +156,7 @@ fn observe(
             } else if issue != OFFLINE {
                 continue;
             }
-        } else if attempted.is_none() || restoring.contains(&to) {
+        } else if to.is_empty() || attempted.is_none() || restoring.contains(&to) {
             continue;
         } else if issue == LIMIT && blocked(c, "model", &key)? {
             continue;
@@ -207,10 +207,12 @@ mod tests {
         dispatch::claim(&db, &d, false).unwrap();
         dispatch::verify_submission(&db, &d).unwrap();
         dispatch::finish(&db, &d.id, "delivered", "native").unwrap();
-        db.write().execute(
-            "UPDATE dispatch_control SET observed_terminal='old',accepted_at=? WHERE dispatch_id=?",
-            params![now(),d.id],
-        ).unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatch_control SET terminal_id='old',accepted_at=? WHERE dispatch_id=?",
+                params![now(), d.id],
+            )
+            .unwrap();
         (_dir, db)
     }
 

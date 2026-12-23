@@ -187,7 +187,10 @@ impl Binding {
                             && s.agent == self.agent
                             && self.expected() == Some(s.root_native_session_id.as_str())
                             && s.workspace_path_id == bound.workspace
-                            && s.source_path == bound.source
+                            && (s.source_path == bound.source
+                                || self.native.as_ref().is_some_and(|n| {
+                                    n.expanded_source(std::path::Path::new(&s.source_path))
+                                }))
                     }),
                 };
             if before == stamp(&self.db)? {
@@ -211,6 +214,13 @@ impl Binding {
     pub(super) fn pi_inbox(&self, id: &str) -> Option<std::net::TcpStream> {
         self.pi.as_ref()?.bridge.pi_inbox(id)
     }
+    pub(super) fn codex_event_source(
+        &self,
+        registered: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
+        self.native.as_ref()?.event_source(registered)
+    }
+
     pub(super) fn native_root(&self) -> Option<&Path> {
         self.native.as_ref().map(native::Admission::root)
     }

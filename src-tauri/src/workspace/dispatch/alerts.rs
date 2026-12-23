@@ -7,27 +7,27 @@ use crate::{
 };
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Use a non-routable address, never the lead or the worker's identity.
 
 struct Alert {
     task: String,
     dispatch: String,
-    // Keep the receipt for each distinct exception even if an issue clears
+    // Remember each distinct exception even if an issue clears
     // and later recurs. Never copy private diagnostics into the inbox.
-    notified: BTreeMap<String, String>,
+    notified: BTreeSet<String>,
     pending: Vec<(String, &'static str)>,
 }
 
 fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     // A failed delivery retires its round, so active=1 alone would miss it.
-    // A newer round or a committed reply (even pending reconciliation) wins.
+    // A newer round or a committed reply wins.
     let mut stmt = c.prepare(
         "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,k.issue,k.notified,
                 d.delivery='delivered' AND k.accepted_at IS NULL
                   AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue
-         FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+         FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
          WHERE w.status='active' AND w.visibility='normal' AND d.task_id!=''
@@ -36,8 +36,6 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
            AND (d.active=1 OR d.delivery='failed')
            AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(k.issue)!='')
            AND NOT EXISTS(SELECT 1 FROM dispatches n WHERE n.item_id=d.item_id AND n.round>d.round)
-           AND NOT EXISTS(SELECT 1 FROM dispatch_reconcile r WHERE r.original_id=d.message_id)
-           AND NOT EXISTS(SELECT 1 FROM dispatch_replies r WHERE r.dispatch_id=d.id)
          ORDER BY d.sender_session_id,d.task_id,d.id",
     )?;
     let mut rows = stmt.query([])?;
@@ -46,11 +44,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
         let lead: String = row.get(0)?;
         let task: String = row.get(1)?;
         let history: String = row.get(5)?;
-        let notified: BTreeMap<String, String> = if history.is_empty() {
-            BTreeMap::new()
-        } else {
-            serde_json::from_str(&history)?
-        };
+        let notified: BTreeSet<String> = serde_json::from_str(&history)?;
         let mut pending = Vec::new();
         match row.get::<_, String>(3)?.as_str() {
             "failed" => pending.push(("failed".into(), "投递失败")),
@@ -65,7 +59,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
             let key = format!("issue-{:x}", Sha256::digest(issue.trim()));
             pending.push((key, "执行异常，详见 issue"));
         }
-        pending.retain(|(key, _)| !notified.contains_key(key));
+        pending.retain(|(key, _)| !notified.contains(key));
         if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
             by_lead.entry(lead).or_default().push(Alert {
                 task,
@@ -98,11 +92,11 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                 ));
             }
             let event = format!("dispatch-alert:{:x}", digest.finalize());
-            let (mail, fresh) = insert_notice(c, &lead, &event, &body)?;
+            let (_, fresh) = insert_notice(c, &lead, &event, &body)?;
             sent |= fresh;
             for mut alert in alerts {
                 for (key, _) in alert.pending {
-                    alert.notified.insert(key, mail.clone());
+                    alert.notified.insert(key);
                 }
                 c.execute(
                     "UPDATE dispatch_control SET notified=? WHERE dispatch_id=?",
@@ -167,8 +161,8 @@ mod tests {
         let count: i64 = db
             .read()
             .query_row(
-                "SELECT count(*) FROM dispatch_control k, json_each(k.notified) n WHERE n.value=?",
-                [id],
+                "SELECT count(*) FROM dispatch_control k, json_each(k.notified) n WHERE n.value IN ('failed','uncertain')",
+                [],
                 |r| r.get(0),
             )
             .unwrap();
@@ -227,19 +221,11 @@ mod tests {
         let (_dir, db, args) = fixture();
         order(&db, &args);
         db.write()
-            .execute_batch(
-                "UPDATE dispatch_control SET issue='工具不可用';
-             INSERT INTO dispatch_reconcile SELECT 'reply',message_id,created_at FROM dispatches;",
-            )
-            .unwrap();
-        assert!(!sweep(&db).unwrap());
-        db.write()
-            .execute_batch("DELETE FROM dispatch_reconcile")
+            .execute("UPDATE dispatch_control SET issue='工具不可用'", [])
             .unwrap();
         for state in [
-            "feedback='replied'",
-            "feedback='superseded',active=0,delivery='uncertain'",
-            "feedback='ended',verified_stop='checked'",
+            "closure='superseded',active=0,delivery='uncertain'",
+            "closure='ended',verified_stop='checked'",
         ] {
             db.write()
                 .execute(&format!("UPDATE dispatches SET {state}"), [])
@@ -248,7 +234,7 @@ mod tests {
         }
         db.write()
             .execute(
-                "UPDATE dispatches SET feedback='none',verified_stop='',delivery='failed',active=0",
+                "UPDATE dispatches SET closure=NULL,verified_stop='',delivery='failed',active=0",
                 [],
             )
             .unwrap();

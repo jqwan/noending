@@ -407,7 +407,9 @@ it.each([false, true, undefined])("flags a superseded delivery before opening th
   expect(notice?.closest("details")).toBeFalsy();
   fireEvent.click(log);
   const state = stop_verified ? "已核实停止" : "须核实原执行已停止";
-  expect(screen.getByText("第 2 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:/第 2 轮.*执行详情/, expanded:false}));
+  screen.getByText("已投递 · 已失效 · " + state);
+  screen.getByText("会话 target");
 });
 
 it("combines task search with attention filters and matches the lead", async () => {
@@ -466,7 +468,7 @@ it("filters task items and shows the verdict for each round", async () => {
   expect(screen.queryByText("接口")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "待验收 1"}));
   fireEvent.click(screen.getByText("成果与调度"));
-  screen.getByText(/第 1 轮.*退回修改/);
+  screen.getByRole("button", {name:/第 1 轮.*退回修改/});
   fireEvent.click(screen.getByRole("button", {name: "已取消 1"}));
   screen.getByText("取消原因 · 已合并");
 });
@@ -506,7 +508,9 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   const waiting = await screen.findByText("等待中事项");
   const record = within(waiting.closest("article")!);
   fireEvent.click(record.getByText("成果与调度"));
-  record.getByText(/已投递 · 已接单 · target/);
+  fireEvent.click(record.getByRole("button",{name:/已接单.*执行详情/}));
+  record.getByText("已投递 · 已接单");
+  record.getByText("会话 target");
   fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
   expect(screen.queryByText("等待中事项")).toBeNull();
   expect(screen.getByText("有新反馈的事项")).toBeTruthy();

@@ -2,7 +2,7 @@
 //! anything reported by a hook. Only production adapter arguments are accepted.
 use super::{
     identity::NativeIdentityEvent,
-    transcript::{is_layout, same_directory},
+    transcript::{compressed_head, is_layout, same_directory},
 };
 use crate::{
     domain::AgentTool,
@@ -148,12 +148,15 @@ impl Selection {
             Path::new(event.source_path.as_deref()?),
             true,
         )?;
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|expected| expected != &source)
-        {
-            return None;
+        if let Some(expected) = &self.source {
+            if self.agent == AgentTool::Codex && compressed_head(expected) {
+                // Only Codex may change the selected representation. Admission
+                // pins the resulting file and checks the entire original prefix.
+                return (expected.with_extension("") == source).then_some(source);
+            }
+            if expected != &source {
+                return None;
+            }
         }
         Some(source)
     }
@@ -190,7 +193,7 @@ impl Selection {
             name.to_str()
                 .is_some_and(|s| !s.contains(':') && !s.ends_with([' ', '.']))
         });
-        if !simple || !is_layout(relative, self.agent, id) {
+        if !simple || !is_layout(relative, self.agent, id) || (hook && compressed_head(relative)) {
             return None;
         }
         Some(self.root.join(relative))
@@ -292,6 +295,15 @@ mod tests {
             path.to_str(),
         )
         .unwrap();
+        let archive = p.join(format!("{page}.zst"));
+        let cold = selection(p, Codex, &["resume", A], Some(A), archive.to_str()).unwrap();
+        assert_eq!(cold.source_for(&ev), Some(path.clone()));
+        assert!(cold
+            .source_for(&event(p, A, &format!("{base}.jsonl")))
+            .is_none());
+        assert!(new
+            .source_for(&event(p, A, &format!("{page}.zst")))
+            .is_none());
         assert!(resume.accepts_birth(SystemTime::UNIX_EPOCH));
         assert_eq!(resume.source_for(&ev), Some(path.clone()));
         assert!(resume

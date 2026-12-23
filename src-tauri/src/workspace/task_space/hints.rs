@@ -4,13 +4,7 @@ use super::*;
 
 pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> Result<String> {
     let task = overview(c, id)?;
-    let reconcile = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d
-         ON r.original_id=d.message_id WHERE d.task_id=?)",
-        [id],
-        |r| r.get(0),
-    )?;
-    let hint = next(&task, reconcile);
+    let hint = next(&task);
     if name == "task_create" {
         let mut candidates = 0;
         dispatch::visit_targets(c, dispatch::TargetScope::Linked { lead, task: id }, |_| {
@@ -26,11 +20,8 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
     Ok(hint.into())
 }
 
-pub(super) fn next(task: &Value, reconcile: bool) -> &'static str {
+pub(super) fn next(task: &Value) -> &'static str {
     let count = |key: &str| task["counts"][key].as_u64().unwrap_or_default();
-    if reconcile {
-        return "用 task_update 的 reconcile_message_id 逐封关联待核对回信。";
-    }
     if count("checks") > 0 {
         return "禁止自动重发，核实原会话已停止后用 task_stop 记录依据。";
     }
@@ -128,21 +119,20 @@ mod tests {
     #[test]
     fn unresolved_rounds_and_reviews_precede_new_assignments() {
         let mut task = json!({"status":"active","project_ids":["p"],"counts":{"checks":1,"replies":1,"review":1,"pending":1,"total":4}});
-        assert!(next(&task, true).contains("reconcile_message_id"));
-        assert!(next(&task, false).contains("禁止自动重发"));
+        assert!(next(&task).contains("禁止自动重发"));
         task["counts"]["checks"] = 0.into();
-        assert!(next(&task, false).contains("task_review"));
+        assert!(next(&task).contains("task_review"));
         task["counts"]["blocked"] = 1.into();
-        assert!(next(&task, false).contains("受阻"));
+        assert!(next(&task).contains("受阻"));
         task["counts"]["blocked"] = 0.into();
         task["counts"]["replies"] = 0.into();
         task["counts"]["review"] = 0.into();
-        assert!(next(&task, false).contains("task_assign"));
+        assert!(next(&task).contains("task_assign"));
         task["status"] = "paused".into();
-        assert!(!next(&task, false).contains("task_assign"));
+        assert!(!next(&task).contains("task_assign"));
         task["status"] = "active".into();
         task["project_ids"] = json!([]);
-        assert!(next(&task, false).contains("task_targets"));
-        assert!(next(&task, false).contains("task_update"));
+        assert!(next(&task).contains("task_targets"));
+        assert!(next(&task).contains("task_update"));
     }
 }

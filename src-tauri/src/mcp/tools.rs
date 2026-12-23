@@ -432,7 +432,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
 // Opening mail changes its read state, but a repeated read is idempotent.
 // Avoid a request receipt containing the private body.
 fn mailbox_read_spec() -> Spec {
-    let mut spec = Spec::new("mailbox_read", "按完整 UUID 读正文并标读。按已有权限处理。需要回复时用 mailbox_reply。派工先核实 sender_authority.actionable。", false, false, Command::MailboxRead);
+    let mut spec = Spec::new("mailbox_read", "按完整信件 ID 读取单封正文。执行派工前确认 sender_authority.actionable=true。回信用 mailbox_reply。", false, false, Command::MailboxRead);
     spec.tool.annotations = Some(
         ToolAnnotations::new()
             .read_only(false)
@@ -472,14 +472,14 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check task leadership, dispatch, wake and launch support for this session, optionally one project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("mailbox_receive", "查收并标读。from 为 system 或会话地址。有 dispatch_id 的派工已核验接单。按已有授权处理，reply_required 为真时用 mailbox_reply 回复原信，说明结果或阻碍。more 为真按 retry_after_ms 等待后换号续收。",true,false,|_: Empty| Command::MailboxReceive {}),
-        Spec::new("mailbox_peers", "List authorized remote contacts and delivery status. For new mail use the exact mailbox address. Reply by message_id.",false,false,|_: Empty| Command::MailboxPeers),
-        Spec::new("mailbox_list", "查看信头，不标读。默认未读，state=pending_reply 查已读待回复。用 mailbox_read 读取单封。",false,false,Command::MailboxList),
+        Spec::new("mailbox_receive", "查收本会话待处理信件，items 含正文。from 为 system 或会话地址。有 dispatch_id 的派工已核验接单。按已有授权处理，reply_required=true 时用 mailbox_reply 回复结果或阻碍。因来信唤醒时，本地对话只用一句话说明处理状态，不复述信件或执行过程。用户主动查信、要求汇报或需用户决策时正常回答。more=true 时按 retry_after_ms（如有）等待，换新 request_id 续收。",true,false,|_: Empty| Command::MailboxReceive {}),
+        Spec::new("mailbox_peers", "contacts 列出可联系的远程会话，sent 列出本会话的远程投递记录。发新信取完整 address，回信用 mailbox_reply，reply_to 填原信 id。",false,false,|_: Empty| Command::MailboxPeers),
+        Spec::new("mailbox_list", "列出信头，默认未读。state=pending_reply 查已读待回复。单封正文用 mailbox_read。",false,false,Command::MailboxList),
         mailbox_read_spec(),
-        Spec::new("mailbox_send", "向本地会话 ID 或 mailbox_peers 地址发信，默认要求回复。仅通知时设 reply_required=false。",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "按原信 id 回复，默认无需再回复。追问设 reply_required=true。仅有效派工可填 feedback=review 或 blocked。远程 queued 仍待送达。",true,true,Command::MailboxReply),
+        Spec::new("mailbox_send", "to 填本地会话 ID 或 workspace_read 查询 mailbox_peers 得到的完整 address。默认要求回复，仅通知时设 reply_required=false。",true,true,Command::MailboxSend),
+        Spec::new("mailbox_reply", "reply_to 填收件箱原信 id，默认无需再回复。追问设 reply_required=true。仅有效派工可填 feedback=review 或 blocked。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
-        Spec::new("mailbox_wait", "Wait for unread headers until mail arrives or timeout_seconds elapses. Open each body with mailbox_read. Waiting never marks read.",false,false,Command::MailboxWait),
+        Spec::new("mailbox_wait", "等待未读信件，返回信头。可用 timeout_seconds 限时。批量查收用 mailbox_receive。",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
         Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind.into(),id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),

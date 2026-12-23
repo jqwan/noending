@@ -31,7 +31,7 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
                 count(*) FILTER (WHERE stop_verified=0 AND
                     (delivery='uncertain' OR (delivery='delivered' AND active=0))),
                 count(*) FILTER (WHERE active=1 AND feedback='replied')
-         FROM dispatches WHERE task_id=? AND
+         FROM dispatch_state WHERE task_id=? AND
             (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0))",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -119,9 +119,9 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             "SELECT d.id,d.task_id,d.item_id,d.round,d.sender_session_id,d.target_session_id,
                     CASE WHEN d.project_id='' OR d.project_id LIKE 'peer:%:' THEN NULL ELSE d.project_id END AS project_id,d.delivery,d.feedback,d.active,d.approved,
                     d.stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
-                    coalesce(dc.automatic,0) AS automatic,coalesce(dc.attempt,1) AS attempt,
+                    dc.selection IS NOT NULL AS automatic,coalesce(dc.attempt,1) AS attempt,
                     dc.accepted_at,coalesce(dc.issue,'') AS issue{private}
-             FROM dispatches d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
+             FROM dispatch_state d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
              WHERE d.task_id=?1 AND (?2 IS NULL OR d.id=?2) ORDER BY d.created_at,d.round"
         ),
         params![id, only],
@@ -156,11 +156,11 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             d["issue"] = json!("派工异常");
         }
         let fields = if user {
-            ",r.message_id,m.body,m.feedback"
+            ",m.id AS message_id,m.body,m.feedback"
         } else {
             ""
         };
-        let sql=format!("SELECT r.created_at,r.late{fields} FROM dispatch_replies r LEFT JOIN mailbox_messages m ON m.id=r.message_id WHERE r.dispatch_id=? ORDER BY m.seq");
+        let sql=format!("SELECT m.created_at,m.dispatch_late AS late{fields} FROM dispatches d JOIN mailbox_messages m ON m.reply_to=d.message_id WHERE d.id=? AND m.dispatch_late IS NOT NULL ORDER BY m.seq");
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);
     }
     Ok(rounds)
@@ -187,7 +187,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
  AND (?3=0 OR lead_session_id=?4) AND (?5 IS NULL OR visibility=?5)
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
   w.change_seq > w.reviewed_through
-  OR EXISTS(SELECT 1 FROM dispatch_reconcile r JOIN dispatches d ON r.original_id=d.message_id WHERE d.task_id=w.id))
+)
  ORDER BY w.updated_at DESC,w.id")?;
     let ids = stmt.query_map(
         params![
@@ -222,16 +222,6 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             break;
         }
         let mut t = overview(c, &id)?;
-        // Reconciliation only appears on the local user's board, never in shared counts.
-        if session.is_none() {
-            let count: i64 = c.query_row(
-                "SELECT count(*) FROM dispatch_reconcile f
-                 JOIN dispatches d ON d.message_id=f.original_id WHERE d.task_id=?",
-                [&id],
-                |r| r.get(0),
-            )?;
-            t["counts"]["reconciliation"] = count.into();
-        }
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,
@@ -344,15 +334,6 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 None => true,
                 Some(s) => can_manage_task_conn(c, s, id)?,
             });
-            if t["can_manage"] == true {
-                t["reconcile_pending"] = Value::Array(rows(
-                    c,
-                    "SELECT f.message_id,d.id AS dispatch_id,f.created_at FROM dispatch_reconcile f
-                     JOIN dispatches d ON f.original_id=d.message_id
-                     WHERE d.task_id=? ORDER BY f.created_at,f.message_id",
-                    [id],
-                )?);
-            }
             let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100);
             let mut activities=rows(c,"SELECT id,actor,kind,lead_session_id,created_at FROM task_events WHERE task_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",params![id,args["before"].as_i64(),limit+1])?;
             if activities.len() > limit as usize {

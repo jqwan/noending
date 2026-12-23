@@ -440,7 +440,7 @@ fn revoke_project_queue(conn: &Connection, project: &str) -> Result<()> {
     let reason = "项目已归档、合并或移除，请重新确认会话归属";
     let stamp = now();
     let mut query = conn.prepare(
-        "UPDATE dispatches SET active=0,feedback='superseded',reason=?2,updated_at=?3,
+        "UPDATE dispatches SET active=0,closure='superseded',reason=?2,updated_at=?3,
             delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL
                 THEN 'uncertain' ELSE 'revoked' END
          WHERE active=1 AND (project_id=?1 OR EXISTS(

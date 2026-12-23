@@ -421,68 +421,44 @@ fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
     }
 }
 #[test]
-fn only_current_lead_reconciles_exact_feedback_once_without_sending_another_letter() {
+fn failed_task_update_rolls_back_mail_and_retry_links_once() {
     let f = Space::new();
     let (lead, peer, id, a) = start(&f);
     write(&f.db, Some(&lead), "dispatch_create", &a, &new_id()).unwrap();
     let d = dispatch::next(&f.db).unwrap().unwrap();
     dispatch::claim(&f.db, &d, false).unwrap();
     dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
-    f.db.write().execute_batch("CREATE TRIGGER fail_link BEFORE INSERT ON dispatch_replies BEGIN SELECT raise(ABORT,'fail'); END;").unwrap();
-    let reply =
+    let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
+    let send = || {
         f.db.reply_feedback(
             "technical",
             &d.message_id,
             "private-feedback",
             Some(crate::mailbox::Feedback::Blocked),
         )
-        .unwrap();
-    let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
-    assert_eq!(task(&lead)["reconcile_pending"][0]["message_id"], reply.id);
-    let desktop_counts = || {
-        let board = read(&f.db, None, "task_list", &json!({})).unwrap();
-        let row = board["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == id)
-            .unwrap();
-        row["counts"].clone()
     };
-    assert_eq!(desktop_counts()["reconciliation"], 1);
-    assert_eq!(desktop_counts()["blocked"], 0);
-    assert_eq!(desktop_counts()["replies"], 0);
-    assert!(task(&lead)["counts"].get("reconciliation").is_none());
-    for who in [&*lead, &*peer, "technical"] {
-        let t = task(who);
-        assert!(!t.to_string().contains("private-feedback"));
-        if who != lead {
-            assert!(!t.to_string().contains(&reply.id));
-        }
-    }
-    let reconcile = |s: &str, mid: &str| {
-        write(
-            &f.db,
-            Some(s),
-            "task_update",
-            &json!({"task_id":id,"version":1,"reconcile_message_id":mid}),
-            &new_id(),
-        )
-    };
-    assert!(reconcile(&peer, &reply.id).is_err());
-    assert!(reconcile(&lead, &reply.id[..8]).is_err());
-    assert!(reconcile(&lead, &reply.id).is_err());
     f.db.write()
-        .execute_batch("DROP TRIGGER fail_link;")
+        .execute_batch(
+            "CREATE TRIGGER fail_feedback BEFORE UPDATE OF confirmed_at ON dispatches
+      BEGIN SELECT raise(ABORT,'fail'); END;",
+        )
         .unwrap();
-    for _ in 0..2 {
-        assert_eq!(reconcile(&lead, &reply.id).unwrap()["reconciled"], true);
-    }
+    assert!(send().is_err());
+    assert_eq!(task(&lead)["counts"]["replies"], 0);
+    assert!(
+        !f.db
+            .mailbox_read("technical", &d.message_id)
+            .unwrap()
+            .replied
+    );
+    f.db.write()
+        .execute_batch("DROP TRIGGER fail_feedback")
+        .unwrap();
+    let reply = send().unwrap();
     let t = task(&lead);
-    assert_eq!(t["reconcile_pending"], json!([]));
-    assert_eq!(desktop_counts()["reconciliation"], 0);
-    assert_eq!(desktop_counts()["blocked"], 1);
-    assert_eq!(desktop_counts()["replies"], 1);
+    assert_eq!(t["counts"]["blocked"], 1);
+    assert_eq!(t["counts"]["replies"], 1);
+    assert!(!task(&peer).to_string().contains("private-feedback"));
     assert_eq!(t["dispatches"][0]["feedback"], "replied");
     assert_eq!(t["dispatches"][0]["replies"].as_array().unwrap().len(), 1);
     assert!(!t.to_string().contains(&reply.id));

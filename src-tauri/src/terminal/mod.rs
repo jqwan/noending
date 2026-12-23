@@ -46,8 +46,7 @@ pub mod spawn;
 #[cfg(any(target_os = "macos", windows))]
 mod transcript;
 
-/// History ingestion can read compressed Codex pages. Embedded resume
-/// requires a writable JSONL head, including when earlier pages are compressed.
+/// Codex can expand its own compressed head when resuming a thread.
 /// Only a prefilter: the platform must still pin and validate the chosen file.
 pub(crate) fn codex_work_source(path: &std::path::Path, id: &str) -> bool {
     #[cfg(any(target_os = "macos", windows))]
@@ -65,6 +64,8 @@ pub(crate) fn codex_work_source(path: &std::path::Path, id: &str) -> bool {
                 .and_then(|root| path.strip_prefix(root).ok())
                 .is_some_and(|relative| transcript::is_layout(relative, AgentTool::Codex, id))
         }) && path.is_file()
+            && (!transcript::compressed_head(path)
+                || transcript::CodexArchive::check_candidate(path, id).is_ok())
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

@@ -1,6 +1,7 @@
+import { SharedRounds } from "../features/workstreams/ExecutionRounds";
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {dispatchRecord,attention,taskLeadLabel,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
+import {attention,taskLeadLabel,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -197,7 +198,7 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
         <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
       {(item.description || history.length > 0) && <details><summary>成果与调度</summary>
         {item.description && <p>{item.description}</p>}
-        {history.map(d=><p key={d.id} title={d.target_session_id || undefined}>第 {d.round} 轮 · {dispatchRecord(d)}</p>)}
+        <SharedRounds item={item} rounds={history} />
       </details>}
     </article>)}
     {!shown.length && <EmptyState title={data.items.length ? "没有符合条件的事项" : "暂无事项"} />}

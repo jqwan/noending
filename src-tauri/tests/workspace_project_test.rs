@@ -760,7 +760,7 @@ fn merge_deletes_the_zero_path_project() {
         assert_eq!(actual, (delivery.into(), active, merged_away.clone()));
     }
     assert_eq!(count_rows(&db,
-        "SELECT count(*) FROM dispatches WHERE item_id=?1 AND feedback='superseded' AND verified_stop=''",
+        "SELECT count(*) FROM dispatches WHERE item_id=?1 AND closure='superseded' AND verified_stop=''",
         "done-item"),1);
     for s in [&s1, &s2] {
         assert_eq!(

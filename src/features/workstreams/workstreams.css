@@ -105,7 +105,7 @@
 }
 .task-state[data-state="进行中"] { color: var(--accent); background: transparent; }
 .task-state[data-state="受阻"] { color: var(--danger); background: var(--danger-wash); }
-.task-state:is([data-state="待核实"], [data-state="回信待核对"]) { color: var(--warning); background: var(--warning-wash); }
+.task-state[data-state="待核实"] { color: var(--warning); background: var(--warning-wash); }
 .task-state:is([data-state="待验收"], [data-state="有回信"]) { color: var(--accent); background: var(--accent-wash); }
 .task-state[data-state="已完成"] { color: var(--success); background: var(--success-wash); }
 .task-detail .detail-main .detail-list-row:has([aria-pressed]) {
@@ -126,8 +126,6 @@
   overflow: hidden;
 }
 .task-inspector h3 { font-size: var(--font-size-section); margin: 0; }
-.task-rounds { border-top: 1px solid var(--border-subtle); padding-top: var(--space-lg); }
-.task-rounds .flow-log li { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
 .task-detail .detail-panel-drawer { width: 100%; border-left: 0; box-shadow: none; }
 .task-detail .detail-workspace:has(.detail-panel-drawer:not([hidden])) .detail-main { visibility: hidden; }
 

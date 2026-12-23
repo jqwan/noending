@@ -134,7 +134,7 @@ pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let mut result = projection::read(db, session, name, args)?;
     if name == "task_get" && session.is_some() && result["can_manage"] == true {
-        result["hint"] = hints::next(&result, result["reconcile_pending"][0].is_object()).into();
+        result["hint"] = hints::next(&result).into();
     }
     Ok(result)
 }

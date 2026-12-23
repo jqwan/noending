@@ -39,35 +39,27 @@ pub(super) fn validate(
     Ok(excluded.iter().map(|id| (*id).to_owned()).collect())
 }
 
-// The existing requested_tool column holds one immutable selection per round.
-// Keep plain tool names for ordinary orders. A legacy reader cannot match or
-// launch a JSON selector as a tool, so rollback never drops a constraint.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+// NULL selects a named session. Even an unrestricted automatic order
+// keeps a non-null selector when a worker has been bound or must be replaced.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct Selection {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub tool: String,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub exclude_session_ids: std::collections::BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_task_id: Option<String>,
 }
 impl Selection {
     pub fn encode(&self) -> Result<String> {
-        if self.exclude_session_ids.is_empty() {
-            Ok(self.tool.clone())
-        } else {
-            Ok(serde_json::to_string(self)?)
-        }
+        Ok(serde_json::to_string(self)?)
     }
 }
 impl rusqlite::types::FromSql for Selection {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        let raw = value.as_str()?;
-        if raw.starts_with('{') {
-            serde_json::from_str(raw).map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
-        } else {
-            Ok(Self {
-                tool: raw.into(),
-                exclude_session_ids: Default::default(),
-            })
-        }
+        serde_json::from_str(value.as_str()?)
+            .map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -84,9 +76,9 @@ struct Order {
 }
 impl Order {
     fn load(c: &Connection, id: &str) -> Result<Self> {
-        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,k.scope,k.requested_tool,d.message_id
- FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
- WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.automatic=1 AND d.project_id NOT LIKE 'peer:%'",
+        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.exclusion_scope,k.selection,d.message_id
+ FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+ WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.selection IS NOT NULL AND d.project_id NOT LIKE 'peer:%'",
  [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
@@ -169,7 +161,7 @@ impl Order {
  delivery='queued'
  WHERE id=?1 AND active=1 AND target_session_id='' AND message_id=?8
  AND ((?7 IS NULL AND attempted_at IS NULL AND delivery='queued') OR
- (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND (SELECT launch_terminal FROM dispatch_control WHERE dispatch_id=?1)=?7))
+ (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND (SELECT terminal_id FROM dispatch_control WHERE dispatch_id=?1)=?7))
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=?2)",
  params![self.id,session,tool,row.root_native_session_id,path,now(),terminal,self.mid])?;
         if n != 1 {
@@ -184,7 +176,10 @@ impl Order {
         {
             return Err(denied());
         }
-        c.execute("UPDATE dispatch_control SET launch_terminal=NULL,observed_terminal=?2,model=?3,issue='' WHERE dispatch_id=?1",params![self.id,terminal,model])?;
+        c.execute(
+            "UPDATE dispatch_control SET terminal_id=?2,model=?3,issue='' WHERE dispatch_id=?1",
+            params![self.id, terminal, model],
+        )?;
         record(c, &self.id, "dispatch_bound")
     }
 }
@@ -405,7 +400,8 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         Ok(launch) => {
             let id = launch.terminal_id.ok_or_else(|| other("无法确认启动"))?;
             db.write().execute(
-                "UPDATE dispatch_control SET launch_terminal=?2 WHERE dispatch_id=?1",
+                "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1 AND terminal_id IS NULL
+                 AND EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND target_session_id='' AND delivery='sending')",
                 params![o.id, id],
             )?;
             Ok(())
@@ -423,10 +419,10 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
 /// Only the workspace owning the destination can certify a pre-submit failure.
 /// Changing an unclaimed target never makes an attempted letter executable twice.
 fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
-    let row=c.query_row("SELECT k.scope,k.attempt,d.target_session_id,d.message_id FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
- WHERE d.id=?1 AND d.active=1 AND k.automatic=1 AND k.accepted_at IS NULL AND d.feedback='none'
+    let row=c.query_row("SELECT d.exclusion_scope,k.attempt,d.target_session_id,d.message_id FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+ WHERE d.id=?1 AND d.active=1 AND k.selection IS NOT NULL AND k.accepted_at IS NULL AND d.feedback='none'
  AND d.project_id NOT LIKE 'peer:%' AND ((d.delivery='queued' AND d.attempted_at IS NULL)
- OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.launch_terminal IS NULL))",params![id,unbound],
+ OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.terminal_id IS NULL))",params![id,unbound],
  |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
     let Some((scope, attempt, to, mid)) = row else {
         return Ok(());
@@ -442,7 +438,10 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
             c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",params![mid,to])?;
         }
         c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
-        c.execute("UPDATE dispatch_control SET attempt=2,issue='',observed_terminal=NULL,launch_terminal=NULL WHERE dispatch_id=?",[id])?;
+        c.execute(
+            "UPDATE dispatch_control SET attempt=2,issue='',terminal_id=NULL WHERE dispatch_id=?",
+            [id],
+        )?;
         record(c, id, "dispatch_retry")
     } else {
         c.execute(
@@ -466,8 +465,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
     let terminals = registry.list();
     let ids = {
         let c = db.read();
-        let mut stmt=c.prepare("SELECT d.id,k.launch_terminal,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE k.automatic=1 AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
+        let mut stmt=c.prepare("SELECT d.id,k.terminal_id,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
+ WHERE k.selection IS NOT NULL AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND (d.delivery='sending' OR (d.delivery='queued' AND d.attempted_at IS NULL))
  ORDER BY d.delivery DESC,d.updated_at,d.rowid LIMIT 32")?;
@@ -501,7 +500,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
             if current.is_some_and(|t| !t.live && t.session_id.is_none()) {
                 // A stopped, never-bound process had no recipient row.
                 db.tx(|c|{
-                    c.execute("UPDATE dispatch_control SET launch_terminal=NULL WHERE dispatch_id=? AND launch_terminal=?",params![id,tid])?;
+                    c.execute("UPDATE dispatch_control SET terminal_id=NULL WHERE dispatch_id=?1 AND terminal_id=?2
+                        AND EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND target_session_id='' AND delivery='sending')",params![id,tid])?;
                     reject(c,&id,"新建会话失败，未绑定接收方",true)
                 })?;
                 changed = true;
@@ -610,7 +610,7 @@ mod tests {
             .unwrap()
     }
     #[test]
-    fn closed_codex_candidates_require_a_matching_uncompressed_head() {
+    fn closed_codex_candidates_require_a_matching_plain_or_compressed_head() {
         let (dir, db, _) = dispatch::tests::fixture();
         let registry = TerminalRegistry::new(None);
         let mut s = db.get_session("x").unwrap().unwrap();
@@ -630,6 +630,11 @@ mod tests {
                 check_resume(&registry, &s, &mut None),
                 Err("codex_source_unavailable")
             );
+            for thread in [new_id(), id.clone()] {
+                let meta = json!({"type":"session_meta","payload":{"id":thread}}).to_string();
+                std::fs::write(&zst, zstd::encode_all(meta.as_bytes(), 1).unwrap()).unwrap();
+                assert_eq!(crate::terminal::codex_work_source(&zst, &id), thread == id);
+            }
             s.source_path = path.to_string_lossy().into_owned();
             assert_eq!(
                 check_resume(&registry, &s, &mut None),
@@ -754,7 +759,7 @@ mod tests {
                 1
             );
         };
-        update("active=0,delivery='delivered',feedback='ended'");
+        update("active=0,delivery='delivered',closure='ended'");
         let (ids, skipped) = scan();
         assert!(ids.is_empty(), "a local order still requires proof");
         assert_eq!(skipped["x"], "unverified_stop");
@@ -771,11 +776,11 @@ mod tests {
         assert!(!record.to_string().contains(&private));
         update("task_id=NULL,item_id=NULL,sender_session_id='peer:l:s',delivery='uncertain'");
         assert_eq!(scan().1["x"], "unverified_stop");
-        update("feedback='superseded'");
+        update("closure='superseded'");
         assert_eq!(scan().1["x"], "unverified_stop");
-        update("delivery='delivered',feedback='replied'");
+        update("delivery='delivered',closure=NULL");
         assert_eq!(scan().1["x"], "unverified_stop");
-        update("feedback='ended'");
+        update("closure='ended'");
         assert_eq!(scan().1["x"], "unverified_stop");
         update("verified_stop='peer_confirmed'");
         assert_eq!(scan().0, ["x"]);
@@ -811,12 +816,24 @@ mod tests {
         let raw: String = db
             .read()
             .query_row(
-                "SELECT requested_tool FROM dispatch_control WHERE dispatch_id=?",
+                "SELECT selection FROM dispatch_control WHERE dispatch_id=?",
                 [id],
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(!raw.is_empty() && AgentTool::parse(&raw).is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"tool":"codex","exclude_session_ids":["x"]})
+        );
+        let unrestricted: String = db
+            .read()
+            .query_row(
+                "SELECT selection FROM dispatch_control WHERE dispatch_id=?",
+                [other["dispatch_id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unrestricted, "{}");
         assert!(test_bind(&db, mid(review), "x").is_err());
         assert_eq!(mails(&db, review), 0);
         test_bind(&db, mid(review), "z").unwrap();
@@ -938,7 +955,7 @@ mod tests {
         let id = o["dispatch_id"].as_str().unwrap();
         db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path)
             VALUES('z','codex','nz','p','test','/z');
-            UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET launch_terminal='a'").unwrap();
+            UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET terminal_id='a'").unwrap();
         let order = Order::load(&db.read(), id).unwrap();
         assert!(db
             .tx(|c| order.bind(c, "z", Some("a"), "codex:test"))

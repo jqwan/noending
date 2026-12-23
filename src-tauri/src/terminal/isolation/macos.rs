@@ -851,10 +851,12 @@ impl RestrictedIdentity {
                 if agent == AgentTool::Codex && self.resume_session.is_some() {
                     // Prefix snapshots also carry this thread's ID. Only the shared head
                     // can accept input and advance the existing session.
-                    !crate::terminal::native_history::same_transcript(
-                        &admission.source,
-                        Path::new(&old.source_path),
-                    )
+                    let previous = Path::new(&old.source_path);
+                    !crate::terminal::native_history::same_transcript(&admission.source, previous)
+                        && !self
+                            .store
+                            .as_ref()
+                            .is_some_and(|store| store.expanded_from(previous, &admission.source))
                 } else {
                     !admission.permits_previous(&old.id, &old.source_path)
                 }
@@ -875,6 +877,10 @@ impl RestrictedIdentity {
         Ok(true)
     }
 
+    pub(in crate::terminal) fn event_store(&self) -> Option<native::Store> {
+        self.store.clone()
+    }
+
     pub(in crate::terminal) fn source(&self) -> Option<&Path> {
         self.admitted
             .as_ref()
@@ -888,10 +894,12 @@ impl RestrictedIdentity {
                 &session.root_native_session_id,
                 session.cwd.as_deref(),
             ) && session.project_id.as_deref() == Some(self.project.as_str())
-                && crate::terminal::native_history::same_transcript(
+                && (crate::terminal::native_history::same_transcript(
                     &admission.source,
                     Path::new(&session.source_path),
-                )
+                ) || self.store.as_ref().is_some_and(|store| {
+                    store.expanded_from(Path::new(&session.source_path), &admission.source)
+                }))
         })
     }
 }

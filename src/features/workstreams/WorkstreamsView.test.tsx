@@ -143,7 +143,6 @@ it("shows attention badges in both views without hiding other tasks", () => {
     { ...card("等待执行"), pending_count: 1, counts },
     { ...card("核对旧轮"), counts: { ...counts, checks: 1 } },
     { ...card("查看反馈"), counts: { ...counts, replies: 1 } },
-    { ...card("回信关联"), counts: { ...counts, reconciliation: 2 } },
     { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1 } },
   ];
   render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
@@ -151,7 +150,6 @@ it("shows attention badges in both views without hiding other tasks", () => {
   expect(screen.queryByRole("group", { name: "任务关注范围" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^需关注/ })).toBeNull();
   expect(screen.getByText("待核实")).toBeTruthy();
-  expect(screen.getByText("回信待核对")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
   expect(screen.getByRole("button", { name: /查看反馈.*有回信/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /验收文档.*待验收/ })).toBeTruthy();

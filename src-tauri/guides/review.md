@@ -2,8 +2,6 @@
 
 优先处理异常和送验。没有反馈且无其他工作时再查进度。`task_list {mine:true,pending_changes:true}` 查待跟进任务，`task_get` 核对活动、事项与调度。确认 `can_manage`，比较 `activity_cursor` 和 `reviewed_through`，只对已核实的最新快照单独调用 `task_update {task_id,version,reviewed_through}`。
 
-负责会话检查 `task_get` 的 `reconcile_pending`。若回信已到但关联失败，逐条用 `task_update {task_id,version,reconcile_message_id}`，传待核对条目的完整 `message_id`。此操作仅补原轮次的关联，不发新信。已失效轮次的反馈仅留历史，已送达的事实和停止核实要求仍保留。
-
 一个事项同时仅一轮有效。异常撤销或改派用 `task_stop {task_id,dispatch_id,reason,verified_stop?}`。已尝试投递时必须核实原会话已停止并传 `verified_stop` 依据。迟到反馈只记入旧轮。正常验收不需额外结束调度。
 
 ## 验收

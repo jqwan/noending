@@ -159,7 +159,7 @@ fn deliver(
             return Ok(None);
         }
         db.write().execute(
-            "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
+            "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1",
             rusqlite::params![d.id, terminal.terminal_id],
         )?;
         return registry.submit_work(db, &terminal, d, || claim(false));
@@ -199,9 +199,7 @@ fn deliver(
             .ok_or_else(|| other("会话已移除"))?;
         if !crate::terminal::codex_work_source(std::path::Path::new(&row.source_path), &d.native_id)
         {
-            return Err(other(
-                "Codex 当前记录缺少可续接的原始 JSONL 文件，请刷新会话后再试",
-            ));
+            return Err(other("未找到可核验的 Codex 会话记录，请刷新会话后再试"));
         }
     }
     require_terminal(db, session)?;
@@ -213,7 +211,7 @@ fn deliver(
         }
     })?;
     db.write().execute(
-        "UPDATE dispatch_control SET observed_terminal=?2 WHERE dispatch_id=?1",
+        "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1",
         rusqlite::params![d.id, terminal],
     )?;
     if d.resume_without_prompt() {

@@ -1,15 +1,16 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { Route } from "../../app/routes";
-import { DetailContent, DetailFields, DetailListRow, DetailSection } from "../../components/DetailSection";
+import { DetailContent, DetailFields, DetailSection } from "../../components/DetailSection";
 import Icon, { type IconName } from "../../components/Icon";
 import { Field } from "../../components/common";
 import { projectLabel, TaskSession } from "./taskPeers";
 import MailId from "../../components/MailId";
 import { feedbackLabel } from "../sessions/mailboxOrigin";
 import { taskDate } from "../../taskDate";
-import { peerAddress, dispatchIssue, dispatchStatus, itemStatus, stopVerified } from "../../taskLabels";
+import { peerAddress, dispatchIssue, itemStatus } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
 import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
+import { RoundEntry } from "./ExecutionRounds";
 import "./TaskItemPanel.css";
 
 type Navigate = (route: Route) => void;
@@ -20,61 +21,49 @@ function Action({ label, icon, onClick }: { label: string; icon: IconName; onCli
   </button>;
 }
 
+function RecordId({ label, value }: { label: string; value: string }) {
+  return <Field label={label} copyValue={value}><span className="round-id" title={value}>{value}</span></Field>;
+}
+
 function RecordDetails({ d, reason }: { d: Dispatch; reason?: string }) {
-  return <details>
-    <summary>指令与投递记录</summary>
-    {d.delivery === "delivered" && !stopVerified(d) &&
-      <div className="flow-warn">改派前请由负责会话核实原执行已停止。</div>}
-    {d.delivery === "failed" && <div className="flow-warn">请由负责会话核实后重新调度。</div>}
-    {(d.confirmed_at || d.accepted_at) && <div className="task-round-times small muted">
+  return <>
+    <strong className="round-record-title">指令与投递记录</strong>
+    <div className="task-round-times small muted">
+      <time dateTime={d.created_at}>发起时间 · {taskDate(d.created_at)}</time>
       {d.confirmed_at && <time dateTime={d.confirmed_at}>确认投递 · {taskDate(d.confirmed_at)}</time>}
       {d.accepted_at && <time dateTime={d.accepted_at}>接单时间 · {taskDate(d.accepted_at)}</time>}
-    </div>}
+    </div>
     <DetailFields>
-      <Field label="来源会话" copyValue={d.sender_session_id}>{d.sender_session_id}</Field>
-      {d.target_session_id && <Field label="目标会话" copyValue={d.target_session_id}>{d.target_session_id}</Field>}
-      {d.message_id && <Field label="原信 ID"><MailId id={d.message_id} label="原信 ID" /></Field>}
       {d.instruction && <Field label="工作指令">{d.instruction}</Field>}
       {reason && <Field label="投递说明">{reason}</Field>}
       {d.proof && <Field label="投递依据">{d.proof}</Field>}
       {d.verified_stop && <Field label="核实依据">{d.verified_stop}</Field>}
-      <Field label="调度 ID" copyValue={d.id}>{d.id}</Field>
+      <RecordId label="来源会话" value={d.sender_session_id} />
+      {d.target_session_id && <RecordId label="目标会话" value={d.target_session_id} />}
+      {d.message_id && <Field label="原信 ID"><MailId id={d.message_id} label="原信 ID" /></Field>}
+      <RecordId label="调度 ID" value={d.id} />
     </DetailFields>
-  </details>;
+  </>;
 }
 
-function Round({ d, task, navigate, focused, previewId }: {
-  d: Dispatch; task: Overview; navigate: Navigate; focused: boolean; previewId?: string;
+function Round({ d, item, task, navigate, focused, previewId }: {
+  d: Dispatch; item: FlowItem; task: Overview; navigate: Navigate; focused?: { dispatchId?: string }; previewId?: string;
 }) {
   const sessionId = d.target_session_id;
   const target = sessionId && peerAddress(sessionId);
   const issue = dispatchIssue(d);
-  const uncertain = d.delivery === "uncertain" && !stopVerified(d);
   const reason = d.approved == null && d.reason !== issue ? d.reason : undefined;
   const project = task.projects.find(p => p.id === d.project_id);
   const projectName = project && projectLabel(project);
-  const executor = sessionId ? <span title={sessionId}>
-    {projectName?.name || (target ? "远程执行" : "本工作区")} · {target
-      ? <TaskSession projects={task.projects} address={sessionId} /> : sessionId.slice(0, 8)}
-  </span> : projectName?.label;
+  const executor = sessionId ? <span className="round-executor" title={sessionId}>
+    <span className="round-project" title={projectName?.label}>{projectName?.name || (target ? "远程执行" : "本工作区")}</span>
+    <span> · {target ? <TaskSession projects={task.projects} address={sessionId} /> : sessionId.slice(0, 8)}</span>
+  </span> : projectName && <span className="round-project" title={projectName.label}>{projectName.label}</span>;
   const replies = d.replies?.filter(r => r.message_id !== previewId).reverse();
 
-  return <li tabIndex={focused ? -1 : undefined} data-round={d.id}>
-    <DetailListRow icon={<Icon name="send" />} title={`第 ${d.round} 轮`} description={executor}
-      meta={<time dateTime={d.created_at}>{taskDate(d.created_at)}</time>}
-      actions={sessionId && !target && <Action icon="chat" label={d.approved == null ? "核实原会话" : "查看执行会话"}
-        onClick={() => navigate({ view: "session", sessionId })} />} />
-    <span className="task-round-status">{dispatchStatus(d)}</span>
-    {issue && <strong className="flow-warn">异常 · {issue}</strong>}
-    {reason && !issue && !uncertain && <div className="flow-wrap">{reason}</div>}
-    {uncertain &&
-      <strong className="flow-warn">送达情况不明，请核实原会话，勿重复发送。</strong>}
-    {task.reconcile_pending?.filter(r => r.dispatch_id === d.id).map(r =>
-      <div className="flow-meta" key={r.message_id}>
-        <strong className="flow-warn">回信待核对</strong>
-        <MailId id={r.message_id} label="回信 ID" />
-        <time dateTime={r.created_at}>{taskDate(r.created_at)}</time>
-      </div>)}
+  return <RoundEntry round={d} item={item} reveal={focused} executor={executor}
+    action={sessionId && !target && <Action icon="chat" label={d.approved == null ? "核实原会话" : "查看执行会话"}
+      onClick={() => navigate({ view: "session", sessionId })} />}>
     {replies?.map(r => <details key={r.message_id}>
       <summary>
         {r.late ? "迟到回复" : feedbackLabel(r.feedback) || "原信回复"} · <time dateTime={r.created_at}>{taskDate(r.created_at)}</time>
@@ -82,8 +71,8 @@ function Round({ d, task, navigate, focused, previewId }: {
       <div className="flow-wrap">{r.body}</div>
       <MailId id={r.message_id} label="回信 ID" />
     </details>)}
-    <RecordDetails d={d} reason={issue || uncertain ? reason : undefined} />
-  </li>;
+    <RecordDetails d={d} reason={reason} />
+  </RoundEntry>;
 }
 
 function ReplyPreview({ body }: { body: string }) {
@@ -110,13 +99,12 @@ function ReplyPreview({ body }: { body: string }) {
 }
 
 export default function TaskItemPanel({ item, rounds, task, navigate, focused, act }: {
-  item: FlowItem; rounds: Dispatch[]; task: Overview; navigate: Navigate; focused?: string;
+  item: FlowItem; rounds: Dispatch[]; task: Overview; navigate: Navigate; focused?: { dispatchId?: string };
   act?: (intent: Intent) => void;
 }) {
   const current = rounds.find(d => d.active);
   const latest = current?.replies?.filter(r => !r.late).pop();
-  const pending = task.reconcile_pending?.some(r => rounds.some(d => d.id === r.dispatch_id));
-  const editable = !pending && !rounds.some(unresolved) && item.status !== "review" && !item.blocked;
+  const editable = !rounds.some(unresolved) && item.status !== "review" && !item.blocked;
   const reopen = item.status === "completed" || item.status === "cancelled";
   const replyKind = feedbackLabel(latest?.feedback);
   const editLabel = reopen ? "重新打开事项" : "更新事项";
@@ -153,10 +141,10 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
       title={<><Icon name="file" />工作要求</>}>
       <DetailContent label="工作要求正文" className="flow-wrap">{item.description}</DetailContent>
     </DetailSection>}
-    {!!rounds.length && <section className="task-rounds" aria-label="执行轮次">
-      <h4>执行轮次（{rounds.length}）</h4>
-      <ol className="flow-log">{rounds.map(d => <Round key={d.id} d={d} task={task} navigate={navigate}
-        previewId={latest?.message_id} focused={d.id === focused} />)}</ol>
-    </section>}
+    {!!rounds.length && <DetailSection variant="row" sectionId="item-rounds" label="执行轮次"
+      title={<><Icon name="clock" />执行轮次（{rounds.length}）</>}>
+      <ol className="execution-rounds">{rounds.map(d => <Round key={d.id} d={d} item={item} task={task} navigate={navigate}
+        previewId={latest?.message_id} focused={d.id === focused?.dispatchId ? focused : undefined} />)}</ol>
+    </DetailSection>}
   </div>;
 }

@@ -47,9 +47,12 @@ it("keeps the latest on-time reply separate from late and earlier replies and ex
 
   const history = within(screen.getByRole("region", { name: "执行轮次" }));
   expect(history.queryByText("设备离线")).toBeNull();
+  const button = history.getByRole("button",{name:/第 2 轮，受阻，执行详情/,expanded:false});
+  expect(history.queryByRole("button",{name:"复制来源会话"})).toBeNull();
+  fireEvent.click(button);
   fireEvent.click(history.getByText(/迟到回复/));
   history.getByText("补充记录");
-  fireEvent.click(history.getByText("指令与投递记录"));
+  history.getByText("指令与投递记录");
   history.getByText("核实断线后的状态");
   history.getByText("已确认查收");
   fireEvent.click(history.getByRole("button", { name: "复制来源会话" }));

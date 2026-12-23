@@ -673,7 +673,7 @@ mod tests {
                 "INSERT INTO mailbox_messages(id,reply_required,sender_session_id,body,created_at)
                  VALUES('00000000-0000-4000-8000-000000000002',1,'lead','私密原信','now');
                  DELETE FROM dispatch_control WHERE dispatch_id='old';
-                 UPDATE dispatch_control SET automatic=1,attempt=2,issue='暂无可用会话'
+                 UPDATE dispatch_control SET selection='{}',attempt=2,issue='暂无可用会话'
                  WHERE dispatch_id='auto';",
             )
             .unwrap();
@@ -768,8 +768,8 @@ mod tests {
              VALUES('00000000-0000-4000-8000-000000000002',1,'sender','私密工作指令','now');
              INSERT INTO mailbox_messages(id,recipient_session_id,body,created_at,feedback,reply_to,sender_session_id)
              VALUES('00000000-0000-4000-8000-000000000001','sender','硬件缺失','now','blocked','00000000-0000-4000-8000-000000000002','target');
-             INSERT INTO dispatch_replies SELECT id,'dispatch',created_at,0 FROM mailbox_messages WHERE recipient_session_id='sender';
-             UPDATE dispatches SET delivery='delivered',feedback='replied' WHERE id='dispatch';"
+             UPDATE mailbox_messages SET dispatch_late=0 WHERE recipient_session_id='sender';
+             UPDATE dispatches SET delivery='delivered' WHERE id='dispatch';"
         ).unwrap();
         let summary = task_detail(&db, &task).unwrap();
         assert_eq!(summary["project_ids"], json!(["p"]));

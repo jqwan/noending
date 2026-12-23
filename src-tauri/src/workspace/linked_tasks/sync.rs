@@ -121,7 +121,7 @@ fn export_conn(
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.automatic,k.requested_tool FROM dispatches d
+    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection FROM dispatches d
  JOIN mailbox_messages m ON m.id=d.message_id AND m.reply_to IS NULL
  JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
@@ -191,7 +191,7 @@ fn export_conn(
     for order in &orders {
         c.execute("UPDATE dispatches SET attempted_at=?2,updated_at=?2,reason='已交给个人互联，等待对端确认' WHERE message_id=?1 AND attempted_at IS NULL",params![order.message,now()])?;
     }
-    let mut stmt=c.prepare("SELECT message_id,delivery FROM dispatches WHERE task_id IS NULL AND workspace_id=? AND feedback NOT IN ('ended','superseded') AND delivery IN ('delivered','failed','revoked','uncertain')")?;
+    let mut stmt=c.prepare("SELECT message_id,delivery FROM dispatches WHERE task_id IS NULL AND workspace_id=? AND closure IS NULL AND delivery IN ('delivered','failed','revoked','uncertain')")?;
     let receipts = stmt
         .query_map([link], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -264,8 +264,12 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         let selection = Selection {
             tool: auto.tool.clone(),
             exclude_session_ids: auto.exclude_session_ids.clone(),
+            remote_task_id: Some(auto.scope.clone()),
         };
-        c.execute("UPDATE dispatch_control SET automatic=1,requested_tool=?2,scope=?3 WHERE dispatch_id=?1",params![id,selection.encode()?,format!("peer:{link}:{}",auto.scope)])?;
+        c.execute(
+            "UPDATE dispatch_control SET selection=?2 WHERE dispatch_id=?1",
+            params![id, selection.encode()?],
+        )?;
         return Ok(true);
     }
     let target = local
@@ -335,9 +339,9 @@ fn accept_conn(
     let mut changed = false;
     let active: Vec<_> = data.orders.iter().map(|o| &o.message).collect();
     // Revoke absent orders in the same transaction that admits the next round.
-    changed|=c.execute("UPDATE dispatches SET active=0,feedback=CASE WHEN feedback='replied' THEN 'ended' ELSE 'superseded' END,updated_at=?3,
+    changed|=c.execute("UPDATE dispatches SET active=0,closure='withdrawn',updated_at=?3,
  delivery=CASE WHEN attempted_at IS NULL THEN 'revoked' WHEN delivery='delivered' THEN delivery ELSE 'uncertain' END
- WHERE task_id IS NULL AND workspace_id=?1 AND feedback NOT IN ('ended','superseded') AND message_id NOT IN (SELECT value FROM json_each(?2))",
+ WHERE task_id IS NULL AND workspace_id=?1 AND closure IS NULL AND message_id NOT IN (SELECT value FROM json_each(?2))",
  params![link,serde_json::to_string(&active)?,now()])?>0;
     // Missing from a snapshot can also mean temporary loss of access. Only
     // the owner can confirm closure, and only for its own inactive orders.

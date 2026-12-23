@@ -89,7 +89,12 @@ it.each([false, true])("shows pending stop checks on collapsed linked items (sto
   expect(Boolean(notice)).toBe(!stop_verified);
   expect(notice?.closest("[hidden]")).toBeFalsy();
   fireEvent.click(item);
-  screen.getByText(/第 4 轮 · 自动分配中.*第 2 次尝试 · 异常 · 暂无可用会话/);
+  const latest = screen.getByRole("button", {name:/第 4 轮，自动分配中/, expanded:false});
+  expect(screen.getByText("异常 · 暂无可用会话").closest("[hidden]")).toBeNull();
+  fireEvent.click(latest);
+  screen.getByText(/自动分配中.*第 2 次尝试/);
   const state = stop_verified ? "已核实停止" : "须核实原执行已停止";
-  expect(screen.getByText("第 3 轮 · 已投递 · 已失效 · " + state + " · target")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:/第 3 轮.*执行详情/}));
+  screen.getByText("已投递 · 已失效 · " + state);
+  screen.getByText("会话 target");
 });

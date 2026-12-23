@@ -105,9 +105,9 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Render once per read, never in the stored body or a delivery receipt.
 fn reply_hint(dispatch: bool) -> &'static str {
     if dispatch {
-        "按已有授权处理。reply_required=true 时用 mailbox_reply 回复本封 id，说明结果或阻碍。派工按 guide=execution 执行，不转派，送验填 feedback=review，受阻填 blocked。"
+        "按已有授权处理。对 reply_required=true 的信，用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。派工遵循 guide=execution，不转派，送验填 feedback=review，受阻填 feedback=blocked。"
     } else {
-        "按已有授权处理。reply_required=true 时用 mailbox_reply 回复本封 id，说明结果或阻碍。需要对方继续答复才设 reply_required=true。"
+        "按已有授权处理。对 reply_required=true 的信，用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。仅追问时要求对方再回复。"
     }
 }
 
@@ -285,7 +285,7 @@ pub(crate) fn reply_as(
                 crate::remote::peers::Outgoing::Reply(remote, p.feedback, p.reply_required),
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
-                db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),feedback='replied',updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
+                db.write().execute("UPDATE dispatches SET delivery='delivered',confirmed_at=coalesce(confirmed_at,?3),updated_at=?3 WHERE task_id IS NULL AND active=1 AND message_id=?1 AND target_session_id=?2 AND attempted_at IS NOT NULL",rusqlite::params![p.reply_to,current,crate::storage::now()])?;
             }
             Ok(receipt)
         };

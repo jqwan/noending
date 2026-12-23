@@ -14,7 +14,7 @@ export type Task = {
   counts?:import("../taskLabels").TaskCounts;
 };
 export type TaskDetail = Task & {
-  dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number})[];
+  dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number;created_at?:string})[];
   items: import("../taskLabels").TaskItem[];
 };
 export type Session = {

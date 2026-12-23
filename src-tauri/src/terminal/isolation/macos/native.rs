@@ -5,12 +5,14 @@ use crate::terminal::{native_history, transcript};
 use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone)]
-pub(super) struct Store {
+pub(in crate::terminal) struct Store {
     pub root: PathBuf,
     pub args: Vec<String>,
     started: SystemTime,
     resume: Option<(PathBuf, u64, u64)>,
     expected_id: Option<String>,
+    archive: Option<transcript::CodexArchive>,
+    expanded: std::sync::Arc<OnceLock<(u64, u64)>>,
 }
 
 fn physical_dir(path: &Path) -> Result<PathBuf> {
@@ -30,7 +32,7 @@ fn validate_record(
     id: &str,
     cwd: &Path,
     previous: &[String],
-) -> Result<()> {
+) -> Result<Option<transcript::CodexArchive>> {
     if path.canonicalize()? != path || !path.is_file() {
         return Err(other("会话记录已重定向或不是普通文件。"));
     }
@@ -47,9 +49,12 @@ fn validate_record(
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
+        if agent == AgentTool::Codex && transcript::compressed_head(path) {
+            return transcript::CodexArchive::inspect(&file, id, cwd.to_str(), previous).map(Some);
+        }
         transcript::checked_transcript(&file, agent, id, cwd.to_str(), previous, true)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 impl Store {
@@ -74,6 +79,7 @@ impl Store {
         };
         let mut root = physical_dir(original)?;
         let mut resume = None;
+        let mut archive = None;
         if let Some(s) = session {
             let id = &s.root_native_session_id;
             if s.agent != agent
@@ -92,7 +98,7 @@ impl Store {
             if agent == AgentTool::Pi && !previous.is_empty() {
                 return Ok(None);
             }
-            validate_record(src, agent, id, cwd, &previous)?;
+            archive = validate_record(src, agent, id, cwd, &previous)?;
             let path = match agent {
                 AgentTool::Codex => {
                     let head = crate::adapters::codex::native_handoff_head(&root, id)?;
@@ -176,11 +182,59 @@ impl Store {
             started: SystemTime::now(),
             expected_id: session.map(|s| s.root_native_session_id.clone()),
             resume,
+            archive,
+            expanded: Default::default(),
         }))
     }
 
     pub(super) fn selected(&self) -> Option<&Path> {
         self.resume.as_ref().map(|(path, _, _)| path.as_path())
+    }
+
+    pub(in crate::terminal) fn event_source(&self, id: &str, registered: &Path) -> Option<PathBuf> {
+        if self.archive.is_none() {
+            return Some(registered.to_owned());
+        }
+        let selected = self.selected()?;
+        let plain = selected.with_extension("");
+        if registered != selected && registered != plain {
+            return None;
+        }
+        self.expanded_head(id, plain)
+    }
+
+    fn expanded_head(&self, id: &str, path: PathBuf) -> Option<PathBuf> {
+        let archive = self.archive.as_ref()?;
+        if self.expected_id.as_deref() != Some(id)
+            || path != self.selected()?.with_extension("")
+            || path.canonicalize().ok()? != path
+        {
+            return None;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let identity = (meta.dev(), meta.ino());
+        if self.expanded.get().is_none() {
+            if crate::adapters::codex::native_handoff_head(&self.root, id).ok()?? != path
+                || !archive.matches(&file).ok()?
+            {
+                return None;
+            }
+        }
+        (*self.expanded.get_or_init(|| identity) == identity).then_some(path)
+    }
+
+    pub(super) fn expanded_from(&self, previous: &Path, source: &Path) -> bool {
+        self.expanded.get().is_some()
+            && self.selected() == Some(previous)
+            && previous.with_extension("") == source
     }
 
     pub(super) fn source(
@@ -218,13 +272,20 @@ impl Store {
             _ => reported.to_owned(),
         };
         if let Some((selected, dev, ino)) = &self.resume {
+            if self.archive.is_some() {
+                return if agent == AgentTool::Codex {
+                    self.expanded_head(id, path)
+                } else {
+                    None
+                };
+            }
             if &path != selected || path.canonicalize().ok()? != path {
                 return None;
             }
             let meta = path.metadata().ok()?;
             return (meta.dev() == *dev && meta.ino() == *ino).then_some(path);
         }
-        if !layout_ok(&self.root, &path, agent, id) {
+        if !layout_ok(&self.root, &path, agent, id) || transcript::compressed_head(&path) {
             return None;
         }
         if agent == AgentTool::Pi

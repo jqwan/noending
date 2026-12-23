@@ -374,14 +374,43 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
     let d = dispatch::next(&b.db).unwrap().unwrap();
     assert!(d.automatic);
+    let (scope, link): (String, String) =
+        b.db.read()
+            .query_row(
+                "SELECT exclusion_scope,workspace_id FROM dispatch_state WHERE message_id=?",
+                [mid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    assert_eq!(
+        scope,
+        format!("peer:{link}:{}", task["id"].as_str().unwrap())
+    );
     dispatch::claim(&b.db, &d, false).unwrap();
     dispatch::finish(&b.db, &d.id, "delivered", "mock").unwrap();
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
     // Acceptance and the result can arrive together on the very first exchange.
     b.reply(mid, "done", Some(crate::mailbox::Feedback::Review));
+    let worker_feedback = || {
+        b.db.read()
+            .query_row(
+                "SELECT feedback FROM dispatch_state WHERE message_id=?",
+                [mid],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        worker_feedback(),
+        "none",
+        "queueing a reply is not delivery"
+    );
     a.work(&b);
     a.work(&b);
+    assert_eq!(info()["replies"].as_array().unwrap().len(), 1);
+    b.work(&a);
+    assert_eq!(worker_feedback(), "replied");
     let result = info();
     assert_eq!(
         result["target_session_id"],
@@ -508,7 +537,7 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
             .db
             .read()
             .query_row(
-                "SELECT active,feedback,verified_stop!='' FROM dispatches WHERE message_id=?",
+                "SELECT active,feedback,verified_stop!='' FROM dispatch_state WHERE message_id=?",
                 [&mid],
                 |r| {
                     Ok((

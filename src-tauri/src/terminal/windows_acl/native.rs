@@ -7,7 +7,7 @@ use crate::{
     error::{other, Result},
     terminal::{
         identity::{self, IdentityBridge, NativeIdentityEvent},
-        transcript::check_header,
+        transcript::{check_header, compressed_head, CodexArchive},
         windows_native::{same_path, Selection},
         TerminalRegistry,
     },
@@ -24,6 +24,7 @@ struct Proof {
     id: String,
     source: PathBuf,
     _files: Vec<File>,
+    archive: Option<CodexArchive>,
 }
 
 struct Announced {
@@ -38,6 +39,8 @@ pub(super) struct Admission {
     selection: Selection,
     _root: File,
     proof: OnceLock<Proof>,
+    expanded: OnceLock<Proof>,
+    previous: Vec<String>,
     pending: Mutex<Option<Announced>>,
     confirmed: std::sync::atomic::AtomicBool,
     app: Option<tauri::AppHandle>,
@@ -80,6 +83,7 @@ impl Admission {
             return Err(other("工具会话目录已重定向，无法确认会话来源。"));
         }
         let proof = OnceLock::new();
+        let mut previous = Vec::new();
         if let Some((id, source)) = selection.resume() {
             let bound = binding
                 .session
@@ -98,7 +102,7 @@ impl Admission {
                 .ok_or_else(|| other("续接会话的登记信息已变化。"))?;
             // A move leaves the old cwd in the transcript. Only this session's
             // relocation receipts count. Live hooks still need the current cwd.
-            let previous =
+            previous =
                 crate::workspace::home::relocation::previous_session_cwds(&binding.db, &session)?;
             let selected = verify(&selection, id, source, &previous)?
                 .ok_or_else(|| other("续接记录尚未写入。"))?;
@@ -128,6 +132,8 @@ impl Admission {
                 selection,
                 _root: root,
                 proof,
+                expanded: OnceLock::new(),
+                previous,
                 pending: Mutex::new(None),
                 confirmed: false.into(),
                 app,
@@ -169,6 +175,47 @@ impl Admission {
 
     pub(super) fn native_id(&self) -> Option<&str> {
         self.proof.get().map(|proof| proof.id.as_str())
+    }
+
+    // The writer may expand a head before its first hook or before the
+    // ingestion refresh. Pin the plain file exactly once in either order.
+    pub(super) fn event_source(&self, registered: &Path) -> Option<PathBuf> {
+        let Some(proof) = self.proof.get().filter(|p| p.archive.is_some()) else {
+            return Some(registered.to_owned());
+        };
+        let plain = proof.source.with_extension("");
+        if !same_path(&proof.source, registered) && !same_path(&plain, registered) {
+            return None;
+        }
+        self.expanded_source(&plain).then_some(plain)
+    }
+
+    pub(super) fn expanded_source(&self, path: &Path) -> bool {
+        let Some(proof) = self.proof.get() else {
+            return false;
+        };
+        let Some(archive) = &proof.archive else {
+            return false;
+        };
+        let expected = proof.source.with_extension("");
+        if !same_path(&expected, path) {
+            return false;
+        }
+        if self.expanded.get().is_none() {
+            let Ok(Some(next)) = verify(&self.selection, &proof.id, &expected, &self.previous)
+            else {
+                return false;
+            };
+            if !next
+                ._files
+                .last()
+                .is_some_and(|f| archive.matches(f).unwrap_or(false))
+            {
+                return false;
+            }
+            self.expanded.get_or_init(|| next);
+        }
+        true
     }
 
     pub(super) fn admits(&self, session: &Session) -> bool {
@@ -218,7 +265,10 @@ impl Admission {
                 return;
             };
             if pending.as_ref().is_some_and(|old| old.source != source)
-                || self.proof.get().is_some_and(|old| old.source != source)
+                || self
+                    .proof
+                    .get()
+                    .is_some_and(|old| old.source != source && !self.expanded_source(&source))
             {
                 binding.revoked.store(true, Ordering::Release);
                 return;
@@ -328,6 +378,7 @@ fn verify(
     if meta.len() == 0 {
         return Ok(None);
     }
+    let mut archive = None;
     if selection.agent == AgentTool::Antigravity {
         files.push(pin(
             &selection.root.join("conversation_summaries.db"),
@@ -338,7 +389,19 @@ fn verify(
             return Err(invalid());
         }
     } else {
-        check_header(file, selection.agent, id, selection.cwd.to_str(), previous)?;
+        if selection.agent == AgentTool::Codex && compressed_head(path) {
+            archive = Some(CodexArchive::inspect(
+                file,
+                id,
+                selection.cwd.to_str(),
+                previous,
+            )?);
+            // Release only the archive so Codex can remove it after expansion.
+            // All parent directories remain pinned.
+            files.pop();
+        } else {
+            check_header(file, selection.agent, id, selection.cwd.to_str(), previous)?;
+        }
         if selection.agent == AgentTool::Codex && !current_head(selection, id, path) {
             return Err(other("Codex 当前转录与登记记录不一致，请刷新会话后再试。"));
         }
@@ -347,6 +410,7 @@ fn verify(
         id: id.into(),
         source: path.into(),
         _files: files,
+        archive,
     }))
 }
 
@@ -423,4 +487,30 @@ fn codex_resume_checks_the_current_page_and_recorded_cwd() {
         .unwrap();
     assert!(allowed(&first, &[]));
     assert!(!allowed(&head, &[old.to_str().unwrap().to_owned()]));
+
+    // The index keeps the plain path even while the tool stores a .zst.
+    let archive = first.with_extension("jsonl.zst");
+    let bytes = std::fs::read(&first).unwrap();
+    std::fs::write(&archive, zstd::encode_all(bytes.as_slice(), 1).unwrap()).unwrap();
+    assert!(!allowed(&archive, &[]));
+    std::fs::remove_file(&first).unwrap();
+    assert!(allowed(&archive, &[]));
+    let selection = Selection::new(
+        AgentTool::Codex,
+        store.clone(),
+        cwd.clone(),
+        &["resume".into(), id.clone()],
+        Some(&id),
+        archive.to_str(),
+    )
+    .unwrap();
+    let proof = verify(&selection, &id, &archive, &[]).unwrap().unwrap();
+    std::fs::write(&first, bytes).unwrap();
+    std::fs::remove_file(&archive).unwrap();
+    let plain = verify(&selection, &id, &first, &[]).unwrap().unwrap();
+    assert!(proof
+        .archive
+        .unwrap()
+        .matches(plain._files.last().unwrap())
+        .unwrap());
 }

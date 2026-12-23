@@ -149,6 +149,7 @@ it("shows late replies in their own round and never offers to resend uncertain w
   render(<TaskFlow task={{...task,dispatches:[{...d,replies:[{message_id:"r",late:true,body:"旧轮次",created_at:"2026-12-21"}]},
     {...d,id:"b",round:2,feedback:"none",delivery:"uncertain",active:true}]}} initialItem="one" navigate={vi.fn()}/>);
   const prior=screen.getByText("第 1 轮").closest("li")!;
+  fireEvent.click(within(prior).getByRole("button", {name: /第 1 轮.*执行详情/, expanded:false}));
   expect(within(prior).getByText(/迟到回复/)).toBeTruthy();
   expect(screen.getByText("第 2 轮").closest("li")?.textContent).not.toContain("旧轮次");
   screen.getByText(/送达情况不明/);
@@ -168,6 +169,8 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   };
   const ui = render(view({ target_session_id: "", delivery: "queued" }));
   const log = within(screen.getByText("第 1 轮").closest("li")!);
+  const toggle = log.getByRole("button",{name:/第 1 轮，自动分配中/, expanded:false});
+  fireEvent.click(toggle);
   log.getByText(/自动分配中.*第 1 次尝试/);
   expect(log.queryByRole("button", { name: "核实原会话" })).toBeNull();
   expect(log.queryByText(/继续等待|目标 ·/)).toBeNull();
@@ -182,10 +185,11 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   log.getByText(/已接单.*第 2 次尝试/);
   log.getByText("异常 · 执行会话离线");
   expect(log.queryByText(/继续等待/)).toBeNull();
-  fireEvent.click(log.getByText("指令与投递记录"));
+  expect(log.getByRole("button", {name:/第 1 轮，已接单/, expanded:true})).toBe(toggle);
   expect(log.getByText(/接单时间/).getAttribute("datetime")).toBe(accepted.accepted_at);
 
   ui.rerender(view({ ...accepted, feedback: "replied" }));
+  log.getByRole("button", {name:/第 1 轮，待验收/, expanded:true});
   log.getByText(/已投递 · 已回复/);
   screen.getByText(/由负责会话核对最新回信/);
   fireEvent.click(screen.getByRole("button", {name:"前往负责会话"}));
@@ -193,11 +197,11 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   expect(screen.queryByRole("button",{name:/完成自办事项|更新事项/})).toBeNull();
   expect(log.queryByText(/待接单|已接单|执行会话离线/)).toBeNull();
   ui.rerender(view({ delivery: "failed", issue: "没有可用会话", target_session_id: null }));
-  log.getByText(/投递失败/);
+  log.getByRole("button", {name:/第 1 轮，投递失败/});
   log.getByText("异常 · 没有可用会话");
   expect(log.queryByText(/自动分配中/)).toBeNull();
   ui.rerender(view({ ...accepted, delivery: "revoked", active: false, target_session_id: null }));
-  log.getByText(/已撤销/);
+  log.getByRole("button", {name:/第 1 轮，已撤销/});
   expect(log.queryByText(/自动分配中|已接单|执行会话离线/)).toBeNull();
 });
 
@@ -240,13 +244,9 @@ const invalidated = {
   id: "old", round: 1, item_id: "one", sender_session_id: "source", target_session_id: "target",
   active: false, created_at, delivery: "delivered" as const, feedback: "superseded" as const, stop_verified: true,
 };
-const unlinked: Overview = {
+const multiRound: Overview = {
   ...task, lead_session_id: "source", dispatches: [
     { ...invalidated, id: "new", round: 2, active: true, feedback: "none", stop_verified: false }, invalidated,
-  ],
-  reconcile_pending: [
-    { created_at, dispatch_id: "old", message_id: "ad678918-494d-4681-9c49-ea8f6aa875d6" },
-    { created_at, dispatch_id: "old", message_id: "ad678918-c530-4709-9073-e204b869172a" },
   ],
 };
 
@@ -262,37 +262,30 @@ it("shows lifecycle events with the transfer destination", () => {
   expect(rows[1].textContent).toMatch(/创建任务.*用户/);
 });
 
-it("opens a specific reconciliation round without fetching private mail", () => {
+it("opens the selected historical round without fetching private mail", () => {
   const navigate = vi.fn();
   const mailbox = vi.spyOn(api, "mailboxList").mockRejectedValue(new Error("unexpected mailbox read"));
-  render(<TaskFlow task={unlinked} navigate={navigate} initialItem="one" initialDispatch="old" />);
+  render(<TaskFlow task={multiRound} navigate={navigate} initialItem="one" initialDispatch="old" />);
   const round = screen.getByText("第 1 轮").closest("li")!;
   expect(document.activeElement).toBe(round);
-  expect(within(round).getAllByText("回信待核对")).toHaveLength(2);
-  expect(screen.getByText("第 2 轮").closest("li")?.textContent).not.toContain("回信待核对");
+  within(round).getByRole("button",{name:/第 1 轮，已失效/,expanded:true});
+  screen.getByRole("button",{name:/第 2 轮.*执行详情/,expanded:false});
   expect(mailbox).not.toHaveBeenCalled();
   expect(api.taskWrite).not.toHaveBeenCalled();
 });
 
-it("opens the reconciliation round from task progress and clears the notice on refresh", () => {
-  const view = render(<TaskFlow task={unlinked} navigate={vi.fn()} />);
-  expect(screen.getByText("待核对回信（2）")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /^待处理回信/ })).toBeNull();
-  const queue = within(screen.getByRole("region", { name: "待核对轮次" }));
-  fireEvent.click(queue.getByRole("button"));
-  expect(document.activeElement).toBe(screen.getByText("第 1 轮").closest("li"));
-  view.rerender(<TaskFlow task={{ ...unlinked, reconcile_pending: [] }} navigate={vi.fn()} />);
-  expect(screen.queryByText(/待核对/)).toBeNull();
-  expect(screen.getByText("第 1 轮")).toBeTruthy();
-});
-
-it("withholds delivery until pending reply links are resolved even after a verified stop", () => {
-  const done: Overview = { ...unlinked, dispatches: [invalidated], items: [{ ...item, status: "completed" }] };
-  const ui = render(<TaskFlow task={done} navigate={vi.fn()} />);
-  expect(screen.getByText("待核对回信（2）")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "交付任务" })).toBeNull();
-  ui.rerender(<TaskFlow task={{ ...done, reconcile_pending: [] }} navigate={vi.fn()} />);
-  expect(screen.getByRole("button", { name: "交付任务" })).toBeTruthy();
+it("opens a linked round inside a collapsed section and respects manual collapse on refresh", async () => {
+  const view = (dispatchId?: string) => <TaskFlow task={{...multiRound}} navigate={vi.fn()}
+    initialItem="one" initialDispatch={dispatchId} />;
+  const ui = render(view());
+  const section = screen.getByRole("region", { name: "执行轮次" });
+  fireEvent.click(within(section).getByRole("button", { name: /执行轮次/, expanded: true }));
+  ui.rerender(view("old"));
+  const row = within(section).getByRole("button", {name:/第 1 轮.*执行详情/, expanded:true});
+  await waitFor(() => expect(document.activeElement).toBe(row.closest("li")));
+  fireEvent.click(row);
+  ui.rerender(view("old"));
+  expect(row.getAttribute("aria-expanded")).toBe("false");
 });
 
 it("creates an item from just its name and the requirements used in the work letter", async () => {
@@ -312,7 +305,7 @@ it.each([null, "unlinked-project"])("opens a manually selected local session out
   const round: Dispatch = { ...invalidated, project_id, target_session_id: "12345678-explicit" };
   render(<TaskFlow task={{ ...task, dispatches: [round] }} initialItem="one" navigate={navigate} />);
   const history = within(screen.getByText("第 1 轮").closest("li")!);
-  history.getByText("本工作区 · 12345678");
+  expect(history.getByText("本工作区").parentElement?.textContent).toContain("本工作区 · 12345678");
   fireEvent.click(history.getByRole("button", { name: "核实原会话" }));
   expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: round.target_session_id });
 });

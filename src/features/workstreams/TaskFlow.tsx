@@ -1,5 +1,4 @@
 import { ItemFilter, TaskOverview } from "./TaskOverview";
-import ReconcileQueue from "./ReconcileQueue";
 import TaskItemPanel from "./TaskItemPanel";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Route } from "../../app/routes";
@@ -73,7 +72,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
   const focus = useRef<FocusTarget>();
-  const rows = itemRows(task.items, task.dispatches, task.reconcile_pending);
+  const rows = itemRows(task.items, task.dispatches);
   const {shown, filters} = filterItems(rows, filter, true);
   const current = shown.find(row => row.item.id === selected.itemId) ?? shown[0];
   useLayoutEffect(() => {
@@ -85,7 +84,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const manage = task.can_manage && task.visibility === "normal";
   const canAdd = manage && ["active", "draft"].includes(task.status);
   const executing = manage && task.status === "active" && !task.needs_takeover;
-  const canClose = executing && !task.reconcile_pending?.length && task.items.some(i=>i.status==="completed") &&
+  const canClose = executing && task.items.some(i=>i.status==="completed") &&
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
   const checks = task.dispatches.filter(requiresCheck);
   const select = (itemId: string, dispatchId?: string) => {
@@ -124,8 +123,16 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     scroller.scrollTop = 0;
     const round = Array.from(root.querySelectorAll<HTMLElement>("[data-round]"))
       .find(el => el.dataset.round === selected.dispatchId);
-    (round ?? head)?.focus({preventScroll: true});
-    round?.scrollIntoView?.({block: "nearest"});
+    const reveal = () => {
+      (round ?? head)?.focus({preventScroll: true});
+      round?.querySelector(".detail-list-open")?.scrollIntoView?.({block: "nearest"});
+    };
+    if (round?.closest("[hidden]")) {
+      // The round expands its parent section in the same layout pass.
+      requestAnimationFrame(reveal);
+    } else {
+      reveal();
+    }
   }, [panel, selected, showing]);
 
   const tools = <>
@@ -142,11 +149,10 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   return <>
     <DetailLayout panel={info} alternate={{tools, visible:showing, content:current &&
       <TaskItemPanel key={current.item.id} item={current.item} rounds={current.history} task={task}
-        navigate={navigate} focused={selected.dispatchId} act={executing ? setIntent : undefined} />}}>
+        navigate={navigate} focused={selected} act={executing ? setIntent : undefined} />}}>
       {children}
       <TaskOverview task={task} items={task.items} openLead={sessionId => navigate({ view: "session", sessionId })}
         onHistory={() => setHistory(true)}>
-        <ReconcileQueue task={task} open={d => select(d.item_id, d.id)} />
         {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
           {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
         </button>)}
@@ -168,9 +174,9 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
           {rows.length ? "没有符合条件的事项" : "暂无事项"}
           {rows.length > 0 && filter !== "all" && <button className="link" onClick={() => setFilter("all")}>清除筛选</button>}
         </div>}
-        {shown.length > 0 && <DetailList label="任务事项列表">{shown.map(({item:i, states, active, check, unlinked}) => {
+        {shown.length > 0 && <DetailList label="任务事项列表">{shown.map(({item:i, states, active, check}) => {
           const issue = active && dispatchIssue(active);
-          const hint = check ? "请先核实原会话" : unlinked ? "回信尚未关联到原轮次" :
+          const hint = check ? "请先核实原会话" :
             issue || (active?.feedback === "none" && !active.accepted_at && dispatchStatus(active))
             || i.conclusion || i.description;
           return <DetailListRow key={i.id} title={i.title} description={hint}
@@ -182,7 +188,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
             selected={panel.open && showing && current.item.id===i.id}
             meta={<span className="flow-meta">{states.map(state =>
               <span key={state} className="task-state" data-state={state}>{state}</span>)}</span>}
-            onOpen={() => select(i.id, (check ?? unlinked)?.id)} />;
+            onOpen={() => select(i.id, check?.id)} />;
         })}</DetailList>}
       </DetailSection>
     </DetailLayout>

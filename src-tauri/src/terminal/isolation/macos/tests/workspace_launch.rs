@@ -715,6 +715,26 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
             .find_session_by_root_native_id(agent, &id)
             .unwrap()
             .unwrap();
+        // The user can receive mail months after Codex compressed the head.
+        // Keep the index pointing at the original thread and exercise the
+        // CLI's actual decompression before its first non-user event.
+        if case == "mail" {
+            let plain = Path::new(&stored.source_path);
+            let compressed = plain.with_extension("jsonl.zst");
+            fs::write(
+                &compressed,
+                zstd::stream::encode_all(fs::File::open(plain).unwrap(), 1).unwrap(),
+            )
+            .unwrap();
+            fs::remove_file(plain).unwrap();
+            db.write()
+                .execute(
+                    "UPDATE sessions SET source_path=? WHERE id=?",
+                    rusqlite::params![compressed.to_str().unwrap(), stored.id],
+                )
+                .unwrap();
+        }
+        let stored = db.get_session(&stored.id).unwrap().unwrap();
         assert!(
             crate::terminal::directory_confirmation::approved(&db, &host, agent, &scope.cwd)
                 .unwrap()
@@ -874,6 +894,21 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 prompt,
             ],
         );
+        if case == "mail" {
+            let plain = Path::new(&stored.source_path).with_extension("");
+            assert!(plain.is_file());
+            assert_eq!(
+                state.store.as_ref().unwrap().source(
+                    agent,
+                    &state.tool_home,
+                    &id,
+                    &plain,
+                    &scope.cwd,
+                    true
+                ),
+                Some(plain)
+            );
+        }
         if let Some(d) = work {
             assert!(dispatch::actionable(&db.read(), &stored.id, &d.message_id).unwrap());
             let received =

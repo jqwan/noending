@@ -16,7 +16,7 @@ pub(super) struct Progress {
 pub(super) fn export(c: &Connection, link: &str) -> Result<BTreeMap<String, Progress>> {
     let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL
  FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE d.task_id IS NULL AND d.workspace_id=? AND d.feedback NOT IN ('ended','superseded')")?;
+ WHERE d.task_id IS NULL AND d.workspace_id=? AND d.closure IS NULL")?;
     let entries = q.query_map([link], |r| {
         Ok((
             r.get(0)?,
@@ -47,10 +47,10 @@ pub(super) fn apply(
     {
         return Err(denied());
     }
-    let Some((id,project,old,auto,prev,accepted,selection))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,k.automatic,k.attempt,k.accepted_at IS NOT NULL,k.requested_tool
+    let Some((id,project,old,auto,prev,accepted,selection))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,k.selection IS NOT NULL,k.attempt,k.accepted_at IS NOT NULL,k.selection
  FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE d.task_id IS NOT NULL AND d.message_id=? AND d.project_id LIKE ? AND d.attempted_at IS NOT NULL AND d.active=1 AND d.proof!='peer_conflict'",
- params![mid,format!("peer:{link}:%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?,r.get::<_,dispatch::automatic::Selection>(6)?))).optional()? else{return Ok(false)};
+ params![mid,format!("peer:{link}:%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?,r.get::<_,Option<dispatch::automatic::Selection>>(6)?.unwrap_or_default()))).optional()? else{return Ok(false)};
     if p.attempt < prev {
         return Ok(false);
     }

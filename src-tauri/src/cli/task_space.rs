@@ -61,7 +61,7 @@ struct Assignment {
 }
 
 operations! {
-    "task_list", "List shared tasks visible to this session. Use mine for tasks led by this session. Set pending_changes for unreviewed changes or pending reply reconciliation. Continue with next_cursor as after.",false,false,TaskList {
+    "task_list", "List shared tasks visible to this session. Use mine for tasks led by this session. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
@@ -71,10 +71,10 @@ operations! {
     "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
-    "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. To reconcile one original letter, send only task_id, version and reconcile_message_id (full UUID from task_get.reconcile_pending). Use task_close for delivery.",true,true,TaskUpdate {
+    "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. Use task_close for delivery.",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
-        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,reconcile_message_id:Option<String>
+        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>
     };
     "task_transfer","Hand off immediately to another eligible lead_session_id and send one letter containing text. Include context and pending work. Only the current lead may transfer.",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
@@ -146,17 +146,6 @@ fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
             "invalid_arguments",
             "交接须指定新的 lead_session_id 并填写交接说明 text",
         ));
-    }
-    if name == "task_update" {
-        if let Some(letter) = args.get("reconcile_message_id") {
-            if args.as_object().is_none_or(|obj| obj.len() != 3) {
-                return Err(CliError::new(
-                    "invalid_arguments",
-                    "核对原信只需 task_id、version 和 reconcile_message_id",
-                ));
-            }
-            super::service::require_letter_id(letter.as_str().unwrap_or_default())?;
-        }
     }
     Ok(())
 }
