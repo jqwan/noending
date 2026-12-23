@@ -192,7 +192,7 @@ impl Pi {
         assert_eq!(list["unread"], 1);
         let mid = list["items"][0]["id"].as_str().unwrap();
         assert!(uuid(mid));
-        assert_eq!(can_wake(&site.home, &site.id, mid), wake);
+        assert_eq!(can_wake(&site.db, &site.home, &site.id, mid), wake);
         let mail = self.cli(&format!(
             "mailbox read --session {} --message-id {mid}",
             site.id

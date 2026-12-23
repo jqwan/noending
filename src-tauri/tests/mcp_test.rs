@@ -2076,7 +2076,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(result["task_id"], id);
     assert_eq!(result["lead_session_id"], "next");
     assert_eq!(result["handoff_sent"], true);
-    assert_domain_receipt(&db, "lead", "transfer-once");
+    assert!(db.read().query_row("SELECT json_extract(result,'$.Ok.handoff_sent') AND length(digest)=32 FROM cli_requests WHERE actor='lead' AND request_id='transfer-once'",[],|r|r.get::<_,bool>(0)).unwrap());
     let receipt = lead.ok("request_get", json!({"id":"transfer-once"}));
     assert_eq!(
         receipt["response"]["data"],

@@ -38,7 +38,6 @@ fn select(state: ActivityState, upgrade: Option<Reason>) -> Option<Reason> {
 }
 
 fn save_plan(db: &Db, next: Plan) -> Result<()> {
-    let batch = crate::storage::new_id();
     db.tx(|tx| {
         tx.execute("DELETE FROM session_recovery WHERE attempt=0", [])?;
         for (session, entry) in next {
@@ -50,18 +49,17 @@ fn save_plan(db: &Db, next: Plan) -> Result<()> {
                 }
             };
             tx.execute(
-                "INSERT INTO session_recovery(session_id,batch_id,operation_id,native_id,
+                "INSERT INTO session_recovery(session_id,operation_id,native_id,
                     previous_terminal,tool,managed,reason,expected_build,previous_build)
-                 VALUES(?,?,?,?,?,?,?,?,?,?)
+                 VALUES(?,?,?,?,?,?,?,?,?)
                  ON CONFLICT(session_id) DO UPDATE SET
-                    batch_id=excluded.batch_id, operation_id=excluded.operation_id,
+                    operation_id=excluded.operation_id,
                     native_id=excluded.native_id, previous_terminal=excluded.previous_terminal,
                     tool=excluded.tool, managed=excluded.managed, reason=excluded.reason,
                     expected_build=excluded.expected_build, previous_build=excluded.previous_build,
                     attempt=0,error=NULL",
                 params![
                     session,
-                    batch,
                     entry.id,
                     entry.native,
                     entry.previous_terminal,
@@ -427,6 +425,38 @@ mod tests {
         assert!(load_plan(&db, None).unwrap().is_empty());
         assert!(failures(&db).unwrap().is_empty());
     }
+    #[test]
+    fn late_notice_and_timeout_cannot_retire_a_replacement_with_the_same_attempt_number() {
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let start = || {
+            let mut entry = Entry {
+                id: crate::storage::new_id(),
+                native: "ns".into(),
+                previous_terminal: None,
+                tool: "codex".into(),
+                managed: true,
+                reason: Reason::Working,
+                attempt: 0,
+            };
+            save_plan(&db, Plan::from([("s".into(), entry.clone())])).unwrap();
+            assert!(claim(&db, "s", &mut entry).unwrap());
+            entry
+        };
+        let first = start();
+        let replacement = start();
+        assert_eq!(first.attempt, replacement.attempt);
+        let notices = db.mailbox_unread_ids("s").unwrap();
+        assert_eq!(notices.len(), 2);
+        db.mailbox_mark("s", &notices[0], 1, true).unwrap();
+        update(&db, "s", &first, Some("expired".into())).unwrap();
+        assert!(failures(&db).unwrap().is_empty());
+        update(&db, "s", &replacement, Some("retry".into())).unwrap();
+        let retry = load_plan(&db, Some("s")).unwrap();
+        assert_eq!(retry[0].1.id, replacement.id);
+        db.mailbox_mark("s", &notices[1], 1, true).unwrap();
+        assert!(failures(&db).unwrap().is_empty());
+    }
+
     #[test]
     fn recovery_plan_preserves_upgrade_priority_and_silent_waiting_across_reopen() {
         let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();

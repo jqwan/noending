@@ -32,19 +32,20 @@ CREATE TABLE IF NOT EXISTS dispatches (
  delivery TEXT NOT NULL DEFAULT 'queued' CHECK(delivery IN ('queued','sending','delivered','uncertain','failed','revoked')),
  closure TEXT CHECK(closure IN ('ended','superseded') OR (task_id IS NULL AND closure='withdrawn')),
  active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
- approved INTEGER CHECK(approved IN (0,1)),
  review_reply_id TEXT REFERENCES mailbox_messages(id) ON DELETE RESTRICT,
  accepted_revision INTEGER,
+ approved INTEGER GENERATED ALWAYS AS (
+   CASE WHEN review_reply_id IS NOT NULL THEN accepted_revision IS NOT NULL END
+ ) VIRTUAL,
  verified_stop TEXT NOT NULL DEFAULT '',
- stop_verified INTEGER GENERATED ALWAYS AS (approved IS NOT NULL OR verified_stop!='') VIRTUAL,
+ stop_verified INTEGER GENERATED ALWAYS AS (review_reply_id IS NOT NULL OR verified_stop!='') VIRTUAL,
  reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0,
  CHECK((task_id IS NOT NULL AND item_id IS NOT NULL) OR
        (task_id IS NULL AND item_id IS NULL AND sender_session_id LIKE 'peer:%')),
- CHECK((approved IS NULL) = (review_reply_id IS NULL)),
- CHECK((approved IS 1) = (accepted_revision IS NOT NULL)),
- CHECK(approved IS NULL OR (task_id IS NOT NULL AND active=0 AND closure IS 'ended' AND delivery='delivered')),
+ CHECK(accepted_revision IS NULL OR (review_reply_id IS NOT NULL AND typeof(accepted_revision)='integer' AND accepted_revision>0)),
+ CHECK(review_reply_id IS NULL OR (task_id IS NOT NULL AND active=0 AND closure IS 'ended' AND delivery='delivered')),
  UNIQUE(item_id,round)
 );
 CREATE TABLE IF NOT EXISTS dispatch_control (
@@ -57,6 +58,20 @@ CREATE TABLE IF NOT EXISTS dispatch_control (
 );
 CREATE TRIGGER IF NOT EXISTS dispatch_control_init AFTER INSERT ON dispatches BEGIN
  INSERT INTO dispatch_control(dispatch_id) VALUES(new.id);
+END;
+-- A withdrawal alone is not proof of a stop. Keep the selection (including
+-- peer exclusion scope), attempt, acceptance and diagnostics for history.
+CREATE TRIGGER IF NOT EXISTS dispatch_control_retire AFTER UPDATE OF active,verified_stop,review_reply_id ON dispatches
+ WHEN new.active=0 AND new.stop_verified=1 AND (old.active=1 OR old.stop_verified=0) BEGIN
+ UPDATE dispatch_control SET notified='[]',terminal_id=NULL,model='',last_progress=NULL,last_seq=-1
+ WHERE dispatch_id=new.id;
+END;
+-- A cold launch can return its terminal ID after the verdict committed.
+CREATE TRIGGER IF NOT EXISTS dispatch_late_terminal AFTER UPDATE OF terminal_id ON dispatch_control
+ WHEN new.terminal_id IS NOT NULL AND EXISTS(
+   SELECT 1 FROM dispatches WHERE id=new.dispatch_id AND active=0 AND stop_verified=1
+ ) BEGIN
+ UPDATE dispatch_control SET terminal_id=NULL WHERE dispatch_id=new.dispatch_id;
 END;
 CREATE TABLE IF NOT EXISTS dispatch_exclusions (
  scope TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('session','model','tool')),
@@ -79,33 +94,35 @@ CREATE VIEW IF NOT EXISTS dispatch_review_candidate AS
  JOIN mailbox_messages original ON original.id=d.message_id AND original.reply_to IS NULL
  JOIN mailbox_messages m ON m.id=(SELECT id FROM mailbox_messages
    WHERE reply_to=d.message_id AND dispatch_late=0 ORDER BY seq DESC LIMIT 1)
- WHERE d.active=1 AND d.delivery='delivered' AND d.attempted_at IS NOT NULL
+ WHERE d.active=1 AND d.closure IS NULL AND d.stop_verified=0
+ AND d.delivery='delivered' AND d.attempted_at IS NOT NULL
  AND d.workspace_id=(SELECT value FROM settings WHERE key='dispatch.workspace_id')
  AND t.status='active' AND t.visibility='normal' AND i.status='active'
  AND original.sender_session_id=d.sender_session_id AND original.reply_required=1
  AND m.sender_session_id=d.target_session_id AND m.recipient_session_id=d.sender_session_id;
 CREATE TRIGGER IF NOT EXISTS dispatch_no_initial_review BEFORE INSERT ON dispatches
- WHEN new.approved IS NOT NULL BEGIN
+ WHEN new.review_reply_id IS NOT NULL BEGIN
  SELECT RAISE(ABORT,'派工须在收到回信后验收');
 END;
-CREATE TRIGGER IF NOT EXISTS dispatch_validate_review BEFORE UPDATE OF approved,review_reply_id,accepted_revision ON dispatches
- WHEN old.approved IS NOT NULL OR (new.approved IS NOT NULL AND NOT EXISTS(
+CREATE TRIGGER IF NOT EXISTS dispatch_validate_review BEFORE UPDATE OF review_reply_id,accepted_revision ON dispatches
+ WHEN old.review_reply_id IS NOT NULL OR (new.review_reply_id IS NOT NULL AND NOT EXISTS(
    SELECT 1 FROM dispatch_review_candidate r WHERE r.id=old.id AND r.reply_id=new.review_reply_id
-    AND (new.approved=0 OR new.accepted_revision=r.revision+1)
+    AND (new.accepted_revision IS NULL OR new.accepted_revision=r.revision+1)
  )) BEGIN
  SELECT RAISE(ABORT,'验收依据与本轮有效回信不符');
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_review_immutable BEFORE UPDATE OF
  id,task_id,item_id,round,workspace_id,message_id,sender_session_id,target_session_id ON dispatches
- WHEN old.approved IS NOT NULL OR new.approved IS NOT NULL BEGIN
+ WHEN old.review_reply_id IS NOT NULL OR new.review_reply_id IS NOT NULL BEGIN
  SELECT RAISE(ABORT,'已验收轮次的依据不可更改');
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_review_retained BEFORE DELETE ON dispatches
- WHEN old.approved IS NOT NULL AND EXISTS(SELECT 1 FROM workstreams WHERE id=old.task_id) BEGIN
+ WHEN old.review_reply_id IS NOT NULL AND EXISTS(SELECT 1 FROM workstreams WHERE id=old.task_id) BEGIN
  SELECT RAISE(ABORT,'任务仍引用该验收轮次');
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_reply_immutable BEFORE UPDATE OF
- seq,id,body,reply_to,dispatch_late,feedback,sender_session_id,recipient_session_id,peer_id,remote_id,created_at ON mailbox_messages
+ seq,id,body,reply_to,dispatch_late,feedback,sender_session_id,recipient_session_id,
+ peer_id,remote_id,remote_epoch,remote_seq,created_at ON mailbox_messages
  WHEN EXISTS(SELECT 1 FROM dispatches WHERE review_reply_id=old.id) BEGIN
  SELECT RAISE(ABORT,'验收回信不可更改');
 END;
@@ -174,7 +191,7 @@ CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON 
  END;
 CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
- k TEXT PRIMARY KEY,message_id TEXT NOT NULL,digest TEXT NOT NULL,created_at TEXT NOT NULL,
+ k TEXT PRIMARY KEY,sequence_key TEXT UNIQUE,message_id TEXT NOT NULL,digest TEXT NOT NULL,created_at TEXT NOT NULL,
  recipient_session_id TEXT
 );
 CREATE VIEW IF NOT EXISTS visible_mailbox_messages AS

@@ -125,9 +125,9 @@ pub(super) fn review(
         }
         // A verdict closes exactly the verified round. Manual stops alone need a reason and proof.
         c.execute(
-            "UPDATE dispatches SET active=0,closure='ended',approved=?2,updated_at=?3,
-             review_reply_id=?4,accepted_revision=CASE WHEN ?2 THEN ?5+1 END WHERE id=?1",
-            params![dispatch, approved, now(), reply, current],
+            "UPDATE dispatches SET active=0,closure='ended',updated_at=?2,
+             review_reply_id=?3,accepted_revision=CASE WHEN ?4 THEN ?5+1 END WHERE id=?1",
+            params![dispatch, now(), reply, approved, current],
         )?;
         (current, (!approved).then_some((lead, session)))
     } else {

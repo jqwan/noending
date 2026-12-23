@@ -15,17 +15,6 @@ mod projection;
 pub(crate) use projection::{card, overview, shared_conn, Card};
 #[cfg(test)]
 mod tests;
-pub(crate) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS task_space_requests (
-    request_id TEXT NOT NULL,
-    actor TEXT NOT NULL,
-    task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,
-    digest TEXT NOT NULL,
-    result TEXT NOT NULL CHECK(json_valid(result)),
-    PRIMARY KEY(actor,request_id)
-);
-";
-
 fn denied() -> crate::error::AppError {
     other("permission_denied: 当前会话没有此操作或对象的权限")
 }
@@ -146,35 +135,45 @@ pub(crate) fn write(
     if request_id.trim().is_empty() || request_id.len() > 160 || !args.is_object() {
         return Err(other("任务请求无效"));
     }
-    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&(name, args))?));
+    let digest = Sha256::digest(serde_json::to_vec(&(name, args))?);
     let actor = session.unwrap_or("");
+    let operation = format!("task:{name}");
     let mut writer = db.write();
     let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let previous = tx
         .query_row(
-            "SELECT task_id,digest,result FROM task_space_requests WHERE actor=? AND request_id=?",
+            "SELECT digest,subject,result FROM cli_requests WHERE actor=? AND request_id=?",
             params![actor, request_id],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((task, old, body)) = previous {
-        if let Some(s) = session {
-            if !can_read_task_conn(&tx, s, &task)?
-                && !(name == "task_transfer" && old == digest && session_enabled(&tx, s)?)
-            {
-                return Err(denied());
-            }
-        }
-        if old != digest {
+    if let Some((old, task, body)) = previous {
+        if old != digest.as_slice() {
             return Err(other("request_conflict: 同一请求号不能用于不同的操作"));
         }
-        return Ok(serde_json::from_str(&body)?);
+        if let Some(body) = body {
+            let task = task.ok_or_else(denied)?;
+            if let Some(s) = session {
+                if !can_read_task_conn(&tx, s, &task)?
+                    && !(name == "task_transfer" && session_enabled(&tx, s)?)
+                {
+                    return Err(denied());
+                }
+            }
+            let value: Value = serde_json::from_str(&body)?;
+            return value.get("Ok").cloned().ok_or_else(denied);
+        }
+        // Only CLI/MCP can enter here with an in-flight, exclusively held
+        // reservation. A desktop retry cannot reuse a retired request.
+        if session.is_none() {
+            return Err(other("request_interrupted: 原任务请求已结束"));
+        }
     }
     let task = if name == "task_create" {
         new_id()
@@ -188,7 +187,13 @@ pub(crate) fn write(
             result["hint"] = hints::after_write(&tx, &task, lead, name)?.into();
         }
     }
-    tx.execute("INSERT INTO task_space_requests(request_id,actor,task_id,digest,result) VALUES (?,?,?,?,?)",params![request_id,actor,task,digest,serde_json::to_string(&result)?])?;
+    let rows=tx.execute("INSERT INTO cli_requests(request_id,actor,operation,digest,subject,result) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(actor,request_id) DO UPDATE SET subject=excluded.subject,result=excluded.result
+        WHERE cli_requests.digest=excluded.digest AND cli_requests.operation=excluded.operation AND cli_requests.result IS NULL",
+        params![request_id,actor,operation,digest.as_slice(),task,serde_json::to_string(&json!({"Ok":result}))?])?;
+    if rows != 1 {
+        return Err(other("request_conflict: 同一请求号不能用于不同的操作"));
+    }
     tx.commit()?;
     Ok(result)
 }

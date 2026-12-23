@@ -201,7 +201,9 @@ pub(crate) fn allows_cold_wake(
         targets.contains(id)
             && match db.mailbox_is_peer(session, id) {
                 Ok(false) => true,
-                Ok(true) => home.is_some_and(|h| crate::remote::peers::can_wake(h, session, id)),
+                Ok(true) => {
+                    home.is_some_and(|h| crate::remote::peers::can_wake(db, h, session, id))
+                }
                 Err(_) => false,
             }
     })

@@ -416,7 +416,7 @@ fn committed_task_replays_after_lost_response_and_missing_evidence_never_recreat
         f.db()
             .write()
             .execute(
-                "DELETE FROM task_space_requests WHERE actor='manager' AND request_id=?1",
+                "UPDATE cli_requests SET result=NULL WHERE actor='manager' AND request_id=?1",
                 [id]
             )
             .unwrap(),

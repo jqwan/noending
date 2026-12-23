@@ -144,7 +144,9 @@ fn personal_receipts_omit_content_and_resolve_titles_only_while_shared() {
     b.pull_directory(&a, vec![]);
     a.pull_directory(&b, vec![]);
     channels(&a.home, false, |all| {
-        let saved = serde_json::to_value(&all[&a.device.id].link.sent[0]).unwrap();
+        let saved =
+            serde_json::to_value(&storage::history(&a.db, &all[&a.device.id].link, &a.session)?[0])
+                .unwrap();
         assert!(saved.get("title").is_none() && saved.get("body").is_none());
         Ok(())
     })

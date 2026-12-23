@@ -288,7 +288,7 @@ impl<'a> Incoming<'a> {
     fn save(&self, c: &Connection, id: &str, keys: &[String]) -> Result<(String, String, bool)> {
         require_id(id)?;
         if c.is_autocommit()
-            || keys.is_empty()
+            || !(1..=2).contains(&keys.len())
             || self.body.trim().is_empty()
             || self.event.is_some_and(|v| v.trim().is_empty())
         {
@@ -308,36 +308,22 @@ impl<'a> Incoming<'a> {
             self.reply_required,
         ))?;
         let digest = format!("{:x}", Sha256::digest(payload));
-        let mut prior = None;
-        for k in keys {
-            let found = c
-                .query_row(
-                    "SELECT message_id,created_at,digest FROM mailbox_delivery_receipts WHERE k=?",
-                    [k],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some((mid, stamp, hash)) = found {
-                if hash != digest || prior.as_ref().is_some_and(|(other_id, _)| other_id != &mid) {
-                    return Err(other("request_conflict: 投递事件已用于其他信件"));
-                }
-                prior = Some((mid, stamp));
+        // One immutable receipt per delivery. Either unique key can identify
+        // a conflicting retry, but an exact retry must match both.
+        let prior = c.query_row(
+            "SELECT message_id,created_at,digest,k,sequence_key FROM mailbox_delivery_receipts WHERE k=?1 OR sequence_key=?2",
+            params![keys[0], keys.get(1)],
+            |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?))
+        ).optional()?;
+        if let Some((mid, stamp, hash, key, sequence)) = prior {
+            if hash != digest || key != keys[0] || sequence.as_ref() != keys.get(1) {
+                return Err(other("request_conflict: 投递事件已用于其他信件"));
             }
-        }
-        if let Some((mid, stamp)) = prior {
             return Ok((mid, stamp, false));
         }
         let stamp = now();
         self.insert(c, id, &stamp)?;
-        for k in keys {
-            c.execute("INSERT INTO mailbox_delivery_receipts(k,message_id,digest,created_at,recipient_session_id) VALUES(?,?,?,?,?)",params![k,id,digest,stamp,self.session])?;
-        }
+        c.execute("INSERT INTO mailbox_delivery_receipts(k,sequence_key,message_id,digest,created_at,recipient_session_id) VALUES(?,?,?,?,?,?)",params![keys[0],keys.get(1),id,digest,stamp,self.session])?;
         Ok((id.into(), stamp, true))
     }
 }

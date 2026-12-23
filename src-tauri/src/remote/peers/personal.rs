@@ -52,7 +52,7 @@ fn channels<T>(
 ) -> CliResult<T> {
     leased(None, home, "personal-mail", write, f)
 }
-fn channels_db<T>(
+pub(super) fn channels_db<T>(
     db: &Db,
     home: &NoEndingHome,
     write: bool,
@@ -79,18 +79,21 @@ pub(in crate::remote) fn prune(home: &NoEndingHome, devices: &[Device]) -> CliRe
 }
 // A device block removes the channel. A replacement grant must not
 // authorize an earlier receipt, even if the session ID has not changed.
-pub(super) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
+pub(super) fn can_wake(db: &Db, home: &NoEndingHome, session: &str, id: &str) -> bool {
     exists(home)
-        && channels(home, false, |all| {
-            Ok(all.iter().any(|(grant, channel)| {
-                let link = &channel.link;
-                link.last_seen > 0
-                    && link
-                        .shared
+        && channels_db(db, home, false, |all| {
+            for (grant, channel) in all.iter() {
+                let l = &channel.link;
+                if l.last_seen > 0
+                    && l.shared
                         .get(session)
-                        .is_some_and(|share| &share.generation == grant)
-                    && link.permits_wake(session, id)
-            }))
+                        .is_some_and(|s| &s.generation == grant)
+                    && l.permits_wake(db, session, id)?
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
         .unwrap_or(false)
 }
@@ -172,8 +175,8 @@ pub(super) fn extend_routes(
                 contacts.push(item);
             }
             let sent = result["sent"].as_array_mut().ok_or_else(invalid)?;
-            for m in l.sent.iter().filter(|m| m.from == session) {
-                sent.push(l.receipt(m, c.agents.contains(&m.to)));
+            for m in storage::history(db, l, session)? {
+                sent.push(l.receipt(&m, c.agents.contains(&m.to)));
             }
             sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
         }
@@ -346,6 +349,7 @@ pub(in crate::remote) fn outbox(
                     cards,
                     letter: None,
                     receipts: vec![],
+                    read_acks: vec![],
                 },
             )
         };
@@ -397,6 +401,7 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         mut cards,
         letter,
         receipts,
+        read_acks,
     } = frame
     else {
         return Err(invalid());
@@ -407,7 +412,11 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         || revision.len() != 64
         || !revision.bytes().all(|b| b.is_ascii_hexdigit())
         || target.as_ref().is_some_and(|id| *id != device.id)
-        || (target.is_none() && (work.is_some() || letter.is_some() || !receipts.is_empty()))
+        || (target.is_none()
+            && (work.is_some()
+                || letter.is_some()
+                || !receipts.is_empty()
+                || !read_acks.is_empty()))
     {
         return Err(denied());
     }
@@ -502,6 +511,7 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
                 cards,
                 letter,
                 receipts,
+                read_acks,
             },
             Some(&device.id),
         )?;
@@ -509,10 +519,8 @@ fn accept(db: &Db, home: &NoEndingHome, device: &Device, packet: Packet) -> CliR
         if (0..9).contains(&(stamp() - last)) {
             c.link.last_seen = last;
         }
-        // Only recipients with outstanding receipts need a read-status lookup.
-        c.link
-            .shared
-            .retain(|id, _| c.link.received.iter().any(|r| r.to == *id));
+        // Older unread letters may become read well after the latest delivery.
+        // Keep the per-session grant until it is replaced or revoked.
         Ok(fresh || changed)
     })
 }
@@ -855,8 +863,9 @@ mod tests {
             allows_cold_wake(&b.db, Some(&b.home), &b.session, std::slice::from_ref(id))
         };
         assert!(wake(&id));
-        assert!(!super::super::can_wake(&b.home, &a.session, &id));
+        assert!(!super::super::can_wake(&b.db, &b.home, &a.session, &id));
         assert!(!super::super::can_wake(
+            &b.db,
             &b.home,
             &b.session,
             sent["message_id"].as_str().unwrap()

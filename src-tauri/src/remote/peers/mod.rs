@@ -142,6 +142,7 @@ enum Status {
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
+    #[serde(skip)]
     event_key: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reply_required: bool,
@@ -149,9 +150,15 @@ struct Sent {
     feedback: Option<crate::mailbox::Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
+    #[serde(skip)]
     id: String,
+    #[serde(skip)]
     seq: u64,
+    #[serde(skip)]
     from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_grant: Option<String>,
+    target_epoch: String,
     to: String,
     generation: String,
     created_at: String,
@@ -164,13 +171,17 @@ struct Received {
     // Local mailbox identity is assigned only on delivery. The authenticated
     // remote ID and sequence belong to this link, never to the local session.
     id: Option<String>,
+    #[serde(skip)]
     remote_id: String,
     fingerprint: String,
+    #[serde(skip)]
     seq: u64,
     to: String,
     status: Status,
     generation: String,
     wake: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pending_read: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -205,7 +216,11 @@ struct Link {
     #[serde(skip)]
     namespace: String,
     #[serde(skip)]
-    persisted_mail: String,
+    loaded: storage::Loaded,
+    #[serde(skip)]
+    read_acks: Vec<u64>,
+    #[serde(skip)]
+    disable_wake: Vec<String>,
     #[serde(skip)]
     next: u64,
     #[serde(skip)]
@@ -287,17 +302,11 @@ impl Store {
     }
 }
 impl Link {
-    fn permits_wake(&self, session: &str, local_id: &str) -> bool {
-        self.linked
-            && self.shared.get(session).is_some_and(|share| {
-                share.wake
-                    && self.received.iter().any(|receipt| {
-                        receipt.to == session
-                            && receipt.id.as_deref() == Some(local_id)
-                            && receipt.wake
-                            && receipt.generation == share.generation
-                    })
-            })
+    fn permits_wake(&self, db: &Db, session: &str, local_id: &str) -> CliResult<bool> {
+        let Some(share) = self.shared.get(session).filter(|s| self.linked && s.wake) else {
+            return Ok(false);
+        };
+        storage::wake(db, self, session, local_id, &share.generation)
     }
     fn online(&self) -> bool {
         (0..16).contains(&(stamp() - self.last_seen))
@@ -465,13 +474,25 @@ fn leased<S: Default + Serialize + serde::de::DeserializeOwned + storage::QueueS
         opened = Db::open(&home.db_path)?;
         &opened
     };
-    data.visit(&mut |link| storage::load(db, name, link))?;
+    let mut removed = std::collections::BTreeSet::new();
+    data.visit(&mut |link| {
+        if write {
+            removed.insert(link.id.clone());
+        }
+        storage::load(db, name, link)
+    })?;
     let result = f(&mut data)?;
     if write {
-        data.visit(&mut |link| storage::save(db, name, link))?;
+        data.visit(&mut |link| {
+            removed.remove(&link.id);
+            storage::save(db, name, link)
+        })?;
         let text = serde_json::to_string(&data)?;
         if prior.as_deref() != Some(text.as_bytes()) {
             crate::cli::transport::publish_private(&path, &text)?;
+        }
+        for id in removed {
+            storage::forget(db, name, &id)?;
         }
     }
     Ok(result)
@@ -515,8 +536,8 @@ pub(crate) fn routes(db: &Db, home: &NoEndingHome, session: &str) -> CliResult<V
                 item["online"] = json!(l.online());
                 contacts.push(item);
             }
-            for msg in l.sent.iter().filter(|m| m.from == session) {
-                sent.push(l.receipt(msg, false));
+            for msg in storage::history(db, l, session)? {
+                sent.push(l.receipt(&msg, false));
             }
         }
         sent.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
@@ -570,11 +591,6 @@ pub(crate) fn enqueue_with_event(
                 "送验或受阻必须回复本人当前有效的工作指令",
             ));
         }
-        let known:bool=db.read().query_row("SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=?)",
-            [pair,id,session,address],|r|r.get(0))?;
-        if !known {
-            return Err(denied());
-        }
     }
     if let Some(result) =
         personal::enqueue(db, home, session, pair, to, message, outgoing, event_key)?
@@ -611,14 +627,13 @@ fn queue(
     if link.remote_mail_epoch.is_none() {
         return Err(denied());
     }
-    if let Outgoing::Reply(id, _, _) = outgoing {
-        let current: bool = db.read().query_row(
-            "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE peer_id=? AND remote_epoch=? AND remote_id=? AND recipient_session_id=? AND sender_session_id=?)",
-            rusqlite::params![link.id,link.remote_mail_epoch,id,session,link.address(to)], |r|r.get(0))?;
-        if !current {
-            return Err(denied());
-        }
-    }
+    let reply_to = if let Outgoing::Reply(local_id, _, _) = outgoing {
+        Some(db.read().query_row(
+            "SELECT remote_id FROM mailbox_messages WHERE peer_id=? AND remote_epoch=? AND id=? AND recipient_session_id=? AND sender_session_id=?",
+            rusqlite::params![link.id,link.remote_mail_epoch,local_id,session,link.address(to)], |r|r.get::<_,String>(0)).optional()?.ok_or_else(denied)?)
+    } else {
+        None
+    };
     let address = link.address(to);
     let contact = link.contacts.get(to).ok_or_else(denied)?;
     if card(db, session)?.is_none() {
@@ -630,9 +645,9 @@ fn queue(
     let created_at = now();
     let id = new_id();
     link.next = link.next.checked_add(1).ok_or_else(full)?;
-    let (reply_required, reply_to, feedback) = match outgoing {
-        Outgoing::Instruction { reply_required } => (reply_required, None, None),
-        Outgoing::Reply(id, feedback, required) => (required, Some(id.to_owned()), feedback),
+    let (reply_required, feedback) = match outgoing {
+        Outgoing::Instruction { reply_required } => (reply_required, None),
+        Outgoing::Reply(_, feedback, required) => (required, feedback),
     };
     link.sent.push(Sent {
         event_key: event_key.map(str::to_owned),
@@ -642,6 +657,8 @@ fn queue(
         id: id.clone(),
         seq: link.next,
         from: session.into(),
+        target_epoch: link.remote_mail_epoch.clone().ok_or_else(denied)?,
+        sender_grant: link.shared.get(session).map(|s| s.generation.clone()),
         to: to.into(),
         generation: contact.generation.clone(),
         created_at: created_at.clone(),
@@ -651,12 +668,75 @@ fn queue(
     Ok(json!({"message_id":id,"session":address,"created_at":created_at,"status":"queued"}))
 }
 
-pub(crate) fn can_wake(home: &NoEndingHome, session: &str, id: &str) -> bool {
-    personal::can_wake(home, session, id)
-        || store(home, false, |s| {
-            Ok(s.links.iter().any(|link| link.permits_wake(session, id)))
+pub(crate) fn can_wake(db: &Db, home: &NoEndingHome, session: &str, id: &str) -> bool {
+    personal::can_wake(db, home, session, id)
+        || store_db(db, home, false, |s| {
+            for l in &s.links {
+                if l.permits_wake(db, session, id)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
         .unwrap_or(false)
+}
+
+pub(crate) fn can_replay_mail(
+    db: &Db,
+    home: &NoEndingHome,
+    session: &str,
+    message_id: &str,
+    address: &str,
+) -> CliResult<bool> {
+    if card(db, session)?.is_none() {
+        return Ok(false);
+    }
+    let Some((link, to)) = address
+        .strip_prefix("peer:")
+        .and_then(|s| s.split_once(':'))
+    else {
+        return Ok(false);
+    };
+    let check = |l: &Link, personal: bool| -> CliResult<bool> {
+        if !l.linked || l.id != link || (personal && !l.online()) {
+            return Ok(false);
+        }
+        let Some(m) = storage::sent(db, l, Some(message_id), None)? else {
+            return Ok(false);
+        };
+        if !personal
+            && !l
+                .shared
+                .get(session)
+                .is_some_and(|s| Some(&s.generation) == m.sender_grant.as_ref())
+        {
+            return Ok(false);
+        }
+        Ok(l.remote_mail_epoch.as_ref() == Some(&m.target_epoch)
+            && m.from == session
+            && m.to == to
+            && l.contacts
+                .get(to)
+                .is_some_and(|c| c.generation == m.generation))
+    };
+    if store_db(db, home, false, |s| {
+        for l in &s.links {
+            if check(l, false)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })? {
+        return Ok(true);
+    }
+    personal::channels_db(db, home, false, |channels| {
+        for c in channels.values() {
+            if check(&c.link, true)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
 }
 
 #[derive(Deserialize)]
@@ -772,6 +852,7 @@ fn edit(
                     return Err(full());
                 }
                 if !wake {
+                    l.disable_wake.push(session.clone());
                     for receipt in l.received.iter_mut().filter(|r| r.to == session) {
                         receipt.wake = false;
                     }

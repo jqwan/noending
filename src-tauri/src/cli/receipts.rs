@@ -202,7 +202,7 @@ impl Request<'_> {
             .map(serde_json::from_str::<CliResult<Value>>)
             .transpose()?;
         if operation.starts_with("task:") {
-            return self.task(&record.digest, subject, stored);
+            return self.task(subject, stored);
         }
         if operation == "mailbox_receive" {
             let conn = self.db.read();
@@ -253,15 +253,21 @@ impl Request<'_> {
                 )?;
             }
             "peer_send" | "peer_reply" => {
-                if let Some(Ok(sent)) = &stored {
-                    let routes = crate::remote::peers::routes(self.db, self.home, self.session)?;
-                    access.require(routes["sent"].as_array().is_some_and(|items| {
-                        items.iter().any(|item| {
-                            item["message_id"] == sent["message_id"]
-                                && item["address"] == sent["session"]
-                        })
-                    }))?;
+                if matches!(stored, Some(Err(_))) {
+                    return Ok(stored);
                 }
+                let event = mail_event(self.session, self.id)?;
+                let Some(sent) = self.db.mailbox_request_receipt(self.session, &event)? else {
+                    return Ok(None);
+                };
+                access.require(crate::remote::peers::can_replay_mail(
+                    self.db,
+                    self.home,
+                    self.session,
+                    sent["message_id"].as_str().ok_or_else(interrupted)?,
+                    sent["session"].as_str().ok_or_else(interrupted)?,
+                )?)?;
+                return Ok(Some(Ok(sent)));
             }
             "schedule" | "upgrade_install" => {}
             _ => return Err(interrupted()),
@@ -271,23 +277,14 @@ impl Request<'_> {
 
     fn task(
         &self,
-        digest: &[u8],
         target: Option<&str>,
-        failure: Option<CliResult<Value>>,
+        stored: Option<CliResult<Value>>,
     ) -> CliResult<Option<CliResult<Value>>> {
         let conn = self.db.read();
         let tx = conn.unchecked_transaction()?;
         let access = Access::from_conn(&tx, self.home, self.session)?;
         access.require(access.can_lead())?;
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT task_id,result FROM task_space_requests
-             WHERE actor=?1 AND request_id=?2 AND digest=lower(hex(?3))",
-                params![self.session, self.id, digest],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((task, body)) = row else {
+        let Some(Ok(value)) = stored else {
             if let Some(task) = target {
                 access.require(
                     access.task_details(task)
@@ -298,17 +295,17 @@ impl Request<'_> {
                         )?,
                 )?;
             }
-            return Ok(failure);
+            return Ok(stored);
         };
-        let value: Value = serde_json::from_str(&body)?;
+        let task = target.ok_or_else(interrupted)?;
         // Handoff revokes the sender's access to the task itself.
         if value["handoff_sent"] == true {
             return Ok(Some(Ok(json!({"task_id":task,"version":value["version"],
                 "handoff_sent":true,"lead_session_id":value["lead_session_id"]}))));
         }
         access.require(
-            access.task_details(&task)
-                && crate::workspace::task_space::can_read_task_conn(&tx, self.session, &task)?,
+            access.task_details(task)
+                && crate::workspace::task_space::can_read_task_conn(&tx, self.session, task)?,
         )?;
         Ok(Some(Ok(value)))
     }
@@ -318,7 +315,7 @@ fn by_reference(operation: &str) -> bool {
     operation.starts_with("task:")
         || matches!(
             operation,
-            "mailbox_send" | "mailbox_reply" | "mailbox_receive"
+            "mailbox_send" | "mailbox_reply" | "mailbox_receive" | "peer_send" | "peer_reply"
         )
 }
 

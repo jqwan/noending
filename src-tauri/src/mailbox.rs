@@ -279,14 +279,13 @@ pub(crate) fn reply_as(
             {
                 return Err(invalid());
             }
-            let remote = original.remote_id.as_deref().ok_or_else(invalid)?;
             let receipt = crate::remote::peers::enqueue_with_event(
                 db,
                 home,
                 current,
                 address,
                 &p.message,
-                crate::remote::peers::Outgoing::Reply(remote, p.feedback, p.reply_required),
+                crate::remote::peers::Outgoing::Reply(&p.reply_to, p.feedback, p.reply_required),
                 event.as_deref(),
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {

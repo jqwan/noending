@@ -139,6 +139,8 @@ pub(super) enum Frame {
         cards: Vec<Contact>,
         letter: Option<Letter>,
         receipts: Vec<Receipt>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        read_acks: Vec<u64>,
     },
     Disconnect,
 }
@@ -173,7 +175,7 @@ impl Link {
         }
         self.sync_frame(db, cards)
     }
-    pub(super) fn sync_frame(&mut self, db: &Db, cards: Vec<Contact>) -> CliResult<Frame> {
+    pub(super) fn sync_frame(&mut self, _db: &Db, cards: Vec<Contact>) -> CliResult<Frame> {
         self.init_mail();
         // Stop-and-wait per direction. A newer letter is never sent until the
         // previous one has a durable receipt or its local grant was withdrawn.
@@ -193,24 +195,27 @@ impl Link {
                 body: m.body.clone().unwrap_or_default(),
             });
         let mut receipts = vec![];
-        let read = db.read();
-        let mut marked = read.prepare(
-            "SELECT read_at IS NOT NULL FROM mailbox_messages WHERE id=? AND recipient_session_id=? AND peer_id=? AND remote_id=? AND remote_seq=?"
-        )?;
-        for r in self.received.iter_mut().rev().take(HISTORY) {
-            if r.status == Status::Delivered
-                && self
+        for r in self.received.iter_mut().rev() {
+            if receipts.len() == HISTORY {
+                break;
+            }
+            if r.seq != self.through && !r.pending_read {
+                continue;
+            }
+            if r.pending_read
+                && !self
                     .shared
                     .get(&r.to)
                     .is_some_and(|g| g.generation == r.generation)
-                && marked
-                    .query_row(
-                        rusqlite::params![r.id, r.to, self.id, r.remote_id, r.seq],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .optional()?
-                    .unwrap_or(false)
             {
+                r.pending_read = false;
+            }
+            if r.status == Status::Read && !r.pending_read {
+                continue;
+            }
+            // The local read transaction queued this transition. A dropped
+            // frame must not lose it, even if the letter has since been removed.
+            if r.status == Status::Delivered && r.pending_read {
                 r.status = Status::Read;
             }
             receipts.push(Receipt {
@@ -225,6 +230,7 @@ impl Link {
             cards,
             letter,
             receipts,
+            read_acks: self.read_acks.clone(),
         })
     }
 
@@ -251,6 +257,7 @@ impl Link {
                 cards,
                 mut letter,
                 mut receipts,
+                mut read_acks,
             } if self.linked || (self.host.is_some() && self.approved) => {
                 self.init_mail();
                 self.namespace = if personal_grant.is_some() {
@@ -279,14 +286,20 @@ impl Link {
                         }
                     }
                     self.received.clear();
+                    self.loaded.received.clear();
+                    self.read_acks.clear();
                     self.through = 0;
                     self.remote_mail_epoch = Some(epoch.clone());
                 }
                 if !confirmed {
+                    read_acks.clear();
                     letter = None;
                     receipts.clear();
                 }
-                if (personal_grant.is_none() && cards.len() > MAX_CARDS) || receipts.len() > HISTORY
+                if (personal_grant.is_none() && cards.len() > MAX_CARDS)
+                    || receipts.len() > HISTORY
+                    || read_acks.len() > HISTORY
+                    || read_acks.contains(&0)
                 {
                     return Err(invalid());
                 }
@@ -306,9 +319,27 @@ impl Link {
                 }
                 self.linked = true;
                 self.contacts = contacts;
+                if confirmed && self.remote_mail_epoch.as_ref() == Some(&epoch) {
+                    for r in &mut self.received {
+                        if r.status == Status::Read && read_acks.contains(&r.seq) {
+                            r.pending_read = false
+                        }
+                    }
+                    self.read_acks.clear();
+                }
                 for r in receipts {
-                    if !uuid(&r.id) || r.seq == 0 || r.status == Status::Queued {
+                    if !uuid(&r.id)
+                        || r.seq == 0
+                        || r.seq > i64::MAX as u64
+                        || r.status == Status::Queued
+                    {
                         return Err(invalid());
+                    }
+                    if !self.sent.iter().any(|s| s.seq == r.seq || s.id == r.id) {
+                        if let Some(m) = storage::sent(db, self, Some(&r.id), Some(r.seq))? {
+                            self.loaded.sent.insert(m.seq, m.status);
+                            self.sent.push(m);
+                        }
                     }
                     if let Some(m) = self
                         .sent
@@ -318,25 +349,15 @@ impl Link {
                         if m.id != r.id || m.seq != r.seq {
                             return Err(CliError::new("request_conflict", "互联回执与原信不一致"));
                         }
-                        if (m.status == Status::Queued && r.status != Status::Queued)
+                        if m.target_epoch != epoch {
+                            continue;
+                        }
+                        if r.status == Status::Read && m.status != Status::Rejected {
+                            self.read_acks.push(r.seq);
+                        }
+                        if m.status == Status::Queued
                             || (m.status == Status::Delivered && r.status == Status::Read)
                         {
-                            if matches!(r.status, Status::Delivered | Status::Read) {
-                                if let Some(original) = &m.reply_to {
-                                    db.write().execute(
-                                        "UPDATE mailbox_messages SET remote_reply_id=?1
-                                     WHERE peer_id=?2 AND remote_id=?3 AND recipient_session_id=?4
-                                     AND sender_session_id=?5 AND remote_reply_id IS NULL",
-                                        rusqlite::params![
-                                            m.id,
-                                            self.id,
-                                            original,
-                                            m.from,
-                                            format!("peer:{}:{}", self.id, m.to)
-                                        ],
-                                    )?;
-                                }
-                            }
                             m.status = r.status;
                             m.body = None;
                         }
@@ -365,12 +386,8 @@ impl Link {
                         return Err(invalid());
                     }
                     let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&m)?));
-                    if let Some(old) = self
-                        .received
-                        .iter()
-                        .find(|r| r.seq == m.seq || r.remote_id == m.id)
-                    {
-                        if old.fingerprint != digest {
+                    if let Some(old) = storage::replay_digest(db, self, &m.id, m.seq)? {
+                        if old != digest {
                             return Err(CliError::new(
                                 "request_conflict",
                                 "互联投递标识与原信不一致",
@@ -386,6 +403,7 @@ impl Link {
                             status: Status::Rejected,
                             generation: m.generation.clone(),
                             wake: false,
+                            pending_read: false,
                         };
                         // Only the receiving workspace can confer this grant.
                         // A paired mailbox still uses its explicit per-session setting.
@@ -406,6 +424,23 @@ impl Link {
                         } else {
                             false
                         };
+                        let valid_reply = match &m.reply_to {
+                            Some(id) if !work_reply => {
+                                let valid = |sent: &Sent| {
+                                    sent.target_epoch == epoch
+                                        && sent.from == m.to
+                                        && sent.to == m.from
+                                        && sent.status != Status::Rejected
+                                };
+                                match self.sent.iter().find(|sent| sent.id == *id) {
+                                    Some(sent) => valid(sent),
+                                    None => storage::sent(db, self, Some(id), None)?
+                                        .as_ref()
+                                        .is_some_and(valid),
+                                }
+                            }
+                            _ => true,
+                        };
                         if let Some(grant) = personal
                             .as_ref()
                             .or_else(|| self.shared.get(&m.to))
@@ -413,15 +448,7 @@ impl Link {
                                 g.generation == m.generation
                                     && (m.feedback.is_none() || work_reply)
                                     && self.contacts.contains_key(&m.from)
-                                    && m.reply_to.as_ref().is_none_or(|id| {
-                                        work_reply
-                                            || self.sent.iter().any(|sent| {
-                                                sent.id == *id
-                                                    && sent.from == m.to
-                                                    && sent.to == m.from
-                                                    && sent.status != Status::Rejected
-                                            })
-                                    })
+                                    && valid_reply
                             })
                         {
                             let wake = grant.wake;
@@ -442,6 +469,9 @@ impl Link {
                                 inserted = fresh;
                                 receipt.status = Status::Delivered;
                                 receipt.wake = wake;
+                                self.loaded
+                                    .received
+                                    .insert(receipt.seq, (receipt.status, wake, false));
                                 if let Some(share) = personal {
                                     self.shared.insert(m.to.clone(), share);
                                 }
@@ -450,7 +480,7 @@ impl Link {
                         self.through = m.seq;
                         self.received.push(receipt);
                     } else {
-                        // Outside the receipt window we can no longer authenticate a retry.
+                        // A sequence gap with no durable receipt cannot authenticate a retry.
                         return Err(invalid());
                     }
                 }

@@ -521,6 +521,100 @@ fn message_search_uses_external_prose_and_keeps_fts_consistent_after_retirement(
 }
 
 #[test]
+fn fts_tracks_message_title_and_directory_updates_across_rollback_rebuild_and_cascade() {
+    use rusqlite::Connection;
+
+    let db = open_db("fts-update");
+    let (session, messages) = support::seed_conversation(
+        &db,
+        AgentTool::Codex,
+        "fts-update",
+        &[support::parsed_message(
+            "m",
+            SessionMessageRole::User,
+            "oldprose",
+        )],
+    );
+    let update = |conn: &Connection, prefix: &str| {
+        conn.execute(
+            "UPDATE message_facts SET content=?1 WHERE id=?2",
+            [&format!("{prefix}prose"), &messages[0].id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET title=?1,cwd=?2 WHERE id=?3",
+            [
+                &format!("{prefix}title"),
+                &format!("/{prefix}directory"),
+                &session.id,
+            ],
+        )
+        .unwrap();
+        noending::storage::index_session_conn(conn, &session.id).unwrap();
+    };
+    // MATCH bypasses the substring fallback, which would mask missing postings.
+    let check = |conn: &Connection, active: Option<&str>| {
+        for prefix in ["old", "new"] {
+            for (column, word, id) in [
+                ("body", "prose", &messages[0].id),
+                ("title", "title", &session.id),
+                ("body", "directory", &session.id),
+            ] {
+                let query = format!("{column}:{prefix}{word}");
+                let mut stmt = conn
+                    .prepare("SELECT ref_id FROM search_index WHERE search_index MATCH ?1")
+                    .unwrap();
+                let hits = stmt
+                    .query_map([&query], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                let expected = if active == Some(prefix) {
+                    vec![id.clone()]
+                } else {
+                    vec![]
+                };
+                assert_eq!(hits, expected, "{query}");
+            }
+        }
+        conn.execute(
+            "INSERT INTO search_index(search_index,rank) VALUES('integrity-check',1)",
+            [],
+        )
+        .unwrap();
+        assert!(!conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap());
+    };
+
+    {
+        let mut conn = db.write();
+        update(&conn, "old");
+        check(&conn, Some("old"));
+        let tx = conn.transaction().unwrap();
+        update(&tx, "new");
+        check(&tx, Some("new"));
+        tx.rollback().unwrap();
+        check(&conn, Some("old"));
+        let tx = conn.transaction().unwrap();
+        update(&tx, "new");
+        tx.commit().unwrap();
+        check(&conn, Some("new"));
+    }
+    db.backfill_search_index().unwrap();
+    let conn = db.write();
+    check(&conn, Some("new"));
+    assert_eq!(
+        conn.execute("DELETE FROM sessions WHERE id=?1", [&session.id])
+            .unwrap(),
+        1
+    );
+    check(&conn, None);
+}
+
+#[test]
 fn navigation_lookup_matches_objects_and_paths_but_excludes_content() {
     use noending::search::navigation::lookup;
     use noending::search::objects::ObjectKind;

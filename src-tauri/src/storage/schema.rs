@@ -253,6 +253,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "remote_epoch",
                 "next_seq",
                 "through_seq",
+                "read_acks",
             ][..],
         ),
         (
@@ -291,14 +292,7 @@ fn validate(conn: &Connection) -> Result<()> {
         ),
         (
             "session_recovery",
-            &[
-                "session_id",
-                "batch_id",
-                "operation_id",
-                "reason",
-                "managed",
-                "attempt",
-            ][..],
+            &["session_id", "operation_id", "reason", "managed", "attempt"][..],
         ),
         (
             "mailbox_reminder_progress",
@@ -371,8 +365,8 @@ fn validate(conn: &Connection) -> Result<()> {
         ),
         ("task_events", &["task_id", "kind", "lead_session_id"][..]),
         (
-            "task_space_requests",
-            &["request_id", "actor", "digest", "result"][..],
+            "mailbox_delivery_receipts",
+            &["k", "sequence_key", "digest", "message_id"][..],
         ),
         (
             "sessions",
@@ -435,7 +429,7 @@ fn validate(conn: &Connection) -> Result<()> {
     ] {
         for column in columns {
             let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2)",
                 params![table, column],
                 |r| r.get(0),
             )?;
@@ -490,14 +484,13 @@ struct RequiredObject {
 
 /// Objects the current format is made of, read off [`CURRENT_SCHEMA`] so a new
 /// table or index cannot be forgotten here.
-fn schema_parts() -> [&'static str; 7] {
+fn schema_parts() -> [&'static str; 6] {
     [
         CURRENT_SCHEMA,
         include_str!("../remote/peers/storage.sql"),
         include_str!("../cli/receipts.sql"),
         include_str!("../background/recovery.sql"),
         crate::workspace::task_flow::SCHEMA,
-        crate::workspace::task_space::SCHEMA,
         crate::workspace::dispatch::SCHEMA,
     ]
 }
@@ -822,11 +815,9 @@ END;
       INSERT INTO search_index(search_index,rowid,title,body)
         VALUES('delete',old.msg_key,'',old.content);
     END;
-    CREATE TRIGGER IF NOT EXISTS message_facts_fts_before_update BEFORE UPDATE OF content ON message_facts BEGIN
+    CREATE TRIGGER IF NOT EXISTS message_facts_fts_update AFTER UPDATE OF content ON message_facts BEGIN
       INSERT INTO search_index(search_index,rowid,title,body)
         VALUES('delete',old.msg_key,'',old.content);
-    END;
-    CREATE TRIGGER IF NOT EXISTS message_facts_fts_update AFTER UPDATE OF content ON message_facts BEGIN
       INSERT INTO search_index(rowid,title,body)
         VALUES(new.msg_key,'',new.content);
     END;
@@ -838,11 +829,9 @@ END;
       INSERT INTO search_index(search_index,rowid,title,body)
         VALUES('delete',-old.session_key,old.title,old.body);
     END;
-    CREATE TRIGGER IF NOT EXISTS session_search_fts_before_update BEFORE UPDATE OF title,body ON session_search BEGIN
+    CREATE TRIGGER IF NOT EXISTS session_search_fts_update AFTER UPDATE OF title,body ON session_search BEGIN
       INSERT INTO search_index(search_index,rowid,title,body)
         VALUES('delete',-old.session_key,old.title,old.body);
-    END;
-    CREATE TRIGGER IF NOT EXISTS session_search_fts_update AFTER UPDATE OF title,body ON session_search BEGIN
       INSERT INTO search_index(rowid,title,body)
         VALUES(-new.session_key,new.title,new.body);
     END;

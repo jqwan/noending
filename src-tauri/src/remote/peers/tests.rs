@@ -183,7 +183,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     let msg = &a.inbox()[0];
     assert_eq!(msg.body, "hello 世界");
     assert_eq!(msg.sender_session_id, format!("peer:{}:{}", id, b.id));
-    assert!(!can_wake(&a.home, &a.id, &msg.id));
+    assert!(!can_wake(&a.db, &a.home, &a.id, &msg.id));
     assert_eq!(
         crate::mailbox::read_with_context(&a.db, &a.home, &a.id, &msg.id).unwrap()
             ["sender_authority"]["kind"],
@@ -662,6 +662,19 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
         reopened.mailbox_request_receipt(&b.id, &event).unwrap(),
         Some(receipt.clone())
     );
+    assert!(reopened
+        .read()
+        .query_row(
+            "SELECT result IS NULL FROM cli_requests WHERE request_id=?",
+            [&request],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    assert_eq!(
+        crate::cli::receipts::show_for(&reopened, &b.home, &request, &b.id).unwrap()["response"]
+            ["data"],
+        receipt
+    );
     assert_eq!(receipt, send(&request).unwrap());
     assert_eq!(receipt["session"], address);
     assert_eq!(b.state()["links"][0]["queued"], 1);
@@ -670,6 +683,10 @@ fn cli_mcp_request_receipt_and_remote_address_never_fall_back_to_local_session()
     assert_eq!(a.inbox().len(), 1);
     assert_eq!(a.inbox()[0].body, "request receipt");
     assert_eq!(b.status(), "delivered");
+    b.edit(json!({"type":"unshare","id":id,"session":b.id}));
+    assert!(send(&request).is_err());
+    b.allow(&id, false);
+    assert!(send(&request).is_err());
     b.edit(json!({"type":"unshare","id":id,"session":b.id}));
     assert!(send(&new_id()).is_err());
     assert_eq!(b.db.mailbox_unread(&a.id).unwrap(), 0);
@@ -805,7 +822,8 @@ fn explicit_share_never_exports_profile_details_or_private_session_titles() {
     b.exchange(&a);
     assert_eq!(b.status(), "delivered");
     store(&b.home, false, |s| {
-        let sent = &s.links.iter().find(|l| l.id == id).unwrap().sent[0];
+        let sent =
+            &storage::history(&b.db, s.links.iter().find(|l| l.id == id).unwrap(), &b.id)?[0];
         let receipt = serde_json::to_value(sent).unwrap();
         assert!(receipt.get("title").is_none() && receipt.get("body").is_none());
         Ok(())
@@ -883,8 +901,8 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     assert_eq!(received.remote_id.as_deref(), Some(source));
     assert_eq!(received.peer_id.as_deref(), Some(pair.as_str()));
     assert!(received.reply_required);
-    assert!(can_wake(&a.home, &a.id, &received.id));
-    assert!(!can_wake(&a.home, &a.id, source));
+    assert!(can_wake(&a.db, &a.home, &a.id, &received.id));
+    assert!(!can_wake(&a.db, &a.home, &a.id, source));
     let reopened = Db::open(&a.home.db_path).unwrap();
     let job = b.outbound();
     assert!(!incoming(&reopened, &a.home, HOST, &job.body).unwrap().1);
@@ -925,7 +943,7 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
             &a.id,
             &received.sender_session_id,
             "same reply",
-            Outgoing::Reply(source, None, false),
+            Outgoing::Reply(&received.id, None, false),
         )
         .unwrap()
     };
@@ -947,11 +965,11 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
         &a.id,
         &received.sender_session_id,
         "bad",
-        Outgoing::Reply(&received.id, None, false)
+        Outgoing::Reply(source, None, false)
     )
     .is_err());
     a.allow(&pair, false);
-    assert!(!can_wake(&a.home, &a.id, &received.id));
+    assert!(!can_wake(&a.db, &a.home, &a.id, &received.id));
 }
 
 #[test]
@@ -976,7 +994,12 @@ fn identical_remote_ids_on_independent_links_do_not_share_receipts() {
         .unwrap()
         .to_owned();
     c.send("two", false);
-    c.db.write().execute("UPDATE remote_mail_sent SET message_id=?1,payload=json_set(payload,'$.id',?1) WHERE peer_id=?2", rusqlite::params![source,second]).unwrap();
+    c.db.write()
+        .execute(
+            "UPDATE remote_mail_sent SET message_id=?1 WHERE peer_id=?2",
+            rusqlite::params![source, second],
+        )
+        .unwrap();
     b.exchange(&a);
     c.exchange(&a);
     let inbox = a.inbox();
@@ -985,4 +1008,100 @@ fn identical_remote_ids_on_independent_links_do_not_share_receipts() {
     assert_ne!(first, second);
     assert_ne!(inbox[0].peer_id, inbox[1].peer_id);
     assert!(inbox.iter().all(|r| r.remote_id.as_ref() == Some(&source)));
+}
+
+#[test]
+fn late_read_survives_history_window_and_lost_receipt() {
+    let (a, b, _) = paired();
+    let first = b.send("first", false);
+    b.exchange(&a);
+    let old = a.inbox().remove(0);
+    for _ in 0..HISTORY {
+        b.send("later", true);
+        b.exchange(&a);
+    }
+    a.db.mailbox_mark(&a.id, &old.id, old.revision, true)
+        .unwrap();
+    let count = || store_db(&a.db, &a.home, false, |s| Ok(s.links[0].received.len())).unwrap();
+    assert_eq!(count(), 2);
+    let job = b.outbound();
+    let (_, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
+    assert!(!fresh);
+    // Drop the response, reconnect, and acknowledge the late read.
+    b.exchange(&a);
+    let routes = b.routes();
+    assert_eq!(
+        routes["sent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["message_id"] == first["message_id"])
+            .unwrap()["status"],
+        "read"
+    );
+    b.exchange(&a);
+    assert_eq!(count(), 1);
+    assert_eq!(
+        a.db.read()
+            .query_row(
+                "SELECT count(*) FROM mailbox_delivery_receipts WHERE sequence_key IS NOT NULL",
+                [],
+                |r| r.get::<_, usize>(0)
+            )
+            .unwrap(),
+        HISTORY + 1
+    );
+    store_db(&b.db, &b.home, false, |s| {
+        assert!(s.links[0].sent.is_empty());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(b.db.read().query_row("SELECT count(*) FROM remote_mail_sent WHERE json_type(payload,'$.id') IS NOT NULL OR json_type(payload,'$.body') IS NOT NULL",[],|r|r.get::<_,usize>(0)).unwrap(),0);
+}
+
+#[test]
+fn replying_to_reused_remote_id_binds_local_letter_and_epoch() {
+    let (a, b, _) = paired();
+    let source = b.send("old", false)["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    b.exchange(&a);
+    let old = a.inbox().remove(0);
+    reset_delivery(&b);
+    for _ in 0..3 {
+        b.exchange(&a);
+    }
+    b.send("current", false);
+    b.db.write()
+        .execute("UPDATE remote_mail_sent SET message_id=?1", [&source])
+        .unwrap();
+    b.exchange(&a);
+    let current = a.inbox().into_iter().find(|m| m.body == "current").unwrap();
+    let reply = |id: &str| {
+        enqueue(
+            &a.db,
+            &a.home,
+            &a.id,
+            &current.sender_session_id,
+            "ok",
+            Outgoing::Reply(id, None, false),
+        )
+    };
+    assert!(reply(&old.id).is_err());
+    let queued = reply(&current.id).unwrap();
+    for _ in 0..3 {
+        b.exchange(&a);
+    }
+    let ack = |id: &str| {
+        a.db.read()
+            .query_row(
+                "SELECT remote_reply_id FROM mailbox_messages WHERE id=?",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(ack(&old.id), None);
+    assert_eq!(ack(&current.id).as_deref(), queued["message_id"].as_str());
 }
