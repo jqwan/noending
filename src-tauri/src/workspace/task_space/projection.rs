@@ -76,7 +76,7 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.lead_session_id,w.version,p.name AS owner_name,
  w.change_seq AS activity_cursor,w.reviewed_through
- FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
+ FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id LEFT JOIN project_agents a ON a.project_id=wp.project_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
     let projects=rows(c,"SELECT p.id,p.name,NULL AS workspace FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=?1 UNION ALL SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=?1 ORDER BY 1",[id])?;
     t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
     t["projects"] = Value::Array(projects);

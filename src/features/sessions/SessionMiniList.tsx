@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { recentFirst } from "../../components/detailOrder";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import { timeAgo } from "../../components/common";
@@ -14,9 +15,10 @@ import type { Route } from "../../app/routes";
  * 主入口打开会话详情，时间是补充信息，继续会话是独立操作；
  * 按最近活动倒序，在固定上限的内容区浏览完整列表。
  */
-export default function SessionMiniList({ sessions, emptyText, navigate, terminals: externalTerminals }: {
+export default function SessionMiniList({ sessions, emptyText, navigate, describe, terminals: externalTerminals }: {
   sessions: SessionListItem[];
   emptyText: string;
+  describe?: (session: SessionListItem) => ReactNode;
   navigate: (r: Route) => void;
   terminals?: TerminalSummary[];
 }) {
@@ -34,6 +36,8 @@ export default function SessionMiniList({ sessions, emptyText, navigate, termina
         <DetailListRow key={s.id}
           icon={<span title={AGENT_TOOL_LABELS[s.agent]}><AgentToolIcon agent={s.agent} /></span>}
           title={sessionDisplayTitle(s.title)}
+          description={describe?.(s)}
+          openLabel={describe ? sessionDisplayTitle(s.title) : undefined}
           titleHint={s.title ?? `${UNTITLED_SESSION} · ${s.root_native_session_id}`}
           meta={<span title={s.last_activity_at ?? s.started_at ?? undefined}>{timeAgo(s.last_activity_at ?? s.started_at)}</span>}
           onOpen={() => navigate({ view: "session", sessionId: s.id, initialTitle: sessionDisplayTitle(s.title), initialTool: s.agent })}

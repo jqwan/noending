@@ -1,7 +1,7 @@
 import { SharedRounds } from "../features/workstreams/ExecutionRounds";
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {attention,taskLeadLabel,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
+import {attention,taskLeadLabel,itemOutcome,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -116,7 +116,7 @@ function Agents({ selected, api, epoch, onError, open, query, setQuery }: Search
   </>;
 }
 function Projects({ selected, api, epoch, onError, open }: ViewProps & { open: (route: Route) => void }) {
-  const { data, error } = useRead(api.projects, epoch, onError);
+  const { data, error } = useRead(async () => (await api.projects()).filter(p => !p.is_agent), epoch, onError);
   return <><Loading loaded={!!data} error={error} empty={!data?.length} />
     {data?.map(p => <Row key={p.id} current={selected === p.id} icon="project" title={p.name} onClick={() => open({ kind: "project", id: p.id, title: p.name })} />)}</>;
 }
@@ -190,17 +190,20 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
       {filters.map(({value, label, count}) => <button className="btn ghost small" key={value}
         aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} {count}</button>)}
     </div>}
-    {shown.map(({item,history,states}) => <article className="mobile-document mobile-task-item" key={item.id}>
-      <div className="mobile-task-title" data-status={item.status} data-blocked={item.blocked}><strong>{item.title}</strong>
-        <span>{states.join(" · ")}</span></div>
-      {item.conclusion && <p>{item.status === "cancelled" ? "取消原因" : "完成结论"} · {item.conclusion}</p>}
-      {history.some(needsStopCheck) &&
-        <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
-      {(item.description || history.length > 0) && <details><summary>成果与调度</summary>
-        {item.description && <p>{item.description}</p>}
-        <SharedRounds item={item} rounds={history} />
-      </details>}
-    </article>)}
+    {shown.map(({item,history,states}) => {
+      const outcome = itemOutcome(item, history[0]);
+      return <article className="mobile-document mobile-task-item" key={item.id}>
+        <div className="mobile-task-title" data-status={item.status} data-blocked={item.blocked}><strong>{item.title}</strong>
+          <span>{states.join(" · ")}</span></div>
+        {outcome && <p>{outcome.label} · {outcome.text}</p>}
+        {history.some(needsStopCheck) &&
+          <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
+        {(item.description || history.length > 0) && <details><summary>成果与调度</summary>
+          {item.description && <p>{item.description}</p>}
+          <SharedRounds item={item} rounds={history} />
+        </details>}
+      </article>;
+    })}
     {!shown.length && <EmptyState title={data.items.length ? "没有符合条件的事项" : "暂无事项"} />}
   </>;
 }

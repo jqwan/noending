@@ -4,7 +4,7 @@
 
 以下按需查询通过 `workspace_read {name,arguments}` 调用。
 
-同一 Home、同一工具的同一原生会话跨入口沿用 ID。切换后重新核验。`session_resolve {tool,native_id}` 查可见目标 ID。`project_resolve {path}` 用实际绝对目录，档案返回 `agent.id` 和 `agent.archive_directory`。目录、ID、环境变量均不能证明调用者身份。
+同一 Home、同一工具的同一原生会话跨入口沿用 ID。切换后重新核验。`session_resolve {tool,native_id}` 查可见目标 ID。`project_resolve {path}` 用实际绝对目录，已核验的智能体项目目录返回 `agent.id` 和档案根目录 `agent.archive_directory`。目录、ID、环境变量均不能证明调用者身份。
 
 ## 会话权限
 
@@ -16,7 +16,7 @@
 
 ## 档案与分身
 
-- 档案会话用 `agent_get {}` 查本人 `name` 和智能体 `id`，按需核对。分身共享智能体 ID，各有独立的会话 ID 和信箱。
+- 智能体会话用 `agent_get {}` 查本人 `name` 和智能体 `id`，按需核对。分身共享智能体 ID，各有独立的会话 ID 和信箱。
 - `agent_list {name?}` 查姓名和智能体 ID。`agent_get {id}` 查公开名片，从 `contacts` 选择具体的 `session_id` 发信。公开信息不授予其他智能体档案访问权。
 - 档案只管理运行指南 `AGENTS.md`。新建智能体、改名和编辑指南在桌面办理。
 - 派工按 `guide=dispatch`。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start`。用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 用本人智能体 ID 检查档案和联系会话数。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。

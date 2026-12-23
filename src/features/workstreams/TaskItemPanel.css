@@ -42,6 +42,34 @@
   scrollbar-gutter: auto;
 }
 
+.task-reply-preview code {
+  font: var(--font-size-sm) var(--mono);
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  padding-inline: var(--space-xs);
+  border-radius: var(--radius-sm);
+}
+
+.round-record {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.round-record .detail-fields {
+  gap: var(--space-xs);
+}
+
+.round-record .detail-field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.round-record .detail-field-label {
+  flex-shrink: 0;
+}
+
 .round-id {
   display: block;
   font-family: var(--mono);
@@ -52,26 +80,55 @@
   text-overflow: ellipsis;
 }
 
-.task-inspector .round-record-title {
-  font-size: var(--font-size-base);
-  font-weight: var(--weight-medium);
-}
-
-.task-inspector summary {
-  padding-block: var(--space-xs);
-  font-size: var(--font-size-sm);
-}
-
-.task-inspector summary:hover,
-.task-inspector details[open] > summary {
-  color: var(--text-primary);
-}
-
-.task-inspector .task-round-times {
-  display: grid;
+.round-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-xs);
 }
 
-.task-inspector details > :not(summary) {
-  margin-top: var(--space-sm);
+.round-text .flow-meta {
+  width: 100%;
+}
+
+.round-text .flow-meta b {
+  font-weight: var(--weight-medium);
+}
+
+.round-text + .round-text {
+  margin-top: var(--space-xs);
+}
+
+.round-archive {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-xs);
+}
+
+.round-disclosure .detail-list-title {
+  color: var(--text-secondary);
+  font-weight: normal;
+  font-size: var(--font-size-sm);
+}
+
+.round-disclosure .detail-list-open:is(:hover, [aria-expanded="true"]) .detail-list-title {
+  color: var(--text-primary);
+}
+
+.round-archive-body {
+  padding-block: var(--space-xs) var(--space-md);
+}
+
+.task-round-times {
+  display: grid;
+  gap: var(--space-xs);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-round-times > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  justify-content: space-between;
 }

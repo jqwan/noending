@@ -242,8 +242,16 @@ pub fn ensure_workspace_path_conn(
             observation.path_id
         )));
     }
+    let archive = super::archive_git::owner(conn, policy, &observation.git, &canonical)?;
     if policy.in_storage_home(&canonical) {
-        return super::archive_paths::attach(conn, policy, observation);
+        let Some(profile) = &archive else {
+            return super::archive_paths::attach(conn, policy, observation);
+        };
+        if super::archive_paths::owner(conn, policy, &canonical)?.as_deref()
+            != Some(profile.id.as_str())
+        {
+            return Err(other("工作树与智能体档案归属不同，不能自动合并"));
+        }
     }
     if policy.is_reserved(&canonical) {
         return Err(other(format!(
@@ -252,6 +260,25 @@ pub fn ensure_workspace_path_conn(
     }
 
     let family = git_family(conn, &observation.git)?;
+    if let Some(f) = &family {
+        let owner = project_by_git_id_conn(conn, &f.git_id)?;
+        if let Some(profile) = &archive {
+            if profile.git_id.as_ref().is_some_and(|id| id != &f.git_id) {
+                return Err(other("智能体档案已关联其他 Git 仓库"));
+            }
+            if let Some(previous) = owner.filter(|old| old.id != profile.id) {
+                // Preserve the profile project ID if an older version registered
+                // its external worktree before discovering the archive repository.
+                merge_projects_conn(conn, &profile.id, &previous.id)?;
+            } else if profile.git_id.is_none() {
+                adopt_git_identity_conn(conn, &profile.id, &f.git_id)?;
+            }
+        } else if let Some(existing) = owner {
+            if crate::storage::agent_profiles::path_for_project(conn, &existing.id)?.is_some() {
+                return Err(other("无法核实智能体工作树的所属仓库"));
+            }
+        }
+    }
     let known = get_workspace_path_conn(conn, &id)?;
     let (mut state, kind) = next_git_observation(known.as_ref(), &observation.git, &family);
     let mut discovered = Vec::new();
@@ -345,7 +372,12 @@ pub fn ensure_workspace_path_conn(
                             }
                         }
                         Some(owner) => {
-                            if can_upgrade {
+                            // An observed checkout cannot promote unrelated directories.
+                            if can_upgrade
+                                && (archive.is_none()
+                                    || list_workspace_paths_for_project_conn(conn, &mine.id)?.len()
+                                        == 1)
+                            {
                                 // This path is the first family evidence its
                                 // (identity-less) Project ever had, and the family
                                 // already has a Project: the two are one thing, so
@@ -906,6 +938,11 @@ fn adopt_sibling_worktrees(
     family: &GitFamily,
     policy: &dyn WorkspacePolicy,
 ) -> Result<Vec<WorkspacePath>> {
+    let archive = crate::storage::agent_profiles::path_for_project(conn, &path.project_id)?
+        .map(|id| get_workspace_path_conn(conn, &id))
+        .transpose()?
+        .flatten()
+        .map(|p| std::path::PathBuf::from(p.canonical_path));
     let mut created = Vec::new();
     for worktree in &family.worktrees {
         let Some(canonical) = normalize_path(worktree) else {
@@ -918,7 +955,23 @@ fn adopt_sibling_worktrees(
         if same_location(&canonical, &path.canonical_path) {
             continue;
         }
-        if policy.in_storage_home(&canonical) || policy.is_reserved(&canonical) {
+        if policy.is_reserved(&canonical) {
+            continue;
+        }
+        if let Some(root) = &archive {
+            if policy.in_storage_home(&canonical)
+                && super::archive_paths::owner(conn, policy, &canonical)?.as_deref()
+                    != Some(path.project_id.as_str())
+            {
+                continue;
+            }
+            let Some(real) = std::path::Path::new(&canonical).canonicalize().ok() else {
+                continue;
+            };
+            if !super::archive_git::linked(root, &real) {
+                continue;
+            }
+        } else if policy.in_storage_home(&canonical) {
             continue;
         }
         let sibling_id = path_identity(&canonical);
@@ -940,10 +993,15 @@ fn adopt_sibling_worktrees(
             // corrected the row.
             exists,
             git_state::DETECTED,
-            // Git listed this worktree of the same family; whether it is the main
-            // one is not derivable from a sibling list, and guessing would be a
-            // fabricated fact.
-            Some(GitWorktreeKind::Unknown.as_str()),
+            // Only archive siblings have been verified by a reciprocal link.
+            Some(
+                if archive.is_some() {
+                    GitWorktreeKind::Linked
+                } else {
+                    GitWorktreeKind::Unknown
+                }
+                .as_str(),
+            ),
         )?;
         if let Some(row) = get_workspace_path_conn(conn, &sibling_id)? {
             created.push(row);
@@ -1030,23 +1088,31 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
             "关联任务的普通项目不能与智能体档案合并，请先解除任务关联",
         ));
     }
-    let (survivor, loser) = pick_canonical(&left, &right);
+    let (survivor, loser) = if agent_count == 1 {
+        if crate::storage::agent_profiles::path_for_project(conn, &left.id)?.is_some() {
+            (left, right)
+        } else {
+            (right, left)
+        }
+    } else {
+        pick_canonical(&left, &right)
+    };
     revoke_project_queue(conn, &loser.id)?;
     let mut moved = Vec::new();
     for path in list_workspace_paths_for_project_conn(conn, &loser.id)? {
         reassign_workspace_path_project_conn(conn, &path.id, &survivor.id)?;
         moved.push(path.id);
     }
-    // The survivor carries the family: a git-backed loser cannot merge into a
-    // family-less survivor under any policy branch today, but the fold is written
-    // to be total so a future caller does not have to re-derive the rule.
+    // An agent keeps its stable project ID even when the other side discovered
+    // the Git family first. Release the unique key before transferring it.
     if let Some(git_id) = loser.git_id.as_deref() {
         if survivor.git_id.is_none() {
+            clear_git_identity_conn(conn, &loser.id)?;
             adopt_git_identity_conn(conn, &survivor.id, git_id)?;
         }
     }
     let mut adopted_name = None;
-    if loser.name_customized && !survivor.name_customized {
+    if agent_count == 0 && loser.name_customized && !survivor.name_customized {
         set_project_name_conn(conn, &survivor.id, &loser.name, true)?;
         adopted_name = Some(loser.name.clone());
     }
@@ -1142,11 +1208,13 @@ pub(crate) fn reconcile_project_workspace_paths(
     project_id: &str,
     manual: bool,
 ) -> Result<(ReconcileReport, Option<String>)> {
+    let archive_id = crate::storage::agent_profiles::path_for_project(&db.read(), project_id)?;
     let targets: Vec<_> = db
         .list_workspace_paths_for_project(project_id)?
         .into_iter()
         .filter(|path| {
             manual
+                || archive_id.as_deref() == Some(path.id.as_str())
                 || projection
                     .policy()
                     .defer_background_probe(&path.canonical_path)

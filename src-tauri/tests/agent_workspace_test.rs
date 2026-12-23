@@ -501,7 +501,7 @@ fn retired_identity_cannot_affect_rename_or_repair() {
 }
 
 #[test]
-fn agent_project_lists_its_sessions_without_granting_identity_to_attached_paths() {
+fn agent_project_uses_one_identity_for_all_registered_directories() {
     use noending::domain::AgentTool;
 
     let f = Fixture::new();
@@ -542,25 +542,6 @@ fn agent_project_lists_its_sessions_without_granting_identity_to_attached_paths(
         .unwrap()
         .agent
         .unwrap();
-    let _desktop = support::session_desktop(&f.home, &[&sid]);
-    let mut client =
-        support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &sid);
-    let mut resolve = |path: &str| {
-        let result = client.ok("project_resolve", serde_json::json!({"path":path}));
-        assert_eq!(result["project"]["id"], profile.project.id);
-        result
-    };
-    let resolved = resolve(&profile.workspace_path.canonical_path);
-    assert_eq!(resolved["agent"]["id"], archive.id.to_string());
-    assert_ne!(resolved["agent"]["id"], profile.project.id);
-    assert_eq!(
-        resolved["agent"]["archive_directory"],
-        profile.workspace_path.canonical_path
-    );
-    assert!(resolve(&additional_path.canonical_path)
-        .get("agent")
-        .is_none());
-
     let other_session = f
         .db()
         .upsert_logical_session_unchecked(
@@ -575,6 +556,44 @@ fn agent_project_lists_its_sessions_without_granting_identity_to_attached_paths(
         )
         .unwrap()
         .0;
+    let _desktop = support::session_desktop(&f.home, &[&sid, &other_session]);
+    let mut client =
+        support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &sid);
+    let mut resolve = |path: &str| {
+        let result = client.ok("project_resolve", serde_json::json!({"path":path}));
+        assert_eq!(result["project"]["id"], profile.project.id);
+        result
+    };
+    let resolved = resolve(&profile.workspace_path.canonical_path);
+    assert_eq!(resolved["agent"]["id"], archive.id.to_string());
+    assert_ne!(resolved["agent"]["id"], profile.project.id);
+    assert_eq!(
+        resolved["agent"]["archive_directory"],
+        profile.workspace_path.canonical_path
+    );
+    assert_eq!(
+        resolve(&additional_path.canonical_path)["agent"],
+        resolved["agent"]
+    );
+
+    let mut member =
+        support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &other_session);
+    let perms = member.ok("session_permissions", serde_json::json!({}));
+    assert_eq!(perms["agent_id"], archive.id.to_string(), "{perms:?}");
+    let who = member.ok("agent_get", serde_json::json!({}));
+    assert_eq!(who["id"], archive.id.to_string());
+    assert_eq!(perms["agent_id"], who["id"]);
+    assert_eq!(perms["agent_session_start"], true);
+    assert_eq!(perms["own_session_resume"], true);
+    assert_eq!(perms["supports_instruction"], true);
+    assert_eq!(perms["supports_auto_assign"], false);
+    let card = client.ok("agent_get", serde_json::json!({"id":who["id"]}));
+    assert!(card["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["session_id"] == other_session));
+
     let no_cwd = f
         .db()
         .upsert_logical_session_unchecked(
@@ -795,4 +814,88 @@ fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_targ
         .unwrap()
         .agent
         .is_some());
+}
+
+#[test]
+fn mcp_worktree_session_uses_the_archive_identity_and_loses_access_when_detached() {
+    use serde_json::json;
+    let f = Fixture::new();
+    let profile = create_profile(&f, "Maintainer");
+    let root = &profile.workspace_path.canonical_path;
+    let temp = tempfile::tempdir().unwrap();
+    let external = temp.path().join("checkout");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", temp.path().join("empty-config"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "--allow-empty", "-qm", "fixture"]);
+    git(&["worktree", "add", "--detach", external.to_str().unwrap()]);
+    f.layer
+        .projection()
+        .reconcile_workspace_path(f.db(), &profile.workspace_path.id)
+        .unwrap();
+    let detail = f.project_detail(&profile.project.id).unwrap();
+    let checkout = detail
+        .workspace_paths
+        .iter()
+        .find(|p| p.git_kind.as_deref() == Some("linked"))
+        .unwrap();
+    assert_eq!(checkout.project_id, profile.project.id);
+    let caller = f
+        .db()
+        .upsert_logical_session_unchecked(
+            noending::domain::AgentTool::Codex,
+            "from-worktree",
+            None,
+            Some(&checkout.canonical_path),
+            Some(&checkout.id),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let _desktop = support::session_desktop(&f.home, &[&caller]);
+    let mut client =
+        support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &caller);
+    assert_eq!(
+        client.ok("session_identity", json!({}))["session_id"],
+        caller
+    );
+    assert_eq!(
+        client.ok("agent_get", json!({}))["id"],
+        profile.id.to_string()
+    );
+    let access = client.ok("session_permissions", json!({}));
+    assert_eq!(access["agent_session_start"], true);
+    assert_eq!(access["supports_instruction"], true);
+    let resolved = client.ok("project_resolve", json!({"path":checkout.canonical_path}));
+    assert_eq!(resolved["agent"]["archive_directory"], *root);
+    git(&["worktree", "remove", external.to_str().unwrap()]);
+    std::fs::create_dir(&external).unwrap();
+    assert_eq!(
+        client.call("agent_get", json!({}))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        client.ok("session_permissions", json!({}))["agent_session_start"],
+        false
+    );
 }

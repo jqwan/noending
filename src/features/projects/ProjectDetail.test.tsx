@@ -209,7 +209,7 @@ describe("ProjectDetail", () => {
     expect(await within(screen.getByRole("region", { name: "工作目录" })).findAllByText("目录不存在")).toHaveLength(detail.workspace_paths.length);
   });
 
-  it("switches project subpages in the title bar with shared sessions and skills", async () => {
+  it("shows all agent sessions and associated directories together from either entrance", async () => {
     const detail = agentProject();
     detail.workspace_paths[0].exists = false;
     detail.sessions[0].last_activity_at = "2026-11-01T12:00:00Z";
@@ -222,46 +222,38 @@ describe("ProjectDetail", () => {
     await screen.findByText("Test Project");
     const newSessionBtn = screen.getByRole("button", { name: "新建会话" });
     const skills = within(screen.getByRole("complementary", { name: "详情栏" })).getByRole("region", { name: "技能" });
+    expect(screen.queryByRole("group", { name: "项目子页" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "属性", expanded: false }));
     expect(screen.getByText("Git 项目")).toBeTruthy();
-    expect(screen.getByRole("region", { name: "关联任务" })).toBeTruthy();
-    const workingDirectories = screen.getByRole("region", { name: "工作目录" });
-    expect(within(workingDirectories).getByTitle("/z/main/worktree")).toBeTruthy();
-    const tabs = within(screen.getByRole("group", { name: "项目子页" }));
-    const projectTab = tabs.getByRole("button", { name: "项目详情", pressed: true });
-    const agentTab = tabs.getByRole("button", { name: "智能体详情", pressed: false });
-    fireEvent.click(agentTab);
-    expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p1", initialTitle: "Test Project", entry: "agent" });
-
-    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
-    expect(tabs.getByRole("button", { name: "智能体详情", pressed: true })).toBe(agentTab);
+    expect(screen.getByRole("region", { name: "关联目录" })).toBeTruthy();
+    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />));
     expect(screen.queryByRole("region", { name: /任务/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
     const archive = within(screen.getByRole("region", { name: "档案" }));
     expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
-    const card = within(screen.getByRole("region", { name: "公开名片" }));
-    expect(card.getByTitle("智能体 ID · " + detail.agent.id)).toBeTruthy();
-    expect(card.getByRole("button", { name: "复制智能体 ID" }).title).toContain(detail.agent.id);
-    expect(card.queryByRole("button", { name: "编辑名片" })).toBeNull();
-    expect(card.queryByRole("button", { name: /查看.*md/ })).toBeNull();
-    expect(card.getByText("Test Project")).toBeTruthy();
+    expect(archive.getByRole("button", { name: "复制智能体 ID" })).toBeTruthy();
+    expect(archive.getByText(detail.agent.id)).toBeTruthy();
     expect(archive.getByText("创建时间").closest("dt")?.nextElementSibling?.querySelector("time")?.dateTime)
       .toBe("2026-10-01T00:00:00Z");
     expect(archive.getByText("最近活跃时间").closest("dt")?.nextElementSibling?.querySelector("time")?.dateTime)
-      .toBe("2026-10-02T10:00:00+08:00");
+      .toBe("2026-11-01T12:00:00Z");
     expect(archive.queryByText("运行指南")).toBeNull();
     expect(archive.getByText("/a/linked/worktree")).toBeTruthy();
     expect(archive.getByText("目录不存在")).toBeTruthy();
     expect(archive.getByRole("button", { name: "复制档案目录" })).toBeTruthy();
     expect(archive.queryByRole("button", { name: "打开档案目录" })).toBeNull();
-    expect(screen.queryByTitle("/z/main/worktree")).toBeNull();
+    expect(screen.getByTitle("/z/main/worktree")).toBeTruthy();
     expect(screen.getByRole("region", { name: "技能" })).toBe(skills);
     const sessions = screen.getByRole("region", { name: "会话" });
     expect(within(sessions).getByRole("button", { name: "档案会话" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Session 1" })).toBeNull();
+    const worktreeSession = within(sessions).getByRole("button", { name: "Session 1" });
+    expect(within(worktreeSession).getByText("/z/main/worktree")).toBeTruthy();
+    fireEvent.click(worktreeSession);
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({view: "session", sessionId: detail.sessions[0].id}));
     expect(screen.getByRole("region", { name: "AGENTS.md" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "所属项目" })).toBeNull();
     const restored = agentProject();
-    restored.sessions = restored.sessions.filter(session => session.workspace_path_id !== restored.agent.workspace_path_id);
+    restored.sessions = [];
     vi.mocked(api.getProjectDetail).mockResolvedValue(restored);
     await act(async () => { window.dispatchEvent(new Event("noending:sync")); });
     expect(archive.getByText("暂无活跃记录")).toBeTruthy();
@@ -269,12 +261,7 @@ describe("ProjectDetail", () => {
     expect(api.openPath).toHaveBeenCalledWith("/a/linked/worktree");
     fireEvent.click(within(sessions).getByRole("button", { name: "新建会话" }));
     expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1", preferArchive: true });
-    fireEvent.click(projectTab);
-    expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p1", initialTitle: "Test Project" });
-    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} />));
     expect(screen.getByRole("button", { name: "新建会话" })).toBe(newSessionBtn);
-    fireEvent.click(newSessionBtn);
-    expect(navigate).toHaveBeenLastCalledWith({ view: "new-session", projectId: "p1" });
   });
 
   it("shows agent sessions without user mail actions", async () => {
@@ -285,7 +272,7 @@ describe("ProjectDetail", () => {
       { ...session, id: "same-title" },
     );
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+    render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
     const list = within(await screen.findByRole("region", { name: "会话" }));
     expect(list.queryByRole("button",{ name:/写信/ })).toBeNull();
   });
@@ -301,7 +288,7 @@ describe("ProjectDetail", () => {
       vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, ...saved } });
       return saved;
     });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+    render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
 
     const section = within(await screen.findByRole("region", { name: "AGENTS.md" }));
     expect(screen.getByRole("button", { name: "修复档案" })).toBeTruthy();
@@ -317,13 +304,10 @@ describe("ProjectDetail", () => {
     expect(document.activeElement).toBe(edit);
   });
 
-  it("shows only AGENTS.md on the agent subpage and preserves its draft when collapsed", async () => {
+  it("shows only AGENTS.md on the agent page and preserves its draft when collapsed", async () => {
     vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
-    const { rerender } = render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByRole("button", { name: "智能体详情" });
-    expect(screen.queryByRole("region", { name: /\.md$/ })).toBeNull();
-
-    await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />));
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    await screen.findByRole("region", { name: "AGENTS.md" });
     const archives = screen.getAllByRole("region", { name: /\.md$/ });
     expect(archives).toHaveLength(1);
     const guide = within(archives[0]);
@@ -353,7 +337,7 @@ describe("ProjectDetail", () => {
       vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
       return saved;
     });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+    render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
 
     const card = within(await screen.findByRole("region", { name: "AGENTS.md" }));
     fireEvent.click(card.getByRole("button", { name: "编辑 AGENTS.md" }));
@@ -385,7 +369,7 @@ describe("ProjectDetail", () => {
       vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
       return detail.agent;
     });
-    render(<ProjectDetail projectId="p1" navigate={navigate} entry="agent" />);
+    render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
 
     const archive = within(await screen.findByRole("region", { name: "档案" }));
     const repair = archive.getByRole("button", { name: "修复档案" });

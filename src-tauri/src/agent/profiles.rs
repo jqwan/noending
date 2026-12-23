@@ -26,7 +26,7 @@ fn registered_path(db: &Db, project_id: &str) -> Result<(uuid::Uuid, WorkspacePa
     registered_path_conn(&db.read(), project_id)?.ok_or_else(|| other("项目没有智能体设置"))
 }
 
-fn registered_path_conn(
+pub(super) fn registered_path_conn(
     conn: &rusqlite::Connection,
     project_id: &str,
 ) -> Result<Option<(uuid::Uuid, WorkspacePath)>> {
@@ -64,30 +64,69 @@ pub(crate) fn session_agent_id_conn(
     conn: &rusqlite::Connection,
     session: &str,
 ) -> Result<Option<uuid::Uuid>> {
-    conn.query_row(
-        "SELECT a.agent_id, s.cwd, w.canonical_path FROM sessions s
-         JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+    let row = conn
+        .query_row(
+            "SELECT a.agent_id,s.cwd,w.canonical_path,member.id,a.workspace_path_id FROM sessions s
+         JOIN workspace_paths member ON member.id=s.workspace_path_id
+         JOIN project_agents a ON a.project_id=member.project_id
          JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
          WHERE s.id=?1",
-        [session],
-        |row| {
-            // Older writers could fold a vault cwd onto the archive's path
-            // ID. A stale ID must never grant the archive identity.
+            [session],
+            |row| {
+                Ok((
+                    repo::read_agent_id(row, 0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, cwd, registered, member, archive)) = row else {
+        return Ok(None);
+    };
+    if member == archive {
+        // Keep the historical identity of the registered root, but never
+        // trust a stale path ID pointing to a different working directory.
+        if let Some(cwd) = cwd {
             #[cfg(target_os = "macos")]
-            if let Some(cwd) = row.get::<_, Option<String>>(1)? {
-                let registered = row.get::<_, String>(2)?;
-                if let Some(root) = Path::new(&registered).parent().and_then(Path::parent) {
-                    if crate::workspace::archive_paths::retired_agent_cwd(root, &cwd) {
-                        return Ok(None);
-                    }
+            if let Some(root) = Path::new(&registered).parent().and_then(Path::parent) {
+                if crate::workspace::archive_paths::retired_agent_cwd(root, &cwd) {
+                    return Ok(None);
                 }
             }
-            repo::read_agent_id(row, 0).map(Some)
-        },
-    )
-    .optional()
-    .map(|id| id.flatten())
-    .map_err(Into::into)
+            let Some(actual) = crate::workspace::path_identity_of(&cwd) else {
+                return Ok(None);
+            };
+            if actual != member
+                && !crate::workspace::resolver::physical_directory(&registered)
+                    .is_some_and(|root| crate::workspace::path_identity(&root) == actual)
+            {
+                return Ok(None);
+            }
+        }
+        return Ok(Some(id));
+    }
+    // SQLite can report a physical Home (/private/var instead of /var).
+    // Preserve the archive's registered spelling for path IDs, checking that
+    // both names actually refer to the same Home before resolving a member.
+    let Some(home) = registered_home(conn, &registered) else {
+        return Ok(None);
+    };
+    let valid = cwd.is_some()
+        && super::ContactProfile::load(conn, &home, &member)?
+            .is_some_and(|profile| profile.matches(cwd.as_deref()));
+    Ok(valid.then_some(id))
+}
+
+pub(crate) fn registered_home(conn: &rusqlite::Connection, archive: &str) -> Option<NoEndingHome> {
+    let root = Path::new(archive).parent()?.parent()?;
+    let base = crate::storage::storage_home_root(Path::new(conn.path()?))?;
+    if root != base && root.canonicalize().ok()? != base.canonicalize().ok()? {
+        return None;
+    }
+    NoEndingHome::new(root.to_str()?, None)
 }
 
 pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
@@ -149,7 +188,7 @@ pub(crate) fn health(
         .then_some(preset::GUIDE_NAME)
         .into_iter()
         .collect::<Vec<_>>();
-    let sessions = super::contacts::sessions(&db.read(), &path, &root)?;
+    let sessions = super::contacts::sessions(home, &db.read(), &path, &root)?;
     Ok(json!({"id":id,"archive":"registered","missing":missing,"contact_count":sessions.len()}))
 }
 
@@ -204,6 +243,59 @@ fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathB
         return Err(other("智能体档案目录位置已变化"));
     }
     Ok(expected)
+}
+
+pub(crate) fn registered_location(raw: &Path, path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    for alias in ["/tmp", "/var", "/etc"] {
+        if let Ok(suffix) = raw.strip_prefix(alias) {
+            return Path::new("/private").join(&alias[1..]).join(suffix) == path;
+        }
+    }
+    #[cfg(windows)]
+    return crate::workspace::is_within(&raw.to_string_lossy(), &path.to_string_lossy())
+        && crate::workspace::is_within(&path.to_string_lossy(), &raw.to_string_lossy());
+    #[cfg(not(windows))]
+    {
+        raw == path
+    }
+}
+
+/// A secondary path shares the project identity, never the archive's physical
+/// location. Reject redirects, protected storage and another profile's tree.
+pub(crate) fn validate_member_path(
+    home: &NoEndingHome,
+    member: &WorkspacePath,
+    archive: &WorkspacePath,
+    root: &Path,
+) -> Option<PathBuf> {
+    let raw = Path::new(&member.canonical_path);
+    if member.project_id != archive.project_id || !fs::symlink_metadata(raw).ok()?.is_dir() {
+        return None;
+    }
+    let actual = raw.canonicalize().ok()?;
+    let base = home.root.canonicalize().ok()?;
+    if let Ok(relative) = raw.strip_prefix(&archive.canonical_path) {
+        if actual != root.join(relative) {
+            return None;
+        }
+    } else {
+        if actual.starts_with(&base)
+            || base.starts_with(&actual)
+            || raw.starts_with(&home.root)
+            || !registered_location(raw, &actual)
+        {
+            return None;
+        }
+        // An unrelated folder recreated at a former checkout path cannot
+        // acquire the agent's privileges from the old registration alone.
+        if member.git_state != git_state::NONE
+            && !crate::workspace::archive_git::linked(root, &actual)
+        {
+            return None;
+        }
+    }
+    Some(actual)
 }
 
 pub(crate) fn validate_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
@@ -538,7 +630,7 @@ pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> 
     Ok(())
 }
 
-/// Resolve the identity of the registered archive directory in this Home.
+/// Resolve any registered member directory, validating its owning archive.
 pub(crate) fn resolve_archive(
     db: &Db,
     home: &NoEndingHome,
@@ -550,17 +642,16 @@ pub(crate) fn resolve_archive(
         return Ok(None);
     };
     let conn = db.read();
-    let Some((agent_id, registered_project)) = repo::registration_for_path(&conn, &path_id)? else {
+    let Some(member) = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)? else {
         return Ok(None);
     };
-    if registered_project != project_id {
+    if member.project_id != project_id {
         return Ok(None);
     }
-    let Some(path) = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)? else {
+    let Some((agent_id, _)) = repo::registration_for_project(&conn, project_id)? else {
         return Ok(None);
     };
-    drop(conn);
-    if validate_directory(home, &path).is_err() {
+    if !super::ContactProfile::load(&conn, home, &path_id)?.is_some_and(|p| p.matches(Some(path))) {
         return Ok(None);
     }
     Ok(Some(agent_id))

@@ -12,7 +12,6 @@ import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, open
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import ProjectAgentSection from "../agents/ProjectAgentSection";
-import AgentPublicCard from "../agents/AgentPublicCard";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -28,7 +27,7 @@ import {
   type ProjectAgent,
   type ProjectDetailData,
 } from "../../types";
-import type { ProjectEntry, Route } from "../../app/routes";
+import type { Route } from "../../app/routes";
 
 /**
  * Project Detail：一次 `get_project_detail` 读到全部真相——它拥有的 WorkspacePaths、
@@ -39,11 +38,10 @@ import type { ProjectEntry, Route } from "../../app/routes";
 import { projectDetailCache } from "./projectDetailCache";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
 
-export default function ProjectDetail({ projectId, initialTitle, navigate, entry, fromAgents }: {
+export default function ProjectDetail({ projectId, initialTitle, navigate, fromAgents }: {
   projectId: string;
   initialTitle?: string;
   navigate: (r: Route) => void;
-  entry?: ProjectEntry;
   fromAgents?: boolean;
 }) {
   const [data, setData] = useState<ProjectDetailData | null>(() => projectDetailCache.get(projectId) ?? null);
@@ -92,7 +90,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   }, [projectId]);
 
   useEffect(refresh, [refresh]);
-  useEffect(() => setConfirmCleanup(false), [projectId, entry]);
+  useEffect(() => setConfirmCleanup(false), [projectId]);
   useRefreshSignal(refresh);
 
   const refreshPaths = useCallback(async (manual: boolean) => {
@@ -122,21 +120,17 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   }, [projectId, fromAgents, navigate]);
 
   useEffect(() => {
-    if (entry === "agent") {
-      setRefreshingPaths(false);
-      return;
-    }
     void refreshPaths(false);
     return () => { pathRefresh.current = null; };
-  }, [entry, refreshPaths]);
+  }, [refreshPaths]);
 
   const detail = data;
   const project = detail?.project ?? null;
   const agent = detail?.agent;
-  const agentView = entry === "agent" && Boolean(agent);
+  const agentView = Boolean(agent);
   const relatedTasks = detail?.workstreams ?? [];
-  const icon = (detail ? agentView : entry === "agent") ? "spark" : "project";
-  const archiveBoard: Route = { view: "projects", scope: "archived", ...(fromAgents && { agentOnly: true }) };
+  const icon = (detail ? agentView : fromAgents) ? "spark" : "project";
+  const archiveBoard: Route = { view: "projects", scope: "archived", ...(agentView && { agentOnly: true }) };
   const onAgentSaved = (updated: ProjectAgent) => {
     if (removedTargets.projects.has(projectId)) return;
     ++seqRef.current;
@@ -151,11 +145,11 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   };
   useEffect(() => {
     setNewTaskOpen(false);
-  }, [projectId, entry]);
+  }, [projectId]);
 
   const sortedWorkspacePaths = useMemo(() => {
     if (!detail) return [];
-    return [...detail.workspace_paths].sort((a, b) => {
+    return detail.workspace_paths.filter(path => path.id !== detail.agent?.workspace_path_id).sort((a, b) => {
       const aMain = a.git_kind === "main" ? 0 : 1;
       const bMain = b.git_kind === "main" ? 0 : 1;
       if (aMain !== bMain) return aMain - bMain;
@@ -189,9 +183,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         error => showToast(String(error)),
       )}><Icon name="shield" /></button>;
   }
-  const displayedSessions = agentView
-    ? detail?.sessions.filter(session => session.workspace_path_id === agent?.workspace_path_id && session.project_id === projectId) ?? []
-    : detail?.sessions ?? [];
+  const displayedSessions = detail?.sessions ?? [];
   let latestActivity: string | null = null;
   if (agentView) {
     let latestTimestamp = -Infinity;
@@ -206,7 +198,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
     }
   }
   const unusedMissingPaths = detail?.workspace_paths.filter(path => {
-    if (path.exists) return false;
+    if (path.exists || path.id === agent?.workspace_path_id) return false;
     if (detail.cleanable_missing_path_ids) {
       return detail.cleanable_missing_path_ids.includes(path.id);
     }
@@ -306,30 +298,16 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
   }
 
 
-  const openEntry = (next?: ProjectEntry) => {
-    if (next === entry) return;
-    navigate({
-      view: "project", projectId, initialTitle: project.name,
-      ...(next && { entry: next }),
-      ...(fromAgents && { fromAgents }),
-    });
-  };
+  const refreshButton = <button type="button" className="btn ghost icon-button small"
+    title="刷新工作目录" aria-label="刷新工作目录" disabled={refreshingPaths} onClick={() => void refreshPaths(true)}>
+    <Icon name="refresh" />
+  </button>;
 
   return (
     <DetailPanelProvider kind="project" fileContext={project.id === projectId
       ? { project: detail, scopeKey: `project:${projectId}` } : null}><div className="main project-detail detail-page">
       <PageHeader
         title={project.name} icon={<Icon name={icon} />}
-        navigation={agent && <div className="settings-seg icon-seg" role="group" aria-label="项目子页">
-          <button type="button" className={agentView ? "" : "on"} aria-pressed={!agentView}
-            aria-label="项目详情" title="项目详情" onClick={() => openEntry()}>
-            <Icon name="project" />
-          </button>
-          <button type="button" className={agentView ? "on" : ""} aria-pressed={agentView}
-            aria-label="智能体详情" title="智能体详情" onClick={() => openEntry("agent")}>
-            <Icon name="spark" />
-          </button>
-        </div>}
         actions={
           <>
           <button className="btn ghost icon-button" title="重命名" aria-label="重命名"
@@ -338,32 +316,57 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
           </button>
           <ProjectLifecycleActions menu project={{ ...project, purpose: detail.purpose, is_agent: Boolean(agent), session_count: detail.sessions.length }}
             onChanged={() => { clearProjectCardsCache(); refresh(); }}
-            replacement={fromAgents ? archiveBoard : undefined}
+            replacement={agentView ? archiveBoard : undefined}
             onDeleted={() => navigate(archiveBoard)} />
           </>
         }
       />
 
       <DetailLayout panel={<>
-        {agent && agentView && <AgentPublicCard id={agent.id} name={project.name} />}
-        {!agentView && (
-          <DetailSection sectionId="properties" label="属性" title={<>
-              <Icon name="info" />
-              <span>属性</span>
+        {agent && (
+          <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
+            actions={<>
+              {sortedWorkspacePaths.length === 0 && refreshButton}
+              {canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
+                aria-label="修复档案" disabled={repairingArchive} onClick={() => void repairArchive()}>
+                <Icon name="undo" />
+              </button>}
             </>}>
-
             <DetailFields>
+              <Field label="智能体 ID" copyValue={agent.id}><code>{agent.id}</code></Field>
+              <Field label="创建时间">
+                <time dateTime={project.created_at}>{formatDateTime(project.created_at)}</time>
+              </Field>
+              <Field label="最近活跃时间">
+                {latestActivity
+                  ? <time dateTime={latestActivity}>{formatDateTime(latestActivity)}</time>
+                  : "暂无活跃记录"}
+              </Field>
+              <Field label="档案目录" copyValue={archivePath?.canonical_path}
+                action={archivePath && (archivePath.exists ? directoryTrustReset(archivePath) : <MissingBadge />)}>
+                {archivePath?.exists ? (
+                  <button type="button" className="link mono" title={archivePath.canonical_path} aria-label="打开档案目录"
+                    onClick={() => void openPath(archivePath.canonical_path)}>{archivePath.canonical_path}</button>
+                ) : archivePath ? <span className="mono">{archivePath.canonical_path}</span> : "尚未登记"}
+              </Field>
+            </DetailFields>
+          </DetailSection>
+        )}
+        <DetailSection sectionId={agent ? "agent-properties" : "properties"} label="属性" defaultExpanded={!agent} title={<>
+          <Icon name="info" /><span>属性</span>
+        </>}>
+          <DetailFields>
             <Field label="类型与状态">
-            <div className="row detail-field-badges">
-              <span className={`badge ${detail.kind === "git" ? "accent" : ""}`}>
-                {projectKindLabels[detail.kind]}
-              </span>
-              {detail.purpose && <span className="badge accent">{projectPurposeLabels[detail.purpose]}</span>}
-              {agent && <span className="badge accent">智能体</span>}
-              <span className="badge">{project.visibility === "archived" ? "已归档" : "未归档"}</span>
-              {project.name_customized && <span className="small muted">自定义名称</span>}
-            </div>
+              <div className="row detail-field-badges">
+                <span className={`badge ${detail.kind === "git" ? "accent" : ""}`}>
+                  {projectKindLabels[detail.kind]}
+                </span>
+                {detail.purpose && <span className="badge accent">{projectPurposeLabels[detail.purpose]}</span>}
+                <span className="badge">{project.visibility === "archived" ? "已归档" : "未归档"}</span>
+                {project.name_customized && <span className="small muted">自定义名称</span>}
+              </div>
             </Field>
+            {agent && <Field label="项目 ID" copyValue={project.id}><code>{project.id}</code></Field>}
             {detail.remote_url && (
               <Field label="远程仓库">
               <a
@@ -386,42 +389,14 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
               </a>
               </Field>
             )}
-            </DetailFields>
-          </DetailSection>
-        )}
-        {agentView && agent ? (
-          <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
-            actions={canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
-              aria-label="修复档案" disabled={repairingArchive} onClick={() => void repairArchive()}>
-              <Icon name="undo" />
-            </button>}>
-            <DetailFields>
-              <Field label="创建时间">
-                <time dateTime={project.created_at}>{formatDateTime(project.created_at)}</time>
-              </Field>
-              <Field label="最近活跃时间">
-                {latestActivity
-                  ? <time dateTime={latestActivity}>{formatDateTime(latestActivity)}</time>
-                  : "暂无活跃记录"}
-              </Field>
-              <Field label="档案目录" copyValue={archivePath?.canonical_path}
-                action={archivePath && (archivePath.exists ? directoryTrustReset(archivePath) : <MissingBadge />)}>
-                {archivePath?.exists ? (
-                  <button type="button" className="link mono" title={archivePath.canonical_path} aria-label="打开档案目录"
-                    onClick={() => void openPath(archivePath.canonical_path)}>{archivePath.canonical_path}</button>
-                ) : archivePath ? <span className="mono">{archivePath.canonical_path}</span> : "尚未登记"}
-              </Field>
-            </DetailFields>
-          </DetailSection>
-        ) : (
-          <DetailSection sectionId="workspace-paths" label="工作目录" className="project-workspace-paths" title={<>
+          </DetailFields>
+        </DetailSection>
+        {(!agent || sortedWorkspacePaths.length > 0) && (
+          <DetailSection sectionId="workspace-paths" label={agent ? "关联目录" : "工作目录"} className="project-workspace-paths" title={<>
               <Icon name="folder" />
-              <span>工作目录（{sortedWorkspacePaths.length}）</span>
+              <span>{agent ? "关联目录" : "工作目录"}（{sortedWorkspacePaths.length}）</span>
             </>} actions={<>
-              {sortedWorkspacePaths.length > 0 && <button type="button" className="btn ghost icon-button small"
-                title="刷新工作目录" aria-label="刷新工作目录" disabled={refreshingPaths} onClick={() => void refreshPaths(true)}>
-                <Icon name="refresh" />
-              </button>}
+              {sortedWorkspacePaths.length > 0 && refreshButton}
               {unusedMissingPaths.length > 0 && <button type="button" className="btn ghost icon-button small"
                 title="清理失效目录" aria-label="清理失效目录" disabled={cleanupBusy} onClick={() => setConfirmCleanup(true)}>
                 <Icon name="trash" />
@@ -455,10 +430,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
         <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
-          {!agentView && <DetailSection sectionId="tasks" label="关联任务" title={<>
+          {!agent && <DetailSection sectionId="tasks" label="关联任务" title={<>
                 <Icon name="tasks" />
                 <span>关联任务（{relatedTasks.length}）</span>
-              </>} actions={!agent && <button type="button" className="btn ghost icon-button small"
+              </>} actions={<button type="button" className="btn ghost icon-button small"
                 title="新建任务" aria-label="新建任务" onClick={() => setNewTaskOpen(true)}>
                 <Icon name="plus" />
               </button>}>
@@ -483,12 +458,12 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
                 <NewProjectSessionButton projectId={project.id} navigate={navigate} preferArchive={agentView} />
               )}>
             <SessionMiniList sessions={displayedSessions}
+              describe={agent ? session => session.workspace_path_id !== agent.workspace_path_id && session.cwd
+                ? <CompactPath path={session.cwd} /> : null : undefined}
               emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />
           </DetailSection>
-        {agent && <div className="agent-detail-sections" hidden={!agentView}>
-          <ProjectAgentSection projectId={projectId} agent={agent}
-            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />
-        </div>}
+        {agent && <ProjectAgentSection projectId={projectId} agent={agent}
+            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
       </DetailLayout>
 
 
@@ -506,7 +481,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
       )}
 
       {renaming && (
-        <Modal title="重命名项目" onClose={() => setRenaming(false)}>
+        <Modal title={agent ? "重命名智能体" : "重命名项目"} onClose={() => setRenaming(false)}>
           <label className="field"><span>名称</span>
             <input type="text" value={nameInput} autoFocus
               onChange={(e) => { setNameInput(e.target.value); setRenameError(""); }}
@@ -523,7 +498,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, entry
           </DialogActions>
         </Modal>
       )}
-      {!agentView && confirmCleanup && <Modal title="清理失效目录？" onClose={() => { if (!cleanupBusyRef.current) setConfirmCleanup(false); }}>
+      {confirmCleanup && <Modal title="清理失效目录？" onClose={() => { if (!cleanupBusyRef.current) setConfirmCleanup(false); }}>
         <p>清理 {unusedMissingPaths.length} 个缺失且没有会话引用的目录登记？</p>
         <p className="small muted">仅移除 NoEnding 中的登记，不删除磁盘内容，项目本身保留。执行时会重新检查目录及会话引用。</p>
         <DialogActions>

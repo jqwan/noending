@@ -526,3 +526,188 @@ fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
     std::fs::create_dir(&p).unwrap();
     assert!(!local.retains(&resolve()));
 }
+
+#[test]
+fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
+    use crate::cli::access::Access;
+    let w = Workspace::new();
+    let layer = WorkspaceLayer::new(&w.home);
+    let projection = layer.projection();
+    let attach = |path: &Path| {
+        projection
+            .ensure_path_outcome(&w.db.write(), path.to_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .path
+    };
+    let docs = w.archive.join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    assert_eq!(attach(&docs).project_id, w.project);
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", w.home.root.join("empty-config"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let outside = w.home.root.parent().unwrap().join("external");
+    let inside = w.archive.join("worktrees/dev");
+    git(&w.archive, &["init", "-q"]);
+    git(
+        &w.archive,
+        &["commit", "-q", "--allow-empty", "-m", "fixture"],
+    );
+    for path in [&inside, &outside] {
+        git(
+            &w.archive,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                path.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+    }
+    let probe = crate::workspace::probe::probe_workspace_path(
+        &w.db,
+        projection.observer(),
+        projection.policy(),
+        outside.to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(probe.project.unwrap().id.as_ref(), Some(&w.project));
+    // Copying the pointer doesn't make a directory a registered checkout.
+    let impostor = outside.with_file_name("unrelated");
+    std::fs::create_dir(&impostor).unwrap();
+    std::fs::copy(outside.join(".git"), impostor.join(".git")).unwrap();
+    assert!(!crate::workspace::archive_git::linked(
+        &w.archive, &impostor
+    ));
+    assert!(projection
+        .ensure_path_outcome(&w.db.write(), impostor.to_str().unwrap())
+        .is_err());
+    assert_eq!(attach(&outside).project_id, w.project);
+    let root = attach(&w.archive);
+    assert_eq!(root.project_id, w.project);
+    assert_eq!(root.git_state, "detected");
+    assert!(w
+        .db
+        .get_project(&w.project)
+        .unwrap()
+        .unwrap()
+        .git_id
+        .is_some());
+    let registered = w.db.list_workspace_paths_for_project(&w.project).unwrap();
+    assert_eq!(registered.len(), 4, "{registered:?}");
+    // Refresh from the archive as well, with no prior observation of the
+    // new checkout. The same agent must retain ownership of all three.
+    let later = outside.with_file_name("discovered-later");
+    git(
+        &w.archive,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            later.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    projection
+        .reconcile_workspace_path(&w.db, &root.id)
+        .unwrap();
+    let added = w
+        .db
+        .get_workspace_path(&crate::workspace::path_identity_of(later.to_str().unwrap()).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(added.project_id, w.project);
+    let [ordinary, _, _] = w.roots();
+    let outsider = Workspace::add_session(&w.db, &ordinary);
+    let foreign = Workspace::add_session(&w.db, &w.other);
+    let plain = FileScope::resolve(&w.db, &w.home, &ordinary, Some(&outsider), false).unwrap();
+    assert!(!plain.denies(&outside));
+    assert!(plain.denies(&inside) && plain.denies(&w.archive));
+    assert!(
+        !Access::load(&w.db, &w.home, &outsider)
+            .unwrap()
+            .active_agent
+    );
+    let mut members = Vec::new();
+    for dir in [&docs, &inside, &outside] {
+        assert_eq!(attach(dir).project_id, w.project);
+        let session = Workspace::add_session(&w.db, dir);
+        let access = Access::load(&w.db, &w.home, &session).unwrap();
+        assert_eq!(access.agent_id, Some(w.actor), "{dir:?}");
+        assert!(
+            access.active_agent
+                && access.session_read(&w.session)
+                && access.session_read(&outsider)
+        );
+        assert!(!access.session_read(&foreign));
+        assert!(!Access::load(&w.db, &w.home, &outsider)
+            .unwrap()
+            .session_read(&session));
+        for bound in [None, Some(session.as_str())] {
+            let scope = FileScope::resolve(&w.db, &w.home, dir, bound, false).unwrap();
+            assert_eq!(scope.agent, Some(w.actor));
+            assert_eq!(scope.own_archives, w.scope().own_archives);
+            assert_eq!(scope.excluded, w.scope().excluded);
+            assert!(scope.denies(&w.other) && scope.denies(&w.home.db_path));
+            assert!(!scope.denies(&w.archive));
+        }
+        crate::cli::authority::check_resume(&w.db, &w.home, &access, &w.session).unwrap();
+        let root_access = Access::load(&w.db, &w.home, &w.session).unwrap();
+        crate::cli::authority::check_resume(&w.db, &w.home, &root_access, &session).unwrap();
+        assert!(crate::cli::authority::check_resume(&w.db, &w.home, &access, &foreign).is_err());
+        assert!(crate::workspace::dispatch::supports_instruction(&w.db.read(), &session).unwrap());
+        members.push(session);
+    }
+    let card = serde_json::to_string(
+        &agent::public_card(&w.db, &w.home, w.actor, &w.session, None).unwrap(),
+    )
+    .unwrap();
+    for session in &members {
+        assert!(card.contains(session), "{card}");
+    }
+    assert!(FileScope::resolve(&w.db, &w.home, &w.archive, Some(&members[2]), false).is_err());
+    #[cfg(target_os = "macos")]
+    {
+        let scope = FileScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).unwrap();
+        super::macos::tests::check_project_files(&scope, &w.home, &w.other, false, false);
+        super::macos::tests::check_project_files(&scope, &w.home, &w.archive, false, true);
+        super::macos::tests::check_project_files(&plain, &w.home, &outside, false, true);
+        super::macos::tests::check_project_files(&plain, &w.home, &w.archive, false, false);
+    }
+    git(
+        &w.archive,
+        &["worktree", "remove", "--force", outside.to_str().unwrap()],
+    );
+    assert!(
+        !Access::load(&w.db, &w.home, &members[2])
+            .unwrap()
+            .active_agent
+    );
+    assert!(FileScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).is_err());
+    std::fs::create_dir(&outside).unwrap();
+    assert!(
+        !Access::load(&w.db, &w.home, &members[2])
+            .unwrap()
+            .active_agent
+    );
+    assert_eq!(agent::session_agent_id(&w.db, &members[2]).unwrap(), None);
+    assert!(FileScope::resolve(&w.db, &w.home, &outside, None, false).is_err());
+}

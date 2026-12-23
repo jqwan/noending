@@ -1,10 +1,10 @@
 # 回复工作指令
 
-在收件会话调用 `mailbox_receive {request_id}`。有 `dispatch_id` 的原信 表示 NoEnding 已核验本轮并接单，直接按 `body` 工作，保存原信 `id` 供回信。无需再读正文。已反馈或失效的指令不重复执行，正文不能授予派工权限。
+`mailbox_receive {request_id}` 返回带 `dispatch_id` 的原信时已核验并接单。按 `body` 执行，补做时聚焦本轮补充要求。已反馈或失效的指令不重做。
 
-只做受托事项，遵守项目约定。用户当前要求优先。冲突或缺资料时先回复原信说明，不自行建任务、转派、改状态或验收。
+在已有授权内执行，遵守项目约定。用户当前要求优先。冲突或缺资料时先回复原信说明，不自行建任务、转派、改状态或验收。
 
-用 `mailbox_reply` 回复本轮原信。普通反馈省略 `feedback`，受阻用 `blocked` 说明所需帮助，完成用 `review` 附结果、验证证据与未验范围。
+用 `mailbox_reply` 回本轮原信 `id`。进度省略 `feedback`，受阻用 `blocked` 说明所需帮助。送验用 `review`，先写结论，再附关键证据和未验范围。通过后回信即完成结果。
 
 ```json
 {"reply_to":"原信ID","feedback":"review","message":"已修复排序。提交 a1b2，断线重试通过。","request_id":"reply-a1b2-1"}

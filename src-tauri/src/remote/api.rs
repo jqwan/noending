@@ -478,7 +478,7 @@ pub(super) fn dispatch(
                 .into_iter()
                 .filter(|p| p.visibility == "normal")
                 .map(|p| json!({"id":p.id,"name":p.name,"kind":p.kind,
-                    "path_count":p.path_count,"missing_path_count":p.missing_path_count,
+                    "is_agent":p.is_agent,"path_count":p.path_count,"missing_path_count":p.missing_path_count,
                     "last_activity_at":p.last_activity_at.unwrap_or(p.updated_at)}))
                 .collect::<Vec<_>>()))
         }

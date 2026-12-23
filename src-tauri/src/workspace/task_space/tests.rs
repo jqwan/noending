@@ -596,7 +596,14 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(dispatch::automatic::acknowledge(db, "technical", &d.message_id).unwrap());
     assert_eq!(phase("active"), accepted);
     let body = letter["body"].as_str().unwrap();
-    assert!(body.contains("须保留草稿"));
+    let requirements = "工作要求\n只检查重连，须保留草稿。";
+    assert!(body.ends_with(requirements));
+    assert!(!body.contains("本轮补充要求"));
+    let hint = letter["hint"].as_str().unwrap();
+    for rule in ["mailbox_reply", "feedback=review", "feedback=blocked"] {
+        assert!(hint.contains(rule));
+        assert!(!body.contains(rule));
+    }
     assert!(db.mailbox_unread_ids("technical").unwrap().is_empty());
     assert!(db.mailbox_arrivals(0).unwrap().is_empty());
     let ordinary = db
@@ -700,7 +707,10 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     dispatch::claim(db, &again, false).unwrap();
     dispatch::finish(db, &again.id, "delivered", "native").unwrap();
     let second = db.mailbox_read("technical", &again.message_id).unwrap();
-    assert!(second.body.contains("补测断网"));
+    assert_eq!(second.body.matches(requirements).count(), 1);
+    assert!(second
+        .body
+        .ends_with(&format!("{requirements}\n\n本轮补充要求\n补测断网")));
     assert_eq!(db.mailbox_unread_ids("technical").unwrap(), [ordinary.id]);
     assert!(db
         .reply_feedback(

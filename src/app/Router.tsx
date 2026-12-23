@@ -175,7 +175,7 @@ function renderRoute(
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;
     }
     case "project":
-      return <ProjectDetail key={route.projectId} projectId={route.projectId} initialTitle={route.initialTitle ?? projectDetailCache.get(route.projectId)?.project.name} navigate={navigate} entry={route.entry} fromAgents={route.fromAgents} />;
+      return <ProjectDetail key={route.projectId} projectId={route.projectId} initialTitle={route.initialTitle ?? projectDetailCache.get(route.projectId)?.project.name} navigate={navigate} fromAgents={route.fromAgents} />;
     case "agent-tools":
       return <AgentToolsView key={route.agent ?? "overview"} navigate={navigate} initialTool={route.agent} />;
     case "skills":

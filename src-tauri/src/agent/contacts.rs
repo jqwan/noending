@@ -28,40 +28,24 @@ pub(crate) fn valid_contact_directory(
     home: &NoEndingHome,
     session: &str,
 ) -> Result<bool> {
-    let Some((cwd, path_id, owner)) = conn
+    let Some((cwd, path_id)) = conn
         .query_row(
-            "SELECT s.cwd,s.workspace_path_id,a.agent_id FROM sessions s
-        JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
-        JOIN projects p ON p.id=a.project_id
-        JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
-        WHERE s.id=?1 AND s.archived_at IS NULL AND p.visibility='normal'",
+            "SELECT s.cwd,s.workspace_path_id FROM sessions s
+         JOIN workspace_paths w ON w.id=s.workspace_path_id
+         JOIN projects p ON p.id=w.project_id
+         WHERE s.id=?1 AND s.archived_at IS NULL AND p.visibility='normal' AND s.cwd IS NOT NULL",
             [session],
-            |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?
     else {
         return Ok(false);
     };
-    let Some(path) = crate::storage::workspace::get_workspace_path_conn(conn, &path_id)? else {
-        return Ok(false);
-    };
-    let Ok(owner) = Uuid::parse_str(&owner) else {
-        return Ok(false);
-    };
-    if path_id != profiles::archive_path_id(home, owner)? || cwd.is_none() {
-        return Ok(false);
-    }
-    Ok(profiles::validate_directory(home, &path)
-        .is_ok_and(|root| contact_cwd_matches(cwd.as_deref(), &path_id, &root)))
+    Ok(ContactProfile::load(conn, home, &path_id)?
+        .is_some_and(|profile| profile.matches(Some(&cwd))))
 }
 
-// Validate each archive once per personal mailbox directory, then check each
+// Validate each member directory once per personal mailbox directory, then check each
 // session's actual cwd against that same registration. Never expose the root.
 pub(crate) struct ContactProfile {
     path: WorkspacePath,
@@ -77,8 +61,22 @@ impl ContactProfile {
         let Some(path) = crate::storage::workspace::get_workspace_path_conn(conn, path_id)? else {
             return Ok(None);
         };
-        let Ok(root) = profiles::validate_directory(home, &path) else {
+        let Some((owner, archive)) = profiles::registered_path_conn(conn, &path.project_id)? else {
             return Ok(None);
+        };
+        if archive.id != profiles::archive_path_id(home, owner)? {
+            return Ok(None);
+        }
+        let Ok(root) = profiles::validate_directory(home, &archive) else {
+            return Ok(None);
+        };
+        let root = if archive.id == path.id {
+            root
+        } else {
+            let Some(actual) = profiles::validate_member_path(home, &path, &archive, &root) else {
+                return Ok(None);
+            };
+            actual
         };
         Ok(Some(Self { path, root }))
     }
@@ -97,16 +95,34 @@ fn contact_cwd_matches(cwd: Option<&str>, path_id: &str, root: &Path) -> bool {
 }
 
 pub(super) fn sessions(
+    home: &NoEndingHome,
     conn: &Connection,
     path: &WorkspacePath,
     root: &Path,
 ) -> Result<Vec<Session>> {
-    let mut rows = Db::sessions_for_path_conn(conn, &path.id)?;
-    rows.retain(|s| {
-        !s.is_archived()
-            && s.project_id.as_deref() == Some(&path.project_id)
-            && contact_cwd_matches(s.cwd.as_deref(), &path.id, root)
-    });
+    let mut rows = Vec::new();
+    for member in
+        crate::storage::workspace::list_workspace_paths_for_project_conn(conn, &path.project_id)?
+    {
+        let target = if member.id == path.id {
+            root.to_owned()
+        } else {
+            let Some(actual) = profiles::validate_member_path(home, &member, path, root) else {
+                continue;
+            };
+            actual
+        };
+        rows.extend(
+            Db::sessions_for_path_conn(conn, &member.id)?
+                .into_iter()
+                .filter(|s| {
+                    !s.is_archived()
+                        && s.project_id.as_deref() == Some(&path.project_id)
+                        && (member.id == path.id || s.cwd.is_some())
+                        && contact_cwd_matches(s.cwd.as_deref(), &member.id, &target)
+                }),
+        );
+    }
     Ok(rows)
 }
 
@@ -179,7 +195,7 @@ pub(crate) fn public_card(
     let (sessions, access) = {
         let conn = db.read();
         let tx = conn.unchecked_transaction()?;
-        let sessions = sessions(&tx, &path, &root)?;
+        let sessions = sessions(home, &tx, &path, &root)?;
         if sessions.is_empty() {
             return Ok(Some(result));
         }

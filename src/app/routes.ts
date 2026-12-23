@@ -15,8 +15,6 @@ export type WorkstreamScope = "unarchived" | "archived";
 export type SessionEntry = "conversation";
 
 
-/** 智能体项目的子页，省略即项目详情。 */
-export type ProjectEntry = "agent";
 export type TemplateTab = "schedule-templates" | "agent-templates";
 
 export type LinkedRoute = { view: "linked"; origin: string; target: import("../features/workspaces/clients").Destination };
@@ -51,7 +49,7 @@ export type Route =
   | { view: "templates"; tab: TemplateTab }
   | { view: "schedule-template"; templateId: string; initialTitle?: string }
   | { view: "agent-template"; templateId: string; initialTitle?: string }
-  | { view: "project"; projectId: string; initialTitle?: string; entry?: ProjectEntry; fromAgents?: boolean }
+  | { view: "project"; projectId: string; initialTitle?: string; fromAgents?: boolean }
   | { view: "settings"; action?: "background" };
 
 export function withoutAction(route: Route): Route {

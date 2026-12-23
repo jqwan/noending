@@ -249,7 +249,8 @@ fn read_schedule(row: &rusqlite::Row<'_>) -> Result<Schedule> {
 pub(crate) fn active_session(conn: &Connection, session: &str) -> Result<bool> {
     let active: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions s
-         LEFT JOIN project_agents a ON a.workspace_path_id=s.workspace_path_id
+         LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id
+         LEFT JOIN project_agents a ON a.project_id=wp.project_id
          LEFT JOIN projects p ON p.id=a.project_id
          WHERE s.id=?1 AND s.archived_at IS NULL
            AND (a.agent_id IS NULL OR p.visibility='normal'))",

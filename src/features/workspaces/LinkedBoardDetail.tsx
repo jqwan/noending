@@ -49,7 +49,7 @@ export default function LinkedBoardDetail({ route: { target }, source, navigate 
       const agent = source.agents.find(a => target.kind === "agent" ? a.id === target.id : a.project_id === target.id);
       const id = target.kind === "agent" ? agent?.project_id : target.id;
       const project = source.projects.find(p => p.id === id);
-      if (project) return <LinkedProject key={key} project={project} agent={agent} agentView={target.kind === "agent"} {...props} />;
+      if (project) return <LinkedProject key={key} project={project} agent={agent} {...props} />;
     }
   }
   return <div className="main">
@@ -61,28 +61,24 @@ export default function LinkedBoardDetail({ route: { target }, source, navigate 
   </div>;
 }
 
-function LinkedProject({ project, source, open, agent, agentView }: Pick<Detail, "source" | "open"> & {
-  project: Project; agent?: Agent; agentView: boolean;
+function LinkedProject({ project, source, open, agent }: Pick<Detail, "source" | "open"> & {
+  project: Project; agent?: Agent;
 }) {
+  const agentView = Boolean(agent || project.is_agent);
   const sessions = source.sessions.filter(s => s.project_id === project.id);
   const tasks = agentView ? [] : source.tasks.filter(t => t.project_ids?.includes(project.id));
   const online = source.state === "online";
   return <DetailPanelProvider kind="project" temporaryDrawer>
     <div className="main project-detail detail-page">
       <PageHeader title={agentView && agent ? agent.name : project.name} icon={<Icon name={agentView ? "spark" : "project"} />}
-        navigation={agent && <div className="settings-seg icon-seg" role="group" aria-label="项目子页">
-          <button className={agentView ? "" : "on"} aria-pressed={!agentView} aria-label="项目详情" title="项目详情"
-            onClick={() => !agentView || open({ kind: "project", id: project.id, title: project.name })}><Icon name="project" /></button>
-          <button className={agentView ? "on" : ""} aria-pressed={agentView} aria-label="智能体详情" title="智能体详情"
-            onClick={() => agentView || open({ kind: "agent", id: agent.id, title: agent.name })}><Icon name="spark" /></button>
-        </div>} actions={<DeviceMark {...source} />} />
+        actions={<DeviceMark {...source} />} />
       <DetailLayout panel={<>
         {(!agentView || project.last_activity_at) && <DetailSection sectionId={agentView ? "agent-archive" : "properties"} label={agentView ? "档案" : "属性"}
           title={<><Icon name={agentView ? "folder" : "info"} />{agentView ? "档案" : "属性"}</>}>
           <DetailFields>
             {!agentView && <Field label="类型与状态"><div className="row detail-field-badges">
                 {project.kind && <span className={project.kind === "git" ? "badge accent" : "badge"}>{projectKindLabels[project.kind as ProjectKind]}</span>}
-                {agent && <span className="badge accent">智能体</span>}<span className="badge">未归档</span>
+                <span className="badge">未归档</span>
               </div></Field>}
             {project.last_activity_at && <Field label="最近活跃时间">{formatDateTime(project.last_activity_at)}</Field>}
           </DetailFields>

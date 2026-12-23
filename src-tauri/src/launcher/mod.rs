@@ -631,6 +631,7 @@ fn compute_state_fingerprint_with_runtime(
             });
         archive_launch_identity(
             db,
+            workspace.home_root.as_deref(),
             logical
                 .as_deref()
                 .and_then(std::path::Path::to_str)
@@ -714,35 +715,38 @@ fn compute_state_fingerprint_with_runtime(
     ))
 }
 
-fn archive_launch_identity(db: &Db, cwd: Option<&str>) -> Result<Option<(uuid::Uuid, String)>> {
+fn archive_launch_identity(
+    db: &Db,
+    home_root: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<Option<(uuid::Uuid, String)>> {
     let Some(cwd) = cwd else {
         return Ok(None);
     };
     let Some(path_id) = crate::workspace::path_identity_of(cwd) else {
         return Ok(None);
     };
-    let Some((agent_id, id)) =
-        crate::storage::agent_profiles::registration_for_path(&db.read(), &path_id)?
+    let conn = db.read();
+    let Some(member) = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)? else {
+        return Ok(None);
+    };
+    let id = member.project_id;
+    let Some((agent_id, _)) = crate::storage::agent_profiles::registration_for_project(&conn, &id)?
     else {
         return Ok(None);
     };
-    if db
-        .get_project(&id)?
-        .is_some_and(|project| project.visibility != "normal")
+    if !crate::storage::workspace::get_project_conn(&conn, &id)?
+        .is_some_and(|p| p.visibility == "normal")
     {
         return Err(other("已归档智能体不能开始新会话"));
     }
-    let directory = std::path::Path::new(cwd);
-    if !directory.parent().is_some_and(|parent| {
-        std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir())
-            || parent.parent().is_some_and(|root| {
-                parent.ends_with("agents")
-                    && crate::workspace::vault::physical(root, std::path::Path::new("agents"))
-                        == root.join("vault/agents")
-            })
-    }) || !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
+    let home = home_root
+        .and_then(|root| crate::workspace::home::NoEndingHome::new(root, None))
+        .ok_or_else(|| other("无法核实智能体档案位置"))?;
+    if !crate::agent::ContactProfile::load(&conn, &home, &path_id)?
+        .is_some_and(|p| p.matches(Some(cwd)))
     {
-        return Err(other("智能体档案目录不可用，请先在详情页修复"));
+        return Err(other("智能体工作目录不可用，请先在详情页核实"));
     }
     Ok(Some((agent_id, id)))
 }

@@ -75,7 +75,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   const scopeRoute = (scope: "unarchived" | "archived"): Route => ({ view: "projects", scope, ...(agentOnly && { agentOnly }) });
   const openProject = (id: string, name: string) => navigate({
     view: "project", projectId: id, initialTitle: name,
-    ...(agentOnly && { entry: "agent", fromAgents: true }),
+    ...(agentOnly && { fromAgents: true }),
   });
   const [deleteTarget, setDeleteTarget] = useState<LifecycleProject | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -139,14 +139,15 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   };
 
   const scopedCards = useMemo(() => cards?.filter(c => c.visibility === (archivedMode ? "archived" : "normal")
-    && (!agentOnly || c.is_agent)) ?? null, [cards, archivedMode, agentOnly]);
+    && Boolean(c.is_agent) === agentOnly) ?? null, [cards, archivedMode, agentOnly]);
   const candidates = useMemo(() => {
     if (!scopedCards) return null;
     if (agentOnly) return scopedCards;
     return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
   }, [scopedCards, agentOnly, filter, kindFilter]);
-  const directory = useLinkedItems(agentOnly ? "agent" : "project");
-  const linked = archivedMode ? [] : directory.filter(item => {
+  const remote = useLinkedItems(agentOnly ? "agent" : "project");
+  const directory = archivedMode ? [] : remote.filter(item => agentOnly || !item.isAgent);
+  const linked = directory.filter(item => {
     if (!agentOnly) {
       if (kindFilter !== "all" && item.project?.kind !== kindFilter) return false;
       const missing = item.project?.missing_path_count;
@@ -181,6 +182,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
     }
   };
 
+  const total = (scopedCards?.length ?? 0) + directory.length;
   const scrollRef = useViewScroll(`${board}.scroll`, scopedCards !== null);
 
   return (
@@ -275,7 +277,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
             {list !== null && (
               <span className="muted small">
                 {hasFilters
-                  ? `显示 ${list.length + linked.length} / 共 ${(scopedCards?.length ?? 0) + (archivedMode ? 0 : directory.length)} 项`
+                  ? `显示 ${list.length + linked.length} / 共 ${total} 项`
                   : `共 ${list.length + linked.length} 项`}
               </span>
             )}
@@ -313,13 +315,13 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
             <button className="btn small" style={{ marginTop: 8 }} onClick={refresh}>重试</button>
           </div>
         )}
-        {list !== null && list.length + linked.length === 0 && !!scopedCards?.length && (
+        {list !== null && list.length + linked.length === 0 && total > 0 && (
           <EmptyState
             title={`没有匹配的${label}`}
             hint="换个关键词，或把筛选切回「全部」。"
           />
         )}
-        {scopedCards?.length === 0 && !linked.length && (
+        {scopedCards !== null && total === 0 && (
           <EmptyState
             title={archivedMode ? `没有已归档${label}` : `还没有${label}`}
             hint={archivedMode ? `归档的${label}会显示在这里。` : agentOnly ? undefined : "添加目录、打开会话或给任务添加工作路径后，项目会出现在这里。"}
@@ -353,7 +355,6 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
                   <div className="project-list-title" title={c.name}>
                     <Icon name={c.is_agent ? "spark" : "project"} />
                     <span>{c.name}</span>
-                    {!agentOnly && c.is_agent && <span className="badge accent">智能体</span>}
                     {!agentOnly && c.missing_path_count > 0 && isProjectAllPathsMissing(c) && (
                       <span className="badge warn">全部目录缺失</span>
                     )}
@@ -430,7 +431,6 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
           aria-label={card.name} onClick={onOpen}>
           <Icon name={card.is_agent ? "spark" : "project"} />
           <span className="truncate">{card.name}</span>
-          {!agentOnly && card.is_agent && <span className="badge accent">智能体</span>}
         </button>
         {!agentOnly && card.missing_path_count > 0 && isProjectAllPathsMissing(card) && (
           <div className="ws-card-side">

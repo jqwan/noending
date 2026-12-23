@@ -21,7 +21,7 @@ const cases: { entry: NavigationItem; route: Route }[] = [
   { entry: item({ kind: "workstream", ref_id: "w", title: "Task", hint: "", agent: null, archived: true }), route: { view: "workstream", workstreamId: "w", initialTitle: "Task" } },
   { entry: item({ kind: "session", ref_id: "s", title: "Conversation", hint: "/repo" }), route: { view: "session", sessionId: "s", initialTitle: "Conversation", initialTool: "codex" } },
   { entry: item({ kind: "skill", ref_id: "review", title: "Review Skill", hint: "Code review helper", agent: null }), route: { view: "skill", resourceId: "review", initialTitle: "Review Skill" } },
-  { entry: item({ kind: "agent", ref_id: "ap", title: "Mom", agent: null }), route: { view: "project", projectId: "ap", initialTitle: "Mom", entry: "agent", fromAgents: true } },
+  { entry: item({ kind: "agent", ref_id: "ap", title: "Mom", agent: null }), route: { view: "project", projectId: "ap", initialTitle: "Mom", fromAgents: true } },
   { entry: item({ kind: "schedule_template", ref_id: "schedule", title: "Daily check", agent: null }), route: { view: "schedule-template", templateId: "schedule", initialTitle: "Daily check" } },
   { entry: item({ kind: "package", ref_id: "package", title: "Toolkit", agent: null }), route: { view: "package", packageId: "package", initialTitle: "Toolkit" } },
 ];

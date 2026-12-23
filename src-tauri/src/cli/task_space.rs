@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 #[allow(dead_code)]
 struct CreateItem {
     title: String,
+    /// Work order scope, deliverable and acceptance criteria. NoEnding provides reply instructions.
     description: Option<String>,
 }
 
@@ -82,7 +83,7 @@ operations! {
     "task_close","Record a verified delivery conclusion after review and resolution of outstanding dispatches.",true,true,TaskClose {
         task_id:String,version:i64,conclusion:String
     };
-    "item_create","Create a separately reviewable item on a task you lead.",true,true,ItemCreate {
+    "item_create","Create an item on a task you lead. Describe scope, deliverable and acceptance criteria. NoEnding supplies reply instructions.",true,true,ItemCreate {
         task_id:String,title:String,description:Option<String>
     };
     "item_update","Edit title or description at the current revision. Use active to start or reopen, or cancelled with a reason in text. Use task_review to complete an item.",true,true,ItemUpdate {
@@ -92,7 +93,7 @@ operations! {
     "task_assign","As lead, pass item_id with a linked ordinary project_id for automatic assignment (optional tool and exclude_session_ids) or session_id for any eligible target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_review","After confirming work has stopped, use the latest reply_id to approve or return the round to the original session. For your own work use revision and approved=true without reply_id. Omit text for a delegated approval. For rework, text is the next order. For self-completion, text is the item conclusion.",true,true,TaskReview {
+    "task_review","Confirm work has stopped. Use the latest reply_id to approve without text or return to the same session. For rework, text adds only remaining gaps and checks to the existing requirements. For self-completion use revision, approved=true and a conclusion in text without reply_id.",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:Option<String>,revision:Option<i64>,approved:bool,text:Option<String>
     };
     "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {

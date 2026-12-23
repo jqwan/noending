@@ -71,7 +71,7 @@ function card(over: Partial<ProjectCardData> = {}): ProjectCardData {
 }
 
 describe("Projects Board", () => {
-  it("opens project and agent details for the same project from cards and lists", async () => {
+  it("keeps agent projects exclusively on the agent board in both views", async () => {
     const role = card({ id: "role-project", name: "Ned", is_agent: true });
     vi.mocked(api.listProjectCards).mockResolvedValue([role, card()]);
     const unfiltered = render(<ProjectsView navigate={navigate} />);
@@ -79,10 +79,10 @@ describe("Projects Board", () => {
     expect(api.getProjectDetail).not.toHaveBeenCalled();
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
-      const project = screen.getByRole("button", { name: /^Ned/ });
-      expect(within(project).getByText("智能体").tagName).toBe("SPAN");
-      fireEvent.click(project);
-      expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name });
+      expect(screen.queryByText("Ned")).toBeNull();
+      expect(screen.getByText("共 1 项")).toBeTruthy();
+      fireEvent.click(screen.getByText("NoEnding"));
+      expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p-1", initialTitle: "NoEnding" });
     }
     unfiltered.unmount();
 
@@ -91,7 +91,7 @@ describe("Projects Board", () => {
     expect(screen.queryByRole("button", { name: "打开 Ned" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: /^Ned/ }));
     expect(screen.queryByText("NoEnding")).toBeNull();
-    expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, entry: "agent", fromAgents: true });
+    expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: role.id, initialTitle: role.name, fromAgents: true });
     for (const view of ["卡片视图", "列表视图"]) {
       fireEvent.click(screen.getByRole("button", { name: view }));
       fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
@@ -137,7 +137,7 @@ describe("Projects Board", () => {
     fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
     expect(screen.getByText("写入 AGENTS.md")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, entry: "agent", fromAgents: true }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, fromAgents: true }));
     expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });
 
     const second = { ...project, id: "empty-project", name: "空档案" };
@@ -146,7 +146,7 @@ describe("Projects Board", () => {
     expect(screen.getByRole("button", { name: "智能体模板：空模板" })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "名称" }), { target: { value: second.name } });
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
-    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: second.id, initialTitle: second.name, entry: "agent", fromAgents: true }));
+    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: second.id, initialTitle: second.name, fromAgents: true }));
     expect(api.createAgentProfile).toHaveBeenLastCalledWith({ name: second.name });
   });
 
@@ -233,7 +233,7 @@ describe("Projects Board", () => {
   it("kind_filter_separates_git_single_directories_and_default_chats", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
       card({ id: "p-1", name: "Git Project", kind: "git", purpose: "chat" }),
-      card({ id: "p-2", name: "Normal Directory", kind: "single_directory", is_agent: true }),
+      card({ id: "p-2", name: "Normal Directory", kind: "single_directory" }),
       card({ id: "p-3", name: "Renamed Chats", kind: "directory_group", purpose: "chat" }),
     ]);
     render(<ProjectsView navigate={navigate} />);
@@ -395,8 +395,7 @@ describe("Projects Board", () => {
     expect((row("Empty").getByRole("button", { name: "永久删除项目" }) as HTMLButtonElement).disabled).toBe(false);
     expect((row("Occupied").getByRole("button", { name: "永久删除项目" }) as HTMLButtonElement).disabled).toBe(true);
     expect(row("Chat").queryByRole("button", { name: "永久删除项目" })).toBeNull();
-    expect((row("Assistant").getByRole("button", { name: "永久删除项目" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(row("Assistant").getByText("智能体")).toBeTruthy();
+    expect(screen.queryByText("Assistant")).toBeNull();
     // Confirmation is required for single-item delete; delegates to root modal.
     fireEvent.click(row("Empty").getByRole("button", { name: "永久删除项目" }));
     expect(screen.getByText("确定永久删除 「Empty」？")).toBeTruthy();
@@ -407,11 +406,9 @@ describe("Projects Board", () => {
     // Confirmation is required; bulk deletion excludes occupied and built-in projects.
     fireEvent.click(screen.getByRole("button", { name: "删除全部" }));
     expect(api.deleteProjectPermanently).not.toHaveBeenCalled();
-    expect(screen.getByText(/档案目录及其中的文件也会永久删除/)).toBeTruthy();
+    expect(screen.queryByText(/档案目录及其中的文件也会永久删除/)).toBeNull();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^永久删除$/ })); });
-    expect(api.deleteProjectPermanently).toHaveBeenCalledTimes(2);
-    expect(api.deleteProjectPermanently).toHaveBeenCalledWith("empty");
-    expect(api.deleteProjectPermanently).toHaveBeenCalledWith("agent");
+    expect(vi.mocked(api.deleteProjectPermanently).mock.calls).toEqual([["empty"]]);
   });
 
 });
@@ -459,13 +456,16 @@ it("keeps projects separate in both board modes even when repository and project
   const origin = "https://desk.test.ts.net";
   const peer = createMobileApi(<T,>(path: string) => Promise.resolve((path === "/status"
     ? { authorized: true, device_id: "peer" }
-    : path === "/projects" ? [{ id: "p-1", name: "别名", repository_key }] : []) as T), origin);
+    : path === "/projects" ? [{ id: "p-1", name: "别名", repository_key }, { id: "a", name: "远程档案" }]
+    : path === "/agents" ? [{ id: "agent", project_id: "a", name: "远程智能体" }] : []) as T), origin);
   render(<LinkedProvider sources={[{ name: "desk", origin, api: peer, memory: createMemory() }]}>
     <ProjectsView navigate={navigate} />
   </LinkedProvider>);
   await screen.findByText("别名");
   for (const mode of ["卡片视图", "列表视图"]) {
     fireEvent.click(screen.getByRole("button", { name: mode }));
+    expect(screen.queryByText("远程档案")).toBeNull();
+    expect(screen.getByText("共 2 项")).toBeTruthy();
     expect(screen.queryByRole("region", { name: /同一仓库/ })).toBeNull();
     fireEvent.click(screen.getByText("别名"));
     expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "project", id: "p-1", title: "别名" } });

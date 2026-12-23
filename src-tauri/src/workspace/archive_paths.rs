@@ -36,6 +36,11 @@ pub(crate) fn observation(policy: &dyn WorkspacePolicy, raw: &str) -> Option<Wor
                 .into_owned()
         })
         .unwrap_or(path);
+    // A registered archive can host its own Git repository. Keep storage
+    // internals on the path-only resolver, including vault and runtime files.
+    if super::archive_git::probe_candidate(policy, &path) {
+        return None;
+    }
     Some(WorkspaceObservation {
         path_id: path_identity(&path),
         exists: policy.exists_on_disk(&path),

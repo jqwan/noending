@@ -38,6 +38,7 @@
 //! * Git detection runs *after* the database opens, in Workspace Reconcile —
 //!   never inside schema initialization, and never while holding the DB mutex.
 
+pub(crate) mod archive_git;
 pub(crate) mod archive_paths;
 pub(crate) mod dispatch;
 pub mod files;

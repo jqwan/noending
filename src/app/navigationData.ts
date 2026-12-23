@@ -99,7 +99,7 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
   }
   if (route.view === "project") {
     const ready = (detail: ProjectDetailData, initialTitle = detail.project.name) => {
-      return { ...route, initialTitle };
+      return { ...route, initialTitle, ...(detail.agent && { fromAgents: true }) };
     };
     const cached = projectDetailCache.get(route.projectId);
     if (cached) return ready(cached, route.initialTitle);

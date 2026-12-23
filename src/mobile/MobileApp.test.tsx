@@ -22,7 +22,7 @@ function mock(initial = authorized) {
     sendMessage: vi.fn(async () => ({ session_id: "a" })),
     resume: vi.fn(async () => ({ session_id: "a", already_live: false })),
     receipt: vi.fn(async () => { throw new MobileError("未找到请求", 404); }),
-    projects: vi.fn(async () => [{ id: "p", name: "测试项目" }]),
+    projects: vi.fn(async () => [{ id: "p", name: "测试项目" }, { id: "agent-p", name: "智能体档案", is_agent: true }]),
     project: vi.fn(async () => ({ id: "p", name: "测试项目" })),
     tasks: vi.fn(async () => [{ id: "t", title: "测试任务", description: "任务说明" }]),
     task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", status: "completed" as const, conclusion: "验证通过" }] })),
@@ -112,9 +112,11 @@ it("navigates read-only projects/tasks and does not display old session response
   await waitFor(() => expect(api.history).toHaveBeenCalled());
   fireEvent.click(screen.getByRole("button", { name: "返回" }));
   fireEvent.click(await screen.findByRole("button", { name: "项目" }));
-  fireEvent.click(await screen.findByRole("button", { name: /测试项目/ }));
+  const project = await screen.findByRole("button", { name: /测试项目/ });
+  expect(screen.queryByText("智能体档案")).toBeNull();
+  fireEvent.click(project);
   fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
-  await screen.findByText("完成结论 · 验证通过");
+  await screen.findByText("完成结果 · 验证通过");
   await act(async () => finish(page([message(1, "不应串进任务的消息")])));
   expect(screen.queryByText("不应串进任务的消息")).toBeNull();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();

@@ -145,7 +145,14 @@ pub fn probe_workspace_path(
                 let family_project = match &observation.git {
                     GitDetection::Detected { common_dir, .. } => {
                         let common = resolve_common_dir(common_dir);
-                        if common.is_empty() {
+                        if let Some(owner) = super::archive_git::owner(
+                            &conn,
+                            policy,
+                            &observation.git,
+                            &observation.canonical_path,
+                        )? {
+                            Some(owner)
+                        } else if common.is_empty() {
                             None
                         } else {
                             find_git_identity_by_common_dir_conn(&conn, &common)?

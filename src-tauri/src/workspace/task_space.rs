@@ -44,12 +44,10 @@ pub(super) fn local_agent(c: &Connection, s: &str) -> Result<Option<String>> {
     let Some(id) = agent::session_agent_id_conn(c, s)? else {
         return Ok(None);
     };
-    let Some(home) = c
-        .path()
-        .and_then(|p| crate::storage::storage_home_root(std::path::Path::new(p)))
-        .and_then(|p| p.to_str())
-        .and_then(|p| super::home::NoEndingHome::new(p, None))
-    else {
+    let archive = c.query_row(
+        "SELECT w.canonical_path FROM project_agents a JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE a.agent_id=?1",
+        [id.to_string()], |row| row.get::<_,String>(0))?;
+    let Some(home) = agent::registered_home(c, &archive) else {
         return Ok(None);
     };
     let valid = agent::valid_contact_directory(c, &home, s)?;

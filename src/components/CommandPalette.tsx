@@ -64,7 +64,7 @@ function destination(item: NavigationItem): Route | null {
     case "workstream": return { view: "workstream", workstreamId: item.ref_id, initialTitle: item.title };
     case "session": return { view: "session", sessionId: item.ref_id, initialTitle: item.title, initialTool: item.agent ?? undefined };
     case "agent_tool": return item.agent ? { view: "agent-tools", agent: item.agent } : null;
-    case "agent": return { view: "project", projectId: item.ref_id, initialTitle: item.title, entry: "agent", fromAgents: true };
+    case "agent": return { view: "project", projectId: item.ref_id, initialTitle: item.title, fromAgents: true };
     case "schedule_template": return { view: "schedule-template", templateId: item.ref_id, initialTitle: item.title };
     case "package": return { view: "package", packageId: item.ref_id, initialTitle: item.title };
     case "skill": return { view: "skill", resourceId: item.ref_id, initialTitle: item.title };

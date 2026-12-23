@@ -94,8 +94,8 @@ pub(super) fn read(
     let mut agents = BTreeSet::new();
     let mut details = Details::new();
     let mut stmt = tx.prepare(
-        "SELECT a.agent_id,a.workspace_path_id,s.id,s.cwd,s.agent_tool,coalesce(s.last_activity_at,s.started_at),s.root_native_session_id
-         FROM project_agents a JOIN workspace_paths w ON w.id=a.workspace_path_id AND w.project_id=a.project_id
+        "SELECT a.agent_id,w.id,s.id,s.cwd,s.agent_tool,coalesce(s.last_activity_at,s.started_at),s.root_native_session_id
+         FROM project_agents a JOIN workspace_paths w ON w.project_id=a.project_id
          JOIN projects p ON p.id=a.project_id JOIN sessions s ON s.workspace_path_id=w.id
          WHERE p.visibility='normal' AND s.archived_at IS NULL ORDER BY a.agent_id,s.id")?;
     let mut rows = stmt.query([])?;
@@ -110,14 +110,10 @@ pub(super) fn read(
             continue;
         }
         let id = Uuid::parse_str(&raw).map_err(|_| invalid())?;
-        if let std::collections::btree_map::Entry::Vacant(e) = profiles.entry(id) {
-            e.insert(if agent::archive_path_id(home, id)? == path {
-                agent::ContactProfile::load(&tx, home, &path)?
-            } else {
-                None
-            });
+        if let std::collections::btree_map::Entry::Vacant(e) = profiles.entry(path.clone()) {
+            e.insert(agent::ContactProfile::load(&tx, home, &path)?);
         }
-        let Some(profile) = &profiles[&id] else {
+        let Some(profile) = &profiles[&path] else {
             continue;
         };
         if !profile.matches(row.get::<_, Option<String>>(3)?.as_deref()) {

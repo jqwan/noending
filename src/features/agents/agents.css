@@ -1,11 +1,5 @@
 .agent-document-body { overflow-wrap: anywhere; }
 
-.agent-detail-sections:not([hidden]) {
-  display: flex;
-  flex-direction: column;
-  gap: inherit;
-}
-
 .instructions-editor {
   display: flex;
   flex-direction: column;
@@ -22,15 +16,3 @@
 .notice .agent-editor-actions {
   margin-top: var(--space-sm);
 }
-
-.agent-card-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  min-width: 0;
-}
-.agent-card-name { justify-content: space-between; }
-.agent-card-name strong { overflow-wrap: anywhere; font-size: var(--font-size-section); }
-.agent-card .agent-card-id { color: var(--text-secondary); padding-inline: var(--space-xs); }
-.agent-card-id .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }

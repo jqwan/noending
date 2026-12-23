@@ -105,7 +105,7 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Render once per read, never in the stored body or a delivery receipt.
 fn reply_hint(dispatch: bool) -> &'static str {
     if dispatch {
-        "按已有授权处理。对 reply_required=true 的信，用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。派工遵循 guide=execution，不转派，送验填 feedback=review，受阻填 feedback=blocked。"
+        "按已有授权处理。reply_required=true 用 mailbox_reply {reply_to:id,message} 回原信。派工按 guide=execution，不转派。送验用 feedback=review 附结论和证据，受阻用 feedback=blocked 说明缺口。"
     } else {
         "按已有授权处理。对 reply_required=true 的信，用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。仅追问时要求对方再回复。"
     }

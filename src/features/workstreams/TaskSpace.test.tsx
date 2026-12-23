@@ -103,7 +103,7 @@ it("completes self-managed work with only the inspected revision and a nonempty 
   const form=within(screen.getByRole("dialog",{name:"完成自办事项"}));
   const submit=form.getByRole("button",{name:"确认完成"});
   expect(submit).toHaveProperty("disabled",true);
-  fireEvent.change(form.getByRole("textbox",{name:"完成结论"}),{target:{value:"核实通过"}});
+  fireEvent.change(form.getByRole("textbox",{name:"完成结果"}),{target:{value:"核实通过"}});
   ui.rerender(<TaskFlow task={{...task,items:[{...item,revision:5}]}} navigate={vi.fn()}/>);
   fireEvent.click(submit);
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_review",
@@ -186,7 +186,8 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   log.getByText("异常 · 执行会话离线");
   expect(log.queryByText(/继续等待/)).toBeNull();
   expect(log.getByRole("button", {name:/第 1 轮，已接单/, expanded:true})).toBe(toggle);
-  expect(log.getByText(/接单时间/).getAttribute("datetime")).toBe(accepted.accepted_at);
+  fireEvent.click(log.getByRole("button", { name: "投递记录", expanded: false }));
+  expect(log.getByText("接单").querySelector("time")?.dateTime).toBe(accepted.accepted_at);
 
   ui.rerender(view({ ...accepted, feedback: "replied" }));
   log.getByRole("button", {name:/第 1 轮，待验收/, expanded:true});
@@ -200,6 +201,11 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   log.getByRole("button", {name:/第 1 轮，投递失败/});
   log.getByText("异常 · 没有可用会话");
   expect(log.queryByText(/自动分配中/)).toBeNull();
+  ui.rerender(view({ delivery: "failed", proof: "执行端未写入原信" }));
+  log.getByText("执行端未写入原信");
+  ui.rerender(view({ delivery: "uncertain", proof: "peer_conflict" }));
+  log.getByText(/远程设备的投递记录不一致/);
+  expect(log.queryByText("peer_conflict")).toBeNull();
   ui.rerender(view({ ...accepted, delivery: "revoked", active: false, target_session_id: null }));
   log.getByRole("button", {name:/第 1 轮，已撤销/});
   expect(log.queryByText(/自动分配中|已接单|执行会话离线/)).toBeNull();

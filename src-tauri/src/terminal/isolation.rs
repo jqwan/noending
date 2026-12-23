@@ -72,22 +72,6 @@ fn directory_stamp(path: &Path) -> Result<(u64, u64)> {
     }
 }
 
-fn registered_location(raw: &Path, path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    for alias in ["/tmp", "/var", "/etc"] {
-        if let Ok(suffix) = raw.strip_prefix(alias) {
-            return Path::new("/private").join(&alias[1..]).join(suffix) == path;
-        }
-    }
-    #[cfg(windows)]
-    return crate::workspace::is_within(&raw.to_string_lossy(), &path.to_string_lossy())
-        && crate::workspace::is_within(&path.to_string_lossy(), &raw.to_string_lossy());
-    #[cfg(not(windows))]
-    {
-        raw == path
-    }
-}
-
 impl FileScope {
     pub(super) fn resolve(
         db: &Db,
@@ -118,7 +102,9 @@ impl FileScope {
                     if path != crate::workspace::vault::physical(&home_root, relative) {
                         return None;
                     }
-                } else if path.starts_with(&home_root) || !registered_location(raw, &path) {
+                } else if path.starts_with(&home_root)
+                    || !crate::agent::registered_location(raw, &path)
+                {
                     return None;
                 }
                 if !raw.starts_with(&home.root)
@@ -165,9 +151,7 @@ impl FileScope {
                     .ok_or_else(|| other("会话已归档或没有当前项目的终端启动权限。"))?;
                 crate::agent::session_agent_id_conn(&read, id)?
             }
-            None => registration
-                .filter(|agent| real_directory(Path::new(&agent.path)).as_ref() == Some(&cwd))
-                .map(|agent| agent.id),
+            None => registration.map(|agent| agent.id),
         };
         if home_root.join("vault").is_symlink() {
             return Err(other("NoEnding 档案目录已重定向，无法安全启动。"));
@@ -179,31 +163,19 @@ impl FileScope {
         {
             return Err(other("智能体档案根已重定向，无法安全启动。"));
         }
-        // Only a session in its own registered archive may access that archive.
-        // A sibling path of the same project, a nested registration or a
-        // redirected alias must never inherit an agent's identity.
+        // Project membership grants the identity. Only its single, validated
+        // archive root is exempt from the Home fence, never an external worktree.
         if let Some(id) = agent {
-            let expected = crate::agent::archive_path_id(home, id)?;
-            let is_archive = |path: &Path| {
-                let logical = crate::workspace::vault::logical(&home_root, path);
-                logical
-                    .to_str()
-                    .and_then(crate::workspace::path_identity_of)
-                    .as_ref()
-                    == Some(&expected)
-            };
+            let member = crate::agent::ContactProfile::load(&read, home, &owner_path.id)?;
             if registration.map(|a| a.id) != Some(id)
-                || owner_path.id != expected
                 || owner_root != &cwd
-                || !is_archive(Path::new(&owner_path.canonical_path))
-                || cwd != archives.join(id.to_string())
-                || !is_archive(requested)
-                || (session_id.is_some()
-                    && !recorded_cwd
-                        .as_deref()
-                        .is_some_and(|s| is_archive(Path::new(s))))
+                || !member.is_some_and(|profile| {
+                    profile.matches(requested.to_str())
+                        && (session_id.is_none()
+                            || (recorded_cwd.is_some() && profile.matches(recorded_cwd.as_deref())))
+                })
             {
-                return Err(other("当前会话没有此智能体档案的终端启动权限。"));
+                return Err(other("当前会话没有此智能体工作目录的终端启动权限。"));
             }
         }
         if agent.is_none() && !ordinary.contains(project) {

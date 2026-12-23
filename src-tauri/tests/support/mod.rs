@@ -35,7 +35,8 @@ pub fn session_desktop(
             .read()
             .query_row(
                 "SELECT a.agent_id FROM sessions s
-                 JOIN project_agents a ON a.workspace_path_id = s.workspace_path_id
+                 JOIN workspace_paths w ON w.id=s.workspace_path_id
+                 JOIN project_agents a ON a.project_id=w.project_id
                  WHERE s.id = ?1",
                 [session],
                 |row| row.get::<_, String>(0),

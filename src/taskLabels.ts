@@ -20,6 +20,14 @@ export type TaskItem = {
   blocked?: boolean; conclusion?: string;
 };
 
+// Shared task views have the verdict, but never fetch private mailbox text.
+export function itemOutcome(item: TaskItem, latest?: { round: number; approved?: boolean | null }) {
+  if (item.status === "cancelled" && item.conclusion) return { label: "取消原因", text: item.conclusion };
+  if (item.status !== "completed") return;
+  if (item.conclusion) return { label: "完成结果", text: item.conclusion };
+  if (latest?.approved) return { label: "完成结果", text: `第 ${latest.round} 轮验收通过` };
+}
+
 export type DispatchState = {
   target_session_id: string | null;
   accepted_at?: string | null;

@@ -47,7 +47,7 @@ export function RoundEntry({ round, item, executor, action, reveal, children }: 
       {round.active && round.delivery === "delivered" && !stopVerified(round) &&
         <div className="round-warning">改派前请由负责会话核实原执行已停止。</div>}
       {round.delivery === "failed" && <div className="round-warning">请由负责会话核实后重新调度。</div>}
-      {children}
+      {open && children}
     </div>
   </li>;
 }

@@ -3,7 +3,7 @@ import type { TerminalMessageDelivery } from "../types";
 export type ObjectKind = "session" | "agent" | "project" | "task";
 export type Agent = { id: string; name: string; project_id: string | null };
 export type Project = {
-  id: string; name: string; kind?: string; last_activity_at?: string;
+  id: string; name: string; kind?: string; is_agent?: boolean; last_activity_at?: string;
   path_count?: number; missing_path_count?: number;
 };
 export type Task = {

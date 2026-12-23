@@ -13,12 +13,12 @@
 
 跨设备先用 `task_projects`。指定会话时从 `workspaces` 核对设备并取 `workspace_id`。自动派工时从 `items` 按设备及 `matching_project_ids` 核对普通项目，将选定的 `id` 加入任务的 `project_ids`。互联项目和会话均保留完整的 `peer:<连接ID>:` 前缀。
 
-事项描述即工作要求，写明限制、验收标准和允许改动的范围。工作信限 64 KiB。派工不扩大历史、私信、任务或文件权限。`task_assign` 一次可指派 1 至 100 个不同事项。
+系统将任务和事项标题、编号、轮次及事项描述组装成工作信（限 64 KiB）。描述只写本项要做什么、允许改哪里、怎样算完成。执行方收信时另获操作提示。派工不扩大权限，每批可派 1 至 100 个不同事项。
 
 ```json
 {"task_id":"任务ID","assignments":[{"item_id":"复核事项ID","project_id":"项目ID","exclude_session_ids":["开发会话ID"]}]}
 ```
 
-逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行会话查收到本轮有效工作信（`guide=execution`）才算接单，勿另发提醒。
+逐项核对返回的 `assignments`，有 `error` 的项未派出。可传顶层 `version` 和各项 `revision` 锁定版本。执行方查收本轮有效工作信即接单，勿另发提醒。
 
 自动派工仅在确认未发出时重试，限原项目，最多一次。收到异常通知用 `task_get` 核对 `dispatches` 和原会话状态。可能已发出时勿重投，尊重手动接管和草稿。

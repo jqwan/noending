@@ -70,17 +70,12 @@ pub(crate) fn check_resume(
     if access.active_agent && access.own_project.as_ref() == Some(&project) {
         let actor = access.agent_id.ok_or_else(super::access::denied)?;
         require(crate::agent::session_agent_id(db, session)? == Some(actor))?;
-        // Reuse the launcher's registered archive checks. A stale path ID
-        // must not authorize a different working directory on resume.
-        let (current, root) = crate::agent::own_launch_target(db, home, &access.session, actor)?
-            .ok_or_else(super::access::denied)?;
-        let cwd = target.cwd.as_deref().ok_or_else(super::access::denied)?;
+        // Both ends must still belong to the same active profile. Their
+        // registered working directories can be different Git checkouts.
+        let conn = db.read();
         require(
-            current == actor
-                && std::path::Path::new(cwd).is_absolute()
-                && std::fs::canonicalize(cwd).is_ok_and(|actual| {
-                    std::fs::canonicalize(root).is_ok_and(|expected| actual == expected)
-                }),
+            crate::agent::valid_contact_directory(&conn, home, session)?
+                && crate::agent::valid_contact_directory(&conn, home, &access.session)?,
         )?;
         return Ok(());
     }

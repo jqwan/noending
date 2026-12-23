@@ -605,7 +605,7 @@ impl Service {
                     if let Some(id) =
                         crate::agent::resolve_archive(&self.db, &self.home, &project.id, path)?
                     {
-                        result["agent"] = json!({"id": id, "archive_directory":path});
+                        result["agent"] = json!({"id": id, "archive_directory":crate::agent::directory(&self.home).join(id.to_string())});
                     }
                 }
                 Ok(result)

@@ -61,7 +61,7 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
       });
       if (!kind || kind === "project") {
         for (const p of projects) items.push({
-          ...entry("project", p.id, p.name, (counts.get(p.id) ?? 0) + " 个会话"), ...projectFields(p), isAgent: agentProjects.has(p.id),
+          ...entry("project", p.id, p.name, (counts.get(p.id) ?? 0) + " 个会话"), ...projectFields(p), isAgent: p.is_agent ?? agentProjects.has(p.id),
         });
       }
       if (!kind || kind === "workstream") for (const t of tasks) {

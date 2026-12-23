@@ -96,7 +96,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 - `freshness` 默认查询调用会话的检查状态。传 `kind=session|project` 和 `id` 可查询相应对象的可见统计。会话另返回摘要覆盖情况。未知时间为 `null`，材料只覆盖已摄入的记录。见 [记忆更新状态](#记忆更新状态)。
 
-- `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。 命中登记的智能体档案目录时，附带 `agent.id` 和 `agent.archive_directory`。
+- `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。命中智能体项目中已核验的工作目录时，返回 `agent.id` 和档案根目录 `agent.archive_directory`。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
 - `object_list` 的 `kind` 为 `session` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选。任务用 `task_list` 和 `task_get`。
 - `object_list` 传 `count_only:true` 时使用相同筛选条件，不带分页参数，一次返回 `kind`、`scope` 和 `count`。项目列表和统计只包含可见的未归档普通项目。

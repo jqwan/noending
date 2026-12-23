@@ -205,21 +205,17 @@ it("restores the last session page and parameters across history navigation", as
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual(route);
 });
 
-it("keeps project and agent views of the same project in navigation history", async () => {
-  const project: Route = { view: "project", projectId: "agent-dual-view", initialTitle: "评审员", fromAgents: true };
-  const agent: Route = { ...project, entry: "agent" };
-  projectDetailCache.set(project.projectId, { project: { name: "评审员" } } as never);
+it("treats the agent and project entrances as one history entry", async () => {
+  const project: Route = { view: "project", projectId: "agent-detail", initialTitle: "评审员" };
+  projectDetailCache.set(project.projectId, { project: { name: "评审员" }, agent: { id: "a" } } as never);
   render(<AppShell />);
-
   const currentRoute = () => JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!);
-  await act(async () => { pageNavigation.navigate!(agent); });
-  expect(currentRoute()).toEqual(agent);
+  const start = currentRoute();
   await act(async () => { pageNavigation.navigate!(project); });
-  expect(currentRoute()).toEqual(project);
+  expect(currentRoute()).toEqual({ ...project, fromAgents: true });
+  await act(async () => { pageNavigation.navigate!({ ...project, fromAgents: true }); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
-  expect(currentRoute()).toEqual(agent);
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "前进到下一页" })); });
-  expect(currentRoute()).toEqual(project);
+  expect(currentRoute()).toEqual(start);
 });
 
 it("remembers a background launch result without changing the current section", async () => {
