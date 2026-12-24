@@ -47,7 +47,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.{revision}:"),
+                &format!("w1:auto.subject.{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -100,14 +100,14 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert!(p["id"].as_str().unwrap().ends_with(&remote));
     let created = a.change(
         "task_create",
-        json!({"title":"owner","items":[{"title":"check","description":"verify-build"}]}),
+        json!({"title":"owner","items":[{"title":"check"}]}),
     );
     let task = &created["id"];
     let item = &created["items"][0]["id"];
     let args = json!({"task_id":task,"project_id":p["id"]});
     let target = a.routes()["contacts"][0]["address"].clone();
-    let batch = json!({"task_id":task,"assignments":[{"item_id":item,"session_id":target}]});
-    let automatic = json!({"task_id":task,"assignments":[{"item_id":item,"project_id":p["id"]}]});
+    let batch = json!({"task_id":task,"assignments":[{"item_id":item,"session_id":target,"instruction":"verify-build"}]});
+    let automatic = json!({"task_id":task,"assignments":[{"instruction":"check","item_id":item,"project_id":p["id"]}]});
     assert!(a.change("task_assign", automatic)["assignments"][0]["error"].is_string());
     let targets = read("task_targets", args.clone()).unwrap();
     assert_eq!(targets["items"][0]["session_id"], target);
@@ -132,6 +132,8 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let work = receive(&b, "first");
     assert_eq!(work.as_array().unwrap().len(), 1);
     assert_eq!(work[0]["id"], d.message_id);
+    assert_eq!(work[0]["subject"], "owner · check");
+    assert_eq!(work[0]["body"], "verify-build");
     assert_eq!(work[0]["reply_required"], true);
     assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
     assert_eq!(receive(&b, "first"), work);
@@ -140,7 +142,8 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         crate::mailbox::read_with_context(&b.db, &b.home, &b.session, &d.message_id).unwrap();
     assert_eq!(letter["sender_authority"]["actionable"], true);
     assert!(letter["dispatch_id"].is_string());
-    assert!(letter["body"].as_str().unwrap().contains("verify-build"));
+    assert_eq!(letter["body"], "verify-build");
+    assert_eq!(letter["subject"], "owner · check");
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     a.work(&b);
     let accepted = read("task_get", json!({"task_id":task})).unwrap();
@@ -181,7 +184,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     dispatch::claim(&b.db, &next, false).unwrap();
     dispatch::finish(&b.db, &next.id, "delivered", "native").unwrap();
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
-    assert!(b.read()["body"].as_str().unwrap().contains("check again"));
+    assert_eq!(b.read()["body"], "check again");
     a.work(&b);
     assert_eq!(
         read("task_get", json!({"task_id":task})).unwrap()["dispatches"][1]["delivery"],
@@ -208,6 +211,7 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
     for profile in [false, true] {
         let a = Site::new("lead");
         let b = Site::new("worker");
+        a.project("https://example.org/lead");
         if profile {
             crate::remote::peers::tests::attach_profile(&b.db, &b.home, &b.session);
         }
@@ -216,7 +220,7 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         a.work(&b);
         let task = a.change(
             "task_create",
-            json!({"title":"no project","items":[{"title":"verify"}]}),
+            json!({"title":"External worker","items":[{"title":"verify"}]}),
         );
         let read = |name, args: Value| task_space::read(&a.db, Some(&a.session), name, &args);
         let projects = read("task_projects", json!({})).unwrap();
@@ -243,13 +247,13 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         let assign = |address: &str| {
             a.change(
                 "task_assign",
-                json!({"task_id":task["id"],"assignments":[{"item_id":item,"session_id":address}]}),
+                json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":item,"session_id":address}]}),
             )["assignments"][0]
                 .clone()
         };
         let automatic = a.change(
             "task_assign",
-            json!({"task_id":task["id"],"assignments":[{"item_id":item,"project_id":target}]}),
+            json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":item,"project_id":target}]}),
         );
         assert!(automatic["assignments"][0]["error"].is_string());
         assert!(assign(&format!("peer:{}:{}", new_id(), b.session))["error"].is_string());
@@ -301,7 +305,7 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
         .as_str()
         .unwrap()
         .to_owned();
-    let batch = json!({"task_id":task["id"],"assignments":[{"item_id":task["items"][0]["id"],"session_id":address}]});
+    let batch = json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":task["items"][0]["id"],"session_id":address}]});
     let sent = a.change("task_assign", batch);
     assert_eq!(sent["assignments"][0]["delivery"], "queued");
     b.db.write()
@@ -312,7 +316,7 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
         &a.home,
         &a.session,
         &address,
-        "【NoEnding 工作指令】",
+        "check",
         crate::remote::peers::Outgoing::Instruction {
             reply_required: true,
         },
@@ -345,7 +349,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
         "task_create",
         json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
     );
-    let req = json!({"task_id":task["id"],"assignments":[{"item_id":task["items"][0]["id"],"project_id":remote,"tool":"codex"}]});
+    let req = json!({"task_id":task["id"],"assignments":[{"instruction":"check\r\n草稿  ","item_id":task["items"][0]["id"],"project_id":remote,"tool":"codex"}]});
     let detail = || {
         task_space::read(
             &a.db,
@@ -389,7 +393,10 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     dispatch::claim(&b.db, &d, false).unwrap();
     dispatch::finish(&b.db, &d.id, "delivered", "mock").unwrap();
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
-    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    let letter = b.read();
+    assert_eq!(letter["sender_authority"]["actionable"], true);
+    assert_eq!(letter["subject"], "work · check");
+    assert_eq!(letter["body"], "check\r\n草稿  ");
     // Acceptance and the result can arrive together on the very first exchange.
     b.reply(mid, "done", Some(crate::mailbox::Feedback::Review));
     let worker_feedback = || {
@@ -447,7 +454,7 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change("task_create",json!({"title":"verify","project_ids":[remote],"items":[{"title":"sent"},{"title":"queued"}]}));
     let assign = |i: usize| {
-        let args = json!({"task_id":task["id"],"assignments":[{"item_id":task["items"][i]["id"],"project_id":remote}]});
+        let args = json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":task["items"][i]["id"],"project_id":remote}]});
         a.change("task_assign", args)["assignments"][0]["message_id"]
             .as_str()
             .unwrap()
@@ -506,7 +513,7 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     let assign = |item: &Value| {
         let batch = lead.change(
             "task_assign",
-            json!({"task_id":task["id"],"assignments":[{"item_id":item,"project_id":remote}]}),
+            json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":item,"project_id":remote}]}),
         );
         let order = &batch["assignments"][0];
         assert_eq!(order["delivery"], "queued", "{order}");
@@ -615,7 +622,7 @@ fn exclusions_require_peer_support_and_filter_on_the_receiving_workspace() {
         a.change(
             "task_assign",
             json!({"task_id":task["id"],"assignments":[{
-                "item_id":task["items"][0]["id"],"project_id":remote,"exclude_session_ids":[id]
+                "instruction":"check","item_id":task["items"][0]["id"],"project_id":remote,"exclude_session_ids":[id]
             }]}),
         )["assignments"][0]
             .clone()
@@ -674,7 +681,7 @@ fn constrained_orders_fail_closed_on_peer_downgrade_or_conflicting_receipts() {
     let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"}],"project_ids":[remote]}));
     let assign = |i: usize| {
         a.change("task_assign",json!({"task_id":task["id"],"assignments":[{
-        "item_id":task["items"][i]["id"],"project_id":remote,"exclude_session_ids":[excluded]
+        "instruction":"check","item_id":task["items"][i]["id"],"project_id":remote,"exclude_session_ids":[excluded]
     }]}))["assignments"][0]["message_id"].as_str().unwrap().to_owned()
     };
     let state = |mid: &str| {

@@ -1151,12 +1151,7 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
 fn agent_session_start_rejects_other_agents_and_forged_launch_context() {
     let f = Fixture::managed();
     let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
-    let member =
-        f.db.as_ref()
-            .unwrap()
-            .get_setting("agent.preset.mora.id")
-            .unwrap()
-            .unwrap();
+    let member = support::session_agent(f.db.as_ref().unwrap(), "manager");
     let valid = json!({"tool":"codex","message":"验证会话启动","agent_id":member});
     let mut reject = |patch: Value, code: &str| {
         let mut args = valid.clone();

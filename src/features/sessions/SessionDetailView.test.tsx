@@ -137,7 +137,7 @@ it("reads session permissions on demand and shows their current sources and scop
   permissions.getByRole("button", { name: "复制智能体 ID" });
   expect(permissions.queryByText("agent-one")).toBeNull();
   permissions.getByText("历史消息");
-  permissions.getByText("全部共享任务");
+  permissions.getByText("共享任务和本人智能体项目任务");
   permissions.getByText("仅接受指定");
   for (const label of ["信箱", "任务管理", "指定派工", "自动派工", "派工"]) {
     expect(permissions.queryByText(label)).toBeNull();
@@ -181,7 +181,7 @@ it("reads session permissions on demand and shows their current sources and scop
   refresh();
   await permissions.findByText("NoEnding 插件已停用");
   expect(permissions.queryByText("历史消息")).toBeNull();
-  expect(permissions.queryByText("全部共享任务")).toBeNull();
+  expect(permissions.queryByText("共享任务和本人智能体项目任务")).toBeNull();
 });
 
 // 执行信息

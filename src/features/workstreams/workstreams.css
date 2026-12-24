@@ -1,5 +1,7 @@
 /* NoEnding - Workstreams Feature Styles */
 
+.task-project-picker .dialog-choice:has(:disabled) { color: var(--text-muted); background: transparent; }
+
 .workstream-project-chips {
   display: flex;
   flex-wrap: wrap;

@@ -1,12 +1,11 @@
 //! Reusable agent guides.
-use super::{files, lock, preset};
+use super::{files, lock};
 use crate::{
     error::{other, Result},
     workspace::home::NoEndingHome,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -123,24 +122,6 @@ fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTempl
         for field in ["intro", "heartbeat", "specialty", "soul", "user", "peers"] {
             retired |= docs.remove(field).is_some();
         }
-        // Older preset templates outlive their preset. Update only a known
-        // shipped guide, never an edited copy or an intentionally empty field.
-        if clean
-            && retired
-            && docs
-                .get("agents")
-                .and_then(|v| v.as_str())
-                .is_some_and(|v| {
-                    let digest = preset::fingerprint(v);
-                    preset::follows(&digest, None)
-                })
-        {
-            let guide = preset::MEMBERS
-                .iter()
-                .find(|member| member.template_id == id)
-                .map_or(files::STANDARD_ENTRY, |member| member.guide);
-            docs.insert("agents", toml_edit::value(guide));
-        }
     }
     let stored: StoredTemplate = parse(&file, &raw.to_string())?;
     if stored.schema_version != FORMAT_VERSION || stored.id != id {
@@ -248,11 +229,16 @@ fn store(
     })
 }
 
-pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
+pub(crate) fn retire_template_fields(home: &NoEndingHome) -> Result<()> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
     let root = directory(home);
-    create_storage_directory(&root)?;
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(meta) if !meta.is_dir() => return Err(other("运行指南模板目录不可用")),
+        Ok(_) => {}
+    }
     for entry in fs::read_dir(&root)? {
         let file = entry?.file_name();
         let Some(id) = file
@@ -265,63 +251,6 @@ pub fn prepare_preset_agent_templates(home: &NoEndingHome) -> Result<()> {
         if let Err(error) = read_template(&root, id, true) {
             eprintln!("[noending] preserving unreadable agent template {id}: {error}");
         }
-    }
-    for member in preset::MEMBERS {
-        refresh_template(&root, member)?;
-    }
-    Ok(())
-}
-
-fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
-    let receipt_name = format!(".{}-initialized", member.key);
-    let initialized = files::read_document(root, &receipt_name)?;
-    let marker = initialized.as_ref().map(|(text, _)| text.trim());
-    let mut installed: BTreeMap<String, String> = match marker {
-        None | Some("1" | "2" | "3") => BTreeMap::new(),
-        Some(text) => serde_json::from_str(text)?,
-    };
-    let (mut input, revision) = match load(root, member.template_id)? {
-        Some(template) => (template.input, Some(template.version.revision)),
-        None if initialized.is_some() => return Ok(()), // Deleted by the user.
-        None => (
-            AgentTemplateInput {
-                name: member.name.into(),
-                documents: AgentTemplateDocuments::default(),
-            },
-            None,
-        ),
-    };
-    let field = preset::GUIDE_NAME;
-    installed.retain(|key, _| key == field);
-    let value = &mut input.documents.agents;
-    let current = value.as_deref().map(preset::fingerprint);
-    let desired = preset::fingerprint(member.guide);
-    let follows = match current.as_deref() {
-        Some(hash) => {
-            hash == desired || preset::follows(hash, installed.get(field).map(String::as_str))
-        }
-        // Version 1 did not have a guide. Later empty fields are intentional.
-        None => revision.is_none() || marker == Some("1"),
-    };
-    if follows {
-        if current.as_ref() != Some(&desired) {
-            *value = Some(member.guide.into());
-            store(root, member.template_id, input, revision.as_deref())?;
-        }
-        installed.insert(field.into(), desired);
-    } else {
-        installed.entry(field.into()).or_default();
-    }
-    // Publish the receipt only after the template CAS succeeds. If interrupted
-    // after publication, the next start recognizes the new values in place.
-    let receipt = serde_json::to_string(&installed)?;
-    if marker != Some(&receipt) {
-        files::write_document(
-            root,
-            &receipt_name,
-            initialized.as_ref().map(|(_, rev)| rev.as_str()),
-            &receipt,
-        )?;
     }
     Ok(())
 }
@@ -367,33 +296,31 @@ mod tests {
     }
 
     #[test]
-    fn v2_template_keeps_cleared_fields_and_only_advances_recorded_defaults() {
+    fn startup_never_seeds_templates_or_replaces_a_users_namesake() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let member = &preset::MORA;
-        let receipt = root.join(".mora-initialized");
+        let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        retire_template_fields(&home).unwrap();
+        assert!(list_agent_templates(&home).unwrap().templates.is_empty());
         let input = AgentTemplateInput {
-            name: "已改名".into(),
-            documents: AgentTemplateDocuments { agents: None },
+            name: "Mora".into(),
+            documents: AgentTemplateDocuments {
+                agents: Some("personal".into()),
+            },
         };
-        let initial = store(root, member.template_id, input, None).unwrap();
-        fs::write(&receipt, "2\n").unwrap();
-        refresh_template(root, member).unwrap();
-        let current = || load(root, member.template_id).unwrap().unwrap();
-        assert_eq!(current().version.revision, initial.version.revision);
-
-        let receipts = serde_json::json!({
-            "SOUL.md": preset::fingerprint("old soul"),
-            "INTRO.md": preset::fingerprint("old intro"),
-            "AGENTS.md": preset::fingerprint("old guide"),
-        });
-        fs::write(&receipt, receipts.to_string()).unwrap();
-        refresh_template(root, member).unwrap();
-        let updated = current();
-        let docs = &updated.input.documents;
-        assert_eq!(updated.input.name, "已改名");
-        assert!(docs.agents.is_none());
-        refresh_template(root, member).unwrap();
-        assert_eq!(current().version.revision, updated.version.revision);
+        let saved = save_agent_template(&home, input, None).unwrap();
+        retire_template_fields(&home).unwrap();
+        assert_eq!(
+            load_current(&home, &saved.version)
+                .unwrap()
+                .input
+                .documents
+                .agents
+                .as_deref(),
+            Some("personal")
+        );
+        delete_agent_template(&home, saved.version).unwrap();
+        retire_template_fields(&home).unwrap();
+        assert!(list_agent_templates(&home).unwrap().templates.is_empty());
     }
 }

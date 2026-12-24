@@ -162,7 +162,7 @@ fn move_profile(destination: &Path) {
     old.ensure_dirs().unwrap();
     let db = Db::open(&old.db_path).unwrap();
     let layer = WorkspaceLayer::new(&old);
-    agent::prepare_preset_profiles(&db, &old, &layer).unwrap();
+    let other = agent::test_profile(&db, &old, &layer);
     let (owner, project) = agent::create_user_profile(
         &db,
         &old,
@@ -283,7 +283,10 @@ fn move_profile(destination: &Path) {
     );
     let db = Db::open(&new.db_path).unwrap();
     let layer = WorkspaceLayer::new(&new);
-    agent::prepare_preset_profiles(&db, &new, &layer).unwrap();
+    assert!(agent::directory(&new)
+        .join(other.to_string())
+        .join("AGENTS.md")
+        .is_file());
     assert_eq!(
         std::fs::read_to_string(new.root.join("vault/role-templates/local.toml")).unwrap(),
         "local content"

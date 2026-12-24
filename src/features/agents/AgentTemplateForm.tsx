@@ -24,7 +24,7 @@ export default function AgentTemplateForm({ initial, busy, onCancel, onSave }: {
     </div>
     <div className="dialog-field">
       <label className="label bold" htmlFor={`${id}-agents`}>AGENTS.md</label>
-      <textarea id={`${id}-agents`} className="input textarea" rows={8} placeholder="留空时使用默认运行指南"
+      <textarea id={`${id}-agents`} className="input textarea" rows={8} placeholder="填写运行指南，可留空"
         value={guide} disabled={busy} onChange={event => setGuide(event.target.value)} />
     </div>
     <DialogActions>

@@ -12,6 +12,7 @@ mod assignments;
 mod hints;
 mod mutations;
 mod projection;
+pub(crate) use crate::storage::workstream_projects::agent_project_for_task;
 pub(crate) use projection::{card, overview, shared_conn, Card};
 #[cfg(test)]
 mod tests;
@@ -29,18 +30,25 @@ fn field<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
         .filter(|x| !x.trim().is_empty())
         .ok_or_else(|| other(format!("缺少有效的 {k}")))
 }
-pub(super) fn local_agent(c: &Connection, s: &str) -> Result<Option<String>> {
+/// The project link alone is not proof of an agent session. Recheck the
+/// active profile and the concrete session directory, including worktrees.
+pub(crate) fn agent_project_for_session(c: &Connection, s: &str) -> Result<Option<String>> {
     let Some(id) = agent::session_agent_id_conn(c, s)? else {
         return Ok(None);
     };
-    let archive = c.query_row(
-        "SELECT w.canonical_path FROM project_agents a JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE a.agent_id=?1",
-        [id.to_string()], |row| row.get::<_,String>(0))?;
+    let (project, archive): (String, String) = c.query_row(
+        "SELECT a.project_id,w.canonical_path FROM project_agents a
+         JOIN workspace_paths w ON w.id=a.workspace_path_id WHERE a.agent_id=?1",
+        [id.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     let Some(home) = agent::registered_home(c, &archive) else {
         return Ok(None);
     };
-    let valid = agent::valid_contact_directory(c, &home, s)?;
-    Ok((valid && agent::active_agent(c, id)?).then(|| id.to_string()))
+    Ok(
+        (agent::active_agent(c, id)? && agent::valid_contact_directory(c, &home, s)?)
+            .then_some(project),
+    )
 }
 /// Only a genuinely unattached session is eligible. A dangling workspace ID,
 /// an archived project or an invalid profile is never an unbound session.
@@ -54,20 +62,12 @@ pub(crate) fn unbound_session(c: &Connection, s: &str) -> Result<bool> {
 }
 
 pub(crate) fn can_read_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
-    if unbound_session(c, s)? {
-        return Ok(session_enabled(c, s)?
-            && c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?1
-            AND lead_session_id=?2)",
-                params![id, s],
-                |r| r.get(0),
-            )?);
-    }
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?)",
-        [id],
-        |r| r.get::<_, bool>(0),
-    )? && valid_lead(c, id, s)?)
+    let visible: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?1 AND (NOT ?2 OR lead_session_id=?3))",
+        params![id, unbound_session(c, s)?, s],
+        |r| r.get(0),
+    )?;
+    Ok(visible && valid_lead(c, id, s)?)
 }
 
 // An ordinary lead is a specific live session, never an agent with a missing identity.
@@ -103,6 +103,9 @@ pub(crate) fn valid_lead(c: &Connection, task: &str, lead: &str) -> Result<bool>
     if !session_enabled(c, lead)? {
         return Ok(false);
     }
+    if let Some(internal) = agent_project_for_task(c, task)? {
+        return Ok(agent_project_for_session(c, lead)?.as_ref() == Some(&internal));
+    }
     if let Some(project) = ordinary_project(c, lead)? {
         return Ok(c.query_row(
             "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
@@ -110,7 +113,7 @@ pub(crate) fn valid_lead(c: &Connection, task: &str, lead: &str) -> Result<bool>
             |r| r.get(0),
         )?);
     }
-    Ok(unbound_session(c, lead)? || local_agent(c, lead)?.is_some())
+    Ok(unbound_session(c, lead)? || agent_project_for_session(c, lead)?.is_some())
 }
 
 pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
@@ -171,7 +174,9 @@ pub(crate) fn write(
             let task = task.ok_or_else(denied)?;
             if let Some(s) = session {
                 if !can_read_task_conn(&tx, s, &task)?
-                    && !(name == "task_transfer" && session_enabled(&tx, s)?)
+                    && !(name == "task_transfer"
+                        && session_enabled(&tx, s)?
+                        && agent_project_for_task(&tx, &task)?.is_none())
                 {
                     return Err(denied());
                 }

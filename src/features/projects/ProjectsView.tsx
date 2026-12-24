@@ -22,9 +22,9 @@ import CreateAgentModal from "../agents/CreateAgentModal";
 import EmptyState from "../../components/EmptyState";
 import { showToast } from "../../components/Toast";
 import { timeAgo, useRefreshSignal } from "../../components/common";
-import { EVT_SYNCED, type Route } from "../../app/routes";
+import { type Route } from "../../app/routes";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
-import ProjectLifecycleActions, { BulkProjectDeleteAction, invalidateProjectLifecycleCaches, ProjectDeleteModal, type LifecycleProject } from "./ProjectLifecycleActions";
+import ProjectLifecycleActions, { BulkProjectDeleteAction, ProjectDeleteModal, type LifecycleProject } from "./ProjectLifecycleActions";
 import type { ProjectCardData } from "../../types";
 import { projectKindLabels, offersNewSession, isProjectAllPathsMissing } from "./projectKind";
 
@@ -67,7 +67,6 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
     ...(agentOnly && { fromAgents: true }),
   });
   const [deleteTarget, setDeleteTarget] = useState<LifecycleProject | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [cards, setCards] = useState<ProjectCardData[] | null>(projectCardsCache.cards);
   const [listError, setListError] = useState("");
@@ -160,25 +159,6 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   }, [candidates, search]);
   const rows = boardRows(list, linked, sort);
   if (tools.reverse) rows.reverse();
-
-  const handleDeleteTarget = async (p: LifecycleProject) => {
-    if (deleteBusy) return;
-    setDeleteBusy(true);
-    try {
-      const result = agentOnly
-        ? await api.deleteProjectPermanently(p.id, scopeRoute("archived"))
-        : await api.deleteProjectPermanently(p.id);
-      setDeleteTarget(null);
-      invalidateProjectLifecycleCaches();
-      refresh();
-      window.dispatchEvent(new Event(EVT_SYNCED));
-      showToast(result.warnings.length ? result.warnings.join("。") : "项目已永久删除");
-    } catch (e) {
-      showToast(`操作失败：${String(e)}`);
-    } finally {
-      setDeleteBusy(false);
-    }
-  };
 
   const total = (scopedCards?.length ?? 0) + directory.length;
   const scrollRef = useViewScroll(`${board}.scroll`, scopedCards !== null);
@@ -273,7 +253,8 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
                   </div>
                   {!agentOnly && <ProjectPath card={c} list />}
                   <div className="project-list-meta">
-                    {!agentOnly && <><span>{c.path_count} 目录</span><span>{c.workstream_count} 任务</span></>}
+                    {!agentOnly && <span>{c.path_count} 目录</span>}
+                    <span>{c.workstream_count} 任务</span>
                     {agentOnly && <AgentBoardSummary details={agentDetails?.get(c.id)} />}
                     <span>{c.session_count} 会话</span>
                     <span className="muted" title={c.last_activity_at ?? c.updated_at}>{timeAgo(c.last_activity_at ?? c.updated_at)}</span>
@@ -291,13 +272,8 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
         )}
       </div>
       {deleteTarget && (
-        <ProjectDeleteModal
-          names={[deleteTarget.name]}
-          removesAgentDirectories={deleteTarget.is_agent}
-          busy={deleteBusy}
-          onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}
-          onConfirm={() => void handleDeleteTarget(deleteTarget)}
-        />
+        <ProjectDeleteModal projects={[deleteTarget]} replacement={agentOnly ? scopeRoute("archived") : undefined}
+          onClose={() => setDeleteTarget(null)} />
       )}
       {creatingAgent && !archivedMode && <CreateAgentModal open onClose={() => setCreatingAgent(false)}
         onCreated={(id, name) => {
@@ -355,10 +331,8 @@ function ProjectCard({ card, agentOnly, agentDetail, navigate, onOpen, onChanged
         {!agentOnly && <ProjectPath card={card} />}
         <div className="project-summary">
           <div className="board-stats">
-            {!agentOnly && <>
-              <span title="工作目录">{card.path_count}<span>目录</span></span>
-              <span title="与本项目有工作路径关联的任务">{card.workstream_count}<span>任务</span></span>
-            </>}
+            {!agentOnly && <span title="工作目录">{card.path_count}<span>目录</span></span>}
+            <span title="关联任务">{agentOnly && <Icon name="tasks" />}{card.workstream_count}<span>任务</span></span>
             <span>{agentOnly && <Icon name="chat" />}{card.session_count}<span>会话</span></span>
           </div>
           {agentOnly && <AgentBoardSummary details={agentDetail} />}

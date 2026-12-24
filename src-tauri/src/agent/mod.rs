@@ -22,3 +22,22 @@ const ARCHIVE_DIRECTORY_NAME: &str = "agents";
 pub fn directory(home: &NoEndingHome) -> PathBuf {
     home.root.join(ARCHIVE_DIRECTORY_NAME)
 }
+
+#[cfg(test)]
+pub(crate) fn test_profile(
+    db: &crate::storage::Db,
+    home: &NoEndingHome,
+    layer: &crate::workspace::wiring::WorkspaceLayer,
+) -> uuid::Uuid {
+    create_user_profile(
+        db,
+        home,
+        layer,
+        AgentCreate {
+            name: "Test agent".into(),
+            agents: None,
+        },
+    )
+    .unwrap()
+    .0
+}

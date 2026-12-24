@@ -7,6 +7,56 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+/// Only NoEnding writes these fields. A letter's subject never grants authority.
+/// Absent fields stay absent on replay, including on letters predating headers.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct LetterFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dispatch_refs: Vec<DispatchRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<UpgradeResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DispatchRef {
+    pub task_id: String,
+    pub dispatch_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpgradeResult {
+    pub status: String,
+    pub current_build: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_build: Option<String>,
+}
+
+impl LetterFields {
+    pub(crate) fn titled(subject: impl Into<String>) -> Self {
+        Self {
+            subject: Some(subject.into()),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn read(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        match row.get::<_, Option<String>>(index)? {
+            None => Ok(Self::default()),
+            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxSender {
     pub title: Option<String>,
@@ -27,6 +77,8 @@ pub struct MailboxMessage {
     pub sender: Option<MailboxSender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    #[serde(flatten)]
+    pub fields: LetterFields,
     /// Derived from the reply relation or an acknowledged peer delivery.
     #[serde(default)]
     pub replied: bool,
@@ -55,6 +107,8 @@ pub(crate) struct MailboxHeader {
     reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     dispatch_id: Option<String>,
+    #[serde(flatten)]
+    fields: LetterFields,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,7 +122,7 @@ pub(crate) struct MailboxHeader {
 }
 
 const MESSAGE_COLUMNS: &str =
-    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,peer_id,remote_id,replied,feedback,reply_required";
+    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,peer_id,remote_id,replied,feedback,reply_required,headers";
 
 // Work orders use their own delivery path. Replies to them may themselves
 // request an answer. Answered letters stay out of both polling and wakeups,
@@ -90,7 +144,7 @@ const MESSAGES: Projection<MailboxMessage> = Projection {
 };
 
 const HEADERS: Projection<MailboxHeader> = Projection {
-    columns: "id,sender_session_id,created_at,read_at,revision,replied,feedback,reply_required,dispatch_id,reply_to",
+    columns: "id,sender_session_id,created_at,read_at,revision,replied,feedback,reply_required,dispatch_id,reply_to,headers",
     decode: |r| {
         Ok(MailboxHeader {
             id: r.get(1)?,
@@ -102,6 +156,7 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             feedback: r.get(7)?,
             reply_required: r.get(8)?,
             dispatch_id: r.get(9)?,
+            fields: LetterFields::read(r,11)?,
             reply_to: r.get(10)?,
         })
     },
@@ -121,6 +176,7 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         read_at: r.get(offset + 5)?,
         revision: r.get(offset + 6)?,
         dispatch_id: r.get(offset + 7)?,
+        fields: LetterFields::read(r, offset + 14)?,
         replied: r.get(offset + 11)?,
         feedback: r.get(offset + 12)?,
         reply_required: r.get(offset + 13)?,
@@ -159,7 +215,7 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     }
     Ok(c.query_row(
         "SELECT m.id,m.recipient_session_id,m.sender_session_id,m.body,m.created_at,m.read_at,m.revision,d.id,
-                m.reply_to,m.peer_id,m.remote_id,0,m.feedback,m.reply_required
+                m.reply_to,m.peer_id,m.remote_id,0,m.feedback,m.reply_required,m.headers
          FROM mailbox_messages m JOIN dispatches d ON d.message_id=m.id
          WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
         params![session,id],row)?)
@@ -193,15 +249,21 @@ fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn insert_message(
+pub(crate) fn insert_handoff(
     c: &Connection,
     id: &str,
     session: &str,
     sender: Option<&str>,
     body: &str,
+    fields: &LetterFields,
 ) -> Result<()> {
     // A handoff is effective immediately and needs no confirmation.
-    Incoming::instruction(Some(session), sender, body, false).insert(c, id, &now())
+    Incoming::instruction(Some(session), sender, body, false).insert_with_fields(
+        c,
+        id,
+        &now(),
+        Some(fields),
+    )
 }
 
 pub(crate) fn insert_order(
@@ -211,6 +273,7 @@ pub(crate) fn insert_order(
     from: &str,
     body: &str,
     link: Option<&str>,
+    subject: Option<&str>,
 ) -> Result<()> {
     let mut letter = Incoming::instruction(to, Some(from), body, true);
     let epoch: Option<String> = if let Some(peer) = link {
@@ -226,7 +289,7 @@ pub(crate) fn insert_order(
         letter.remote = Some(id);
         letter.epoch = epoch.as_deref();
     }
-    letter.insert(c, id, &now())
+    letter.insert_with_fields(c, id, &now(), subject.map(LetterFields::titled).as_ref())
 }
 
 pub(crate) fn require_id(id: &str) -> Result<()> {
@@ -274,9 +337,19 @@ impl<'a> Incoming<'a> {
         }
     }
     fn insert(&self, c: &Connection, id: &str, stamp: &str) -> Result<()> {
+        self.insert_with_fields(c, id, stamp, None)
+    }
+    fn insert_with_fields(
+        &self,
+        c: &Connection,
+        id: &str,
+        stamp: &str,
+        fields: Option<&LetterFields>,
+    ) -> Result<()> {
         require_id(id)?;
-        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,event_key,peer_id,remote_id,remote_seq,reply_to,feedback,reply_required,remote_epoch)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.event,self.peer,self.remote,self.seq,self.reply,self.feedback.map(Feedback::as_str),self.reply_required,self.epoch])?;
+        let headers = fields.map(serde_json::to_string).transpose()?;
+        c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,created_at,event_key,peer_id,remote_id,remote_seq,reply_to,feedback,reply_required,remote_epoch,headers)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.event,self.peer,self.remote,self.seq,self.reply,self.feedback.map(Feedback::as_str),self.reply_required,self.epoch,headers])?;
         Ok(())
     }
     fn save(&self, c: &Connection, id: &str, keys: &[String]) -> Result<(String, String, bool)> {
@@ -330,13 +403,22 @@ pub(crate) fn insert_notice(
     event_key: &str,
     body: &str,
 ) -> Result<(String, bool)> {
+    insert_notice_with_fields(c, session, event_key, body, None)
+}
+pub(crate) fn insert_notice_with_fields(
+    c: &Connection,
+    session: &str,
+    event_key: &str,
+    body: &str,
+    fields: Option<&LetterFields>,
+) -> Result<(String, bool)> {
     if body.trim().is_empty() || event_key.trim().is_empty() {
         return Err(other("信件内容或投递编号为空"));
     }
     let id = new_id();
-    let inserted=c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,event_key,body,created_at)
-    VALUES(?,?,'system',?,?,?) ON CONFLICT(recipient_session_id,event_key) DO NOTHING",
-        params![id,session,event_key,body,now()])?;
+    let inserted=c.execute("INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,event_key,body,created_at,headers)
+    VALUES(?,?,'system',?,?,?,?) ON CONFLICT(recipient_session_id,event_key) DO NOTHING",
+        params![id,session,event_key,body,now(),fields.map(serde_json::to_string).transpose()?])?;
     if inserted == 1 {
         return Ok((id, true));
     }
@@ -947,13 +1029,13 @@ mod tests {
                  VALUES ('a','codex','a','jsonl','/a'),('b','codex','b','jsonl','/b')",
             )?;
             for id in [&first, &silent1, &read, &silent2, &last] {
-                insert_message(tx, id, "a", None, "body")?;
+                insert_handoff(tx, id, "a", None, "body", &LetterFields::default())?;
             }
             tx.execute(
                 "UPDATE mailbox_messages SET read_at=CURRENT_TIMESTAMP WHERE id IN (?,?)",
                 params![silent1, silent2],
             )?;
-            insert_message(tx, &foreign, "b", None, "body")
+            insert_handoff(tx, &foreign, "b", None, "body", &LetterFields::default())
         })
         .unwrap();
         db.mailbox_mark("a", &read, 1, true).unwrap();
@@ -1052,7 +1134,7 @@ mod tests {
         let second = "12345678-3952-4314-8245-12a724761c58";
         db.tx(|tx| {
             for id in [first, second] {
-                insert_message(tx, id, "a", Some("b"), "same")?;
+                insert_handoff(tx, id, "a", Some("b"), "same", &LetterFields::default())?;
             }
             Ok(())
         })

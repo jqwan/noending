@@ -239,7 +239,7 @@ export interface ProjectDetailData {
   project: Project;
   kind: ProjectKind;
   purpose?: ProjectPurpose | null;
-  agent?: (ProjectAgent & { id: string; workspace_path_id: string }) | null;
+  agent?: (ProjectAgent & { id: string; workspace_path_id: string; archive_error?: string }) | null;
   workspace_paths: WorkspacePath[];
   cleanable_missing_path_ids?: string[];
   workstreams: ProjectWorkstreamRow[];
@@ -257,8 +257,15 @@ interface ProjectWorkstreamRow {
   workstream: Workstream;
 }
 
+export interface ProjectDeletionImpact {
+  revision: string;
+  delete_tasks: Pick<Workstream, "id" | "title">[];
+  unlink_tasks: Pick<Workstream, "id" | "title">[];
+}
+
 export interface WorkstreamProject {
   id: string;
+  is_agent?: boolean;
   name: string;
   workspace?: string | null;
 }
@@ -718,6 +725,7 @@ export interface MailboxMessage {
   replied: boolean;
   reply_required: boolean;
   feedback?: import("./features/sessions/mailboxOrigin").MailFeedback | null;
+  subject?: string | null;
   dispatch_id?: string | null;
   reply_to?: string | null;
   remote_contact?: WorkspaceContact;

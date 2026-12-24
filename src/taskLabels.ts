@@ -16,16 +16,12 @@ export function dispatchTarget(address: string) {
 }
 
 export type TaskItem = {
-  id: string; title: string; description: string; status?: keyof typeof itemStatus;
-  blocked?: boolean; conclusion?: string;
+  id: string; title: string; status?: keyof typeof itemStatus;
+  blocked?: boolean; self_completed: boolean;
 };
 
-// Shared task views have the verdict, but never fetch private mailbox text.
-export function itemOutcome(item: TaskItem, latest?: { round: number; approved?: boolean | null }) {
-  if (item.status === "cancelled" && item.conclusion) return { label: "取消原因", text: item.conclusion };
-  if (item.status !== "completed") return;
-  if (item.conclusion) return { label: "完成结果", text: item.conclusion };
-  if (latest?.approved) return { label: "完成结果", text: `第 ${latest.round} 轮验收通过` };
+export function itemCompletion(item: TaskItem) {
+  if (item.status === "completed" && item.self_completed) return "负责人自办";
 }
 
 export type DispatchState = {

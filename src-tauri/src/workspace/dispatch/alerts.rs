@@ -2,7 +2,10 @@
 //! Never submit terminal input or turn a reminder into another work order.
 use crate::{
     error::Result,
-    storage::{mailbox::insert_notice, Db},
+    storage::{
+        mailbox::{insert_notice_with_fields, DispatchRef, LetterFields},
+        Db,
+    },
     workspace::task_space::can_manage_task_conn,
 };
 use rusqlite::{params, Connection};
@@ -14,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Alert {
     task: String,
     dispatch: String,
+    title: String,
     // Remember each distinct exception even if an issue clears
     // and later recurs. Never copy private diagnostics into the inbox.
     notified: BTreeSet<String>,
@@ -26,7 +30,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     let mut stmt = c.prepare(
         "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,k.issue,k.notified,
                 d.delivery='delivered' AND k.accepted_at IS NULL
-                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue
+                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title
          FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
@@ -57,12 +61,13 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
         let issue: String = row.get(4)?;
         if !issue.trim().is_empty() {
             let key = format!("issue-{:x}", Sha256::digest(issue.trim()));
-            pending.push((key, "执行异常，详见 issue"));
+            pending.push((key, "执行异常"));
         }
         pending.retain(|(key, _)| !notified.contains(key));
         if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
             by_lead.entry(lead).or_default().push(Alert {
                 task,
+                title: super::subject(&row.get::<_, String>(7)?, &row.get::<_, String>(8)?),
                 dispatch: row.get(2)?,
                 notified,
                 pending,
@@ -76,9 +81,8 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
     db.tx(|c| {
         let mut sent = false;
         for (lead, alerts) in collect(c)? {
-            let mut body = String::from(
-                "【NoEnding 调度异常提醒】请用 task_get 核对投递、接单和反馈，可能已发出时勿重发。无需回复本信。",
-            );
+            let mut lines = Vec::new();
+            let mut fields = LetterFields::titled("派工异常");
             let mut digest = Sha256::new();
             for alert in &alerts {
                 let mut reasons = Vec::new();
@@ -86,13 +90,15 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                     digest.update(serde_json::to_vec(&(&alert.dispatch, key))?);
                     reasons.push(*label);
                 }
-                body.push_str(&format!(
-                    "\ntask_id={} dispatch_id={} · {}",
-                    alert.task, alert.dispatch, reasons.join("、")
-                ));
+                lines.push(format!("{} · {}", alert.title, reasons.join("、")));
+                fields.dispatch_refs.push(DispatchRef {
+                    task_id: alert.task.clone(),
+                    dispatch_id: alert.dispatch.clone(),
+                });
             }
             let event = format!("dispatch-alert:{:x}", digest.finalize());
-            let (_, fresh) = insert_notice(c, &lead, &event, &body)?;
+            let (_, fresh) =
+                insert_notice_with_fields(c, &lead, &event, &lines.join("\n"), Some(&fields))?;
             sent |= fresh;
             for mut alert in alerts {
                 for (key, _) in alert.pending {
@@ -156,7 +162,32 @@ mod tests {
 
         assert!(mail.dispatch_id.is_none() && mail.reply_to.is_none());
         assert!(mail.body.contains("投递失败") && mail.body.contains("投递存疑"));
-        assert!(mail.body.contains(&failed) && mail.body.contains(&uncertain));
+        assert_eq!(mail.fields.subject.as_deref(), Some("派工异常"));
+        assert!(!mail.body.contains(&failed) && !mail.body.contains(&uncertain));
+        let refs = &mail.fields.dispatch_refs;
+        assert_eq!(refs.len(), 2);
+        assert_eq!(mail.body.lines().count(), refs.len());
+        for (line, loc) in mail.body.lines().zip(refs) {
+            assert_eq!(loc.task_id, "t");
+            assert_eq!(
+                loc.dispatch_id,
+                if line.contains("投递失败") {
+                    failed.as_str()
+                } else {
+                    uncertain.as_str()
+                }
+            );
+        }
+        assert_eq!(
+            letters["items"][0]["dispatch_refs"],
+            serde_json::json!(refs)
+        );
+        assert!(letters["items"][0].get("dispatch_id").is_none());
+        assert!(letters["hint"].as_str().unwrap().contains("task_get"));
+        assert_eq!(
+            crate::mailbox::receive::batch(&db, lead, "issues").unwrap(),
+            letters
+        );
         assert!(!mail.body.contains("原文") && !mail.body.contains("private"));
         let count: i64 = db
             .read()
@@ -196,8 +227,9 @@ mod tests {
             .unwrap()
             .items
             .remove(0);
-        assert!(mail.body.contains("未接单") && mail.body.contains(&waiting));
-        assert!(!mail.body.contains(&accepted));
+        assert!(mail.body.contains("未接单"));
+        assert_eq!(mail.fields.dispatch_refs.len(), 1);
+        assert_eq!(mail.fields.dispatch_refs[0].dispatch_id, waiting);
 
         for (issue, fresh) in [
             ("进程退出", true),
@@ -269,7 +301,7 @@ mod tests {
         )
         .unwrap();
         let batch = write(&db, Some("x"), "task_assign",
-            &json!({"task_id":task["task_id"],"assignments":[{"item_id":task["items"][0]["item_id"],"session_id":"y"}]}), "assign").unwrap();
+            &json!({"task_id":task["task_id"],"assignments":[{"instruction":"check","item_id":task["items"][0]["item_id"],"session_id":"y"}]}), "assign").unwrap();
         let second = batch["assignments"][0]["dispatch_id"].as_str().unwrap();
         db.write()
             .execute("UPDATE dispatch_control SET issue='private diagnostic'", [])
@@ -279,8 +311,11 @@ mod tests {
         assert_eq!(arrivals.len(), 2);
         for (_, lead, id) in arrivals {
             let mail = db.mailbox_read(&lead, &id).unwrap();
-            assert_eq!(mail.body.contains(&first), lead == "s");
-            assert_eq!(mail.body.contains(second), lead == "x");
+            assert_eq!(mail.fields.dispatch_refs.len(), 1);
+            assert_eq!(
+                mail.fields.dispatch_refs[0].dispatch_id,
+                if lead == "s" { first.as_str() } else { second }
+            );
             assert!(!mail.body.contains("private diagnostic"));
         }
     }

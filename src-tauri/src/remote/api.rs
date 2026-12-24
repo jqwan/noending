@@ -560,6 +560,12 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
             "lead_session_id",
         ],
     );
+    if let Some(project) = task["projects"]
+        .as_array()
+        .and_then(|ps| ps.iter().find(|p| p["is_agent"] == true))
+    {
+        result["agent_project_name"] = project["name"].clone();
+    }
     let mut projects = conn
         .prepare(
             "SELECT p.id FROM workstream_projects wp
@@ -585,11 +591,10 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                     &[
                         "id",
                         "title",
-                        "description",
                         "revision",
                         "status",
                         "blocked",
-                        "conclusion",
+                        "self_completed",
                     ],
                 )
             })
@@ -647,7 +652,15 @@ mod tests {
         use crate::workspace::{task_space, workstream::create_workstream};
         let root = tempfile::tempdir().unwrap();
         let db = Db::open(&root.path().join("noending.db")).unwrap();
-        let task = create_workstream(&db, "派工", "", &[]).unwrap().id;
+        db.write()
+            .execute(
+                "INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','1','1')",
+                [],
+            )
+            .unwrap();
+        let task = create_workstream(&db, "派工", "", &["p".into()])
+            .unwrap()
+            .id;
         let at = "2026-12-22T06:00:00Z";
         db.write()
             .execute(
@@ -748,11 +761,14 @@ mod tests {
         db.write()
             .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
             .unwrap();
-        let other = create_workstream(&db, "审核", "", &[]).unwrap().id;
+        db.write().execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES('other','Other','1','1')",[]).unwrap();
+        let other = create_workstream(&db, "审核", "", &["other".into()])
+            .unwrap()
+            .id;
         db.write()
             .execute(
-                "INSERT INTO task_items(id,task_id,title,status,description,created_at,updated_at)
-            VALUES('blocked',?1,'验证','active','远程测试',?2,?2)",
+                "INSERT INTO task_items(id,task_id,title,status,created_at,updated_at)
+            VALUES('blocked',?1,'验证','active',?2,?2)",
                 rusqlite::params![task, crate::storage::now()],
             )
             .unwrap();
@@ -775,7 +791,9 @@ mod tests {
         assert_eq!(tasks(&db, Some("p")).unwrap()[0]["id"], task);
         assert_eq!(tasks(&db, Some("q")).unwrap(), json!([]));
         assert_eq!(summary["counts"]["blocked"], 1);
-        assert_eq!(summary["items"][0]["description"], "远程测试");
+        assert!(summary["items"][0].get("description").is_none());
+        assert!(summary["items"][0].get("conclusion").is_none());
+        assert_eq!(summary["items"][0]["self_completed"], false);
         assert_eq!(summary["items"][0]["blocked"], true);
         assert_eq!(summary["items"][0]["status"], "active");
         assert!(!summary.to_string().contains("硬件缺失"));

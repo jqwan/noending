@@ -16,7 +16,6 @@ vi.mock("../../api", () => ({
     listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
-    resetDirectoryConfirmation: vi.fn(),
     openPath: vi.fn(),
     listSkills: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
     listSkillCatalog: vi.fn().mockResolvedValue({ resources: [], locations: [], warnings: [] }),
@@ -33,11 +32,11 @@ vi.mock("../../api", () => ({
     applyGuideTemplate: vi.fn(),
     revealGuideFile: vi.fn().mockResolvedValue(undefined),
     listAgentTemplates: vi.fn(),
-    prepareAgentFiles: vi.fn(),
     saveSessionSchedule: vi.fn(),
     setSessionScheduleEnabled: vi.fn(),
     archiveProject: vi.fn(),
-    deleteProjectPermanently: vi.fn(),
+    projectDeletionImpact: vi.fn(),
+    deleteProjectsPermanently: vi.fn(),
   },
 }));
 
@@ -80,11 +79,11 @@ beforeEach(() => {
   vi.mocked(api.readProjectFile).mockReset();
   vi.mocked(api.refreshProjectPaths).mockReset().mockResolvedValue({ refreshed: false, moved_to: null, failed: 0 });
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
-  vi.mocked(api.prepareAgentFiles).mockReset();
   vi.mocked(api.saveSessionSchedule).mockReset();
   vi.mocked(api.setSessionScheduleEnabled).mockReset();
   vi.mocked(api.archiveProject).mockReset();
-  vi.mocked(api.deleteProjectPermanently).mockReset();
+  vi.mocked(api.projectDeletionImpact).mockReset().mockResolvedValue({ revision:"v1", delete_tasks:[], unlink_tasks:[] });
+  vi.mocked(api.deleteProjectsPermanently).mockReset();
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([]);
   vi.mocked(api.taskWrite).mockReset();
   vi.mocked(api.cleanMissingProjectPaths).mockReset();
@@ -172,23 +171,6 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
-  it.each(["Macintosh", "Windows NT"])("resets embedded trust only for the selected directory on %s", async platform => {
-    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
-    vi.mocked(api.resetDirectoryConfirmation).mockClear();
-    try {
-      const detail = mockDetail();
-      vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-      vi.mocked(api.resetDirectoryConfirmation).mockResolvedValue(undefined);
-      render(<ProjectDetail projectId="p1" navigate={navigate} />);
-      const button = await screen.findByRole("button", { name: "重置内嵌终端的目录信任 · /a/linked/worktree" });
-      fireEvent.click(button);
-      await waitFor(() => expect(api.resetDirectoryConfirmation).toHaveBeenCalledWith("wp-linked"));
-      expect(api.resetDirectoryConfirmation).toHaveBeenCalledTimes(1);
-    } finally {
-      ua.mockRestore();
-    }
-  });
-
   it("checks deferred paths on project entry and all project paths on explicit refresh", async () => {
     const detail = mockDetail();
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
@@ -229,8 +211,8 @@ describe("ProjectDetail", () => {
     expect(screen.getByText("Git 项目")).toBeTruthy();
     expect(screen.getByRole("region", { name: "关联目录" })).toBeTruthy();
     await act(async () => rerender(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />));
-    expect(screen.queryByRole("region", { name: /任务/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
+    expect(screen.getByRole("region", { name: "关联任务" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新建任务" })).toBeTruthy();
     const archive = within(screen.getByRole("region", { name: "档案" }));
     expect(archive.getByRole("heading", { name: "档案" })).toBeTruthy();
     expect(archive.getByRole("button", { name: "复制智能体 ID" })).toBeTruthy();
@@ -302,7 +284,6 @@ describe("ProjectDetail", () => {
     render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
     const card = within(await screen.findByRole("region", { name: "AGENTS.md" }));
     expect(screen.getAllByRole("region", { name: /\.md$/ })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "修复档案" })).toBeTruthy();
     expect(card.queryByRole("button", { name: "编辑 AGENTS.md" })).toBeNull();
     fireEvent.click(await card.findByRole("button", { name: "选择运行指南模板" }));
     const picker = within(await screen.findByRole("dialog", { name: "选择运行指南模板" }));
@@ -316,7 +297,6 @@ describe("ProjectDetail", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(card.getByRole("heading", { name: "复核流程" })).toBeTruthy();
     expect(card.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "修复档案" })).toBeNull();
   });
 
   it.each([true, false])("checks the selected project file against the preview on replace (confirm %s)", async confirm => {
@@ -367,27 +347,21 @@ describe("ProjectDetail", () => {
     expect(card.queryByRole("button", { name: "选择运行指南模板" })).toBeNull();
   });
 
-  it("repairs a missing archive through its properties card", async () => {
+  it.each(["档案目录不存在", "无权访问档案目录"])("keeps the registered path visible for %s", async archive_error => {
     const detail = agentProject();
     vi.mocked(api.getProjectDetail).mockResolvedValue({
       ...detail,
+      agent: { ...detail.agent, archive_error, agents: { content: "", state: "unavailable", revision: null } },
       workspace_paths: detail.workspace_paths.map(path =>
-        path.id === detail.agent.workspace_path_id ? { ...path, exists: false } : path),
-    });
-    vi.mocked(api.prepareAgentFiles).mockImplementation(async () => {
-      vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
-      return detail.agent;
+        path.id === detail.agent.workspace_path_id ? { ...path, exists: archive_error !== "档案目录不存在" } : path),
     });
     render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
 
     const archive = within(await screen.findByRole("region", { name: "档案" }));
-    const repair = archive.getByRole("button", { name: "修复档案" });
     expect(archive.queryByRole("button", { name: "打开档案目录" })).toBeNull();
-    fireEvent.click(repair);
-    expect(api.prepareAgentFiles).toHaveBeenCalledWith("p1");
-    expect(await archive.findByRole("button", { name: "打开档案目录" })).toBeTruthy();
     expect(archive.queryByRole("button", { name: "修复档案" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "编辑 AGENTS.md" })).toBeNull();
+    expect(archive.getByText("/a/linked/worktree")).toBeTruthy();
+    expect(archive.getByText(archive_error)).toBeTruthy();
   });
 
   it("uses project deletion and returns to the originating archive filter", async () => {
@@ -398,17 +372,19 @@ describe("ProjectDetail", () => {
       vi.mocked(api.getProjectDetail).mockResolvedValue(archived);
       return archived.project;
     });
-    vi.mocked(api.deleteProjectPermanently).mockResolvedValue({ warnings: [] });
+    vi.mocked(api.deleteProjectsPermanently).mockResolvedValue({ warnings: [] });
     render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "归档项目" }));
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "永久删除项目" }));
     expect(screen.getByText(/档案目录及其中的文件也会永久删除/)).toBeTruthy();
-    expect(api.deleteProjectPermanently).not.toHaveBeenCalled();
+    expect(api.deleteProjectsPermanently).not.toHaveBeenCalled();
+    expect(api.projectDeletionImpact).toHaveBeenCalledWith(["p1"]);
+    await screen.findByText("无关联任务。");
     fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "projects", scope: "archived", agentOnly: true }));
-    expect(api.deleteProjectPermanently).toHaveBeenCalledWith("p1", { view: "projects", scope: "archived", agentOnly: true });
+    expect(api.deleteProjectsPermanently).toHaveBeenCalledWith(["p1"], { revision:"v1", delete_tasks:[], unlink_tasks:[] }, { view: "projects", scope: "archived", agentOnly: true });
   });
 
   it("does not offer new sessions in chat-directory projects", async () => {
@@ -449,12 +425,12 @@ describe("ProjectDetail", () => {
     expect(navigate).toHaveBeenCalledWith({ view: "new-session", projectId: "p1" });
   });
 
-  it("creates a task in this project and refreshes its associated task list", async () => {
-    const d = mockDetail();
+  it.each([false,true])("creates a task in this project and refreshes its associated task list (agent=%s)", async isAgent => {
+    const d = isAgent ? agentProject() : mockDetail();
     // A missing directory does not block creation while another still exists.
     d.workspace_paths[0].exists = false;
     vi.mocked(api.listProjectCards).mockResolvedValue([{
-      id: "p1", name: "Test Project", kind: "single_directory", visibility: "normal",
+      id: "p1", name: "Test Project", kind: "single_directory", visibility: "normal", is_agent: isAgent,
       path_count: 2, missing_path_count: 1, search_paths: ["/z/main/worktree"], representative_paths: ["/z/main/worktree"],
       name_customized: false, workstream_count: 0, session_count: 0,
       last_activity_at: null, updated_at: "",
@@ -470,6 +446,10 @@ describe("ProjectDetail", () => {
     fireEvent.click(await screen.findByRole("button", { name: "新建任务" }));
     expect(screen.getByRole("dialog", { name: "新建任务" })).toBeTruthy();
     await screen.findByRole("button", { name: "移除项目 Test Project" });
+    if (isAgent) {
+      expect(screen.queryByRole("button", { name: "添加关联项目" })).toBeNull();
+      expect(screen.getByText("仅该智能体的会话可负责")).toBeTruthy();
+    }
     fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "从项目新建的任务" } });
     fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
     await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"从项目新建的任务",project_ids:["p1"]}),expect.any(String)));

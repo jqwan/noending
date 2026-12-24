@@ -758,7 +758,7 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
         start["terminal_id"]
     );
 
-    let profile = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let profile = support::session_agent(&db, "sender");
     let archive = noending_lib::agent::directory(&f.home).join(&profile);
     assert!(!archive.join("IDENTITY.md").exists());
     let health = |client: &mut Client| client.ok("agent_health", json!({"id":profile}));
@@ -766,20 +766,15 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
     std::fs::remove_file(archive.join("AGENTS.md")).unwrap();
     assert_eq!(health(&mut client)["missing"], json!(["AGENTS.md"]));
     let card = client.ok("agent_get", json!({"id":profile}));
-    assert_eq!(card["name"], "Mora");
+    assert_eq!(card["name"], "Test agent");
     assert!(card["contacts"]
         .as_array()
         .unwrap()
         .iter()
         .any(|c| c["session_id"] == "sender" && c.get("tasks").is_none()));
-    let project_id = db
-        .list_projects()
-        .unwrap()
-        .into_iter()
-        .find(|p| p.name == "Mora")
-        .unwrap()
-        .id;
-    noending_lib::agent::prepare_profile_files(&db, &f.home, &project_id).unwrap();
+    // Health and contact lookups are read-only. Simulate the next startup's file.
+    assert!(!archive.join("AGENTS.md").exists());
+    std::fs::write(archive.join("AGENTS.md"), "").unwrap();
     assert_eq!(health(&mut client)["missing"], json!([]));
     assert!(!archive.join("IDENTITY.md").exists());
     let cwd = archive.to_str().unwrap();
@@ -1857,18 +1852,16 @@ fn task_item_contract_separates_updates_from_review() {
         json!({"title":"Check","description":"","items":[{"title":"Verify"}]}),
     );
     let task = &created["task_id"];
+    let internal = lead.ok("task_get", json!({"task_id":task}));
+    assert_eq!(internal["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(internal["projects"][0]["is_agent"], true);
+    assert_eq!(internal["lead_session_id"], "manager");
     let item = &created["items"][0];
     let id = &item["item_id"];
     let revision = &item["revision"];
     for (name, fields) in [
-        (
-            "item_update",
-            "description item_id revision status task_id text title",
-        ),
-        (
-            "task_review",
-            "approved item_id reply_id revision task_id text",
-        ),
+        ("item_update", "item_id revision status task_id title"),
+        ("task_review", "approved item_id reply_id task_id text"),
     ] {
         let spec = lead.ok("workspace_tools", json!({"name":name}));
         let mut keys: Vec<_> = spec["tool"]["arguments_schema"]["properties"]
@@ -1880,37 +1873,56 @@ fn task_item_contract_separates_updates_from_review() {
         keys.sort_unstable();
         assert_eq!(keys.join(" "), fields, "{name}");
     }
-    for status in ["pending", "review", "blocked", "completed"] {
+    for status in ["pending", "review", "blocked"] {
         let args = json!({"task_id":task,"item_id":id,"revision":revision,"status":status});
         assert_eq!(
             lead.call("item_update", args)["error"]["code"],
             "invalid_arguments"
         );
     }
-    let mut review =
-        json!({"task_id":task,"item_id":id,"revision":revision,"approved":true,"text":"verified"});
-    let mut forged = review.clone();
-    forged["actor"] = json!("user");
-    assert_eq!(
-        lead.call("task_review", forged)["error"]["code"],
-        "invalid_arguments"
-    );
+    for (operation, args) in [
+        (
+            "item_create",
+            json!({"task_id":task,"title":"test","description":"old"}),
+        ),
+        (
+            "item_update",
+            json!({"task_id":task,"item_id":id,"revision":revision,"description":"old"}),
+        ),
+        (
+            "task_review",
+            json!({"task_id":task,"item_id":id,"approved":true}),
+        ),
+        (
+            "task_assign",
+            json!({"task_id":task,"assignments":[{"item_id":id,"session_id":"worker"}]}),
+        ),
+    ] {
+        assert_eq!(
+            lead.call(operation, args)["error"]["code"],
+            "invalid_arguments",
+            "{operation}"
+        );
+    }
     let cancelled = lead.ok(
         "item_update",
-        json!({"task_id":task,"item_id":id,"revision":revision,"status":"cancelled","text":"duplicate"}),
+        json!({"task_id":task,"item_id":id,"revision":revision,"status":"cancelled"}),
     );
     let detail = lead.ok("task_get", json!({"task_id":task}));
-    assert_eq!(detail["items"][0]["conclusion"], "duplicate");
+    assert_eq!(detail["items"][0]["self_completed"], false);
     let reopened = lead.ok(
         "item_update",
         json!({"task_id":task,"item_id":id,"revision":cancelled["revision"],"status":"active"}),
     );
-    review["revision"] = reopened["revision"].clone();
-    lead.ok("task_review", review);
+    lead.ok(
+        "item_update",
+        json!({"task_id":task,"item_id":id,"revision":reopened["revision"],"status":"completed"}),
+    );
     let detail = lead.ok("task_get", json!({"task_id":task}));
     let saved = &detail["items"][0];
     assert_eq!(saved["status"], "completed");
-    assert_eq!(saved["conclusion"], "verified");
+    assert_eq!(saved["self_completed"], true);
+    assert!(saved.get("description").is_none() && saved.get("conclusion").is_none());
     assert_eq!(saved["blocked"], false);
     assert_eq!(detail["counts"]["blocked"], 0);
     assert_eq!(detail["counts"]["replies"], 0);
@@ -1947,6 +1959,15 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     let create = lead.ok("workspace_tools", json!({"name":"task_create"}));
     let schema = &create["tool"]["arguments_schema"]["properties"];
     assert!(schema.get("lead_session_id").is_none() && schema.get("owner_agent_id").is_none());
+    for ids in [json!([]), json!(["peer:remote:project"])] {
+        assert_eq!(
+            lead.call(
+                "task_create",
+                json!({"title":"Without local project","description":"","project_ids":ids})
+            )["error"]["code"],
+            "invalid_arguments"
+        );
+    }
     let done=lead.ok("task_create",json!({"title":"No profile","description":"share","project_ids":[path.project_id],"request_id":"create-standalone"}));
     let id = done["task_id"].as_str().unwrap();
     let by_id = json!({"task_id":id});
@@ -2042,10 +2063,9 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(notice["reply_required"], false);
     assert_eq!(notice["from"], "lead");
     assert_eq!(next.ok("mailbox_list", json!({}))["unread"], 0);
-    let body = notice["body"].as_str().unwrap();
-    assert!(
-        body.contains(id) && body.contains("No profile") && body.contains("finish verification")
-    );
+    assert_eq!(notice["body"], "finish verification");
+    assert_eq!(notice["task_id"], id);
+    assert_eq!(notice["subject"], "任务交接 · No profile");
     assert_domain_receipt(&db, "next", "pull-handoff");
     assert_eq!(
         next.ok("request_get", json!({"id":"pull-handoff"}))["response"]["data"]["items"],
@@ -2105,7 +2125,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     let batch = lead.ok(
         "task_assign",
         json!({"task_id":task["task_id"],"assignments":[{
-            "item_id":task["items"][1]["item_id"],"session_id":"reviewer"
+            "instruction":"check","item_id":task["items"][1]["item_id"],"session_id":"reviewer"
         }]}),
     );
     assert_eq!(batch["assignments"][0]["delivery"], "queued");
@@ -2186,7 +2206,7 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
             .pointer(reference.strip_prefix('#').unwrap())
             .unwrap()
     });
-    assert_eq!(assignment["required"], json!(["item_id"]));
+    assert_eq!(assignment["required"], json!(["item_id", "instruction"]));
     for key in [
         "project_id",
         "tool",
@@ -2198,13 +2218,13 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
     }
     // Reach the domain version check without relying on a live pool of idle sessions.
     let automatic = json!({"task_id":task,"version":0,"assignments":[{
-        "item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"],"exclude_session_ids":["worker"]
+        "instruction":"check","item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"],"exclude_session_ids":["worker"]
     }]});
     assert_eq!(
         manager.call("task_assign", automatic)["error"]["code"],
         "version_conflict"
     );
-    let mut issue = json!({"task_id":task,"assignments":[{"item_id":item["item_id"],"session_id":"worker"}],"request_id":"dispatch"});
+    let mut issue = json!({"task_id":task,"assignments":[{"instruction":"check","item_id":item["item_id"],"session_id":"worker"}],"request_id":"dispatch"});
     let batch = manager.ok("task_assign", issue.clone());
     let queued = &batch["assignments"][0];
     assert_eq!(queued["delivery"], "queued");
@@ -2239,9 +2259,19 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
         )["items"],
         json!([])
     );
+    assert_eq!(
+        manager.call(
+            "task_update",
+            json!({"task_id":task,"version":manager_task["version"],"project_ids":[]})
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+    assert!(worker.ok("task_get", query.clone())["id"].is_string());
+    db.upsert_project(&support::project("remaining".into(), "Remaining"))
+        .unwrap();
     manager.ok(
         "task_update",
-        json!({"task_id":task,"version":manager_task["version"],"project_ids":[]}),
+        json!({"task_id":task,"version":manager_task["version"],"project_ids":["remaining"]}),
     );
     assert!(!visible(&mut worker, "task_get"));
     for failure in [

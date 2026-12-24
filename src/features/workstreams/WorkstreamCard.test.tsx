@@ -72,3 +72,9 @@ it("keeps linked task alerts, progress and source visible without local manageme
   expect(navigate.mock.calls).toEqual([[item.route], [item.route]]);
   expect(screen.queryByRole("button", { name: /归档/ })).toBeNull();
 });
+
+it.each(["full", "list", "compact"] as const)("marks an agent-only project with its own name in %s mode", mode => {
+  render(<WorkstreamCard card={{ ...card, projects: [{id:"agent-p", name:"Mora", is_agent:true}] }} mode={mode} navigate={vi.fn()} />);
+  expect(screen.getByTitle("智能体项目 · Mora").textContent).toBe("Mora");
+  expect(screen.queryByText("1 个项目")).toBeNull();
+});

@@ -1308,8 +1308,7 @@ mod tests {
         let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
-        agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
-        let agent_id = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+        let agent_id = agent::test_profile(&db, &home, &WorkspaceLayer::new(&home)).to_string();
         let cwd = agent::directory(&home).join(&agent_id);
         let archive = crate::workspace::path_identity(cwd.to_str().unwrap());
         for (native, path) in [("agent", Some(archive.as_str())), ("peer", None)] {

@@ -17,8 +17,9 @@ function fixture() {
     if (device !== "grant") throw Error("unbound");
     if (path === "/tasks/t") return { id: "t", title: "检查", description: "", lead_session_id: "s", owner_name: "行舟 · s", created_at: "2026-12-22T15:00:00Z",
       status: "active", priority: "high", due_at: "2026-12-29", items: [
-      { id: "i", title: "验收互联", description: "", status: "active", blocked:true },
-      { id: "old", title: "原计划", description: "", status: "cancelled", conclusion:"改用新方案" },
+      { id: "i", title: "验收互联", self_completed: false, status: "active", blocked:true },
+      { id: "done", title: "整理方案", self_completed: true, status: "completed" },
+      { id: "old", title: "原计划", self_completed: false, status: "cancelled" },
     ] };
     throw Error(path);
   });
@@ -30,7 +31,8 @@ function fixture() {
     projects: [{ id: "p", name: "代码" }, { id: "p2", name: "行舟" }],
     sessions: [{ id: "s", project_id: "p", agent: "codex", activity: null, archived_at: null,
       last_activity_at: null, live: true, title: "检查工作" }],
-    tasks: [{ id: "t", title: "检查", description: "", project_ids: ["p"] }],
+    tasks: [{ id: "t", title: "检查", description: "", project_ids: ["p"] },
+      { id: "internal", title: "整理档案", description: "", project_ids: ["p2"], agent_project_name: "行舟" }],
   };
   const element = (target: Destination = { kind: "project", id: "p" }) =>
     <LinkedBoardDetail route={{ view: "linked", origin, target }} source={source} navigate={navigate} />;
@@ -60,15 +62,19 @@ it("opens linked projects and tasks without exposing file browsing", async () =>
   fireEvent.click(screen.getByRole("button", {name:"行舟 · s"}));
   expect(navigate).toHaveBeenLastCalledWith({view:"linked", origin, target:{kind:"session", id:"s", title:"行舟 · s"}});
   screen.getByText("受阻");
+  screen.getByText("整理方案");
+  screen.getByText("负责人自办");
+  expect(screen.queryByRole("button", {name:"整理方案"})).toBeNull();
   expect(screen.queryByText("原计划")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:/筛选事项/}));
   fireEvent.click(screen.getByRole("option", {name:"已取消 1"}));
-  fireEvent.click(screen.getByRole("button", {name:"原计划"}));
-  screen.getByText(/改用新方案/);
+  screen.getByText("原计划");
+  expect(screen.queryByText("负责人自办")).toBeNull();
   expect(screen.queryByRole("button", {name:"重新打开事项"})).toBeNull();
   board.rerender(element({ kind: "agent", id: "a" }));
   await screen.findByText("智能体 ID");
-  expect(screen.queryByRole("region", { name: /任务/ })).toBeNull();
+  fireEvent.click(screen.getByText("整理档案"));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin, target: { kind: "task", id: "internal", title: "整理档案" } });
   expect(screen.queryByText("检查")).toBeNull();
   expect(call.mock.calls.some(([path]) => path.includes("p2"))).toBe(false);
 });
@@ -76,7 +82,7 @@ it("opens linked projects and tasks without exposing file browsing", async () =>
 it.each([false, true])("shows pending stop checks on collapsed linked items (stop_verified=%s)", async stop_verified => {
   const { element, call } = fixture();
   call.mockResolvedValueOnce({
-    id: "t", title: "检查", description: "", items: [{ id: "i", title: "验收互联", description: "" }],
+    id: "t", title: "检查", description: "", items: [{ id: "i", title: "验收互联", self_completed: false }],
     dispatches: [{ id: "old", item_id: "i", round: 3, target_session_id: "target", active: false,
       delivery: "delivered", feedback: "superseded", stop_verified },
       { id: "new", item_id: "i", round: 4, target_session_id: "", active: true, automatic: true,
@@ -97,4 +103,5 @@ it.each([false, true])("shows pending stop checks on collapsed linked items (sto
   fireEvent.click(screen.getByRole("button", {name:/第 3 轮.*执行详情/}));
   screen.getByText("已投递 · 已失效 · " + state);
   screen.getByText("会话 target");
+  expect(call.mock.calls.some(([path]) => path.includes("/mailbox"))).toBe(false);
 });

@@ -119,9 +119,7 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "id",
             "task_id",
             "title",
-            "description",
             "status",
-            "conclusion",
             "revision",
             "created_at",
             "updated_at",
@@ -597,7 +595,7 @@ fn matching_definition_does_not_bypass_required_column_checks() {
         ("sessions", "root_native_session_id"),
         ("agent_tool_installations", "agent_tool"),
         ("ingest_sources", "agent_tool"),
-        ("task_items", "conclusion"),
+        ("task_items", "title"),
         ("dispatches", "approved"),
     ] {
         let path = db_path(table);

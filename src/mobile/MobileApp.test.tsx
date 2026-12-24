@@ -25,7 +25,8 @@ function mock(initial = authorized) {
     projects: vi.fn(async () => [{ id: "p", name: "测试项目" }, { id: "agent-p", name: "智能体档案", is_agent: true }]),
     project: vi.fn(async () => ({ id: "p", name: "测试项目" })),
     tasks: vi.fn(async () => [{ id: "t", title: "测试任务", description: "任务说明" }]),
-    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", items: [{ id: "item", title: "测试事项", description: "事项说明", status: "completed" as const, conclusion: "验证通过" }] })),
+    task: vi.fn(async () => ({ id: "t", title: "测试任务", description: "任务说明", conclusion: "验证通过",
+      items: [{ id: "item", title: "测试事项", status: "completed" as const, self_completed: true }] })),
   };
   return { api, setStatus: (next: Status) => { status = next; } };
 }
@@ -116,7 +117,13 @@ it("navigates read-only projects/tasks and does not display old session response
   expect(screen.queryByText("智能体档案")).toBeNull();
   fireEvent.click(project);
   fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
-  await screen.findByText("完成结果 · 验证通过");
+  await screen.findByText("交付结论 · 验证通过");
+  fireEvent.click(screen.getByText("需求与验收标准"));
+  screen.getByText("任务说明");
+  const item = within(screen.getByRole("article"));
+  item.getByText("测试事项");
+  item.getByText("负责人自办");
+  expect(item.queryByText("执行轮次")).toBeNull();
   await act(async () => finish(page([message(1, "不应串进任务的消息")])));
   expect(screen.queryByText("不应串进任务的消息")).toBeNull();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
@@ -247,7 +254,9 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   expect(screen.queryByLabelText("消息内容")).toBeNull();
   expect(api.mailbox).not.toHaveBeenCalled();
   await waitFor(() => expect(api.sessions).toHaveBeenCalledWith("agent-project"));
-  expect(api.tasks).not.toHaveBeenCalled();
+  expect(api.tasks).toHaveBeenCalledWith("agent-project");
+  expect(await screen.findByRole("heading",{ name:"关联任务" })).toBeTruthy();
+  expect(screen.getByRole("button",{name:/测试任务/})).toBeTruthy();
   await openSession();
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "尚未运行" } });
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
@@ -396,14 +405,14 @@ it("retries a gateway outage automatically and stops polling while suspended", a
 it.each([false, true, undefined])("flags a superseded delivery before opening the mobile log (stop_verified=%s)", async stop_verified => {
   const { api } = mock();
   vi.mocked(api.task).mockResolvedValue({
-    id: "t", title: "联测", description: "", items: [{ id: "i", title: "验证同步", description: "" }],
+    id: "t", title: "联测", description: "", items: [{ id: "i", title: "验证同步", self_completed: false }],
     dispatches: [{ id: "old", item_id: "i", round: 2, target_session_id: "target", active: false,
       delivery: "delivered", feedback: "superseded", stop_verified }],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", { name: "任务" }));
   fireEvent.click(await screen.findByRole("button", { name: /测试任务/ }));
-  const log = await screen.findByText("成果与调度");
+  const log = await screen.findByText("执行轮次");
   const notice = screen.queryByText(/请核实原执行已停止后再改派/);
   expect(Boolean(notice)).toBe(!stop_verified);
   expect(notice?.closest("details")).toBeFalsy();
@@ -451,40 +460,54 @@ it("filters task items and shows the verdict for each round", async () => {
   const { api } = mock();
   vi.mocked(api.task).mockResolvedValue({
     id: "t", title: "联测", description: "", status: "active",
-    counts: { total: 3, cancelled: 1, blocked: 1, review: 1, completed: 0 },
+    counts: { total: 4, cancelled: 1, blocked: 1, review: 1, completed: 1 },
     items: [
-      { id: "i", title: "验证跨端", description: "", status: "active", blocked: true },
-      { id: "j", title: "接口", description: "", status: "review" },
-      { id: "k", title: "旧版接口", description: "", status: "cancelled", conclusion:"已合并" },
+      { id: "i", title: "验证跨端", self_completed: false, status: "active", blocked: true },
+      { id: "j", title: "接口", self_completed: false, status: "review" },
+      { id: "k", title: "旧版接口", self_completed: false, status: "cancelled" },
+      { id: "l", title: "联调", self_completed: false, status: "completed" },
     ],
-    dispatches: [{id:"old", item_id:"j", round:1, active:false, target_session_id:"worker",
-      delivery:"delivered", feedback:"ended", stop_verified:true, approved:false}],
+    dispatches: [
+      { id:"old", item_id:"j", round:1, active:false, target_session_id:"worker",
+        delivery:"delivered", feedback:"ended", stop_verified:true, approved:false },
+      { id:"approved", item_id:"l", round:1, active:false, target_session_id:"worker",
+        delivery:"delivered", feedback:"ended", stop_verified:true, approved:true },
+    ],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name: "任务"}));
   fireEvent.click(await screen.findByRole("button", {name: /测试任务/}));
   await screen.findByText("进行中 · 受阻");
+  const approved = within(screen.getByText("联调").closest("article")!);
+  approved.getByText("已完成");
+  expect(approved.queryByText(/负责人自办|完成结果/)).toBeNull();
+  fireEvent.click(approved.getByText("执行轮次"));
+  fireEvent.click(approved.getByRole("button", {name:/第 1 轮.*验收通过/}));
+  expect(approved.getAllByText(/验收通过/)).toHaveLength(1);
+  expect(api.mailbox).not.toHaveBeenCalled();
   expect(screen.queryByText("旧版接口")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "受阻 1"}));
   screen.getByText("验证跨端");
   expect(screen.queryByText("接口")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "待验收 1"}));
-  fireEvent.click(screen.getByText("成果与调度"));
+  fireEvent.click(screen.getByText("执行轮次"));
   screen.getByRole("button", {name:/第 1 轮.*退回修改/});
   fireEvent.click(screen.getByRole("button", {name: "已取消 1"}));
-  screen.getByText("取消原因 · 已合并");
+  screen.getByText("旧版接口");
+  screen.getByText("已取消");
 });
 
 it("keeps answered orders in mobile history and counts only outstanding mail", async () => {
   const { api } = mock();
   const mail = { replied:false,reply_required:true, body: "正文", created_at: "2026-12-21", read_at: null, sender_session_id: "s", revision: 1, origin: "local" as const };
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 1, total: 2, next_cursor: null, items: [
-    { ...mail, id: "original", dispatch_id: "round", replied: true }, { ...mail, id: "other" },
+    { ...mail, id: "original", subject: "断线重连 · 手机端", dispatch_id: "round", replied: true }, { ...mail, id: "other" },
   ] });
   render(<MobileApp api={api} />);
   await openSession();
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("已回复");
+  expect(screen.getByText("断线重连 · 手机端")).toBeTruthy();
   expect(screen.getByText("1 封待查阅")).toBeTruthy();
   expect(screen.getAllByText("未读")).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
@@ -498,7 +521,7 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   const round = { id:"a", item_id:"one", round:1, target_session_id:"target", active:true, delivery:"delivered" as const };
   vi.mocked(api.task).mockResolvedValue({
     ...target,
-    items: [{id:"one",title:"有新反馈的事项",description:""}, {id:"two",title:"等待中事项",description:""}],
+    items: [{id:"one",title:"有新反馈的事项",self_completed:false}, {id:"two",title:"等待中事项",self_completed:false}],
     dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none", accepted_at:"2026-12-21T10:30:00Z"}],
   });
   render(<MobileApp api={api} />);
@@ -509,14 +532,14 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   fireEvent.click(screen.getByRole("button", { name:/联测反馈/ }));
   const waiting = await screen.findByText("等待中事项");
   const record = within(waiting.closest("article")!);
-  fireEvent.click(record.getByText("成果与调度"));
+  fireEvent.click(record.getByText("执行轮次"));
   fireEvent.click(record.getByRole("button",{name:/已接单.*执行详情/}));
   record.getByText("已投递 · 已接单");
   record.getByText("会话 target");
   fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
   expect(screen.queryByText("等待中事项")).toBeNull();
   expect(screen.getByText("有新反馈的事项")).toBeTruthy();
-  fireEvent.click(screen.getByText("成果与调度"));
+  fireEvent.click(screen.getByText("执行轮次"));
   expect(screen.getByText(/远程设备 abcd1234 · 会话 98765432/).title).toBe("peer:abcd1234-xyz:98765432-xyz");
   expect(screen.queryByRole("button", { name:/验收成果|更新事项/ })).toBeNull();
 });

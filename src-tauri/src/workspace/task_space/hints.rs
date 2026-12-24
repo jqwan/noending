@@ -29,9 +29,12 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
             true
         })?;
         if candidates > 0 {
-            return Ok(format!(
-                "关联的本地普通项目有 {candidates} 个候选会话，{hint}"
-            ));
+            let scope = if agent_project_for_task(c, id)?.is_some() {
+                "本智能体"
+            } else {
+                "关联的本地普通项目"
+            };
+            return Ok(format!("{scope}有 {candidates} 个候选会话，{hint}"));
         }
     }
     Ok(hint.into())
@@ -63,13 +66,16 @@ pub(super) fn next(task: &Value) -> &'static str {
         return "等待回信或异常通知，久无反馈再用 task_get 核对。";
     }
     if count("pending") > 0 {
-        if task["project_ids"].as_array().is_some_and(Vec::is_empty) {
-            return "用 task_targets 查可指定会话，或先用 task_update 关联普通项目再自动派工。";
+        if task["projects"]
+            .as_array()
+            .is_some_and(|projects| projects.iter().any(|p| p["is_agent"] == true))
+        {
+            return "用 task_assign 传 instruction 和本项目 project_id 分给其他分身，或用 session_id 指定执行会话。";
         }
-        return "用 task_assign 传 project_id 自动分工。指定会话时可查 task_targets。";
+        return "用 task_assign 传 instruction 和 project_id 自动分工，或用 task_targets 查指定会话。";
     }
     if count("active") > 0 {
-        return "自办完成后用 task_review 传 revision、approved=true 和结论 text。";
+        return "自办完成用 item_update 传 revision 和 status=completed。";
     }
     if count("completed") > 0 {
         return "整体验收通过后用 task_close 提交交付结论。";
@@ -105,7 +111,7 @@ mod tests {
         let update = |name, args| write(&db, Some("x"), name, &args, &new_id()).unwrap();
         let order = update(
             "task_assign",
-            json!({"task_id":id,"assignments":[{"item_id":item,"session_id":"y"}]}),
+            json!({"task_id":id,"assignments":[{"instruction":"check","item_id":item,"session_id":"y"}]}),
         );
         assert_eq!(order["assignments"][0]["round"], 1);
         assert!(order["hint"].as_str().unwrap().contains("等待"));
@@ -148,8 +154,7 @@ mod tests {
         task["status"] = "paused".into();
         assert!(!next(&task).contains("task_assign"));
         task["status"] = "active".into();
-        task["project_ids"] = json!([]);
-        assert!(next(&task).contains("task_targets"));
-        assert!(next(&task).contains("task_update"));
+        task["projects"] = json!([{"id":"p","is_agent":true}]);
+        assert!(next(&task).contains("分身"));
     }
 }

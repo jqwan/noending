@@ -44,7 +44,7 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
         <DetailSection sectionId="agents" label="AGENTS.md" title={<><Icon name="file" />AGENTS.md</>}>
           {template.documents.agents?.trim()
             ? <AgentMarkdown label="AGENTS.md 内容" content={template.documents.agents} />
-            : <p className="detail-empty">使用默认运行指南</p>}
+            : <p className="detail-empty">尚未填写运行指南。</p>}
         </DetailSection>
       </DetailLayout>}
       {dialog && <ActionDialog wide={dialog.mode === "edit"}

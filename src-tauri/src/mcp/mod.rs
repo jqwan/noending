@@ -187,8 +187,25 @@ impl Drop for CancelOnDrop {
 }
 
 fn result(value: CliResult<Value>, request_id: Option<String>) -> CallToolResult {
+    result_with_notice(value.map(|data| (data, false)), request_id, false)
+}
+
+fn result_with_notice(
+    value: CliResult<(Value, bool)>,
+    request_id: Option<String>,
+    cancelled: bool,
+) -> CallToolResult {
+    let (value, notice) = match value {
+        Ok((data, hint)) => (Ok(data), hint),
+        Err(error) => (Err(error), false),
+    };
     let success = value.is_ok();
     let mut value = crate::cli::envelope(value);
+    // Decorate only the MCP envelope, after the business result and its
+    // receipt are final. rmcp derives the first text block from this object.
+    if notice && !cancelled {
+        value["hint"] = json!(crate::terminal::notifications::MAIL_CONTEXT);
+    }
     if let Some(id) = request_id {
         value["request_id"] = json!(id);
     }
@@ -205,7 +222,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                r#"收到📩用 mailbox_receive。用户要求协作或需并行、持续跟进时查 workspace_tools {"guide":"tasks"}。值得记录的想法查 {"guide":"ideas"}。"#,
+                r#"收到📩（含顶层 hint）用 mailbox_receive。协作、并行或持续跟进查 workspace_tools {"guide":"tasks"}，想法查{"guide":"ideas"}。"#,
             )
         } else {
             config
@@ -446,44 +463,31 @@ async fn console_cancelled() {
     }
 }
 
-fn result_with_notice(
-    value: CliResult<(Value, bool)>,
-    request_id: Option<String>,
-    cancelled: bool,
-) -> CallToolResult {
-    let (value, notice) = match value {
-        Ok((data, hint)) => (Ok(data), hint),
-        Err(error) => (Err(error), false),
-    };
-    let mut reply = result(value, request_id);
-    if notice && !cancelled {
-        reply.content.push(rmcp::model::ContentBlock::text(
-            crate::terminal::notifications::MAIL_CONTEXT,
-        ));
-    }
-    reply
-}
-
 #[cfg(test)]
 #[test]
-fn mailbox_hint_keeps_the_ordinary_result_and_receipt_byte_for_byte() {
-    let data = json!({"items":[],"mailbox_hint":true});
+fn mailbox_notice_reaches_first_text_and_structured_readers_without_changing_data() {
+    let data = json!({"items":[],"hint":"业务提示"});
     let id = Some("unchanged".to_owned());
     let ordinary = serde_json::to_value(result(Ok(data.clone()), id.clone())).unwrap();
-    for (hint, cancelled) in [(true, false), (false, false), (true, true)] {
-        let mut actual = serde_json::to_value(result_with_notice(
-            Ok((data.clone(), hint)),
+    assert!(ordinary["structuredContent"].get("hint").is_none());
+    for (notice, cancelled) in [(true, false), (false, false), (true, true)] {
+        let actual = serde_json::to_value(result_with_notice(
+            Ok((data.clone(), notice)),
             id.clone(),
             cancelled,
         ))
         .unwrap();
-        if hint && !cancelled {
-            assert_eq!(
-                actual["content"].as_array_mut().unwrap().pop().unwrap()["text"],
-                crate::terminal::notifications::MAIL_CONTEXT
-            );
+        assert_eq!(actual["content"].as_array().unwrap().len(), 1);
+        let first: Value =
+            serde_json::from_str(actual["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(first, actual["structuredContent"]);
+        let mut expected = ordinary["structuredContent"].clone();
+        if notice && !cancelled {
+            expected["hint"] = json!(crate::terminal::notifications::MAIL_CONTEXT);
         }
-        assert_eq!(actual, ordinary);
+        assert_eq!(first, expected);
+        assert_eq!(first["data"], data);
+        assert_eq!(first["request_id"], "unchanged");
     }
 }
 

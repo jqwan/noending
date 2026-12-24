@@ -45,7 +45,7 @@ beforeEach(() => {
   vi.mocked(api.listIdeas).mockResolvedValue([]);
   vi.mocked(api.listProjects).mockResolvedValue([]);
   vi.mocked(api.listProjectCards).mockResolvedValue([]);
-  vi.mocked(api.taskRead).mockResolvedValue({...task,projects:[],status:"active",can_manage:true,items:[{id:"one",title:"接入公共加载流程",status:"pending"}],dispatches:[],activities:[]});
+  vi.mocked(api.taskRead).mockResolvedValue({...task,projects:[],status:"active",can_manage:true,items:[{id:"one",title:"接入公共加载流程",status:"pending",self_completed:false}],dispatches:[],activities:[]});
 });
 
 it.each(["session", "terminal"])("prepares %s schedules and preserves the first available action", async page => {

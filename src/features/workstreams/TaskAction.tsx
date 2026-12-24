@@ -10,8 +10,8 @@ import { showToast } from "../../components/Toast";
 import { taskDate } from "../../taskDate";
 import { itemStatus, options, priorityLabels, taskStatus, useSpaceQuery, useTaskWrite, type FlowItem, type Overview } from "./taskSpace";
 
-export type Intent = { type: "create" | "edit" | "review" | "transfer" | "close" | "configure"; task: Overview; item?: FlowItem };
-const titles = { create:"新建事项", edit:"更新事项", review:"完成自办事项", transfer:"指定负责会话", close:"交付任务", configure:"设置任务" };
+export type Intent = { type: "create" | "edit" | "transfer" | "close" | "configure"; task: Overview; item?: FlowItem };
+const titles = { create:"新建事项", edit:"更新事项", transfer:"指定负责会话", close:"交付任务", configure:"设置任务" };
 
 interface LeadCandidate {
   session_id: string;
@@ -23,6 +23,7 @@ interface LeadCandidate {
 function LeadPicker({task, selected, select}: {task: Overview; selected: string; select:(id:string)=>void}) {
   const [search, setSearch] = useState("");
   const { value, error, retry } = useSpaceQuery<{items: LeadCandidate[]}>(task.id, {kind:"task_leads"});
+  const internal = task.projects.find(p => p.is_agent);
   const query = search.trim().toLowerCase();
   const rows = value?.items.flatMap(({session_id, project_name, title, tool}) => {
     if (session_id === task.lead_session_id) return [];
@@ -36,10 +37,11 @@ function LeadPicker({task, selected, select}: {task: Overview; selected: string;
   return <div className="dialog-picker">
     <SearchField label="搜索负责会话" placeholder="搜索会话、项目、运行工具或 ID" value={search}
       onChange={text => { setSearch(text); select(""); }} dialogAutoFocus />
+    {internal && <p className="muted small">仅可选择智能体「{internal.name}」的会话。</p>}
     {error ? <ReadFailure message={error} retry={retry} />
       : !rows ? <p className="detail-empty" role="status">正在读取会话…</p>
       : rows.length ? <div className="dialog-picker-list" role="radiogroup" aria-label="负责会话">{rows}</div>
-      : <p className="detail-empty">{query ? "没有匹配的会话。" : "暂无可用会话，请先关联项目或新建会话。"}</p>}
+      : <p className="detail-empty">{query ? "没有匹配的会话。" : internal ? "暂无其他可用会话，请先在该智能体下新建会话。" : "暂无可用会话，请先关联项目或新建会话。"}</p>}
   </div>;
 }
 
@@ -55,24 +57,16 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
   const [due,setDue] = useState(task.due_at ? taskDate(task.due_at).replace(" ","T") : "");
   const closed = task.status==="completed" || task.status==="cancelled";
   const reopen = item?.status==="completed" || item?.status==="cancelled";
-  const [draft,setDraft] = useState({
-    title:item?.title ?? "", description:item?.description ?? "",
-    status:reopen ? "active" : item?.status ?? "pending",
-  });
-  const field = (key:"title"|"description", label:string, required=false) =>
-    <label className="field"><span>{label}</span><textarea rows={key==="title" ? 1 : 5} value={draft[key]} required={required}
-      onChange={e => setDraft({...draft,[key]:e.target.value})}/></label>;
+  const [itemTitle,setItemTitle] = useState(item?.title ?? "");
+  const [status,setStatus] = useState<FlowItem["status"]>(reopen ? "active" : item?.status ?? "pending");
+  const name = itemTitle.trim();
   const submit = async () => {
     const version = task.version;
     switch(type) {
-      case "create": await write({kind:"item_create",title:draft.title.trim(),description:draft.description}); break;
+      case "create": await write({kind:"item_create",title:name}); break;
       case "edit": await write({kind:"item_update",item_id:item!.id,revision:item!.revision,
-        ...(draft.title.trim() !== item!.title && {title:draft.title.trim()}),
-        ...(draft.description !== item!.description && {description:draft.description}),
-        ...(draft.status !== item!.status && {status:draft.status}),
-        ...(draft.status==="cancelled" && {text:text.trim()})}); break;
-      case "review": await write({kind:"task_review",item_id:item!.id,
-        revision:item!.revision,approved:true,text:text.trim()}); break;
+        ...(name !== item!.title && {title:name}),
+        ...(status !== item!.status && {status})}); break;
       case "transfer": {
         const result = await write({kind:"task_transfer",version,lead_session_id:target,text:text.trim()});
         if (result.handoff_sent) showToast("已变更负责会话并发送交接信");
@@ -84,31 +78,22 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
           due.includes("T") ? new Date(due).toISOString() : due || null}); break;
     }
   };
-  const decision = type === "review" || type === "transfer" || type === "close";
+  const decision = type === "transfer" || type === "close";
   const disabled = decision ? !text.trim() || (type==="transfer" && (!target || target===task.lead_session_id))
     : type==="configure" ? (closed && phase!=="active") || (phase==="active" && (!task.lead_session_id || task.needs_takeover))
-    : !draft.title.trim() || (type==="edit" && (
-      (draft.status==="cancelled" && !text.trim()) ||
-      (item?.title === draft.title.trim() && item.description === draft.description && item.status === draft.status)));
+    : !name || (type==="edit" && item?.title === name && item.status === status);
   const handoff = type === "transfer" && !!task.lead_session_id;
   const title = handoff ? "交接任务" : type==="edit" && reopen ? "重新打开事项" : titles[type];
   const confirm = type === "transfer" ? handoff ? "交接并发信" : "指定并发信"
-    : type === "review" ? "确认完成" : type === "close" ? "确认交付" : "保存";
+    : type === "close" ? "确认交付" : "保存";
   return <ActionDialog title={title} onClose={onClose}>{({busy,run,onCancel}) =>
     <form className="ui-form" onSubmit={e => { e.preventDefault(); if (!disabled) run(submit); }}>
       <fieldset className="flow-fields" disabled={busy}>
-        {(type==="edit" || type==="create") && <>{field("title","事项标题",true)}{field("description","事项描述（工作要求和验收标准）")}</>}
-        {type==="edit" && !reopen && <>
-          <CustomSelect ariaLabel="事项状态" value={draft.status}
-            options={options(itemStatus).filter(o => o.value===item?.status || o.value==="active" || o.value==="cancelled")}
-            onChange={status => setDraft({...draft,status:status as FlowItem["status"]})}/>
-          {draft.status==="cancelled" && <label className="field">取消原因
-            <textarea rows={3} required value={text} onChange={e => setText(e.target.value)}/></label>}
-        </>}
-        {type==="review" && item && <>
-          <b>{item.title}</b>
-          {item.description && <div className="flow-wrap">{item.description}</div>}
-        </>}
+        {(type==="edit" || type==="create") && <label className="field"><span>事项标题</span>
+          <input required value={itemTitle} onChange={e => setItemTitle(e.target.value)} /></label>}
+        {type==="edit" && !reopen && <CustomSelect ariaLabel="事项状态" value={status}
+          options={options(itemStatus).filter(o => o.value===item?.status || o.value==="active" || o.value==="cancelled")}
+          onChange={value => setStatus(value as FlowItem["status"])}/>}
         {type==="transfer" && <>
           <p className="dialog-confirm-copy">
             {handoff ? "新会话将立即负责并收到交接信。" : "指定后立即向负责会话发送交接信。"}
@@ -124,7 +109,7 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
           <label className="field">截止日期<input type={due && !due.includes("T") ? "date" : "datetime-local"}
             value={due} onChange={e => setDue(e.target.value)}/></label>
         </>}
-        {decision && <label className="field"><span>{type==="transfer" ? "交接说明" : type==="close" ? "交付结论与未覆盖范围" : "完成结果"}</span>
+        {decision && <label className="field"><span>{type==="transfer" ? "交接说明" : "交付结论与未覆盖范围"}</span>
           <textarea rows={type==="transfer" ? 3 : 4} value={text} required onChange={e=>setText(e.target.value)}
             placeholder={type === "transfer" ? "写明进展与待办。说明将同步到任务记录和交接信。" : undefined} /></label>}
       </fieldset>

@@ -27,7 +27,7 @@ pub(super) fn assign(
     let mut results = Vec::new();
     for entry in list {
         c.execute_batch("SAVEPOINT assign_one")?;
-        match queue(c, task, lead, version, entry, None) {
+        match queue(c, task, lead, version, entry) {
             Ok(order) => results.push(order),
             Err(crate::error::AppError::Other(reason)) => {
                 c.execute_batch("ROLLBACK TO assign_one")?;
@@ -40,15 +40,9 @@ pub(super) fn assign(
     Ok(json!({"assignments":results}))
 }
 
-fn queue(
-    c: &Connection,
-    task: &str,
-    lead: &str,
-    version: i64,
-    entry: &Value,
-    note: Option<&str>,
-) -> Result<Value> {
+fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) -> Result<Value> {
     let item = field(entry, "item_id")?;
+    let instruction = field(entry, "instruction")?;
     let session = entry.get("session_id").is_some_and(|v| !v.is_null());
     let project = entry.get("project_id").is_some_and(|v| !v.is_null());
     if session == project
@@ -86,74 +80,58 @@ fn queue(
         "dispatch_create",
         &json!({"task_id":task,"version":version,"workspace_id":workspace,
         "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],
-        "exclude_session_ids":entry["exclude_session_ids"],"instruction":note}),
+        "exclude_session_ids":entry["exclude_session_ids"],"instruction":instruction}),
     )
 }
 
-// A self-completion is bound to the item revision. A delegated verdict
-// belongs to the exact round and must be made by its current lead.
+// A verdict belongs to the exact round and its latest verified reply.
 pub(super) fn review(
     c: &Connection,
     task: &str,
-    actor: Option<&str>,
+    lead: &str,
     version: i64,
     a: &Value,
 ) -> Result<Value> {
     let item = field(a, "item_id")?;
+    let reply = field(a, "reply_id")?;
     let approved = a["approved"].as_bool().ok_or_else(invalid)?;
-    let text = if a["reply_id"].is_string() && approved {
-        if !a["text"].is_null() {
-            return Err(other("invalid_arguments: 派工通过无需填写意见"));
-        }
-        ""
-    } else {
-        field(a, "text")?
-    };
-    let (revision, rework) = if let Some(reply) = a["reply_id"].as_str() {
-        let lead = actor.ok_or_else(denied)?;
-        let (dispatch, session, current): (String, String, i64) = c
-            .query_row(
-                "SELECT id,target_session_id,revision FROM dispatch_review_candidate
-                 WHERE task_id=?1 AND item_id=?2 AND sender_session_id=?3 AND reply_id=?4",
-                params![task, item, lead, reply],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?
-            .ok_or_else(stale)?;
-        if !a["revision"].is_null() && a["revision"] != current {
-            return Err(stale());
-        }
-        // A verdict closes exactly the verified round. Manual stops alone need a reason and proof.
-        c.execute(
-            "UPDATE dispatches SET active=0,closure='ended',updated_at=?2,
-             review_reply_id=?3,accepted_revision=CASE WHEN ?4 THEN ?5+1 END WHERE id=?1",
-            params![dispatch, now(), reply, approved, current],
-        )?;
-        (current, (!approved).then_some((lead, session)))
-    } else {
-        if !approved {
-            return Err(other("invalid_arguments: 打回必须指定当前回信"));
-        }
-        (a["revision"].as_i64().ok_or_else(invalid)?, None)
-    };
+    if approved && !a["text"].is_null() {
+        return Err(other("invalid_arguments: 派工通过无需填写意见"));
+    }
+    let (dispatch, session, current): (String, String, i64) = c
+        .query_row(
+            "SELECT id,target_session_id,revision FROM dispatch_review_candidate
+             WHERE task_id=?1 AND item_id=?2 AND sender_session_id=?3 AND reply_id=?4",
+            params![task, item, lead, reply],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(stale)?;
+    c.execute(
+        "UPDATE dispatches SET active=0,closure='ended',updated_at=?2,
+         review_reply_id=?3,accepted_revision=CASE WHEN ?4 THEN ?5+1 END WHERE id=?1",
+        params![dispatch, now(), reply, approved, current],
+    )?;
     mutations::ensure_resolved(c, task, item)?;
     let status = if approved { "completed" } else { "active" };
-    let conclusion = if a["reply_id"].is_null() { text } else { "" };
-    let revision = c.query_row(
-        "UPDATE task_items SET status=?4,conclusion=?5,revision=revision+1,updated_at=?6
-         WHERE id=?1 AND task_id=?2 AND revision=?3 AND status IN ('pending','active') RETURNING revision",
-        params![item,task,revision,status,conclusion,now()], |r| r.get::<_,i64>(0)
-    ).optional()?.ok_or_else(stale)?;
+    let revision = c
+        .query_row(
+            "UPDATE task_items SET status=?4,revision=revision+1,updated_at=?5
+         WHERE id=?1 AND task_id=?2 AND revision=?3 AND status='active' RETURNING revision",
+            params![item, task, current, status, now()],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .ok_or_else(stale)?;
     task_flow::touch(c, task)?;
     let mut reviewed = json!({"item_id":item,"revision":revision,"status":status});
-    if let Some((lead, session)) = rework {
+    if !approved {
         let next = queue(
             c,
             task,
             lead,
             version,
-            &json!({"item_id":item,"session_id":session}),
-            Some(text),
+            &json!({"item_id":item,"session_id":session,"instruction":field(a,"text")?}),
         )?;
         reviewed["revision"] = next["revision"].clone();
         reviewed["assignment"] = next;

@@ -1,5 +1,5 @@
 //! The archive files are the source of the content shown in the project.
-use super::{preset, AgentFile, AgentTemplateDocuments, ProjectAgent};
+use super::{preset, AgentFile, ProjectAgent};
 use crate::error::{other, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,20 +16,14 @@ pub(super) fn initialize(root: &Path, guide: &str) -> Result<()> {
     create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
-/// Record installed defaults with the new archive registration. Explicit
-/// template overrides are independent, even if they match an old default.
-pub(super) fn record_created_defaults(
+/// Only a copy of the generic guide follows future updates. Blank is intentional.
+pub(super) fn record_created_guide(
     tx: &rusqlite::Transaction<'_>,
     id: uuid::Uuid,
-    documents: &AgentTemplateDocuments,
-    default: &str,
+    guide: &str,
 ) -> Result<()> {
-    let desired = preset::fingerprint(default);
-    let installed = if documents
-        .agents
-        .as_deref()
-        .is_none_or(|text| preset::fingerprint(text) == desired)
-    {
+    let desired = preset::fingerprint(STANDARD_ENTRY);
+    let installed = if preset::fingerprint(guide) == desired {
         desired
     } else {
         String::new()
@@ -42,8 +36,14 @@ pub(super) fn record_created_defaults(
 }
 
 pub(super) fn refresh_defaults(db: &crate::storage::Db, id: uuid::Uuid, root: &Path) -> Result<()> {
-    let guide = preset::profile_guide(db, id)?;
+    let installed = db.get_setting(&preset::guide_key(id))?;
+    let guide = if installed.as_deref() == Some("") {
+        ""
+    } else {
+        STANDARD_ENTRY
+    };
     initialize(root, guide)?;
+    let guide = STANDARD_ENTRY;
     let Some((text, revision)) = read_document(root, AGENTS)? else {
         return Ok(());
     };

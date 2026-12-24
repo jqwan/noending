@@ -7,6 +7,16 @@ pub struct AgentFile {
     pub state: &'static str,
 }
 
+impl AgentFile {
+    pub(super) fn unavailable() -> Self {
+        Self {
+            content: String::new(),
+            revision: None,
+            state: "unavailable",
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Agent {
     pub id: uuid::Uuid,
@@ -36,6 +46,8 @@ pub struct ProjectAgent {
 pub struct ProjectAgentDetail {
     #[serde(flatten)]
     pub files: ProjectAgent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_error: Option<String>,
     pub id: uuid::Uuid,
     pub workspace_path_id: String,
 }

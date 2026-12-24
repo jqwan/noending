@@ -604,12 +604,11 @@ fn registered_agent_directories_wake_after_reopening_without_native_trust() {
     let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
+    let id = agent::test_profile(&db, &home, &WorkspaceLayer::new(&home)).to_string();
     drop(db);
     for _ in 0..2 {
         let db = Db::open(&home.db_path).unwrap();
         {
-            let id = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
             let cwd = agent::directory(&home).join(&id);
             let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), id);
@@ -937,8 +936,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
     let home = NoEndingHome::new(root.join("workspace").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    agent::prepare_preset_profiles(&db, &home, &WorkspaceLayer::new(&home)).unwrap();
-    let owner = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
+    let owner = agent::test_profile(&db, &home, &WorkspaceLayer::new(&home)).to_string();
     let path = agent::directory(&home).join(&owner);
     let caller = db
         .upsert_logical_session_unchecked(

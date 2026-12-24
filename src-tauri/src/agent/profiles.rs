@@ -11,9 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const MORA_PRESET_ID: &str = "agent.preset.mora.id";
-pub(super) const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
-
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
     // Older desktops use the same Home and archive paths.
@@ -22,10 +19,6 @@ pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
         std::time::Duration::from_secs(10),
     )?)
 }
-fn registered_path(db: &Db, project_id: &str) -> Result<(uuid::Uuid, WorkspacePath)> {
-    registered_path_conn(&db.read(), project_id)?.ok_or_else(|| other("项目没有智能体设置"))
-}
-
 pub(super) fn registered_path_conn(
     conn: &rusqlite::Connection,
     project_id: &str,
@@ -38,7 +31,13 @@ pub(super) fn registered_path_conn(
         .ok_or_else(|| other("智能体档案目录未登记"))
 }
 fn ensure_profile_parent(home: &NoEndingHome) -> Result<()> {
-    fs::create_dir_all(directory(home))?;
+    let parent = directory(home);
+    match fs::symlink_metadata(&parent) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&parent)?,
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_dir() => return Err(other("智能体空间目录已被替换")),
+        Ok(_) => {}
+    }
     let actual = fs::canonicalize(directory(home))?;
     let expected = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
     if crate::workspace::path_identity_of(&actual.to_string_lossy())
@@ -138,6 +137,17 @@ pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agen
         .collect())
 }
 
+fn archive_error(error: AppError) -> String {
+    match error {
+        AppError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => "档案目录不存在".into(),
+        AppError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            "无权访问档案目录".into()
+        }
+        AppError::Other(message) => message,
+        _ => "档案目录不可用".into(),
+    }
+}
+
 pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProfile>> {
     let rows = repo::registered_agents(&db.read(), true)?;
     Ok(rows
@@ -154,7 +164,7 @@ pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProf
                         profile.warning = Some("运行指南缺失或不可用".into());
                     }
                 }
-                Err(_) => profile.warning = Some("档案目录不可用".into()),
+                Err(error) => profile.warning = Some(archive_error(error)),
             }
             profile
         })
@@ -235,7 +245,9 @@ fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathB
         .filter(|name| uuid::Uuid::parse_str(name).is_ok())
         .ok_or_else(|| other("智能体档案目录名称无效"))?;
     let expected = directory(home).join(name);
-    if crate::workspace::path_identity_of(&expected.to_string_lossy()).as_deref() != Some(&path.id)
+    if crate::workspace::path_identity_of(&path.canonical_path).as_deref() != Some(&path.id)
+        || crate::workspace::path_identity_of(&expected.to_string_lossy()).as_deref()
+            != Some(&path.id)
     {
         return Err(other("智能体档案目录位置已变化"));
     }
@@ -384,10 +396,44 @@ pub(crate) fn create_user_profile(
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    let documents = AgentTemplateDocuments {
-        agents: input.agents,
-    };
-    create_profile_locked(db, home, layer, &input.name, documents, None)
+    let name = input.name.as_str();
+    let guide = input.agents.as_deref().unwrap_or_default();
+    crate::storage::ensure_not_empty("智能体名称", name)?;
+    let agent_id = uuid::Uuid::new_v4();
+    let id = agent_id.to_string();
+    ensure_profile_parent(home)?;
+    let root = directory(home).join(&id);
+    let staging = home.runtime_dir.join(format!("agent-create-{id}"));
+    fs::create_dir(&staging)?;
+    if let Err(error) = files::initialize(&staging, guide) {
+        // This unpublished staging directory was allocated by this call in the
+        // application's runtime area and contains only its generated entries.
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    if let Err(error) =
+        crate::platform::file_lock::publish(&staging, &root, || match root.symlink_metadata() {
+            Ok(_) => Err(other("智能体档案目录已存在，未覆盖原内容")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        })
+    {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let projection = layer.projection();
+    let observation = projection.observer().observe(&root.to_string_lossy());
+    let registered = db.tx(|tx| {
+        let path = project::create_profile_directory_conn(tx, &observation)?;
+        let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
+        repo::register(tx, agent_id, &path)?;
+        files::record_created_guide(tx, agent_id, guide)?;
+        Ok(project)
+    });
+    if registered.is_err() {
+        let _ = fs::remove_dir_all(&root);
+    }
+    registered.map(|project| (agent_id, project))
 }
 
 pub(crate) fn own_launch_target(
@@ -443,87 +489,6 @@ pub(crate) fn active_agent(conn: &rusqlite::Connection, agent_id: uuid::Uuid) ->
     )?)
 }
 
-/// One receipt covers both a new installation and a workspace that
-/// already had profiles. An empty receipt means deliberately skipped.
-pub fn prepare_preset_profiles(db: &Db, home: &NoEndingHome, layer: &WorkspaceLayer) -> Result<()> {
-    let _access = home.acquire_access()?;
-    let _lock = lock(home)?;
-    let member = &preset::MORA;
-    if db.get_setting(MORA_PRESET_ID)?.is_none() {
-        if db.get_setting(PREVIOUS_MORA_PRESET_ID)?.is_some()
-            || !repo::registered_agents(&db.read(), true)?.is_empty()
-        {
-            db.set_setting(MORA_PRESET_ID, "")?;
-        } else {
-            // The registration and receipt commit together.
-            create_profile_locked(
-                db,
-                home,
-                layer,
-                member.name,
-                AgentTemplateDocuments::default(),
-                Some(MORA_PRESET_ID),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn create_profile_locked(
-    db: &Db,
-    home: &NoEndingHome,
-    layer: &WorkspaceLayer,
-    name: &str,
-    documents: AgentTemplateDocuments,
-    preset_key: Option<&str>,
-) -> Result<(uuid::Uuid, Project)> {
-    crate::storage::ensure_not_empty("智能体名称", name)?;
-    let agent_id = uuid::Uuid::new_v4();
-    let id = agent_id.to_string();
-    ensure_profile_parent(home)?;
-    let root = directory(home).join(&id);
-    let staging = home.runtime_dir.join(format!("agent-create-{id}"));
-    fs::create_dir(&staging)?;
-    let default = if preset_key == Some(MORA_PRESET_ID) {
-        preset::MORA.guide
-    } else {
-        files::STANDARD_ENTRY
-    };
-    if let Err(error) = files::initialize(&staging, documents.agents.as_deref().unwrap_or(default))
-    {
-        // This unpublished staging directory was allocated by this call in the
-        // application's runtime area and contains only its generated entries.
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    if let Err(error) =
-        crate::platform::file_lock::publish(&staging, &root, || match root.symlink_metadata() {
-            Ok(_) => Err(other("智能体档案目录已存在，未覆盖原内容")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        })
-    {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    let projection = layer.projection();
-    let observation = projection.observer().observe(&root.to_string_lossy());
-    let registered = db.tx(|tx| {
-        let path = project::create_profile_directory_conn(tx, &observation)?;
-        let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
-        repo::register(tx, agent_id, &path)?;
-        files::record_created_defaults(tx, agent_id, &documents, default)?;
-        if let Some(key) = preset_key {
-            tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
-        }
-        Ok(project)
-    });
-    if registered.is_err() {
-        let _ = fs::remove_dir_all(&root);
-    }
-    registered.map(|project| (agent_id, project))
-}
-
 pub(crate) fn project_agent(
     db: &Db,
     home: &NoEndingHome,
@@ -538,9 +503,18 @@ pub(crate) fn project_agent(
                 .iter()
                 .find(|path| path.id == id)
                 .ok_or_else(|| other("智能体档案目录未登记"))?;
-            let root = Path::new(&path.canonical_path);
+            let (files, archive_error) = match validate_directory(home, path) {
+                Ok(root) => (files::inspect(&root), None),
+                Err(error) => (
+                    ProjectAgent {
+                        agents: AgentFile::unavailable(),
+                    },
+                    Some(archive_error(error)),
+                ),
+            };
             Ok(ProjectAgentDetail {
-                files: files::inspect(root),
+                files,
+                archive_error,
                 id: agent_id,
                 workspace_path_id: id,
             })
@@ -548,64 +522,52 @@ pub(crate) fn project_agent(
         .transpose()
 }
 
-pub fn prepare_profile_files(
-    db: &Db,
-    home: &NoEndingHome,
-    project_id: &str,
-) -> Result<ProjectAgent> {
-    let _lock = lock(home)?;
-    let (id, path) = registered_path(db, project_id)?;
-    let expected = expected_directory(home, &path)?;
-    if let Err(error) = fs::symlink_metadata(&expected) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(error.into());
-        }
-        ensure_profile_parent(home)?;
-        fs::create_dir(&expected)?;
+// Only the registered root under this Home is owned by NoEnding. A missing
+// secondary directory or linked worktree must stay missing.
+fn refresh_archive(db: &Db, home: &NoEndingHome, agent: &repo::RegisteredAgent) -> Result<()> {
+    let (id, path) = registered_path_conn(&db.read(), &agent.project_id)?
+        .ok_or_else(|| other("智能体档案目录未登记"))?;
+    if id != agent.id
+        || path.project_id != agent.project_id
+        || path.id != archive_path_id(home, id)?
+    {
+        return Err(other("智能体档案目录与登记不符"));
     }
-    let root = validate_directory(home, &path)?;
-    files::initialize(&root, preset::profile_guide(db, id)?)?;
-    if !path.exists {
+    let expected = expected_directory(home, &path)?;
+    let created = match fs::symlink_metadata(&expected) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ensure_profile_parent(home)?;
+            fs::create_dir(&expected)?;
+            true
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => false,
+    };
+    let root = validated_archive_root(home, &expected)?;
+    if created || !path.exists {
+        let (state, kind) = if created {
+            (git_state::NONE, None)
+        } else {
+            (path.git_state.as_str(), path.git_kind.as_deref())
+        };
         crate::storage::workspace::update_workspace_path_observation_conn(
             &db.write(),
             &path.id,
             true,
-            &path.git_state,
-            path.git_kind.as_deref(),
+            state,
+            kind,
         )?;
     }
-    Ok(files::inspect(&root))
+    files::refresh_defaults(db, id, &root)?;
+    files::retire_generated_files(&root, id, &agent.name)
 }
 
-fn registered_archive(
-    conn: &rusqlite::Connection,
-    home: &NoEndingHome,
-    project_id: &str,
-) -> Result<Option<(uuid::Uuid, PathBuf)>> {
-    let Some((id, path)) = registered_path_conn(conn, project_id)? else {
-        return Ok(None);
-    };
-    match validate_directory(home, &path) {
-        Ok(root) => Ok(Some((id, root))),
-        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// Refresh the guide without overwriting custom instructions.
+/// Run once at startup. One unavailable archive must not block other agents.
 pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
     let agents = repo::registered_agents(&db.read(), true)?;
     for agent in agents {
-        let result = (|| {
-            let archive = registered_archive(&db.read(), home, &agent.project_id)?;
-            if let Some((id, root)) = archive {
-                files::refresh_defaults(db, id, &root)?;
-                files::retire_generated_files(&root, id, &agent.name)?;
-            }
-            Ok::<(), AppError>(())
-        })();
-        if let Err(error) = result {
+        if let Err(error) = refresh_archive(db, home, &agent) {
             eprintln!(
                 "[noending] could not prepare agent archive for {}: {error}",
                 agent.project_id
@@ -651,6 +613,118 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn fixture() -> (tempfile::TempDir, NoEndingHome, Db, WorkspaceLayer) {
+        let temp = tempfile::tempdir().unwrap();
+        let home =
+            NoEndingHome::new(temp.path().canonicalize().unwrap().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let db = Db::open(&home.db_path).unwrap();
+        let layer = WorkspaceLayer::new(&home);
+        (temp, home, db, layer)
+    }
+
+    #[test]
+    fn startup_recreates_registered_roots_only_and_keeps_their_identities() {
+        let (_temp, home, db, layer) = fixture();
+        let id = test_profile(&db, &home, &layer);
+        let (project, path) = project_archive_by_id(&db, &home, id).unwrap().unwrap();
+        let root = directory(&home).join(id.to_string());
+        let secondary = root.join("worktrees/dev");
+        crate::storage::workspace::insert_workspace_path_conn(
+            &db.write(),
+            secondary.to_str().unwrap(),
+            &project.id,
+        )
+        .unwrap();
+        fs::remove_dir_all(directory(&home)).unwrap();
+        crate::storage::workspace::update_workspace_path_observation_conn(
+            &db.write(),
+            &path.id,
+            false,
+            git_state::NONE,
+            None,
+        )
+        .unwrap();
+        drop(db);
+        let db = Db::open(&home.db_path).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        let (same_project, restored) = project_archive_by_id(&db, &home, id).unwrap().unwrap();
+        assert_eq!(same_project.id, project.id);
+        assert_eq!(restored.id, path.id);
+        assert!(restored.exists);
+        assert!(!secondary.exists());
+        assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "@AGENTS.md\n"
+        );
+
+        fs::write(root.join("AGENTS.md"), "我的指南").unwrap();
+        fs::remove_file(root.join("CLAUDE.md")).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "我的指南"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "@AGENTS.md\n"
+        );
+        fs::write(root.join("CLAUDE.md"), "我的入口").unwrap();
+        fs::remove_file(root.join("AGENTS.md")).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), "");
+        assert_eq!(
+            fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "我的入口"
+        );
+        assert!(board_profiles(&db, &home).unwrap()[0].warning.is_none());
+    }
+
+    #[test]
+    fn a_blocked_archive_does_not_prevent_startup_for_other_agents() {
+        let (_temp, home, db, layer) = fixture();
+        let bad = test_profile(&db, &home, &layer);
+        let good = test_profile(&db, &home, &layer);
+        let bad_dir = directory(&home).join(bad.to_string());
+        let good_dir = directory(&home).join(good.to_string());
+        fs::remove_dir_all(&bad_dir).unwrap();
+        fs::write(&bad_dir, "keep").unwrap();
+        fs::remove_dir_all(&good_dir).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_to_string(&bad_dir).unwrap(), "keep");
+        assert!(good_dir.join("AGENTS.md").is_file());
+        let rows = board_profiles(&db, &home).unwrap();
+        assert!(rows.iter().find(|r| r.id == bad).unwrap().warning.is_some());
+        assert!(rows
+            .iter()
+            .find(|r| r.id == good)
+            .unwrap()
+            .warning
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_does_not_follow_redirected_archive_or_parent() {
+        use std::os::unix::fs::symlink;
+        let (_temp, home, db, layer) = fixture();
+        let id = test_profile(&db, &home, &layer);
+        let parent = directory(&home);
+        let root = parent.join(id.to_string());
+        let outside = home.root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        symlink(&outside, &root).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_file(&root).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        symlink(&outside, &parent).unwrap();
+        refresh_archive_files(&db, &home).unwrap();
+        assert!(!outside.join(id.to_string()).exists());
     }
 
     #[test]

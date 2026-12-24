@@ -10,7 +10,7 @@ import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
 import { ReadFailure } from "../../components/ActionDialog";
 import { DeviceMark } from "../workspaces/linked";
-import { projectLabel, useTaskProjects } from "../workstreams/taskPeers";
+import { hasLocalTaskProject, projectLabel, useTaskProjects } from "../workstreams/taskPeers";
 import type { ProjectCardData, TaskProjectOption, WorkstreamProject } from "../../types";
 
 export default function ProjectPickerModal({
@@ -22,6 +22,7 @@ export default function ProjectPickerModal({
   projects: passedProjects,
   onProjectsChange,
   allowCreate = true,
+  allowAgent = false,
 }: {
   initialSelectedIds: string[];
   initialProjects?: WorkstreamProject[];
@@ -31,6 +32,7 @@ export default function ProjectPickerModal({
   projects?: ProjectCardData[];
   onProjectsChange?: (projects: ProjectCardData[]) => void;
   allowCreate?: boolean;
+  allowAgent?: boolean;
 }) {
   const { options, failed, retry } = useTaskProjects();
   const [selected, setSelected] = useState<string[]>(initialSelectedIds);
@@ -71,13 +73,13 @@ export default function ProjectPickerModal({
   }, [passedProjects, onProjectsChange]);
 
   const sortedProjects = useMemo(() => {
-    return projects.filter(p => p.id !== "noending-system" && (!p.is_agent || initialSelectedIds.includes(p.id))).sort((a, b) => {
+    return projects.filter(p => p.id !== "noending-system" && (!p.is_agent || allowAgent)).sort((a, b) => {
       const aTime = a.last_activity_at || a.updated_at || a.created_at || "";
       const bTime = b.last_activity_at || b.updated_at || b.created_at || "";
       const cmp = bTime.localeCompare(aTime);
       return cmp !== 0 ? cmp : a.name.localeCompare(b.name);
     });
-  }, [projects, initialSelectedIds]);
+  }, [projects, allowAgent]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -100,6 +102,11 @@ export default function ProjectPickerModal({
   const missingIds = loading || loadError || search.trim() ? [] : selected.filter(id => !peerAddress(id) && !projects.some(project => project.id === id));
   const hasRows = filteredProjects.length + filteredRemote.length + missingIds.length > 0;
   const loadingRemote = !options && !failed;
+  const hasLocal = hasLocalTaskProject(selected);
+  const agentSelected = projects.some(p => p.is_agent && selected.includes(p.id));
+  const selectionText = !hasLocal ? "至少选择一个本地项目" : "已选 " + selected.length + " 个项目";
+  const canAdd = (p: ProjectCardData) => p.visibility !== "archived" && p.id !== "noending-system"
+    && (p.is_agent ? allowAgent && !selected.length : !agentSelected);
   const toggle = (id: string) => setSelected(ids => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id]);
 
   const browse = async () => {
@@ -113,8 +120,8 @@ export default function ProjectPickerModal({
       const result = await api.addProjectPath(Array.isArray(path) ? path[0] : path);
       const nextProjects = await api.listProjectCards();
       const project = nextProjects.find(p => p.id === result.project_id);
-      if (!project || project.is_agent || project.id === "noending-system") {
-        setError("任务只能关联普通项目，请选择其他目录。");
+      if (!project || (!selected.includes(project.id) && !canAdd(project))) {
+        setError("当前任务无法关联该项目，请选择其他目录。");
         return;
       }
       setProjects(nextProjects);
@@ -130,7 +137,7 @@ export default function ProjectPickerModal({
   };
 
   const handleConfirm = async () => {
-    if (pending.current) return;
+    if (pending.current || !hasLocal) return;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -147,22 +154,26 @@ export default function ProjectPickerModal({
 
   return (
     <Modal title={title} onClose={onClose} closeDisabled={busy}>
-      <div className="dialog-picker">
+      <div className="dialog-picker task-project-picker">
         <SearchField label="搜索项目" placeholder="按项目或设备名称搜索" value={search} onChange={setSearch}
           disabled={busy} dialogAutoFocus />
+        <div className="small muted" role="status">{selectionText}
+          {allowAgent && sortedProjects.some(p => p.is_agent) && " · 智能体项目需单独关联"}
+        </div>
         {loading && <p className="detail-empty" role="status">正在加载项目…</p>}
         {!loading && !loadingRemote && !hasRows && <p className="detail-empty">
           {search.trim() ? "没有匹配的项目。" : "暂无项目。"}
         </p>}
         {hasRows && <div className="dialog-picker-list" role="group" aria-label="可关联项目" tabIndex={0}>
-          {filteredProjects.map(project => <DialogChoice key={project.id} icon="project" name={project.name}
-            checked={selected.includes(project.id)} disabled={busy} status={project.visibility === "archived" && <span className="badge">已归档</span>}
+          {filteredProjects.map(project => <DialogChoice key={project.id} icon={project.is_agent ? "spark" : "project"} name={project.name}
+            checked={selected.includes(project.id)} disabled={busy || (!selected.includes(project.id) && !canAdd(project))}
+            status={project.visibility === "archived" ? <span className="badge">已归档</span> : project.is_agent && <span className="badge accent">智能体</span>}
             onChange={() => toggle(project.id)} />)}
           {filteredRemote.map(({ id, name, workspace, label, available, sameRepo }) => (
             <DialogChoice key={id} icon="project" name={name} ariaLabel={label}
               status={workspace && <DeviceMark name={workspace} />}
               description={!available && !loadingRemote ? "远程项目暂不可用" : sameRepo && "与已选本机项目同仓库"}
-              checked={selected.includes(id)} disabled={busy} onChange={() => toggle(id)} />
+              checked={selected.includes(id)} disabled={busy || agentSelected} onChange={() => toggle(id)} />
           ))}
           {missingIds.map(id => <DialogChoice key={id} icon="project"
             name={`已移除的项目 · ${id.slice(0, 8)}`} checked disabled={busy}
@@ -173,12 +184,11 @@ export default function ProjectPickerModal({
         {(loadError || error) && <Notice>{loadError || error}</Notice>}
       </div>
       <DialogActions>
-        {allowCreate && <button type="button" className="btn ghost dialog-actions-leading" disabled={busy} onClick={() => void browse()}>
+        {allowCreate && <button type="button" className="btn ghost dialog-actions-leading" disabled={busy || agentSelected} onClick={() => void browse()}>
           <Icon name="plus" />新增项目
         </button>}
-        <span className="muted small" role="status">已选 {selected.length} 个项目</span>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-        <button type="button" className="btn primary" disabled={busy || loading || !!loadError} onClick={() => void handleConfirm()}>
+        <button type="button" className="btn primary" disabled={busy || loading || !!loadError || !hasLocal} onClick={() => void handleConfirm()}>
           {busy ? "保存中…" : "确定"}
         </button>
       </DialogActions>

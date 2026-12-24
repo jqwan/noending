@@ -11,4 +11,4 @@
 
 ## 统计与进展
 
-`object_list {kind:"project",count_only:true}` 返回可见普通项目的 `count`，不含智能体项目。统计会话改用 `kind:"session"`，可带 `project`。默认不计归档，计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `guide=memory` 的历史原文和 `guide=tasks` 中的事项核对。
+`object_list {kind:"project",count_only:true}` 返回可见项目数，智能体可见项目包含本人智能体项目。统计会话改用 `kind:"session"`，可带 `project`。默认不计归档，计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `guide=memory` 的历史原文和 `guide=tasks` 中的事项核对。

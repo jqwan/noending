@@ -29,7 +29,9 @@
 //! * Projects and registered paths are never automatically garbage-collected.
 //!   Explicit cleanup may remove missing paths without session references.
 //!   Users can archive any project independently of its tasks and sessions.
-//! * Permanent deletion requires archive state and no associated sessions.
+//! * Permanent deletion requires archive state, no associated sessions and
+//!   only finished tasks with no outstanding dispatch. Tasks without a
+//!   surviving local project are removed with the selected projects.
 //!   Chat projects keep their shared directory registration. Deleting a project
 //!   that owns profiles also deletes those profiles and their managed directories.
 //! * `name_customized` wins over every automatic rename, and automatic naming
@@ -49,7 +51,7 @@
 //! that produced none would invent membership.
 
 use rusqlite::{Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     git_state, GitDetection, GitWorktreeKind, Project, ProjectKind, ProjectPurpose,
@@ -591,60 +593,193 @@ pub struct ProjectDeletion {
     pub warnings: Vec<String>,
 }
 
-/// Validate, stage owned directories, and remove the records in one transaction.
-pub fn delete_project_permanently(
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDeletionTask {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDeletionImpact {
+    pub delete_tasks: Vec<ProjectDeletionTask>,
+    pub unlink_tasks: Vec<ProjectDeletionTask>,
+    pub revision: String,
+}
+
+struct DeletionPlan {
+    ids: Vec<String>,
+    archives: Vec<WorkspacePath>,
+    impact: ProjectDeletionImpact,
+}
+
+/// One snapshot for the whole selection. Include all associations in the
+/// revision even when swapping a surviving project wouldn't change the lists.
+fn deletion_plan(
+    conn: &Connection,
+    ids: &[String],
+    policy: &dyn WorkspacePolicy,
+) -> Result<DeletionPlan> {
+    use sha2::{Digest, Sha256};
+
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Err(other("请选择要永久删除的项目"));
+    }
+    let mut digest = Sha256::new();
+    let mut archives = Vec::new();
+    for id in &ids {
+        let project =
+            get_project_conn(conn, id)?.ok_or_else(|| other("所选项目已变化，请刷新后重试"))?;
+        if project.visibility != "archived" {
+            return Err(other("只能永久删除已归档的项目"));
+        }
+        let paths = list_workspace_paths_for_project_conn(conn, id)?;
+        let canonical: Vec<_> = paths.iter().map(|p| p.canonical_path.clone()).collect();
+        if project_purpose(id, &canonical, policy).is_some() {
+            return Err(other("聊天项目不能永久删除"));
+        }
+        let profile = crate::storage::agent_profiles::registration_for_project(conn, id)?
+            .map(|(agent, path)| (agent.to_string(), path));
+        digest.update(serde_json::to_vec(&(project, canonical, &profile))?);
+        if let Some((_, path_id)) = profile {
+            archives.push(
+                paths
+                    .into_iter()
+                    .find(|p| p.id == path_id)
+                    .ok_or_else(|| other("智能体档案目录未登记"))?,
+            );
+        }
+    }
+    let selected = serde_json::to_string(&ids)?;
+    let mut tasks = conn.prepare(
+        "SELECT w.id,w.title,w.status,w.visibility,w.version,w.change_seq,
+            EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id
+                AND (d.active=1 OR (d.delivery IN ('sending','uncertain','delivered') AND d.stop_verified=0))),
+            (SELECT json_group_array(project_id) FROM (
+                SELECT project_id FROM workstream_projects WHERE workstream_id=w.id ORDER BY project_id)),
+            (SELECT json_group_array(project_id) FROM (
+                SELECT project_id FROM task_peer_projects WHERE workstream_id=w.id ORDER BY project_id))
+         FROM workstreams w WHERE w.id IN (
+            SELECT workstream_id FROM workstream_projects WHERE project_id IN (SELECT value FROM json_each(?1)))
+         ORDER BY w.id")?;
+    let mut rows = tasks.query([&selected])?;
+    let mut delete_tasks = Vec::new();
+    let mut unlink_tasks = Vec::new();
+    let mut unfinished = Vec::new();
+    let mut unresolved = Vec::new();
+    while let Some(row) = rows.next()? {
+        let task = ProjectDeletionTask {
+            id: row.get(0)?,
+            title: row.get(1)?,
+        };
+        let status: String = row.get(2)?;
+        if !matches!(status.as_str(), "completed" | "cancelled") {
+            unfinished.push(task.title);
+            continue;
+        }
+        if row.get::<_, bool>(6)? {
+            unresolved.push(task.title);
+            continue;
+        }
+        // Only a remaining *local* project keeps this workspace's task.
+        // Peer links matter to the confirmation snapshot, never to ownership.
+        let local: Vec<String> = serde_json::from_str(&row.get::<_, String>(7)?)?;
+        digest.update(serde_json::to_vec(&(
+            &task,
+            &status,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            &local,
+            row.get::<_, String>(8)?,
+        ))?);
+        if local.iter().all(|p| ids.binary_search(p).is_ok()) {
+            delete_tasks.push(task);
+        } else {
+            unlink_tasks.push(task);
+        }
+    }
+    if !unfinished.is_empty() {
+        return Err(other(format!(
+            "仍有 {} 个未完成任务，不能永久删除项目。请先完成或取消：{}",
+            unfinished.len(),
+            unfinished.join("、")
+        )));
+    }
+    if !unresolved.is_empty() {
+        return Err(other(format!(
+            "仍有 {} 个任务的派工未确认结束，不能永久删除项目：{}",
+            unresolved.len(),
+            unresolved.join("、")
+        )));
+    }
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM project_session_membership WHERE project_id IN (SELECT value FROM json_each(?1)))",
+        [&selected], |row| row.get::<_,bool>(0))? {
+        return Err(other("项目仍有关联会话，不能永久删除（包括已归档会话）"));
+    }
+    Ok(DeletionPlan {
+        ids,
+        archives,
+        impact: ProjectDeletionImpact {
+            delete_tasks,
+            unlink_tasks,
+            revision: format!("{:x}", digest.finalize()),
+        },
+    })
+}
+
+pub fn project_deletion_impact(
     db: &Db,
-    id: &str,
+    ids: &[String],
+    policy: &dyn WorkspacePolicy,
+) -> Result<ProjectDeletionImpact> {
+    let conn = db.read();
+    let tx = conn.unchecked_transaction()?;
+    Ok(deletion_plan(&tx, ids, policy)?.impact)
+}
+
+/// Revalidate before touching any directory. Only the server's recomputed
+/// selection is applied. One transaction protects the entire batch.
+pub fn delete_projects_permanently(
+    db: &Db,
+    ids: &[String],
+    impact: &ProjectDeletionImpact,
     policy: &dyn WorkspacePolicy,
     home: Option<&super::home::NoEndingHome>,
 ) -> Result<ProjectDeletion> {
     let _profile_lock = home.map(crate::agent::lock).transpose()?;
     let mut staged = Vec::new();
     let removed = db.tx(|tx| {
-        let project =
-            get_project_conn(tx, id)?.ok_or_else(|| other(format!("Project {id} 不存在")))?;
-        if project.visibility != "archived" {
-            return Err(other("只能永久删除已归档的项目"));
+        let plan = deletion_plan(tx, ids, policy)?;
+        if &plan.impact != impact {
+            return Err(other("项目或关联任务已变化，请重新确认删除范围"));
         }
-        let paths = list_workspace_paths_for_project_conn(tx, id)?;
-        let canonical: Vec<String> = paths.iter().map(|p| p.canonical_path.clone()).collect();
-        if project_purpose(id, &canonical, policy).is_some() {
-            return Err(other("聊天项目不能永久删除"));
+        for task in plan.impact.delete_tasks {
+            crate::storage::workstream_projects::purge_workstream_data_conn(tx, &task.id)?;
         }
-        let has_sessions: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_session_membership WHERE project_id=?1)",
-            [id],
-            |row| row.get(0),
+        tx.execute(
+            "DELETE FROM workstream_projects WHERE project_id IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&plan.ids)?],
         )?;
-        if has_sessions {
-            return Err(other("项目仍有关联会话，不能永久删除（包括已归档会话）"));
+        for task in plan.impact.unlink_tasks {
+            project_link_changed(tx, &task.id)?;
         }
-        let tasks: Vec<String> = {
-            let mut st =
-                tx.prepare("SELECT workstream_id FROM workstream_projects WHERE project_id=?1")?;
-            let rows = st.query_map([id], |row| row.get(0))?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        revoke_project_queue(tx, id)?;
-        tx.execute("DELETE FROM workstream_projects WHERE project_id=?1", [id])?;
-        for task in tasks {
-            project_link_changed(tx, &task)?;
-        }
-        if let Some((_, path_id)) =
-            crate::storage::agent_profiles::registration_for_project(tx, id)?
-        {
+        for path in &plan.archives {
             let home = home.ok_or_else(|| other("NoEnding Home 未初始化"))?;
-            let path = paths
-                .iter()
-                .find(|path| path.id == path_id)
-                .ok_or_else(|| other("智能体档案目录未登记"))?;
             if let Some(directory) = crate::agent::stage_profile_directory(home, path)? {
                 staged.push(directory);
             }
-            tx.execute("DELETE FROM project_agents WHERE project_id=?1", [id])?;
         }
-        tx.execute("DELETE FROM workspace_paths WHERE project_id=?1", [id])?;
-        tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
+        for id in &plan.ids {
+            revoke_project_queue(tx, id)?;
+            tx.execute("DELETE FROM project_agents WHERE project_id=?1", [id])?;
+            tx.execute("DELETE FROM workspace_paths WHERE project_id=?1", [id])?;
+            tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
+        }
         Ok(())
     });
     match removed {
@@ -1079,7 +1214,7 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
 
     if agent_count == 1
         && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE project_id IN (?1,?2))",
+            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE project_id IN (?1,?2) AND project_id NOT IN (SELECT project_id FROM project_agents))",
             [&left.id, &right.id],
             |r| r.get::<_, bool>(0),
         )?

@@ -5,22 +5,6 @@ use super::files::document_hash;
 use crate::{error::Result, storage::Db};
 use uuid::Uuid;
 
-/// Receipts, never names, identify the originally installed profile.
-pub(super) struct Member {
-    pub key: &'static str,
-    pub name: &'static str,
-    pub template_id: Uuid,
-    pub guide: &'static str,
-}
-
-pub(super) const MORA: Member = Member {
-    key: "mora",
-    guide: include_str!("templates/MORA.md"),
-    name: "Mora",
-    template_id: uuid::uuid!("d1d885db-10e2-43f8-9763-755353ba767f"),
-};
-pub(super) const MEMBERS: &[Member] = &[MORA];
-
 /// Compare text across LF and CRLF checkouts. Writers still verify the exact
 /// revision of the whole file, including line endings and user-owned sections.
 pub(super) fn fingerprint(text: &str) -> String {
@@ -38,26 +22,6 @@ pub(super) fn matches(current: &str, revisions: &str) -> bool {
 }
 
 pub(super) const GUIDE_NAME: &str = "AGENTS.md";
-
-// A display name can change or be shared by several profiles.
-pub(super) fn profile_guide(db: &Db, id: Uuid) -> Result<&'static str> {
-    let current = db.get_setting(super::profiles::MORA_PRESET_ID)?;
-    let original = match current.as_deref() {
-        Some(value) if !value.is_empty() => current,
-        _ => db.get_setting(super::profiles::PREVIOUS_MORA_PRESET_ID)?,
-    };
-    Ok(
-        if original
-            .as_deref()
-            .and_then(|value| Uuid::parse_str(value).ok())
-            == Some(id)
-        {
-            MORA.guide
-        } else {
-            super::files::STANDARD_ENTRY
-        },
-    )
-}
 
 pub(super) fn guide_key(id: Uuid) -> String {
     format!("agent.preset.defaults.{id}.{GUIDE_NAME}")
@@ -81,6 +45,11 @@ pub(super) fn refresh(
     let installed = db.get_setting(&key)?;
     let current = fingerprint(text);
     let desired = fingerprint(desired);
+    // An old role-specific guide is personal content now, even if its old
+    // installation receipt still matches. Never substitute the generic guide.
+    if current == RETIRED_ROLE_GUIDE || text.trim().is_empty() {
+        return Ok(());
+    }
     if current != desired {
         if !follows(&current, installed.as_deref()) {
             if installed.is_none() {
@@ -99,6 +68,8 @@ pub(super) fn refresh(
     }
     Ok(())
 }
+
+const RETIRED_ROLE_GUIDE: &str = "b615961e7d47f44ede9edd5080857415ad509a0288ebff4a44fc97bc64271e83";
 
 const PREVIOUS_ENTRY_REVISIONS: &[&str] = &[
     "35059c651ef572bee05285f3b4da9ca6af9204e1cb2cf2d693a73b5225e59b8e",
@@ -155,26 +126,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_registered_preset_receives_the_mora_guide() {
+    fn explicitly_blank_guide_stays_blank_on_restart_and_repair() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let db = Db::open(&root.join("guide.db")).unwrap();
         let id = Uuid::new_v4();
-        db.set_setting(super::super::profiles::MORA_PRESET_ID, &id.to_string())
-            .unwrap();
-        assert_eq!(
-            profile_guide(&db, Uuid::new_v4()).unwrap(),
-            files::STANDARD_ENTRY
-        );
         let path = root.join(GUIDE_NAME);
-        fs::write(&path, "previous guide").unwrap();
-        db.set_setting(&guide_key(id), &fingerprint("previous guide"))
-            .unwrap();
+        db.set_setting(&guide_key(id), "").unwrap();
+        files::initialize(root, "").unwrap();
         files::refresh_defaults(&db, id, root).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), MORA.guide);
-        fs::write(&path, "personal guide").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        fs::remove_file(&path).unwrap();
         files::refresh_defaults(&db, id, root).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "personal guide");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
     }
 
     #[test]

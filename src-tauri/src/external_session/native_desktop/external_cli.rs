@@ -493,7 +493,7 @@ mod tests {
         home.ensure_dirs().unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
         let layer = WorkspaceLayer::new(&home);
-        agent::prepare_preset_profiles(&db, &home, &layer).unwrap();
+        let owner = agent::test_profile(&db, &home, &layer);
         let work = base.join("ordinary");
         fs::create_dir(&work).unwrap();
         let project = layer
@@ -503,12 +503,6 @@ mod tests {
             .unwrap()
             .path
             .project_id;
-        let owner: Uuid = db
-            .get_setting("agent.preset.mora.id")
-            .unwrap()
-            .unwrap()
-            .parse()
-            .unwrap();
         let cwd = agent::directory(&home).join(owner.to_string());
         let path = crate::workspace::path_identity(cwd.to_str().unwrap());
         let id = Uuid::new_v4().to_string();

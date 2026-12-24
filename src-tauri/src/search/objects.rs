@@ -159,8 +159,7 @@ pub fn matching_ids(
         format!(
             "({} OR w.description LIKE ?1 ESCAPE '!'
           OR w.conclusion LIKE ?1 ESCAPE '!' OR EXISTS(
-            SELECT 1 FROM task_items i WHERE i.task_id=w.id AND (
-            i.title LIKE ?1 ESCAPE '!' OR i.description LIKE ?1 ESCAPE '!' OR i.conclusion LIKE ?1 ESCAPE '!')))" ,
+            SELECT 1 FROM task_items i WHERE i.task_id=w.id AND i.title LIKE ?1 ESCAPE '!'))",
             predicate(kind)
         )
     } else {

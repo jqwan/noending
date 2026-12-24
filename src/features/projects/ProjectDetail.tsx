@@ -57,7 +57,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const cleanupBusyRef = useRef(false);
   const [refreshingPaths, setRefreshingPaths] = useState(false);
-  const [repairingArchive, setRepairingArchive] = useState(false);
   const pathRefresh = useRef<symbol | null>(null);
   const currentProjectId = useRef(projectId);
   currentProjectId.current = projectId;
@@ -157,32 +156,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
     });
   }, [detail]);
   const archivePath = agent && detail?.workspace_paths.find(path => path.id === agent.workspace_path_id);
-  const canRepairArchive = agentView && project?.visibility !== "archived"
-    && (archivePath?.exists === false || agent?.agents.state === "missing");
 
-  async function repairArchive() {
-    if (!canRepairArchive || repairingArchive) return;
-    setRepairingArchive(true);
-    try {
-      await api.prepareAgentFiles(projectId);
-      clearProjectCardsCache();
-      notifyDataChanged(["projects", "sessions"]);
-    } catch (error) {
-      showToast(`修复档案失败：${String(error)}`);
-    } finally {
-      setRepairingArchive(false);
-    }
-  }
-  function directoryTrustReset(path: { id: string; canonical_path: string; exists: boolean }) {
-    if (!path.exists || !/Macintosh|Mac OS X|Windows/.test(navigator.userAgent)) return null;
-    const title = "重置内嵌终端的目录信任";
-    return <button type="button" className="btn ghost icon-button small" title={title}
-      aria-label={title + " · " + path.canonical_path}
-      onClick={() => void api.resetDirectoryConfirmation(path.id).then(
-        () => showToast("下次启动时将重新确认此目录，当前终端不受影响"),
-        error => showToast(String(error)),
-      )}><Icon name="shield" /></button>;
-  }
   const displayedSessions = detail?.sessions ?? [];
   let latestActivity: string | null = null;
   if (agentView) {
@@ -281,7 +255,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
           {failure !== "" && <PathError text={failure} />}
           {gone && (
             <p className="muted small">
-              项目已被永久删除或合并到其他项目。关联任务和会话不会因此被删除。
+              项目已被永久删除或合并到其他项目。
             </p>
           )}
           {!gone && failure !== "" && (
@@ -325,13 +299,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
       <DetailLayout panel={<>
         {agent && (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
-            actions={<>
-              {sortedWorkspacePaths.length === 0 && refreshButton}
-              {canRepairArchive && <button type="button" className="btn ghost icon-button small" title="修复档案"
-                aria-label="修复档案" disabled={repairingArchive} onClick={() => void repairArchive()}>
-                <Icon name="undo" />
-              </button>}
-            </>}>
+            actions={sortedWorkspacePaths.length === 0 && refreshButton}>
             <DetailFields>
               <Field label="智能体 ID" copyValue={agent.id}><code>{agent.id}</code></Field>
               <Field label="创建时间">
@@ -343,8 +311,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                   : "暂无活跃记录"}
               </Field>
               <Field label="档案目录" copyValue={archivePath?.canonical_path}
-                action={archivePath && (archivePath.exists ? directoryTrustReset(archivePath) : <MissingBadge />)}>
-                {archivePath?.exists ? (
+                action={agent.archive_error ? <span className="badge warn">{agent.archive_error}</span>
+                  : archivePath && !archivePath.exists && <MissingBadge />}>
+                {archivePath?.exists && !agent.archive_error ? (
                   <button type="button" className="link mono" title={archivePath.canonical_path} aria-label="打开档案目录"
                     onClick={() => void openPath(archivePath.canonical_path)}>{archivePath.canonical_path}</button>
                 ) : archivePath ? <span className="mono">{archivePath.canonical_path}</span> : "尚未登记"}
@@ -408,7 +377,6 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                 <DetailListRow key={p.id} icon={<Icon name="folder" />}
                   title={<CompactPath path={p.canonical_path} />}
                   titleHint={p.canonical_path} onOpen={() => void openPath(p.canonical_path)}
-                  actions={directoryTrustReset(p)}
                   meta={<>
                     {!p.exists && <MissingBadge />}
                     <GitStateBadge state={p.git_state} kind={p.git_kind} />
@@ -430,10 +398,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
         <SkillScopeConfig projectId={projectId} navigate={navigate}
             workspacePaths={detail.workspace_paths.filter(path => path.exists).map(path => path.canonical_path)} />
       </>}>
-          {!agent && <DetailSection sectionId="tasks" label="关联任务" title={<>
+          {project.id !== "noending-system" && <DetailSection sectionId="tasks" label="关联任务" title={<>
                 <Icon name="tasks" />
                 <span>关联任务（{relatedTasks.length}）</span>
-              </>} actions={<button type="button" className="btn ghost icon-button small"
+              </>} actions={project.visibility !== "archived" && <button type="button" className="btn ghost icon-button small"
                 title="新建任务" aria-label="新建任务" onClick={() => setNewTaskOpen(true)}>
                 <Icon name="plus" />
               </button>}>
@@ -473,6 +441,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
         <WorkstreamFormModal
           key={projectId}
           initialProjectId={projectId}
+          projects={[{ id: project.id, name: project.name, is_agent: Boolean(agent) }]}
           onClose={() => setNewTaskOpen(false)}
           onCreated={() => {
             clearProjectCardsCache();

@@ -120,9 +120,7 @@ mod tests {
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
-        agent::prepare_preset_profiles(&db, &home, &layer).unwrap();
-        let id =
-            crate::storage::agent_profiles::registered_agents(&db.read(), false).unwrap()[0].id;
+        let id = agent::test_profile(&db, &home, &layer);
         let archive = home.root.join("agents").join(id.to_string());
         let retired = home.root.join("vault/agents").join(id.to_string());
         let registered = path_identity(archive.to_str().unwrap());

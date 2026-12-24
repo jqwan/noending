@@ -1,7 +1,10 @@
 //! The desktop saves a batch before exit. Claim and notice creation commit together;
 //! reading the notice retires the exact operation in the same database transaction.
 use super::*;
-use crate::storage::Db;
+use crate::storage::{
+    mailbox::{insert_notice_with_fields, LetterFields, UpgradeResult},
+    Db,
+};
 use crate::terminal::{activity::ActivityState, TerminalRegistry};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -198,29 +201,36 @@ pub(super) fn save(
     save_plan(&state.db, next)
 }
 
-fn body(reason: &Reason, build: &str) -> Option<String> {
+fn notice_for(reason: &Reason, build: &str) -> Option<(LetterFields, &'static str)> {
     match reason {
         Reason::Waiting => None,
-        Reason::Working => Some(
-            "后台重启中断了原工作。先核对原任务和已产生的结果，再继续未完成部分。不要重复执行已完成或结果不明的操作。".into(),
-        ),
+        Reason::Working => Some((
+            LetterFields::titled("工作接续"),
+            "后台已重启，核对已有结果后继续未完成的工作。",
+        )),
         Reason::Upgrade { expected, previous } => {
-            let status = if expected == build {
-                "installed"
+            let (status, text) = if expected == build {
+                ("installed", "已安装目标版本。")
             } else if previous == build {
-                "rolled_back"
+                ("rolled_back", "已回滚到原版本。")
             } else {
-                "unverified"
+                ("unverified", "当前版本与目标不符，升级结果待核实。")
             };
-            Some(format!(
-                "升级结果 {status}，当前构建 {build}，目标构建 {expected}。核对安装结果、工作区和互联状态。受派时回复原信。失败时报告原因，不重复安装。"
-            ))
+            let fields = LetterFields {
+                upgrade: Some(UpgradeResult {
+                    status: status.into(),
+                    current_build: build.into(),
+                    target_build: (expected != build).then(|| expected.clone()),
+                }),
+                ..LetterFields::titled("升级结果")
+            };
+            Some((fields, text))
         }
     }
 }
 
 fn claim(db: &Db, session: &str, entry: &mut Entry) -> Result<bool> {
-    let notice = body(&entry.reason, service::build_id());
+    let notice = notice_for(&entry.reason, service::build_id());
     let claimed = db.tx(|tx| {
         let changed = tx.execute(
             "UPDATE session_recovery SET attempt=attempt+1,error=NULL
@@ -243,9 +253,9 @@ fn claim(db: &Db, session: &str, entry: &mut Entry) -> Result<bool> {
             )?;
             return Ok(false);
         }
-        if let Some(text) = notice {
+        if let Some((fields,text)) = notice {
             let key = format!("recovery:{}", entry.id);
-            let (notice, _) = crate::storage::mailbox::insert_notice(tx, session, &key, &text)?;
+            let (notice, _) = insert_notice_with_fields(tx,session,&key,text,Some(&fields))?;
             if entry.external_upgrade() {
                 // Publish and finish atomically. A passive notice is visible
                 // to the connector but cannot start a second local writer.
@@ -637,10 +647,17 @@ mod tests {
             1
         );
         let result = crate::mailbox::receive::batch(&db, "s", "result").unwrap();
-        assert!(result["items"][0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("installed"));
+        let mail = &result["items"][0];
+        assert_eq!(mail["subject"], "升级结果");
+        assert_eq!(mail["body"], "已安装目标版本。");
+        assert_eq!(mail["upgrade"]["status"], "installed");
+        assert_eq!(mail["upgrade"]["current_build"], service::build_id());
+        assert!(mail["upgrade"].get("target_build").is_none());
+        assert!(result["hint"].as_str().unwrap().contains("互联"));
+        assert_eq!(
+            crate::mailbox::receive::batch(&db, "s", "result").unwrap(),
+            result
+        );
         assert_eq!(
             crate::mailbox::receive::batch(&db, "s", "again").unwrap()["items"],
             json!([])
@@ -688,7 +705,10 @@ mod tests {
             assert_eq!(select(state, None), None);
         }
         assert_eq!(select(Working, None), Some(Reason::Working));
-        assert_eq!(body(&select(Waiting, None).unwrap(), "b"), None);
+        assert_eq!(notice_for(&select(Waiting, None).unwrap(), "b"), None);
+        let (fields, text) = notice_for(&Reason::Working, "b").unwrap();
+        assert_eq!(fields.subject.as_deref(), Some("工作接续"));
+        assert_eq!(text, "后台已重启，核对已有结果后继续未完成的工作。");
         let r = Reason::Upgrade {
             expected: "new".into(),
             previous: "old".into(),
@@ -696,8 +716,20 @@ mod tests {
         for state in [Unknown, Waiting, Idle, Working] {
             assert_eq!(select(state, Some(r.clone())), Some(r.clone()));
         }
-        assert!(body(&r, "new").unwrap().contains("installed"));
-        assert!(body(&r, "old").unwrap().contains("rolled_back"));
-        assert!(body(&r, "other").unwrap().contains("unverified"));
+        for (build, status) in [
+            ("new", "installed"),
+            ("old", "rolled_back"),
+            ("other", "unverified"),
+        ] {
+            let (fields, text) = notice_for(&r, build).unwrap();
+            let upgrade = fields.upgrade.unwrap();
+            assert_eq!(upgrade.status, status);
+            assert_eq!(upgrade.current_build, build);
+            assert_eq!(
+                upgrade.target_build.as_deref(),
+                (build != "new").then_some("new")
+            );
+            assert!(!text.contains(status));
+        }
     }
 }

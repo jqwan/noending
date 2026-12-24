@@ -21,7 +21,8 @@ vi.mock("../../api", () => ({
     addProjectPath: vi.fn(),
     archiveProject: vi.fn(),
     restoreProject: vi.fn(),
-    deleteProjectPermanently: vi.fn(),
+    projectDeletionImpact: vi.fn(),
+    deleteProjectsPermanently: vi.fn(),
     createAgentProfile: vi.fn(),
     listAgentTemplates: vi.fn(),
   },
@@ -40,7 +41,8 @@ beforeEach(() => {
   vi.mocked(api.addProjectPath).mockReset();
   vi.mocked(api.archiveProject).mockReset();
   vi.mocked(api.restoreProject).mockReset();
-  vi.mocked(api.deleteProjectPermanently).mockReset();
+  vi.mocked(api.projectDeletionImpact).mockReset().mockResolvedValue({ revision:"v1", delete_tasks:[], unlink_tasks:[] });
+  vi.mocked(api.deleteProjectsPermanently).mockReset();
   vi.mocked(api.createAgentProfile).mockReset();
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.matchObjects).mockReset().mockResolvedValue([]);
@@ -146,7 +148,7 @@ describe("Projects Board", () => {
     expect(screen.queryByText("记录员")).toBeNull();
   });
 
-  it("creates agents with an editable copy of a template or the default guide", async () => {
+  it("creates agents with an editable template copy or a blank guide", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
       templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单" } }],
@@ -184,22 +186,25 @@ describe("Projects Board", () => {
 
   it("bulk-deletes only eligible agent projects regardless of the board search", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
-      card({ id: "eligible", name: "可删除智能体", visibility: "archived", is_agent: true, session_count: 0 }),
+      card({ id: "eligible", name: "可删除智能体", visibility: "archived", is_agent: true, session_count: 0, workstream_count: 0 }),
+      card({ id: "linked", name: "有任务的智能体", visibility: "archived", is_agent: true, session_count: 0, workstream_count: 1 }),
       card({ id: "occupied", name: "有会话的智能体", visibility: "archived", is_agent: true, session_count: 1 }),
       card({ id: "regular", name: "普通归档项目", visibility: "archived", session_count: 0 }),
     ]);
-    vi.mocked(api.deleteProjectPermanently).mockResolvedValue({ warnings: [] });
+    vi.mocked(api.deleteProjectsPermanently).mockResolvedValue({ warnings: [] });
     vi.mocked(api.matchObjects).mockResolvedValue(["occupied"]);
     render(<ProjectsView navigate={navigate} agentOnly scope="archived" />);
     expect(await screen.findByText("可删除智能体")).toBeTruthy();
+    expect(within(screen.getByText("有任务的智能体").closest("article")!).getByRole("button",{name:"永久删除项目"})).toHaveProperty("disabled", false);
     expect(screen.queryByText("普通归档项目")).toBeNull();
     vi.mocked(api.matchObjects).mockResolvedValue(["one"]);
     fireEvent.change(screen.getByRole("textbox", { name: "搜索智能体" }), { target: { value: "有会话" } });
     await waitFor(() => expect(screen.queryByText("可删除智能体")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "删除全部" }));
     expect(screen.getByText(/档案目录及其中的文件也会永久删除/)).toBeTruthy();
+    await screen.findByText("无关联任务。");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "永久删除" })); });
-    expect(vi.mocked(api.deleteProjectPermanently).mock.calls).toEqual([["eligible", { view: "projects", scope: "archived", agentOnly: true }]]);
+    expect(vi.mocked(api.deleteProjectsPermanently).mock.calls).toEqual([[["eligible","linked"], {revision:"v1", delete_tasks:[], unlink_tasks:[]}, { view: "projects", scope: "archived", agentOnly: true }]]);
   });
   it("projects_search_matches_name_and_workspace_path", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([
@@ -418,7 +423,7 @@ describe("Projects Board", () => {
       card({ id: "agent", name: "Assistant", visibility: "archived", session_count: 0, is_agent: true }),
     ];
     vi.mocked(api.listProjectCards).mockResolvedValue(projects);
-    vi.mocked(api.deleteProjectPermanently).mockResolvedValue({ warnings: [] });
+    vi.mocked(api.deleteProjectsPermanently).mockResolvedValue({ warnings: [] });
     render(<ProjectsView navigate={navigate} scope="archived" />);
     await screen.findByText("Empty");
     expect(screen.queryByText("Normal")).toBeNull();
@@ -431,16 +436,17 @@ describe("Projects Board", () => {
     // Confirmation is required for single-item delete; delegates to root modal.
     fireEvent.click(row("Empty").getByRole("button", { name: "永久删除项目" }));
     expect(screen.getByText("确定永久删除 「Empty」？")).toBeTruthy();
-    expect(api.deleteProjectPermanently).not.toHaveBeenCalled();
+    expect(api.deleteProjectsPermanently).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByText("确定永久删除 「Empty」？")).toBeNull();
 
     // Confirmation is required; bulk deletion excludes occupied and built-in projects.
     fireEvent.click(screen.getByRole("button", { name: "删除全部" }));
-    expect(api.deleteProjectPermanently).not.toHaveBeenCalled();
+    expect(api.deleteProjectsPermanently).not.toHaveBeenCalled();
     expect(screen.queryByText(/档案目录及其中的文件也会永久删除/)).toBeNull();
+    await screen.findByText("无关联任务。");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^永久删除$/ })); });
-    expect(vi.mocked(api.deleteProjectPermanently).mock.calls).toEqual([["empty"]]);
+    expect(vi.mocked(api.deleteProjectsPermanently).mock.calls).toEqual([[["empty"], {revision:"v1", delete_tasks:[], unlink_tasks:[]}, undefined]]);
   });
 
 });
@@ -504,4 +510,44 @@ it("keeps projects separate in both board modes even when repository and project
     fireEvent.click(screen.getByText("NoEnding"));
     expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: "p-1", initialTitle: "NoEnding" });
   }
+});
+
+it("requires a fresh deletion preview after unfinished tasks or a changed snapshot", async () => {
+  vi.mocked(api.listProjectCards).mockResolvedValue([
+    card({ id:"empty", name:"Empty", visibility:"archived", session_count:0 }),
+  ]);
+  const old = {revision:"before",delete_tasks:[{id:"one",title:"旧验收"}],unlink_tasks:[{id:"two",title:"跨项目验收"}]};
+  const latest = {...old,revision:"after",delete_tasks:[{id:"three",title:"新增验收"}]};
+  vi.mocked(api.projectDeletionImpact)
+    .mockRejectedValueOnce(new Error("仍有未完成任务「部署」"))
+    .mockResolvedValueOnce(old).mockResolvedValueOnce(latest);
+  vi.mocked(api.deleteProjectsPermanently).mockRejectedValueOnce(new Error("项目关联已变化"))
+    .mockResolvedValueOnce({warnings:[]});
+  render(<ProjectsView navigate={navigate} scope="archived" />);
+  fireEvent.click(await screen.findByRole("button",{name:"永久删除项目"}));
+  const confirm = screen.getByRole("button",{ name:"永久删除" });
+  expect(confirm).toHaveProperty("disabled", true);
+  expect((await screen.findByRole("alert")).textContent).toContain("未完成任务「部署」");
+  expect(confirm).toHaveProperty("disabled",true);
+  expect(api.deleteProjectsPermanently).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"重试读取"}));
+  await screen.findByText("旧验收");
+  screen.getByText(/失去最后一个本地项目/);
+  screen.getByText("同时永久删除任务（1）");
+  screen.getByText("仅解除关联，保留任务（1）");
+  screen.getByText("跨项目验收");
+  fireEvent.click(confirm);
+  expect((await screen.findByRole("alert")).textContent).toContain("项目关联已变化");
+  expect(confirm).toHaveProperty("disabled",true);
+  expect(api.deleteProjectsPermanently).toHaveBeenCalledTimes(1);
+  expect(api.projectDeletionImpact).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button",{name:"重试读取"}));
+  await screen.findByText("新增验收");
+  expect(screen.queryByText("旧验收")).toBeNull();
+  expect(api.deleteProjectsPermanently).toHaveBeenCalledTimes(1);
+  fireEvent.click(confirm);
+  await waitFor(()=>expect(screen.queryByRole("dialog")).toBeNull());
+  expect(vi.mocked(api.deleteProjectsPermanently).mock.calls).toEqual([
+    [["empty"],old,undefined], [["empty"],latest,undefined],
+  ]);
 });

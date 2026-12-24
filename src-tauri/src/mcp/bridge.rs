@@ -263,13 +263,13 @@ mod tests {
                 .pointer(reference.strip_prefix('#').unwrap())
                 .unwrap()
         });
-        assert_eq!(assignment["required"], json!(["item_id"]));
+        assert_eq!(assignment["required"], json!(["item_id", "instruction"]));
         let exclusions = &assignment["properties"]["exclude_session_ids"];
         assert_eq!(exclusions["items"]["type"], "string");
 
         let mut op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[
-            {"item_id":"i","session_id":"s"},
-            {"item_id":"j","project_id":"p","tool":"codex","exclude_session_ids":["s"]}
+            {"instruction":"check","item_id":"i","session_id":"s"},
+            {"instruction":"check","item_id":"j","project_id":"p","tool":"codex","exclude_session_ids":["s"]}
         ]}});
         assert!(matches!(
             request(op.clone(), manager).unwrap(),
@@ -483,7 +483,7 @@ mod tests {
             .unwrap();
         assert_eq!(err.code, "permission_denied");
         assert!(err.message.contains("task_create"));
-        let request = json!({"name":"task_assign","arguments":{"task_id":"t","assignments":[{"item_id":"i","session_id":"s"}]},"request_id":"issue"});
+        let request = json!({"name":"task_assign","arguments":{"task_id":"t","assignments":[{"instruction":"check","item_id":"i","session_id":"s"}]},"request_id":"issue"});
         assert_eq!(
             resolve("workspace_write", request.clone(), ordinary)
                 .err()

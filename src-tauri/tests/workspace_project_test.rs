@@ -20,9 +20,10 @@ use noending::domain::{
 use noending::storage::workspace::{insert_workspace_path_conn, rename_project_conn};
 use noending::storage::Db;
 use noending::workspace::project::{
-    delete_project_permanently, ensure_workspace_path, ensure_workspace_path_conn,
-    merge_projects_conn, project_detail, reconcile_workspace_paths, registry_is_consistent,
-    set_project_archived, ProjectProjection, UnrestrictedWorkspace, WorkspacePolicy,
+    delete_projects_permanently, ensure_workspace_path, ensure_workspace_path_conn,
+    merge_projects_conn, project_deletion_impact, project_detail, reconcile_workspace_paths,
+    registry_is_consistent, set_project_archived, ProjectProjection, UnrestrictedWorkspace,
+    WorkspacePolicy,
 };
 use noending::workspace::resolver::WorkspaceObserving;
 use noending::workspace::{is_within, normalize_path, path_identity, WorkspaceAttaching};
@@ -890,10 +891,10 @@ fn project_deletion_requires_explicit_archive() {
     let (_d, db) = temp_db();
     let path = ensure(&db, &plain("/doomed/path", true));
     let doomed = path.project_id.clone();
-    assert!(delete_project_permanently(&db, &doomed, &UnrestrictedWorkspace, None).is_err());
+    assert!(support::delete_one_project(&db, &doomed, &UnrestrictedWorkspace, None).is_err());
     assert!(db.get_workspace_path(&path.id).unwrap().is_some());
     set_project_archived(&db, &doomed, true).unwrap();
-    delete_project_permanently(&db, &doomed, &UnrestrictedWorkspace, None).unwrap();
+    support::delete_one_project(&db, &doomed, &UnrestrictedWorkspace, None).unwrap();
     assert!(db.get_workspace_path(&path.id).unwrap().is_none());
     assert!(db.get_project(&doomed).unwrap().is_none());
 
@@ -958,11 +959,11 @@ fn project_archive_is_independent_and_all_sessions_block_permanent_deletion() {
         "archived"
     );
     assert!(
-        delete_project_permanently(&db, &path.project_id, &UnrestrictedWorkspace, None).is_err()
+        support::delete_one_project(&db, &path.project_id, &UnrestrictedWorkspace, None).is_err()
     );
     noending::lifecycle::archive_session(&db, &s.id).unwrap();
     assert!(
-        delete_project_permanently(&db, &path.project_id, &UnrestrictedWorkspace, None).is_err()
+        support::delete_one_project(&db, &path.project_id, &UnrestrictedWorkspace, None).is_err()
     );
     assert_eq!(
         noending::storage::workstream_projects::project_ids_for_workstream(
@@ -1016,6 +1017,9 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
     let other = ensure(&db, &plain("/project/other", true));
     for (id, archived) in [("task-active", false), ("task-archived", true)] {
         workstream(&db, id, "Keep task");
+        db.write()
+            .execute("UPDATE workstreams SET status='completed' WHERE id=?", [id])
+            .unwrap();
         add_ws_path(&db, id, &path.id);
         add_ws_path(&db, id, &other.id);
         if archived {
@@ -1023,7 +1027,7 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
         }
     }
     set_project_archived(&db, &path.project_id, true).unwrap();
-    delete_project_permanently(&db, &path.project_id, &UnrestrictedWorkspace, None).unwrap();
+    support::delete_one_project(&db, &path.project_id, &UnrestrictedWorkspace, None).unwrap();
     for (id, visibility) in [("task-active", "normal"), ("task-archived", "archived")] {
         assert_eq!(
             db.get_workstream(id).unwrap().unwrap().visibility,
@@ -1054,6 +1058,231 @@ fn permanent_project_deletion_unlinks_tasks_preserving_other_paths_and_disk() {
 }
 
 #[test]
+fn batch_deletion_uses_the_whole_selection_and_preserves_remaining_local_and_peer_projects() {
+    let (_dir, db) = temp_db();
+    let [a, b, c, d] =
+        ["a", "b", "c", "d"].map(|s| ensure(&db, &plain(&format!("/batch/{s}"), true)));
+    for (id, links) in [
+        ("only", vec![&a]),
+        ("both", vec![&a, &b]),
+        ("shared", vec![&a, &b, &c]),
+        ("peer", vec![&a]),
+        ("unrelated", vec![&c]),
+    ] {
+        workstream(&db, id, id);
+        for path in links {
+            add_ws_path(&db, id, &path.id);
+        }
+    }
+    db.write().execute_batch("
+        UPDATE workstreams SET status='completed' WHERE id!='unrelated';
+        UPDATE workstreams SET status='cancelled',visibility='archived' WHERE id='both';
+        INSERT INTO task_peer_projects VALUES('peer','peer:remote:project','example','remote'),
+            ('shared','peer:remote:project','example','remote');
+        INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES ('i','both','item','1','1');
+        INSERT INTO task_events(task_id,id,kind,created_at) VALUES ('both',1,'task_create','1');
+    ").unwrap();
+    let worker = session(&db, "worker", "/batch/c", &c.id);
+    let unrelated = db.mailbox_send(&worker.id, None, "unrelated").unwrap();
+    let sender = session(&db, "sender", "/batch/d", &d.id);
+    let order = db
+        .mailbox_send(&worker.id, Some(&sender.id), "work")
+        .unwrap();
+    db.write().execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+        project_id,native_id,tool,path_id,message_id,created_at,updated_at,delivery,active,verified_stop)
+        VALUES('order','both','i',1,'local',?1,?2,?3,'native','codex',?4,?5,'1','2','delivered',0,'checked')",
+        rusqlite::params![sender.id, worker.id, c.project_id,c.id,order.id]).unwrap();
+    let ids = [a.project_id.clone(), b.project_id.clone()];
+    let policy = &UnrestrictedWorkspace;
+    for id in &ids {
+        set_project_archived(&db, id, true).unwrap();
+    }
+    let preview = || project_deletion_impact(&db, &ids, policy).unwrap();
+    let impact = preview();
+    assert_eq!(
+        impact
+            .delete_tasks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["both", "only", "peer"]
+    );
+    assert_eq!(
+        impact
+            .unlink_tasks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["shared"]
+    );
+    assert_eq!(
+        impact,
+        project_deletion_impact(
+            &db,
+            &[ids[1].clone(), ids[0].clone(), ids[1].clone()],
+            policy
+        )
+        .unwrap()
+    );
+    assert!(project_deletion_impact(&db, &[], policy).is_err());
+    assert!(delete_projects_permanently(&db, &ids[..1], &impact, policy, None).is_err());
+    let mut tampered = impact.clone();
+    tampered.delete_tasks.clear();
+    assert!(delete_projects_permanently(&db, &ids, &tampered, policy, None).is_err());
+    // An extra surviving association is invisible in the confirmation lists.
+    add_ws_path(&db, "shared", &d.id);
+    assert!(delete_projects_permanently(&db, &ids, &impact, policy, None).is_err());
+    let changed = preview();
+    assert_eq!(impact.unlink_tasks, changed.unlink_tasks);
+    assert_ne!(impact.revision, changed.revision);
+    db.write()
+        .execute(
+            "UPDATE workstreams SET change_seq=change_seq+1 WHERE id='both'",
+            [],
+        )
+        .unwrap();
+    assert!(delete_projects_permanently(&db, &ids, &changed, policy, None).is_err());
+    assert!(db.get_workstream("only").unwrap().is_some());
+    assert!(ids.iter().all(|p| db.get_project(p).unwrap().is_some()));
+    delete_projects_permanently(&db, &ids, &preview(), policy, None).unwrap();
+    assert!(ids.iter().all(|p| db.get_project(p).unwrap().is_none()));
+    assert!(db.get_workstream("only").unwrap().is_none());
+    assert!(db.get_workstream("both").unwrap().is_none());
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM dispatches WHERE task_id=?",
+            "both"
+        ),
+        0
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM mailbox_messages WHERE id=?",
+            &order.id
+        ),
+        0
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM mailbox_messages WHERE id=?",
+            &unrelated.id
+        ),
+        1
+    );
+    assert!(db.get_session(&worker.id).unwrap().is_some());
+    assert!(db.get_session(&sender.id).unwrap().is_some());
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM task_items WHERE task_id=?",
+            "both"
+        ),
+        0
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM task_events WHERE task_id=?",
+            "both"
+        ),
+        0
+    );
+    let projects = |id| {
+        noending::storage::workstream_projects::project_ids_for_workstream(&db.read(), id).unwrap()
+    };
+    let mut expected = vec![
+        c.project_id.clone(),
+        d.project_id.clone(),
+        "peer:remote:project".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(projects("shared"), expected);
+    assert!(db.get_workstream("peer").unwrap().is_none());
+    assert!(projects("peer").is_empty());
+    assert_eq!(projects("unrelated"), [c.project_id]);
+    assert_eq!(
+        count_rows(&db, "SELECT version FROM workstreams WHERE id=?", "shared"),
+        2
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT version FROM workstreams WHERE id=?",
+            "unrelated"
+        ),
+        1
+    );
+    registry_is_consistent(&db).unwrap();
+}
+
+#[test]
+fn unfinished_tasks_and_unconfirmed_orders_block_even_unlinking_a_single_project() {
+    let (_dir, db) = temp_db();
+    let [a, b, c] = ["a", "b", "c"].map(|s| ensure(&db, &plain(&format!("/tasks/{s}"), true)));
+    let ids = [a.project_id.clone(), b.project_id.clone()];
+    for id in ["draft", "active", "paused"] {
+        workstream(&db, id, id);
+        add_ws_path(&db, id, &a.id);
+        add_ws_path(&db, id, &b.id);
+        add_ws_path(&db, id, &c.id);
+        db.write()
+            .execute(
+                "UPDATE workstreams SET status=id,visibility='archived' WHERE id=?",
+                [id],
+            )
+            .unwrap();
+    }
+    for id in &ids {
+        set_project_archived(&db, id, true).unwrap();
+    }
+    let preview = || project_deletion_impact(&db, &ids, &UnrestrictedWorkspace);
+    let error = preview().unwrap_err().to_string();
+    assert!(
+        error.contains("3 个未完成任务")
+            && ["draft", "active", "paused"]
+                .iter()
+                .all(|t| error.contains(t)),
+        "{error}"
+    );
+    db.write()
+        .execute("UPDATE workstreams SET status='cancelled'", [])
+        .unwrap();
+    let before = preview().unwrap();
+    db.write().execute_batch("
+        INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES('i','active','item','1','1');
+        INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+             project_id,native_id,tool,path_id,message_id,created_at,updated_at)
+             VALUES('d','active','i',1,'local','s','x','p','n','codex','path','mail','1','2');
+    ").unwrap();
+    assert!(preview()
+        .unwrap_err()
+        .to_string()
+        .contains("派工未确认结束"));
+    db.write()
+        .execute("UPDATE dispatches SET delivery='uncertain',active=0", [])
+        .unwrap();
+    assert!(preview().is_err());
+    assert!(delete_projects_permanently(&db, &ids, &before, &UnrestrictedWorkspace, None).is_err());
+    db.write()
+        .execute("UPDATE dispatches SET verified_stop='checked'", [])
+        .unwrap();
+    let safe = preview().unwrap();
+    assert_eq!(safe.unlink_tasks.len(), 3);
+    let s = session(&db, "late-session", "/tasks/a", &a.id);
+    noending::lifecycle::archive_session(&db, &s.id).unwrap();
+    assert!(
+        delete_projects_permanently(&db, &ids, &safe, &UnrestrictedWorkspace, None)
+            .unwrap_err()
+            .to_string()
+            .contains("关联会话")
+    );
+    assert!(ids.iter().all(|p| db.get_project(p).unwrap().is_some()));
+}
+
+#[test]
 fn chat_projects_cannot_be_deleted_even_after_git_conversion() {
     let (_d, db) = temp_db();
     let home = Home::new("/app/noending", &[]);
@@ -1063,7 +1292,7 @@ fn chat_projects_cannot_be_deleted_even_after_git_conversion() {
     ] {
         let path = ensure_workspace_path(&db, &plain(raw, true), &home).unwrap();
         set_project_archived(&db, &path.project_id, true).unwrap();
-        assert!(delete_project_permanently(&db, &path.project_id, &home, None).is_err());
+        assert!(support::delete_one_project(&db, &path.project_id, &home, None).is_err());
         let upgraded = ensure_workspace_path(
             &db,
             &repo(raw, &format!("{raw}/.git"), GitWorktreeKind::Main, &[]),
@@ -1071,7 +1300,7 @@ fn chat_projects_cannot_be_deleted_even_after_git_conversion() {
         )
         .unwrap();
         assert_eq!(upgraded.project_id, path.project_id);
-        assert!(delete_project_permanently(&db, &path.project_id, &home, None).is_err());
+        assert!(support::delete_one_project(&db, &path.project_id, &home, None).is_err());
         assert!(db.get_workspace_path(&path.id).unwrap().is_some());
         assert_eq!(
             project_of(&db, &upgraded).visibility,
@@ -1102,7 +1331,7 @@ fn chat_projects_cannot_be_deleted_even_after_git_conversion() {
             "new split destination inherits source state"
         );
         assert_eq!(project_of(&db, &external).visibility, "archived");
-        assert!(delete_project_permanently(&db, &returned.project_id, &home, None).is_err());
+        assert!(support::delete_one_project(&db, &returned.project_id, &home, None).is_err());
         set_project_archived(&db, &returned.project_id, false).unwrap();
         assert_eq!(project_of(&db, &returned).visibility, "normal");
         assert_eq!(
@@ -1719,7 +1948,7 @@ fn list_projects_reports_every_derived_project_and_no_ghost() {
     // Explicitly archived projects remain listed until permanent deletion.
     set_project_archived(&db, &b.project_id, true).unwrap();
     assert_eq!(db.list_projects().unwrap().len(), 2);
-    delete_project_permanently(&db, &b.project_id, &UnrestrictedWorkspace, None).unwrap();
+    support::delete_one_project(&db, &b.project_id, &UnrestrictedWorkspace, None).unwrap();
     let rest: Vec<String> = db
         .list_projects()
         .unwrap()
@@ -2229,7 +2458,8 @@ fn session_tasks_stay_off_agent_profiles_and_survive_profile_deletion() {
         )
         .unwrap();
     set_project_archived(&db, "profile", true).unwrap();
-    let remove = || delete_project_permanently(&db, "profile", &UnrestrictedWorkspace, Some(&home));
+    let remove =
+        || support::delete_one_project(&db, "profile", &UnrestrictedWorkspace, Some(&home));
     assert!(remove().is_err());
     db.write()
         .execute("DELETE FROM sessions WHERE id='lead'", [])

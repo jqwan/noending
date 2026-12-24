@@ -92,12 +92,17 @@ impl Access {
         let mut managed = Ids::new();
         let mut can_dispatch = false;
         if can_lead {
+            // Internal tasks belong to the verified agent project. Apply this
+            // boundary even to a previous lead whose project binding changed.
             let mut stmt = tx.prepare(
                 "SELECT w.id,w.visibility='normal',w.lead_session_id IS ?3,w.status='active'
-                 FROM workstreams w WHERE ?1 OR EXISTS(
+                 FROM workstreams w WHERE (?1 OR EXISTS(
                     SELECT 1 FROM workstream_projects p
                     WHERE p.workstream_id=w.id AND p.project_id=?2)
-                 OR (?4 AND w.lead_session_id=?3)",
+                 OR (?4 AND w.lead_session_id=?3))
+                 AND NOT EXISTS(
+                    SELECT 1 FROM workstream_projects p JOIN project_agents a ON a.project_id=p.project_id
+                    WHERE p.workstream_id=w.id AND a.project_id IS NOT CASE WHEN ?1 THEN ?2 END)",
             )?;
             let mut rows = stmt.query(params![active_agent, own_project, session, unbound])?;
             while let Some(r) = rows.next()? {
@@ -139,9 +144,13 @@ impl Access {
         })
     }
 
-    /// Listing basic ordinary project metadata does not authorize reading its history.
-    pub(crate) fn ordinary_projects(&self) -> &Ids {
-        &self.ordinary
+    /// Listing basic project metadata does not authorize reading its history.
+    pub(super) fn listed_projects(&self) -> &Ids {
+        if self.active_agent {
+            &self.projects
+        } else {
+            &self.ordinary
+        }
     }
     pub(crate) fn project_read(&self, id: &str) -> bool {
         self.projects.contains(id)

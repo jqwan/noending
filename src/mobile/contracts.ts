@@ -7,6 +7,7 @@ export type Project = {
   path_count?: number; missing_path_count?: number;
 };
 export type Task = {
+  agent_project_name?: string | null;
   id:string; title:string; description:string; created_at?:string; updated_at?:string; project_ids?:string[];
   conclusion?:string;
   status?:keyof typeof import("../taskLabels").taskStatus; priority?:string; due_at?:string|null;
@@ -34,6 +35,7 @@ export type Letter = {
   replied: boolean;
   reply_required: boolean;
   feedback?: import("../features/sessions/mailboxOrigin").MailFeedback | null;
+  subject?: string | null;
   dispatch_id?:string|null; reply_to?:string|null;
   remote_contact?: import("../types").WorkspaceContact;
   id: string; body: string; created_at: string; read_at: string | null;

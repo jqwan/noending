@@ -28,7 +28,6 @@ export function unresolved(d: Dispatch) {
 export interface FlowItem extends TaskItem {
   status: keyof typeof itemStatus;
   blocked: boolean;
-  conclusion: string;
   revision: number;
 }
 export interface Overview extends WorkstreamCardData {

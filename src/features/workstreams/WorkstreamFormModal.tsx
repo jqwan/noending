@@ -2,12 +2,11 @@ import "./workstreams.css";
 import {useTaskWrite} from "./taskSpace";
 import DialogActions from "../../components/DialogActions";
 import { useEffect, useRef, useState } from "react";
-import { peerAddress } from "../../taskLabels";
 import { api } from "../../api";
 import Icon from "../../components/Icon";
 import { Modal } from "../../components/common";
 import { DeviceMark } from "../workspaces/linked";
-import { projectLabel } from "./taskPeers";
+import { hasLocalTaskProject, projectLabel } from "./taskPeers";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { ProjectCardData, Workstream, WorkstreamProject } from "../../types";
 
@@ -31,7 +30,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     let active = true;
     api.listProjectCards()
       .then((p) => {
-        if (active) setProjects(p.filter(row=>!row.is_agent && row.id !== "noending-system"));
+        if (active) setProjects(p);
       })
       .catch((e) => {
         if (active) setError(String(e));
@@ -41,14 +40,14 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
     };
   }, []);
 
-  useEffect(() => {
-    if (!workstream && projects) {
-      setSelected((ids) => ids.filter((id) => peerAddress(id) || projects.some((p) => p.id === id && !p.is_agent)));
-    }
-  }, [projects, workstream]);
+  const projectFor = (id: string) => projects?.find(p => p.id === id) ?? remoteProjects.find(p => p.id === id)
+    ?? initialProjects.find(p => p.id === id);
+  const hasLocal = hasLocalTaskProject(selected);
+  const fixed = Boolean(workstream && initialProjects.some(p => p.is_agent));
+  const internal = fixed || selected.some(id => projectFor(id)?.is_agent);
 
   const save = async () => {
-    if (pending.current || !title.trim()) return;
+    if (pending.current || !title.trim() || !hasLocal) return;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -104,7 +103,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
           <div className="row between" style={{ marginBottom: 6, alignItems: "center" }}>
             <div className="row" style={{ alignItems: "center", gap: 6 }}>
               <span>关联项目</span>
-              <button
+              {!internal && <button
                 type="button"
                 className="btn ghost icon-button small"
                 title="添加关联项目"
@@ -113,23 +112,22 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                 onClick={() => setPickerModalOpen(true)}
               >
                 <Icon name="plus" />
-              </button>
+              </button>}
             </div>
-            <span className="muted small">可选，可多选</span>
+            <span className="muted small">{internal ? "仅该智能体的会话可负责" : "至少一个本地项目"}</span>
           </div>
 
           {selected.length > 0 ? (
             <div className="workstream-project-chips">
               {selected.map((id) => {
-                const project = projects?.find(p => p.id === id) ?? remoteProjects.find(p => p.id === id)
-                  ?? initialProjects.find(p => p.id === id);
+                const project = projectFor(id);
                 const { name, workspace, label } = projectLabel(project ?? { id, name: id });
                 return (
                   <div className="workstream-project-chip" key={id}>
-                    <Icon name="project" />
+                    <Icon name={project?.is_agent ? "spark" : "project"} />
                     <span className="truncate" title={name}>{name}</span>
                     {workspace && <DeviceMark name={workspace} />}
-                    <button
+                    {!fixed && <button
                       type="button"
                       className="workstream-project-chip-remove"
                       disabled={busy}
@@ -137,14 +135,14 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                       onClick={() => setSelected((ids) => ids.filter((p) => p !== id))}
                     >
                       <Icon name="close" />
-                    </button>
+                    </button>}
                   </div>
                 );
               })}
             </div>
           ) : (
             <div className="muted small" style={{ marginTop: 2, marginBottom: 4 }}>
-              暂未关联项目
+              请选择本地项目
             </div>
           )}
         </div>
@@ -153,13 +151,14 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
               取消
             </button>
-            <button type="submit" className="btn primary" disabled={busy || !title.trim()}>
+            <button type="submit" className="btn primary" disabled={busy || !title.trim() || !hasLocal}>
               {busy ? "保存中…" : workstream ? "保存" : "创建"}
             </button>
         </DialogActions>
       </form>
       {pickerModalOpen && (
         <ProjectPickerModal
+          allowAgent={!workstream}
           initialSelectedIds={selected}
           projects={projects}
           initialProjects={[...remoteProjects, ...initialProjects]}

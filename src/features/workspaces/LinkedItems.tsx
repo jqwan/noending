@@ -78,7 +78,7 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
         const counts = t.counts;
         const total = counts && progressTotal(counts);
         const progress = counts && total ? counts.completed + " / " + total + " 已完成" : "";
-        items.push({ ...entry("task", t.id, t.title, [progress, t.description].filter(Boolean).join(" · ")), task: t, status: t.status,
+        items.push({ ...entry("task", t.id, t.title, [progress, t.description, t.agent_project_name].filter(Boolean).join(" · ")), task: t, status: t.status,
           date: t.updated_at, created: t.created_at, projects: t.project_ids?.map(id => linkedKey(origin, id)) });
       }
     }
@@ -133,8 +133,8 @@ export function LinkedEntry({ item, navigate, mode }: {
       ? <span title="历史消息"><Icon name="chatLines" />{session.latest_message_seq}<span>消息</span></span>
       : <span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>}
     {session.live && <span className="terminal-running"><Icon name="terminal" />运行中</span>}
-  </> : agent ? <span className="truncate">{item.hint}</span> : <>
-    {project?.path_count != null && <span><Icon name="folder" />{project.path_count}<span>目录</span></span>}
+  </> : <>
+    {!agent && project?.path_count != null && <span><Icon name="folder" />{project.path_count}<span>目录</span></span>}
     <span><Icon name="tasks" />{item.taskCount}<span>任务</span></span>
     <span><Icon name="chat" />{item.sessionCount}<span>会话</span></span>
   </>;
@@ -156,7 +156,7 @@ export function LinkedEntry({ item, navigate, mode }: {
       {session && projectLabel}
     </div>
     <footer className={session ? "ws-card-meta session-card-meta" : "ws-card-meta"}>
-      {agent ? <span className="muted small">{item.sessionCount} 会话 · {time}</span> : time}
+      {time}
     </footer>
   </article>;
 }

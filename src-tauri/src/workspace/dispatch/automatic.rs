@@ -15,6 +15,50 @@ fn ordinary(c: &Connection, project: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=? AND p.visibility='normal' AND p.id!='noending-system'
  AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id))",[project],|r|r.get(0))?)
 }
+// Only a local agent task may use an agent project. A peer order has no
+// local task and must continue to resolve an ordinary project on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Ordinary,
+    Agent,
+}
+fn project_scope(c: &Connection, task: Option<&str>, project: &str) -> Result<Scope> {
+    if let Some(task) = task {
+        if let Some(owner) = task_space::agent_project_for_task(c, task)? {
+            return if owner == project {
+                Ok(Scope::Agent)
+            } else {
+                Err(denied())
+            };
+        }
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
+            params![task, project], |r| r.get::<_,bool>(0),
+        )? {
+            return Err(denied());
+        }
+    }
+    ordinary(c, project)?
+        .then_some(Scope::Ordinary)
+        .ok_or_else(denied)
+}
+
+pub(super) fn check_bound_session(
+    c: &Connection,
+    task: Option<&str>,
+    project: &str,
+    session: &str,
+) -> Result<()> {
+    let current = match project_scope(c, task, project)? {
+        Scope::Agent => task_space::agent_project_for_session(c, session)?,
+        Scope::Ordinary => task_space::ordinary_project(c, session)?,
+    };
+    if current.as_deref() != Some(project) {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 pub(super) fn validate(
     c: &Connection,
     task: &str,
@@ -30,12 +74,15 @@ pub(super) fn validate(
     if !task_space::can_manage_task_conn(c,lead,task)? || !c.query_row(
  "SELECT EXISTS(SELECT 1 FROM workstreams w JOIN task_items i ON w.id=i.task_id WHERE w.id=? AND w.status='active' AND w.visibility='normal' AND i.id=? AND i.status IN ('pending','active'))",params![task,item],|r|r.get::<_,bool>(0))?{return Err(denied())}
     if project.starts_with("peer:") {
+        if task_space::agent_project_for_task(c, task)?.is_some() {
+            return Err(denied());
+        }
         return linked_tasks::automatic_project(c, task, project, excluded);
     }
     if excluded.iter().any(|s| s.contains(':')) {
         return Err(other("invalid_arguments: 本地项目只能排除本地会话"));
     }
-    if !ordinary(c,project)?|| !c.query_row("SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",params![task,project],|r|r.get::<_,bool>(0))?{return Err(denied())}
+    project_scope(c, Some(task), project)?;
     Ok(excluded.iter().map(|id| (*id).to_owned()).collect())
 }
 
@@ -96,6 +143,23 @@ impl Order {
     fn scan(&self, c: &Connection, mut skip: impl FnMut(String, String)) -> Result<Vec<String>> {
         // Local review and peer confirmation both establish a verified stop. Losing
         // sight of an order (even a replied one) never proves that it stopped.
+        let mut verified = std::collections::HashSet::new();
+        let scope = project_scope(c, self.task.as_deref(), &self.project)?;
+        if scope == Scope::Agent {
+            // A matching project ID alone cannot establish a valid agent
+            // identity. Use the same verified population as the target picker.
+            visit_targets(
+                c,
+                TargetScope::Local {
+                    lead: &self.lead,
+                    project: Some(&self.project),
+                },
+                |row| {
+                    verified.insert(row.id);
+                    true
+                },
+            )?;
+        }
         let mut q=c.prepare("SELECT s.id, CASE
  WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
@@ -120,6 +184,8 @@ impl Order {
                 skip(id, "excluded_this_round".into());
             } else if let Some(reason) = row.get(1)? {
                 skip(id, reason);
+            } else if scope == Scope::Agent && !verified.contains(&id) {
+                skip(id, "agent_session_unavailable".into());
             } else {
                 ids.push(id);
             }
@@ -135,7 +201,8 @@ impl Order {
     ) -> Result<()> {
         self.valid(c)?;
         let fresh = terminal.is_some();
-        if self.selection.exclude_session_ids.contains(session)
+        if (fresh && !ordinary(c, &self.project)?)
+            || self.selection.exclude_session_ids.contains(session)
             || (!fresh && !self.candidates(c)?.iter().any(|s| s == session))
         {
             return Err(denied());
@@ -379,6 +446,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
     let path = usable.first().ok_or_else(|| other("没有可用项目目录"))?;
     db.tx(|c|{
  o.valid(c)?;
+ if !ordinary(c,&o.project)? {return Err(denied())}
  let n=c.execute("UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,tool=?3,path_id=?4,
  reason='等待启动及身份绑定' WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
  AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",params![o.id,now(),tool,path.id,path.canonical_path])?;
@@ -522,28 +590,41 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
                 changed = true
             }
             Ok(false) => {
-                launches += 1;
-                if start(app, db, &o).is_err() {
-                    let pending: bool = db
-                        .read()
-                        .query_row(
-                            "SELECT delivery='sending' FROM dispatches WHERE id=?",
-                            [&id],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(false);
-                    if pending {
-                        dispatch_uncertain(db, &id)?
-                    } else {
-                        db.tx(|c| reject(c, &id, "没有可用的工具或安全项目目录", false))?;
-                    }
+                if fallback(db, &o, || start(app, db, &o))? {
+                    launches += 1;
                 }
                 changed = true;
             }
         }
     }
     Ok(changed)
+}
+
+// Return whether a launch was attempted. Creating a new agent session
+// requires an explicit request. The single pre-submit retry may only search
+// for another existing session of the same agent.
+fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<bool> {
+    if !ordinary(&db.read(), &o.project)? {
+        db.tx(|c| reject(c, &o.id, "暂无可用会话", false))?;
+        return Ok(false);
+    }
+    if launch().is_err() {
+        let pending: bool = db
+            .read()
+            .query_row(
+                "SELECT delivery='sending' FROM dispatches WHERE id=?",
+                [&o.id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if pending {
+            dispatch_uncertain(db, &o.id)?
+        } else {
+            db.tx(|c| reject(c, &o.id, "没有可用的工具或安全项目目录", false))?;
+        }
+    }
+    Ok(true)
 }
 
 fn dispatch_uncertain(db: &Db, id: &str) -> Result<()> {
@@ -591,7 +672,7 @@ mod tests {
     use super::*;
     use crate::workspace::{dispatch, task_space};
     fn send(db: &Db, item: &str) -> Value {
-        let args = json!({"task_id":"t","assignments":[{"item_id":item,"project_id":"p"}]});
+        let args = json!({"task_id":"t","assignments":[{"instruction":"check","item_id":item,"project_id":"p"}]});
         let r = task_space::write(db, Some("s"), "task_assign", &args, &new_id()).unwrap();
         let order = r["assignments"][0].clone();
         assert_eq!(order["automatic"], true, "{r}");
@@ -609,6 +690,174 @@ mod tests {
             )
             .unwrap()
     }
+    #[test]
+    fn agent_automatic_work_revalidates_existing_siblings_on_retry_claim_and_read() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let task = task_space::write(
+            &db,
+            Some("s"),
+            "task_create",
+            &json!({
+                "title":"内部","items":[{"title":"核对"}]
+            }),
+            &new_id(),
+        )
+        .unwrap();
+        let send = |project: &str| {
+            let args = json!({"task_id":task["id"],"assignments":[{
+                "project_id":project,"instruction":"复核","item_id":task["items"][0]["id"]
+            }]});
+            task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
+                ["assignments"][0]
+                .clone()
+        };
+        assert!(send("p")["error"].is_string());
+        assert!(send("peer:external:p")["error"].is_string());
+        assert!(project_scope(&db.read(), None, "a").is_err());
+        let o = send("a");
+        assert_eq!(o["automatic"], true, "{o}");
+        let id = o["dispatch_id"].as_str().unwrap();
+        let load = || Order::load(&db.read(), id).unwrap();
+        let order = load();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,cwd,source_kind,source_path)
+            SELECT 's3','codex','ns3',workspace_path_id,'/wrong','test','/s3' FROM sessions WHERE id='s2'",[]).unwrap();
+        assert_eq!(order.candidates(&db.read()).unwrap(), ["s2"]);
+        for wrong in ["s", "s3", "x"] {
+            assert!(test_bind(&db, mid(&o), wrong).is_err());
+        }
+        test_bind(&db, mid(&o), "s2").unwrap();
+        unsubmitted(&db, id).unwrap();
+        assert_eq!(mails(&db, &o), 0);
+        assert!(load().candidates(&db.read()).unwrap().is_empty());
+        let restore = || {
+            db.write()
+                .execute(
+                    "UPDATE sessions SET cwd=(SELECT cwd FROM sessions WHERE id='s') WHERE id='s3'",
+                    [],
+                )
+                .unwrap()
+        };
+        restore();
+        assert_eq!(load().candidates(&db.read()).unwrap(), ["s3"]);
+        test_bind(&db, mid(&o), "s3").unwrap();
+        let delivery = dispatch::next(&db).unwrap().unwrap();
+        let invalidate = || {
+            db.write()
+                .execute("UPDATE sessions SET cwd='/wrong' WHERE id='s3'", [])
+                .unwrap()
+        };
+        invalidate();
+        assert!(dispatch::claim(&db, &delivery, false).is_err());
+        restore();
+        dispatch::claim(&db, &delivery, false).unwrap();
+        invalidate();
+        assert!(dispatch::verify_submission(&db, &delivery).is_err());
+        assert!(!acknowledge(&db, "s3", mid(&o)).unwrap());
+        restore();
+        assert!(acknowledge(&db, "s3", mid(&o)).unwrap());
+        let mail = db.mailbox_read("s3", mid(&o)).unwrap();
+        assert_eq!(mail.fields.subject.as_deref(), Some("内部 · 核对"));
+        assert_eq!(mail.body, "复核");
+    }
+
+    #[test]
+    fn no_agent_sibling_does_not_create_a_new_session_or_leave_an_order_queued() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        db.write()
+            .execute("UPDATE sessions SET archived_at='x' WHERE id='s2'", [])
+            .unwrap();
+        let create = json!({"title":"internal","items":[{"title":"review"}]});
+        let task = task_space::write(&db, Some("s"), "task_create", &create, &new_id()).unwrap();
+        let args = json!({"task_id":task["id"],"assignments":[{
+            "item_id":task["items"][0]["id"],"project_id":"a","instruction":"verify"
+        }]});
+        let sent = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
+        let order = &sent["assignments"][0];
+        let id = order["dispatch_id"].as_str().unwrap();
+        for _ in 0..2 {
+            let o = Order::load(&db.read(), id).unwrap();
+            assert!(o.candidates(&db.read()).unwrap().is_empty());
+            assert!(
+                !fallback(&db, &o, || panic!("must not create another agent session")).unwrap()
+            );
+        }
+        assert_eq!(mails(&db, order), 0);
+        let view =
+            task_space::read(&db, Some("s"), "task_get", &json!({"task_id":task["id"]})).unwrap();
+        assert_eq!(view["dispatches"][0]["delivery"], "failed");
+        assert_eq!(view["dispatches"][0]["active"], false);
+        assert_eq!(view["dispatches"][0]["issue"], "暂无可用会话");
+    }
+
+    #[test]
+    fn named_workers_outside_the_agent_receive_only_the_instruction() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let task = task_space::write(
+            &db,
+            Some("s"),
+            "task_create",
+            &json!({
+                "title":"私有任务","items":[{"title":"外部"},{"title":"内部"},{"title":"远程"}]
+            }),
+            &new_id(),
+        )
+        .unwrap();
+        let link = new_id();
+        let remote = new_id();
+        let directory =
+            json!({"projects":{},"sessions":{&remote:{"project":"","tool":"codex","binding":"b"}}});
+        db.write().execute("INSERT INTO task_peer_cache(link,grant_id,name,seen,revision,directory) VALUES(?,'grant','remote',unixepoch(),'1',?)",params![link,directory.to_string()]).unwrap();
+        let assign = |index: usize, to: &str| {
+            let args = json!({"task_id":task["id"],"assignments":[{
+                "item_id":task["items"][index]["id"], "session_id":to, "instruction":"只检查版本"
+            }]});
+            let order = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
+                ["assignments"][0]
+                .clone();
+            assert!(order["message_id"].is_string(), "{order}");
+            order
+        };
+        let external = assign(0, "x");
+        let internal = assign(1, "s2");
+        let peer = assign(2, &format!("peer:{link}:{remote}"));
+        for o in [&external, &peer] {
+            let (body, fields): (String, Option<String>) = db
+                .read()
+                .query_row(
+                    "SELECT body,headers FROM mailbox_messages WHERE id=?",
+                    [mid(o)],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(body, "只检查版本");
+            assert!(fields.is_none());
+        }
+        for delivery in dispatch::pending(&db).unwrap() {
+            dispatch::claim(&db, &delivery, false).unwrap();
+            dispatch::finish(&db, &delivery.id, "delivered", "test").unwrap();
+        }
+        let mail = db.mailbox_read("x", mid(&external)).unwrap();
+        assert_eq!(mail.body, "只检查版本");
+        assert!(mail.fields.subject.is_none());
+        assert!(
+            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).is_err()
+        );
+        let reply = db
+            .reply_feedback(
+                "x",
+                mid(&external),
+                "版本已核对",
+                Some(crate::mailbox::Feedback::Review),
+            )
+            .unwrap();
+        assert_eq!(reply.recipient_session_id, "s");
+        assert!(
+            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).is_err()
+        );
+        let mail = db.mailbox_read("s2", mid(&internal)).unwrap();
+        assert_eq!(mail.fields.subject.as_deref(), Some("私有任务 · 内部"));
+    }
+
     #[test]
     fn closed_codex_candidates_require_a_matching_plain_or_compressed_head() {
         let (dir, db, _) = dispatch::tests::fixture();
@@ -655,8 +904,7 @@ mod tests {
                     params![tool, new_id()],
                 )
                 .unwrap();
-            let args =
-                json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","tool":tool}]});
+            let args = json!({"task_id":"t","assignments":[{"instruction":"check","item_id":"i","project_id":"p","tool":tool}]});
             let r = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
             let o = &r["assignments"][0];
             let order = Order::load(&db.read(), o["dispatch_id"].as_str().unwrap()).unwrap();
@@ -703,6 +951,7 @@ mod tests {
         ] {
             let mut x = invalid;
             x["item_id"] = json!("i");
+            x["instruction"] = json!("check");
             let res = task_space::write(
                 &db,
                 Some("s"),
@@ -794,8 +1043,8 @@ mod tests {
         let (_dir, db, _) = dispatch::tests::fixture();
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('z','codex','nz','p','test','/z')",[]).unwrap();
         let args = json!({"task_id":"t","assignments":[
-            {"item_id":"i","project_id":"p","tool":"codex","exclude_session_ids":["x","x"]},
-            {"item_id":"j","project_id":"p","exclude_session_ids":[]}
+            {"instruction":"check","item_id":"i","project_id":"p","tool":"codex","exclude_session_ids":["x","x"]},
+            {"instruction":"check","item_id":"j","project_id":"p","exclude_session_ids":[]}
         ]});
         let key = new_id();
         let write = || task_space::write(&db, Some("s"), "task_assign", &args, &key).unwrap();
@@ -948,7 +1197,7 @@ mod tests {
     #[test]
     fn new_work_requires_the_exact_terminal_and_path_before_any_read() {
         let (_dir, db, _) = dispatch::tests::fixture();
-        let args = json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","exclude_session_ids":["z"]}]});
+        let args = json!({"task_id":"t","assignments":[{"instruction":"check","item_id":"i","project_id":"p","exclude_session_ids":["z"]}]});
         let o = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
             ["assignments"][0]
             .clone();

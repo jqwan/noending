@@ -4,8 +4,14 @@ use noending_lib::{storage::Db, workspace::workstream};
 fn permanent_task_deletion_removes_its_work_items_but_not_other_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("db")).unwrap();
+    db.write()
+        .execute(
+            "INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','1','1')",
+            [],
+        )
+        .unwrap();
     let create = |name| {
-        let task = workstream::create_workstream(&db, name, "", &[]).unwrap();
+        let task = workstream::create_workstream(&db, name, "", &["p".into()]).unwrap();
         db.write().execute(
             "INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES(?1,?2,?1,?3,?3)",
             rusqlite::params![name,task.id,task.created_at],

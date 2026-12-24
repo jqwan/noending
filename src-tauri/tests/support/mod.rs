@@ -8,6 +8,19 @@
 use noending::domain::{AgentTool, Id, Project, Session, Workstream};
 use noending_lib as noending;
 
+/// Exercise both phases of a single-project deletion in lifecycle fixtures.
+pub fn delete_one_project(
+    db: &noending::storage::Db,
+    id: &str,
+    policy: &dyn noending::workspace::project::WorkspacePolicy,
+    home: Option<&noending::workspace::home::NoEndingHome>,
+) -> noending::error::Result<noending::workspace::project::ProjectDeletion> {
+    use noending::workspace::project::{delete_projects_permanently, project_deletion_impact};
+    let ids = [id.to_owned()];
+    let impact = project_deletion_impact(db, &ids, policy)?;
+    delete_projects_permanently(db, &ids, &impact, policy, home)
+}
+
 /// Point the resolver at a binary that certainly exists so `resolve_install`
 /// never touches PATH (`current_exe` is real on macOS, Windows and Linux).
 pub fn seed_installation(db: &noending::storage::Db, agent: AgentTool) {
@@ -134,24 +147,27 @@ pub fn restricted_session_command(
     command
 }
 
-/// Register the preset's actual archive and attach a verified agent session to it.
+/// Register a real, user-created archive and attach a verified test session.
 pub fn workspace_manager(
     db: &noending::storage::Db,
     home: &noending::workspace::home::NoEndingHome,
     session: &str,
 ) {
-    noending::agent::prepare_preset_profiles(
+    let project = noending::agent::create_profile(
         db,
         home,
         &noending::workspace::wiring::WorkspaceLayer::new(home),
+        noending::agent::AgentCreate {
+            name: "Test agent".into(),
+            agents: None,
+        },
     )
     .unwrap();
-    let agent = db.get_setting("agent.preset.mora.id").unwrap().unwrap();
     let path_id: String = db
         .read()
         .query_row(
-            "SELECT workspace_path_id FROM project_agents WHERE agent_id=?1",
-            [agent],
+            "SELECT workspace_path_id FROM project_agents WHERE project_id=?1",
+            [project.id],
             |row| row.get(0),
         )
         .unwrap();
@@ -161,6 +177,10 @@ pub fn workspace_manager(
          ON CONFLICT(id) DO UPDATE SET workspace_path_id=excluded.workspace_path_id,cwd=excluded.cwd",
         rusqlite::params![session, path_id],
     ).unwrap();
+}
+
+pub fn session_agent(db: &noending::storage::Db, session: &str) -> String {
+    db.read().query_row("SELECT a.agent_id FROM project_agents a JOIN sessions s ON s.workspace_path_id=a.workspace_path_id WHERE s.id=?1", [session],|row|row.get(0)).unwrap()
 }
 
 pub fn register_directory(

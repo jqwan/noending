@@ -610,6 +610,8 @@ button.btn.ghost.terminal-exited,
   cursor: pointer;
 }
 .mailbox-message-preview:hover { color: var(--text-primary); background: var(--bg-hover); }
+.mailbox-subject { display: block; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.mailbox-message-preview .mailbox-subject { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-bottom: var(--space-xs); }
 .mailbox-preview-line { display: flex; align-items: center; gap: var(--space-sm); }
 .mailbox-preview-text {
   display: -webkit-box;

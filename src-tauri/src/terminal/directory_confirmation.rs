@@ -1,5 +1,5 @@
 //! A directory decision never grants file access or changes command approval.
-//! FileScope validates access first. Only the desktop can override a reset.
+//! FileScope validates access first. Only the desktop can confirm a directory.
 //! The automatic default is live registry membership, never a global tool grant.
 use super::isolation::FileScope;
 use crate::{
@@ -45,9 +45,10 @@ fn key(cwd: &Path) -> Result<String> {
 
 static PROMPT: Mutex<()> = Mutex::new(());
 
-pub(super) fn shared(db: &Db, cwd: &Path) -> Result<Option<bool>> {
+fn shared(db: &Db, cwd: &Path) -> Result<Option<bool>> {
     Ok(match db.get_setting(&key(cwd)?)?.as_deref() {
         Some("confirmed") => Some(true),
+        // A previous manual reset still requires the user's next confirmation.
         Some("reset") => Some(false),
         None => None,
         _ => return Err(other("目录确认记录无效。")),
@@ -156,14 +157,6 @@ pub(super) fn approved(db: &Db, roots: &Roots, agent: AgentTool, cwd: &Path) -> 
     }
 }
 
-pub(crate) fn reset(db: &Db, path_id: &str) -> Result<()> {
-    let _lock = PROMPT.try_lock().map_err(|_| other("目录确认暂不可用。"))?;
-    let row = db
-        .get_workspace_path(path_id)?
-        .ok_or_else(|| other("工作目录已变化。"))?;
-    db.set_setting(&key(Path::new(&row.canonical_path))?, "reset")
-}
-
 pub(crate) fn confirm_desktop(
     app: &tauri::AppHandle,
     db: &Db,
@@ -218,7 +211,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn automatic_trust_tracks_registered_directories_across_reopen_and_respects_reset() {
+    fn automatic_trust_respects_prior_decisions_and_detects_replaced_directories() {
         use crate::{domain::Project, storage::workspace};
         use AgentTool::*;
         let tmp = tempfile::tempdir().unwrap();
@@ -273,8 +266,7 @@ mod tests {
             approved(&db, &roots, Codex, &child),
             Err(AppError::DirectoryConfirmationRequired)
         ));
-        let path_id = crate::workspace::path_identity_of(cwd.to_str().unwrap()).unwrap();
-        reset(&db, &path_id).unwrap();
+        db.set_setting(&key(&cwd).unwrap(), "reset").unwrap();
         assert!(matches!(
             approved(&db, &roots, Codex, &cwd),
             Err(AppError::DirectoryConfirmationRequired)

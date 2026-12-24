@@ -15,8 +15,6 @@ use sha2::{Digest, Sha256};
 #[allow(dead_code)]
 struct CreateItem {
     title: String,
-    /// Work order scope, deliverable and acceptance criteria. NoEnding provides reply instructions.
-    description: Option<String>,
 }
 
 pub(crate) struct Operation {
@@ -53,6 +51,8 @@ macro_rules! operations {
 #[allow(dead_code)]
 struct Assignment {
     item_id: String,
+    /// Exact letter body. Include the work and checks for this round.
+    instruction: String,
     project_id: Option<String>,
     tool: Option<String>,
     /// Sessions to skip this round for automatic assignment by project_id only.
@@ -62,39 +62,38 @@ struct Assignment {
 }
 
 operations! {
-    "task_list", "List shared tasks visible to this session. Use mine only for personal status, omit it when checking for duplicate work. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
+    "task_list", "List tasks visible to this session. Use mine only for personal status, omit it when checking for duplicate work. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_projects","List online personal workspaces and ordinary projects. Use workspace_id for task_targets, or link a project id for automatic assignment.",false,true,TaskProjects {};
     "task_targets","List eligible sessions for explicit assignment by the active task lead. Default local, or filter by project_id or a personal workspace_id from task_projects. No project link required. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
     "task_get","Read a task, shared items, current versions, activity and dispatch rounds. Feedback on the latest valid reply determines review or blocked status. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
+    "task_create","Create and lead a task. At least one local project is required. Ordinary sessions include their own. Agents default to their own internal project unless ordinary projects are specified. Unbound sessions must supply a local ordinary project in project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
-    "task_update","Edit a task at its current version. To acknowledge reviewed changes alone, set reviewed_through to the activity_cursor you checked. Use task_close for delivery.",true,true,TaskUpdate {
+    "task_update","Edit at the current version. Keep at least one local project. Agent projects are exclusive and fixed at creation. Acknowledge changes with reviewed_through alone. Use task_close for delivery.",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>
     };
-    "task_transfer","Hand off immediately to another eligible lead_session_id and send one letter containing text. Include context and pending work. Only the current lead may transfer.",true,true,TaskTransfer {
+    "task_transfer","Hand off to an eligible lead_session_id with context and pending work in text. Internal tasks stay within the same agent.",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
     };
     "task_close","Record a verified delivery conclusion after review and resolution of outstanding dispatches.",true,true,TaskClose {
         task_id:String,version:i64,conclusion:String
     };
-    "item_create","Create an item on a task you lead. Describe scope, deliverable and acceptance criteria. NoEnding supplies reply instructions.",true,true,ItemCreate {
-        task_id:String,title:String,description:Option<String>
+    "item_create","Add one title to a task you lead. Write instructions when assigning.",true,true,ItemCreate {
+        task_id:String,title:String
     };
-    "item_update","Edit title or description at the current revision. Use active to start or reopen, or cancelled with a reason in text. Use task_review to complete an item.",true,true,ItemUpdate {
-        task_id:String,item_id:String,revision:i64,title:Option<String>,description:Option<String>,
-        status:Option<ItemStatus>,text:Option<String>
+    "item_update","Rename or change status at the current revision. Use active to start or reopen, completed for your own work, cancelled to cancel. Resolve outstanding assignments first.",true,true,ItemUpdate {
+        task_id:String,item_id:String,revision:i64,title:Option<String>,status:Option<ItemStatus>
     };
-    "task_assign","As lead, pass item_id with a linked ordinary project_id for automatic assignment (optional tool and exclude_session_ids) or session_id for any eligible target. Either mode accepts revision. Check each result for errors.",true,true,TaskAssign {
+    "task_assign","Provide item_id, instruction and either project_id (linked project, own siblings for internal tasks) or session_id (explicit). External assignees of internal tasks receive only instruction. Check each result.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_review","Confirm work has stopped. Use the latest reply_id to approve without text or return to the same session. For rework, text adds only remaining gaps and checks to the existing requirements. For self-completion use revision, approved=true and a conclusion in text without reply_id.",true,true,TaskReview {
-        task_id:String,item_id:String,reply_id:Option<String>,revision:Option<i64>,approved:bool,text:Option<String>
+    "task_review","Review the latest reply to a finished assignment. Approve without text, or return it with text as the next letter body to the same session.",true,true,TaskReview {
+        task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>
     };
     "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
@@ -105,6 +104,7 @@ operations! {
 #[serde(rename_all = "snake_case")]
 enum ItemStatus {
     Active,
+    Completed,
     Cancelled,
 }
 
@@ -263,9 +263,9 @@ fn task_assign_preserves_exclusions_per_assignment() {
     use serde_json::json;
 
     let assignments = json!([
-        {"item_id":"a","project_id":"p","exclude_session_ids":["s1","s2"]},
-        {"item_id":"b","project_id":"p"},
-        {"item_id":"c","session_id":"s1"}
+        {"instruction":"check","item_id":"a","project_id":"p","exclude_session_ids":["s1","s2"]},
+        {"instruction":"check","item_id":"b","project_id":"p"},
+        {"instruction":"check","item_id":"c","session_id":"s1"}
     ]);
     let Command::TaskSpaceWrite { name, args } = command(
         "task_assign",

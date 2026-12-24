@@ -6,16 +6,17 @@ import "./ExecutionRounds.css";
 
 type Round = DispatchState & { id: string; round: number; created_at?: string };
 
-export function RoundEntry({ round, item, executor, action, reveal, children }: {
+export function RoundEntry({ round, item, executor, action, reveal, defaultOpen = false, children }: {
   round: Round;
   item: TaskItem;
   executor?: ReactNode;
   action?: ReactNode;
+  defaultOpen?: boolean;
   reveal?: { dispatchId?: string };
   children?: ReactNode;
 }) {
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const section = useDetailSectionControls();
   // Only an explicit jump should undo the user's collapse, never a polling refresh.
   useLayoutEffect(() => {

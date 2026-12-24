@@ -23,7 +23,7 @@ pub(crate) fn pending(db: &Db, session: &str) -> Result<bool> {
     )",[session],|r|r.get(0))?)
 }
 
-const LETTER_COLUMNS: &str = "m.id,m.sender_session_id,m.body,m.created_at,m.reply_to,m.feedback,m.seq,m.reply_required,d.id";
+const LETTER_COLUMNS: &str = "m.id,m.sender_session_id,m.body,m.created_at,m.reply_to,m.feedback,m.seq,m.reply_required,d.id,m.headers";
 
 struct Batch {
     items: Vec<Letter>,
@@ -34,10 +34,12 @@ struct Batch {
 impl Batch {
     fn value(&self) -> Value {
         let mut result = json!({"items":self.items,"more":self.more});
-        if self.items.iter().any(|m| m.reply_required) {
-            result["hint"] = json!(super::reply_hint(
-                self.items.iter().any(|m| m.dispatch_id.is_some())
-            ));
+        if let Some(hint) = super::action_hint(
+            self.items.iter().map(|m| &m.fields),
+            self.items.iter().any(|m| m.reply_required),
+            self.items.iter().any(|m| m.dispatch_id.is_some()),
+        ) {
+            result["hint"] = json!(hint);
         }
         if let Some(ms) = self.retry_after_ms {
             result["retry_after_ms"] = json!(ms);
@@ -161,6 +163,8 @@ struct Letter {
     #[serde(skip_serializing_if = "Option::is_none")]
     dispatch_id: Option<String>,
     from: String,
+    #[serde(flatten)]
+    fields: crate::storage::mailbox::LetterFields,
     body: String,
     created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,6 +178,7 @@ fn letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<Letter> {
         seq: row.get(6)?,
         reply_required: row.get(7)?,
         dispatch_id: row.get(8)?,
+        fields: crate::storage::mailbox::LetterFields::read(row, 9)?,
         id: row.get(0)?,
         from: row.get(1)?,
         body: row.get(2)?,
@@ -240,6 +245,41 @@ mod tests {
     use super::*;
     use crate::workspace::dispatch::tests::fixture;
     #[test]
+    fn notice_fields_survive_header_reads_and_replay_without_creating_an_assignment() {
+        use crate::storage::mailbox::{insert_notice_with_fields, DispatchRef, LetterFields};
+        let (_dir, db, _) = fixture();
+        for id in ["a", "b"] {
+            let fields = LetterFields {
+                dispatch_refs: vec![DispatchRef {
+                    task_id: "t".into(),
+                    dispatch_id: id.into(),
+                }],
+                ..LetterFields::titled("派工异常")
+            };
+            db.tx(|tx| insert_notice_with_fields(tx, "x", id, "投递存疑", Some(&fields)))
+                .unwrap();
+        }
+        let headers = json!(db.mailbox_headers("x", "unread", None, 10).unwrap());
+        assert_eq!(headers["unread"], 2);
+        assert_eq!(headers["items"][0]["subject"], "派工异常");
+        assert!(headers["items"][0].get("body").is_none());
+        assert_eq!(db.mailbox_unread("x").unwrap(), 2);
+        let page = batch(&db, "x", "notice-batch").unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        let hint = page["hint"].as_str().unwrap();
+        assert_eq!(hint.matches("dispatch_refs").count(), 1);
+        assert!(!hint.contains("接单") && !hint.contains("mailbox_reply"));
+        assert_eq!(page["items"][1]["dispatch_refs"][0]["dispatch_id"], "b");
+        assert_eq!(batch(&db, "x", "notice-batch").unwrap(), page);
+        assert_eq!(batch(&db, "x", "later").unwrap()["items"], json!([]));
+        db.mailbox_send("x", None, "任务交接 · 升级结果 dispatch_refs")
+            .unwrap();
+        let plain = batch(&db, "x", "plain").unwrap();
+        assert!(plain.get("hint").is_none());
+        assert!(plain["items"][0].get("subject").is_none());
+    }
+
+    #[test]
     fn replying_from_a_header_removes_the_original_from_both_reminder_and_receive_queues() {
         let (_dir, db, _) = fixture();
         let original = db.mailbox_send("x", Some("s"), "question").unwrap();
@@ -289,6 +329,8 @@ mod tests {
         assert_eq!(a[1]["id"], mail.id);
         assert_eq!(a[0]["reply_required"], true);
         assert_eq!(a[0]["dispatch_id"], d.id);
+        assert_eq!(a[0]["subject"], "T · I");
+        assert!(a[1].get("subject").is_none());
 
         assert_eq!(a[1]["reply_required"], false);
         assert!(a[1].get("dispatch_id").is_none());
@@ -373,6 +415,21 @@ mod tests {
         let page = batch(&db, "x", "order").unwrap();
         assert_eq!(page["items"][0]["id"], d.message_id);
         assert_eq!(page["items"][1]["id"], first.id);
+        assert_eq!(page["items"][0]["subject"], "T · I");
+        db.write()
+            .execute_batch(
+                "UPDATE workstreams SET title='Renamed'; UPDATE task_items SET title='Changed';",
+            )
+            .unwrap();
+        assert_eq!(
+            db.mailbox_read("x", &d.message_id)
+                .unwrap()
+                .fields
+                .subject
+                .as_deref(),
+            Some("T · I")
+        );
+        assert_eq!(batch(&db, "x", "order").unwrap(), page);
         let (refs,digest):(String,i64)=db.read().query_row(
             "SELECT sequences,length(digest) FROM mailbox_receive_receipts WHERE request_id='order'",
             [],|r|Ok((r.get(0)?,r.get(1)?)),

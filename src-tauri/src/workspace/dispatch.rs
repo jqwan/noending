@@ -130,16 +130,6 @@ CREATE TRIGGER IF NOT EXISTS dispatch_letter_retained BEFORE DELETE ON mailbox_m
  WHEN EXISTS(SELECT 1 FROM dispatches WHERE message_id=old.id OR review_reply_id=old.id) BEGIN
  SELECT RAISE(ABORT,'任务仍引用该工作信或验收回信，无法删除');
 END;
-CREATE TRIGGER IF NOT EXISTS task_initial_completion BEFORE INSERT ON task_items
- WHEN new.status='completed' AND trim(new.conclusion)='' BEGIN
- SELECT RAISE(ABORT,'自办完成需要结论');
-END;
-CREATE TRIGGER IF NOT EXISTS task_completion_source BEFORE UPDATE OF status,conclusion,revision ON task_items
- WHEN new.status='completed' AND (trim(new.conclusion)='') != EXISTS(
-   SELECT 1 FROM dispatches WHERE task_id=new.task_id AND item_id=new.id AND accepted_revision=new.revision
- ) BEGIN
- SELECT RAISE(ABORT,'事项完成需要唯一的自办结论或派工验收依据');
-END;
 CREATE TRIGGER IF NOT EXISTS dispatch_lost_session AFTER UPDATE OF archived_at,workspace_path_id,root_native_session_id,agent_tool ON sessions
  WHEN new.archived_at IS NOT old.archived_at OR new.workspace_path_id IS NOT old.workspace_path_id
  OR new.agent_tool!=old.agent_tool OR new.root_native_session_id!=old.root_native_session_id BEGIN
@@ -266,7 +256,7 @@ pub(super) fn visit_targets(
         Explicit(_)=>"s.id=?1",
         Peer=>"NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)",
         Local{..}=>"s.id!=?1 AND (?2 IS NULL OR p.id=?2)",
-        Linked{..}=>"s.id!=?1 AND a.project_id IS NULL AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
+        Linked{..}=>"s.id!=?1 AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
     };
     let mut stmt = c.prepare_cached(&format!(
         "SELECT s.*,p.id AS project_id,a.agent_id IS NOT NULL AS is_profile
@@ -301,7 +291,7 @@ pub(super) fn visit_targets(
                 crate::adapters::ResumeRoute::Terminal
             )
             || (r.get::<_, bool>("is_profile")?
-                && super::task_space::local_agent(c, &row.id)?.is_none())
+                && super::task_space::agent_project_for_session(c, &row.id)?.is_none())
         {
             continue;
         }
@@ -350,31 +340,39 @@ pub(super) fn insert_instruction(
     from: &str,
     body: &str,
     link: Option<&str>,
+    subject: Option<&str>,
 ) -> Result<()> {
-    crate::storage::mailbox::insert_order(c, id, to, from, body, link)
+    crate::storage::mailbox::insert_order(c, id, to, from, body, link, subject)
 }
 
-fn letter(c: &Connection, task: &str, item: &str, args: &Value, round: i64) -> Result<String> {
-    let (name,title,description):(String,String,String)=c.query_row(
-        "SELECT t.title,i.title,i.description FROM workstreams t JOIN task_items i ON i.task_id=t.id WHERE t.id=? AND i.id=?",
-        params![task,item],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    let mut body = format!(
-        "【NoEnding 工作指令】第 {round} 轮\n任务 {name}（{task}）\n事项 {title}（{item}）"
-    );
-    for (label, content) in [
-        ("工作要求", description.as_str()),
-        ("本轮补充要求", args["instruction"].as_str().unwrap_or("")),
-    ] {
-        if !content.trim().is_empty() {
-            body.push_str(&format!("\n\n{label}\n{}", content.trim()));
-        }
+// Freeze the subject when the order is issued. A renamed item must not
+// change a previously received letter or invalidate a receipt replay.
+pub(super) fn title_label(s: &str) -> String {
+    let mut chars = s.chars().filter(|c| !c.is_control());
+    let mut label: String = chars.by_ref().take(256).collect();
+    if chars.next().is_some() {
+        label.push('…');
     }
-    let text = body.replace("\r\n", "\n");
-    if text.len() > 65536
-        || text
+    label.trim().to_owned()
+}
+fn subject(task: &str, item: &str) -> String {
+    format!("{} · {}", title_label(task), title_label(item))
+}
+
+pub(crate) fn valid_body(text: &str) -> bool {
+    text.len() <= 65536
+        && !text.trim().is_empty()
+        && !text
+            .replace("\r\n", "\n")
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-    {
+}
+
+// The envelope and dispatch row carry identity and round data. Never
+// interpolate titles, identifiers, previous instructions or reply guidance.
+fn letter(args: &Value) -> Result<&str> {
+    let text = field(args, "instruction")?;
+    if !valid_body(text) {
         return Err(other("invalid_arguments: 工作信件含控制字符或超过 64 KiB"));
     }
     Ok(text)
@@ -482,13 +480,13 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
             workspace,
         )?
     };
-    let (version, revision, round, active): (i64, i64, i64, bool) = tx.query_row(
+    let (version, revision, round, active, task_title, item_title): (i64, i64, i64, bool, String, String) = tx.query_row(
         "SELECT t.version,i.revision,
  (SELECT coalesce(max(round),0)+1 FROM dispatches WHERE item_id=i.id),
- EXISTS(SELECT 1 FROM dispatches WHERE item_id=i.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0)))
- FROM workstreams t JOIN task_items i ON t.id=i.task_id WHERE t.id=? AND i.id=?",
+ EXISTS(SELECT 1 FROM dispatches WHERE item_id=i.id AND (active=1 OR (delivery IN ('uncertain','delivered') AND stop_verified=0))),
+ t.title,i.title FROM workstreams t JOIN task_items i ON t.id=i.task_id WHERE t.id=? AND i.id=?",
         params![task, item],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
     if args["version"] != version || args["revision"] != revision {
         return Err(other("version_conflict: 请刷新任务与事项"));
@@ -498,10 +496,17 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     }
     let id = new_id();
     let mid = new_id();
-    let input = letter(tx, task, item, args, round)?;
+    let input = letter(args)?;
     // An unassigned order or an outgoing peer order has no local inbox yet.
     let recipient = (auto.is_none() && !to.starts_with("peer:")).then_some(to);
-    insert_instruction(tx, &mid, recipient, session, &input, None)?;
+    // A named external worker gets the instruction, not the agent's private
+    // task and item titles. Automatic selection is constrained to the owner.
+    let include_titles = match super::task_space::agent_project_for_task(tx, task)? {
+        None => true,
+        Some(owner) => owner == project && !to.starts_with("peer:"),
+    };
+    let header = include_titles.then(|| subject(&task_title, &item_title));
+    insert_instruction(tx, &mid, recipient, session, input, None, header.as_deref())?;
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13)",
  params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path])?;
@@ -582,12 +587,7 @@ fn check_selection(c: &Connection, message: &str, session: &str) -> Result<()> {
         "SELECT k.selection IS NOT NULL,d.task_id,d.project_id FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?",
         [message],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if automatic {
-        let ordinary = super::task_space::ordinary_project(c, session)?;
-        if ordinary.as_ref()!=Some(&project) || (task.is_some() && !c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
-            params![task,project],|r|r.get::<_,bool>(0))?) {
-            return Err(other("permission_denied: 自动派工仅限关联普通项目"));
-        }
+        automatic::check_bound_session(c, task.as_deref(), &project, session)?;
     }
     Ok(())
 }
@@ -1014,6 +1014,9 @@ pub(crate) mod tests {
             ("revision", json!(2)),
             ("version", json!(2)),
             ("instruction", json!("bad\u{1b}[201~")),
+            ("instruction", json!("bad\rcontrol")),
+            ("instruction", json!(" \n ")),
+            ("instruction", Value::Null),
         ] {
             let mut b = a.clone();
             b[name] = value;

@@ -1,7 +1,7 @@
 //! Project commands.
 //!
 //! Projects are derived from registered directories. Archive and permanent-delete
-//! actions are explicit; task/session lifecycle remains independent.
+//! actions are explicit. Deletion previews and confirms the whole selection.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -12,7 +12,8 @@ use crate::domain::*;
 use crate::error::{other, Result};
 use crate::storage::Db;
 use crate::workspace::project::{
-    project_detail, project_kind, ProjectDeletion, ProjectDetail, WorkspacePolicy,
+    project_detail, project_kind, ProjectDeletion, ProjectDeletionImpact, ProjectDetail,
+    WorkspacePolicy,
 };
 use crate::workspace::{home::NoEndingHome, wiring::WorkspaceLayer};
 
@@ -40,7 +41,7 @@ pub struct ProjectCardData {
     pub path_count: i64,
     /// Paths last observed as gone from disk; the card's "有目录缺失" signal.
     pub missing_path_count: i64,
-    /// Linked project tasks, or tasks owned by this agent.
+    /// Tasks linked to this project, including an agent’s internal tasks.
     pub workstream_count: i64,
     /// Associated sessions including archived sessions.
     pub session_count: i64,
@@ -114,7 +115,7 @@ pub fn project_cards(
     let mut workstream_count: BTreeMap<String, i64> = BTreeMap::new();
     {
         let mut st = conn
-            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects WHERE project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY project_id")?;
+            .prepare("SELECT project_id,COUNT(*) FROM workstream_projects GROUP BY project_id")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         for row in rows {
             let (id, count) = row?;
@@ -160,7 +161,7 @@ pub fn project_cards(
     let mut workstream_activity: BTreeMap<String, Option<String>> = BTreeMap::new();
     {
         let mut st = conn.prepare(
-            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id WHERE wsp.project_id NOT IN (SELECT project_id FROM project_agents) GROUP BY wsp.project_id",
+            "SELECT wsp.project_id,MAX(w.updated_at) FROM workstreams w JOIN workstream_projects wsp ON wsp.workstream_id=w.id GROUP BY wsp.project_id",
         )?;
         let rows = st.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -468,19 +469,39 @@ pub fn restore_project(state: State<AppState>, project_id: String) -> Result<Pro
 }
 
 #[tauri::command]
-pub async fn delete_project_permanently(
+pub async fn project_deletion_impact(
+    state: State<'_, AppState>,
+    layer: State<'_, Arc<WorkspaceLayer>>,
+    project_ids: Vec<String>,
+) -> Result<ProjectDeletionImpact> {
+    let db = Arc::clone(&state.db);
+    let layer = Arc::clone(&layer);
+    run_on_blocking_worker(move || {
+        crate::workspace::project::project_deletion_impact(
+            &db,
+            &project_ids,
+            layer.projection().policy(),
+        )
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn delete_projects_permanently(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     layer: State<'_, Arc<WorkspaceLayer>>,
-    project_id: String,
+    project_ids: Vec<String>,
+    impact: ProjectDeletionImpact,
 ) -> Result<ProjectDeletion> {
     let db = Arc::clone(&state.db);
     let layer = Arc::clone(&layer);
     let home = noending_home(&app);
     super::run_on_blocking_worker(move || {
-        crate::workspace::project::delete_project_permanently(
+        crate::workspace::project::delete_projects_permanently(
             &db,
-            &project_id,
+            &project_ids,
+            &impact,
             layer.projection().policy(),
             home.as_ref(),
         )

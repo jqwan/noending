@@ -9,7 +9,7 @@ import { DetailSection, DetailList, DetailListRow } from "../../components/Detai
 import { ReadFailure } from "../../components/ActionDialog";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
-import { dispatchIssue, dispatchStatus, itemRows, filterItems, requiresCheck } from "../../taskLabels";
+import { dispatchIssue, dispatchStatus, itemCompletion, itemRows, filterItems, requiresCheck } from "../../taskLabels";
 import { unresolved, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 
@@ -178,7 +178,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
           const issue = active && dispatchIssue(active);
           const hint = check ? "请先核实原会话" :
             issue || (active?.feedback === "none" && !active.accepted_at && dispatchStatus(active))
-            || i.conclusion || i.description;
+            || itemCompletion(i);
           return <DetailListRow key={i.id} title={i.title} description={hint}
             icon={<span className="task-item-mark" data-status={i.status}>
               {i.status === "completed" && <Icon name="check" />}

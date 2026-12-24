@@ -6,7 +6,7 @@ import type {
   AgentTool, AgentRuntimeDiscovery, AgentRuntimeOverrides, AgentRuntimeSettings,
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
-  PermanentDeleteResult,
+  PermanentDeleteResult, ProjectDeletionImpact,
   AgentTemplateVersion, GuideFile, GuideScope, Idea, IdeaInput, Project, ProjectCardData, ProjectDetailData, ProjectFileRoots, ProjectFileListing, ProjectFilePreview,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
@@ -17,7 +17,7 @@ import type {
 } from "./types";
 
 export type TaskWrite = "task_create" | "task_update" | "task_transfer" | "task_close"
-  | "item_create" | "item_update" | "task_review";
+  | "item_create" | "item_update";
 
 export const api = {
   getOperationStatus: () => invoke<import("./types").OperationStatus[]>("get_operation_status"),
@@ -90,9 +90,12 @@ export const api = {
     invoke<Project>("rename_project", { projectId, name }),
   archiveProject: (projectId: string) => invoke<Project>("archive_project", { projectId }),
   restoreProject: (projectId: string) => invoke<Project>("restore_project", { projectId }),
-  deleteProjectPermanently: async (projectId: string, replacement: import("./app/routes").Route = { view: "projects", scope: "archived" }) => {
-    const result = await invoke<{ warnings: string[] }>("delete_project_permanently", { projectId });
-    invalidateTargets({ projectIds: [projectId], replacement });
+  projectDeletionImpact: (projectIds: string[]) =>
+    invoke<ProjectDeletionImpact>("project_deletion_impact", { projectIds }),
+  deleteProjectsPermanently: async (projectIds: string[], impact: ProjectDeletionImpact,
+    replacement: import("./app/routes").Route = { view: "projects", scope: "archived" }) => {
+    const result = await invoke<{ warnings: string[] }>("delete_projects_permanently", { projectIds, impact });
+    invalidateTargets({ projectIds, workstreamIds: impact.delete_tasks.map(t => t.id), replacement });
     return result;
   },
   addProjectPath: (path: string) =>
@@ -216,8 +219,6 @@ export const api = {
   /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
   continueSessionDesktop: openDesktopSession,
 
-  resetDirectoryConfirmation: (pathId: string) => invoke<void>("reset_directory_confirmation", { pathId }),
-
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */
   launchEmbeddedNew: (agent: AgentTool, cwd?: string, initialMessage?: string, runtime?: AgentRuntimeOverrides) =>
@@ -327,8 +328,6 @@ export const api = {
       "apply_guide_template", { scope, path, revision, mode, template }),
   revealGuideFile: (scope: GuideScope, path: string) =>
     invoke<void>("reveal_guide_file", { scope, path }),
-  prepareAgentFiles: (id: string) =>
-    invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),
   listAgentTemplates: () => invoke<import("./types").AgentTemplateCatalog>("list_agent_templates"),
   saveAgentTemplate: (input: import("./types").AgentTemplateInput, version?: import("./types").AgentTemplateVersion) =>
     invoke<import("./types").AgentTemplate>("save_agent_template", { input, version: version ?? null }),

@@ -36,6 +36,10 @@ export function TaskStats({ card, compact }: { card: BoardTask; compact?: boolea
 
 function Projects({ card, list }: { card: BoardTask; list: boolean }) {
   const projects = "projects" in card ? card.projects : undefined;
+  const agent = "projects" in card ? projects?.find(p => p.is_agent)?.name : card.agent_project_name;
+  if (agent) return <span className="task-project" title={"智能体项目 · " + agent}>
+    <Icon name="spark" /><span className="truncate">{agent}</span>
+  </span>;
   const count = "projects" in card ? card.projects.length : card.project_ids?.length;
   if (!count) return null;
   if (!list || !projects) return <span className="task-project" title={projects?.map(p => projectLabel(p).label).join("、")}>

@@ -94,7 +94,8 @@ export function MailboxMessagePreview({ message, navigate, linked = false }: { l
   return <>
     <div className="mailbox-message-item">
       <MailboxMetadata linked={linked} message={message} navigate={openSender} />
-      <button type="button" className="mailbox-message-preview" aria-label={`查看来信：${preview}`} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <button type="button" className="mailbox-message-preview" aria-label={`查看来信：${message.subject ? message.subject + "，" : ""}${preview}`} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        {message.subject && <span className="mailbox-subject">{message.subject}</span>}
         <span className="mailbox-preview-line"><span className="mailbox-preview-text">{preview}</span><Icon name="chevronRight" /></span>
       </button>
     </div>
@@ -127,6 +128,7 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
   const address = noEndingSender(message) ? null : message.sender_session_id;
   return <div className="mailbox-message-detail">
     <MailboxMetadata linked={linked} message={message} navigate={navigate} />
+    {message.subject && <div className="mailbox-subject">{message.subject}</div>}
     <div className="mailbox-body">{message.body}</div>
     {message.dispatch_id && <div className="mailbox-dispatch small">
       调度 ID · {message.dispatch_id}

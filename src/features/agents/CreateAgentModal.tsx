@@ -67,10 +67,10 @@ export default function CreateAgentModal({
               onClick={() => setPicking(true)}>选择运行指南模板</button>
           </div>
           <textarea id={`${formId}-guide`} className="input textarea" rows={6} disabled={busy}
-            placeholder="留空时使用默认运行指南" value={guide} onChange={event => setGuide(event.target.value)} />
+            placeholder="可留空，创建后也可以在详情页应用指南" value={guide} onChange={event => setGuide(event.target.value)} />
         </div>
 
-        <p className="small muted">智能体可查阅全部普通项目的会话历史和任务，并读写普通项目目录。其他智能体的私人档案不开放。</p>
+        <p className="small muted">智能体可查阅普通项目会话和共享任务，并读写普通项目目录。其他智能体的档案和内部任务不开放。</p>
         <DialogActions>
           <button
             type="button"
@@ -90,7 +90,7 @@ export default function CreateAgentModal({
         </DialogActions>
       </form>
     </Modal>
-    {picking && <GuideTemplatePicker allowDefault onClose={() => setPicking(false)} onFill={content => {
+    {picking && <GuideTemplatePicker allowEmpty onClose={() => setPicking(false)} onFill={content => {
       setGuide(content);
       setPicking(false);
     }} />}

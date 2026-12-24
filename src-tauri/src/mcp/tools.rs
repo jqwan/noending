@@ -354,7 +354,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
 // Opening mail changes its read state, but a repeated read is idempotent.
 // Avoid a request receipt containing the private body.
 fn mailbox_read_spec() -> Spec {
-    let mut spec = Spec::new("mailbox_read", "按完整信件 ID 读取正文并标读。执行派工前确认 sender_authority.actionable=true。回信用 mailbox_reply。", false, false, Command::MailboxRead);
+    let mut spec = Spec::new("mailbox_read", "按完整信件 ID 读信并标读，按 hint 处理。回信用 mailbox_reply。执行派工前确认 sender_authority.actionable=true。", false, false, Command::MailboxRead);
     spec.tool.annotations = Some(
         ToolAnnotations::new()
             .read_only(false)
@@ -372,7 +372,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("runtime_list", "Query local agent tool CLI availability. Does not verify login or model access.", false, false, |_: Empty| Command::RuntimeList),
         Spec::new("project_resolve", "Resolve an existing absolute directory to a registered project, without registration or synchronization. Always pass the target path explicitly.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
         Spec::new("session_resolve", "Resolve an exact agent tool and native session/thread ID to an ingested NoEnding Session, including archived sessions. Returns id (NoEnding ID), native_id and session metadata including project_id. Independent of the desktop app; does not scan, sync or launch. Returns not_found when absent from this Home. Use caller-provided native identity, never the MCP server's own session/environment or a rollout version ID. Only use the resolved id for NoEnding operations and from_session.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
-        Spec::try_new("object_list", "List accessible sessions or ordinary project names. Use count_only for totals. For tasks use task_list.", false, false, List::command),
+        Spec::try_new("object_list", "List accessible sessions or projects, including the agent’s own project (is_agent). Use count_only for totals. For tasks use task_list.", false, false, List::command),
         Spec::new("object_get", "Read an accessible session or project by NoEnding ID. For task details use task_get.", false, false, |p: Target| Command::Show {kind:p.kind.into(),id:p.id}),
         Spec::new("schedule_list","List ordinary prompts for this verified session only, without prompt bodies. Times are Unix seconds.",false,false,|_:Empty| Schedule::List.command()),
         Spec::new("schedule_get","Read one of your own prompt definitions and its current revision.",false,false,|p:Id| Schedule::Get{id:p.id}.command()),
@@ -394,7 +394,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check task leadership, dispatch, wake and launch support for this session, optionally one project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("mailbox_receive", "查收待处理信件，items 含正文，按提示用 mailbox_reply。more=true 时按 retry_after_ms（如有）等待后换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::MailboxReceive {}),
+        Spec::new("mailbox_receive", "查收 items，按 hint 处理。reply_required=true 时用 mailbox_reply。more=true 时按 retry_after_ms（如有）等待后换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::MailboxReceive {}),
         Spec::new("mailbox_peers", "contacts 列出远程会话的完整 address，sent 列出本会话的远程投递记录。",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "列出信头，默认未读。state=pending_reply 查已读待回复。单封正文用 mailbox_read。",false,false,Command::MailboxList),
         mailbox_read_spec(),

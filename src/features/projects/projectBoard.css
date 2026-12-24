@@ -45,3 +45,14 @@
     text-align: end;
   }
 }
+
+.project-delete-title { overflow-wrap: anywhere; }
+.project-delete-impact { margin-block: var(--space-sm); }
+.project-delete-impact summary { cursor: pointer; font-weight: 600; }
+.project-delete-impact summary.danger { color: var(--danger); }
+.project-delete-impact ul {
+  margin: var(--space-xs) 0;
+  padding-inline-start: var(--space-xl);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

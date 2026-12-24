@@ -334,17 +334,6 @@ async fn open_desktop_session(
     Ok(Some(open))
 }
 
-#[tauri::command]
-pub fn reset_directory_confirmation(state: State<AppState>, path_id: String) -> Result<()> {
-    #[cfg(any(target_os = "macos", windows))]
-    return crate::terminal::directory_confirmation::reset(&state.db, &path_id);
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = (state, path_id);
-        Err(other("此平台暂未启用共用目录确认。"))
-    }
-}
-
 /// Resume this session in the embedded terminal if it has no live terminal.
 #[tauri::command(async)]
 pub fn launch_embedded_resume(

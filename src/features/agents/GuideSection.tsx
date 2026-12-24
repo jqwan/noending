@@ -154,18 +154,18 @@ export default function GuideSection({ scope, archived = false, agent }: {
 }
 
 type PickerProps = { onClose: () => void } & (
-  | { allowDefault: true; onFill: (content: string) => void }
-  | { allowDefault?: false; preset: string | null; busy: boolean; failure: string;
+  | { allowEmpty: true; onFill: (content: string) => void }
+  | { allowEmpty?: false; preset: string | null; busy: boolean; failure: string;
       onApply: (mode: "replace" | "append", choice: TemplateChoice) => void }
 );
 
 export function GuideTemplatePicker(props: PickerProps) {
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
-  const preset = props.allowDefault ? null : props.preset;
+  const preset = props.allowEmpty ? null : props.preset;
   const normalized = (content: string) => content.trim().replace(/\r\n/g, "\n");
   const rows = value?.templates.flatMap(({ id, name, revision, documents }) => {
     const content = documents.agents ?? "";
-    if ((!props.allowDefault && !content.trim()) || (preset && normalized(content) === normalized(preset))) return [];
+    if ((!props.allowEmpty && !content.trim()) || (preset && normalized(content) === normalized(preset))) return [];
     return [{ id, name, content, draft: { content, version: { id, revision } } }];
   });
   const choices = preset ? [
@@ -174,9 +174,9 @@ export function GuideTemplatePicker(props: PickerProps) {
   return <TemplatePicker<TemplateChoice> label="运行指南模板" icon="file" rows={choices} error={error} retry={retry}
     preview={({ content }) => content.trim()
       ? <AgentMarkdown label="运行指南预览" content={content} />
-      : <p className="detail-empty">使用默认运行指南</p>}
+      : <p className="detail-empty">空白运行指南</p>}
     onClose={props.onClose}
-    {...(props.allowDefault ? { onFill: (choice: TemplateChoice) => props.onFill(choice.content) } : {
+    {...(props.allowEmpty ? { onFill: (choice: TemplateChoice) => props.onFill(choice.content) } : {
       busy: props.busy,
       feedback: props.failure && <Notice>{props.failure}</Notice>,
       actions: (choice?: TemplateChoice) => <>

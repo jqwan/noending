@@ -9,13 +9,21 @@ beforeEach(() => {
   Object.values(removedTargets).forEach(ids => ids.clear());
 });
 
+const impact = { revision: "v1", delete_tasks: [{id:"one",title:"随项目删除"}], unlink_tasks: [{id:"two",title:"解除关联"}] };
+it("previews deletion against the whole project set without invalidating routes", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(impact);
+  await expect(api.projectDeletionImpact(["p","q"])).resolves.toEqual(impact);
+  expect(invoke).toHaveBeenCalledWith("project_deletion_impact", {projectIds:["p","q"]});
+  expect(removedTargets.projects.size).toBe(0);
+  expect(removedTargets.workstreams.size).toBe(0);
+});
 const cases = [
   { command: "permanently_delete_session", args: { sessionId: "s" }, run: () => api.permanentlyDeleteSession("s"),
     result: { purged: true, terminal_ids: ["t1", "t2"] }, removed: { sessionIds: ["s"], terminalIds: ["t1", "t2"] } },
   { command: "delete_workstream_permanently", args: { workstreamId: "w" }, run: () => api.deleteWorkstreamPermanently("w"),
     result: undefined, removed: { workstreamIds: ["w"] } },
-  { command: "delete_project_permanently", args: { projectId: "p" }, run: () => api.deleteProjectPermanently("p"),
-    result: { warnings: [] }, removed: { projectIds: ["p"] } },
+  { command: "delete_projects_permanently", args: { projectIds: ["p","q"], impact }, run: () => api.deleteProjectsPermanently(["p","q"], impact),
+    result: { warnings: [] }, removed: { projectIds: ["p","q"], workstreamIds: ["one"] } },
 ];
 
 it.each(cases)("publishes invalidation on $command success and retains targets on failure", async ({ command, args, run, result, removed }) => {
@@ -48,14 +56,14 @@ it("queries active operation presence without submitting work", async () => {
 });
 
 it("uses trusted user commands with independent task and item revisions", async () => {
-  const args = {task_id:"task",item_id:"work",revision:3,approved:true,text:"通过"};
+  const args = {task_id:"task",item_id:"work",revision:3,status:"completed"};
   await api.taskProjects();
   await api.taskRead("task_get",{task_id:"task"});
-  await api.taskWrite("task_review",args,"request");
+  await api.taskWrite("item_update",args,"request");
   expect(vi.mocked(invoke).mock.calls).toEqual([
     ["task_projects"],
     ["task_read",{name:"task_get",args:{task_id:"task"}}],
-    ["task_write",{name:"task_review",args,requestId:"request"}],
+    ["task_write",{name:"item_update",args,requestId:"request"}],
   ]);
   vi.mocked(invoke).mockResolvedValue(undefined);
 });

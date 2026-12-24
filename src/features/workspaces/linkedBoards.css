@@ -1,1 +1,4 @@
-.linked-prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+.linked-items > .detail-section-body > .detail-list-row .detail-list-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

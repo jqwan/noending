@@ -4,6 +4,10 @@ import { api } from "../../api";
 import type { TaskProjectOption, WorkstreamProject } from "../../types";
 import { DeviceMark } from "../workspaces/linked";
 
+export function hasLocalTaskProject(ids: string[]) {
+  return ids.some(id => id && id !== "noending-system" && !id.startsWith("peer:"));
+}
+
 export function projectLabel(project: WorkstreamProject) {
   const ref = peerAddress(project.id);
   const workspace = ref && (project.workspace || "远程设备 " + ref.peer.slice(0, 8));

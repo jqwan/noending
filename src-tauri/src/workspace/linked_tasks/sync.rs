@@ -34,6 +34,8 @@ struct Order {
     project: String,
     binding: String,
     round: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
     body: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -118,10 +120,13 @@ fn export_conn(
 ) -> Result<Update> {
     let modern = known.starts_with("auto.");
     let known = known.strip_prefix("auto.").unwrap_or(known);
+    let (subjects, known) = known
+        .strip_prefix("subject.")
+        .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection FROM dispatches d
+    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection,json_extract(m.headers,'$.subject') FROM dispatches d
  JOIN mailbox_messages m ON m.id=d.message_id AND m.reply_to IS NULL
  JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
@@ -185,6 +190,7 @@ fn export_conn(
             binding: r.get(4)?,
             round: r.get(5)?,
             body: r.get(6)?,
+            subject: if subjects { r.get(10)? } else { None },
         });
     }
     drop(rows);
@@ -225,17 +231,17 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         project,
         binding: anchor,
         round,
+        subject,
         body,
     } = order;
     if ![message, from].iter().all(|id| uuid(id))
         || ((auto.is_some() || !project.is_empty()) && !uuid(project))
         || (auto.is_none() && !uuid(to))
         || *round <= 0
-        || body.trim().is_empty()
-        || body.len() > 65536
-        || body
-            .chars()
-            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        || subject
+            .as_ref()
+            .is_some_and(|s| s.len() > 4096 || s.chars().any(char::is_control))
+        || !dispatch::valid_body(body)
     {
         return Err(denied());
     }
@@ -257,7 +263,15 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         let id = new_id();
         let valid = local.projects.contains_key(project);
         if valid {
-            dispatch::insert_instruction(c, message, None, &sender, body, Some(link))?;
+            dispatch::insert_instruction(
+                c,
+                message,
+                None,
+                &sender,
+                body,
+                Some(link),
+                subject.as_deref(),
+            )?;
         }
         c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
         VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?9)", params![id,round,link,sender,project,message,if valid{"queued"}else{"failed"},valid,now()])?;
@@ -286,7 +300,15 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     };
     let stamp = now();
     if accepted {
-        dispatch::insert_instruction(c, message, Some(to), &sender, body, Some(link))?;
+        dispatch::insert_instruction(
+            c,
+            message,
+            Some(to),
+            &sender,
+            body,
+            Some(link),
+            subject.as_deref(),
+        )?;
     }
     c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",

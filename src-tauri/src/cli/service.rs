@@ -683,7 +683,7 @@ impl Service {
         filters.tool = parse_tool(filters.tool.take())?;
         let allowed = match filters.kind {
             Kind::Session => serde_json::to_string(access.raw_sessions())?,
-            Kind::Project => serde_json::to_string(access.ordinary_projects())?,
+            Kind::Project => serde_json::to_string(access.listed_projects())?,
             Kind::Task => return Err(super::task_space::retired()),
         };
         let sql = match filters.kind {
@@ -778,7 +778,10 @@ impl Service {
                 Kind::Task => return Err(super::task_space::retired()),
                 Kind::Project => {
                     if let Some(project) = self.db.get_project(id)? {
-                        items.push(json!({"id":project.id, "name":project.name, "visibility":project.visibility}));
+                        items.push(json!({
+                            "id":project.id, "name":project.name, "visibility":project.visibility,
+                            "is_agent": access.active_agent && access.own_project.as_ref() == Some(id),
+                        }));
                     }
                 }
             }

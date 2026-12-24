@@ -15,7 +15,9 @@ fn card_activity_comes_from_task_items() {
     use noending::workspace::workstream;
 
     let db = db("task-activity");
-    let task = workstream::create_workstream(&db, "Build progress", "", &[]).unwrap();
+    db.upsert_project(&support::project("p".into(), "Project"))
+        .unwrap();
+    let task = workstream::create_workstream(&db, "Build progress", "", &["p".into()]).unwrap();
     let card = || {
         noending::commands::workstream::workstream_cards(&db)
             .unwrap()
@@ -26,8 +28,8 @@ fn card_activity_comes_from_task_items() {
     let item_at = "2080-01-01T00:00:00Z";
     db.write()
         .execute(
-            "INSERT INTO task_items(id,task_id,title,status,conclusion,created_at,updated_at)
-         VALUES('item',?1,'Verify','completed','Confirmed',?2,?2)",
+            "INSERT INTO task_items(id,task_id,title,status,created_at,updated_at)
+         VALUES('item',?1,'Verify','completed',?2,?2)",
             rusqlite::params![task.id, item_at],
         )
         .unwrap();

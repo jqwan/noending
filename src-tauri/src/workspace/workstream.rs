@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::domain::*;
 use crate::error::{other, Result};
-use crate::storage::workstream_projects::{project_ids_for_workstream, purge_workstream_data_conn};
+use crate::storage::workstream_projects::purge_workstream_data_conn;
 use crate::storage::{new_id, now, Db};
 
 use super::WorkspaceAttaching;
@@ -51,7 +51,7 @@ pub fn create_workstream(
     };
     db.tx(|tx| {
         crate::storage::upsert_workstream_conn(tx, &task)?;
-        crate::storage::workstream_projects::set_projects_conn(tx, &task.id, project_ids)?;
+        crate::storage::workstream_projects::initial_projects_conn(tx, &task.id, project_ids)?;
         task_flow::record_at(tx, &task.id, None, "task_create", &task.updated_at)?;
         Ok(())
     })?;
@@ -191,34 +191,37 @@ pub fn delete_workstream_permanently(db: &Db, workstream_id: &str) -> Result<()>
 pub struct WorkstreamProject {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_agent: bool,
     pub id: Id,
     pub name: String,
 }
 
 pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<WorkstreamProject>> {
-    let ids = project_ids_for_workstream(&db.read(), workstream_id)?;
-    let mut projects = Vec::new();
-    for id in ids {
-        if let Some(project) = db.get_project(&id)? {
-            projects.push(project);
-        }
-    }
-    projects.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
-    let mut result: Vec<_> = projects
-        .into_iter()
-        .map(|project| WorkstreamProject {
-            workspace: None,
-            id: project.id,
-            name: project.name,
-        })
-        .collect();
     let c = db.read();
+    let mut local = c.prepare(
+        "SELECT p.id,p.name,a.project_id IS NOT NULL
+        FROM workstream_projects w JOIN projects p ON p.id=w.project_id
+        LEFT JOIN project_agents a ON a.project_id=p.id
+        WHERE w.workstream_id=?1 ORDER BY p.updated_at DESC,p.id",
+    )?;
+    let mut result = local
+        .query_map([workstream_id], |r| {
+            Ok(WorkstreamProject {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                workspace: None,
+                is_agent: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut stmt=c.prepare("SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=? ORDER BY name,project_id")?;
     for row in stmt.query_map([workstream_id], |r| {
         Ok(WorkstreamProject {
             id: r.get(0)?,
             name: r.get(1)?,
             workspace: r.get(2)?,
+            is_agent: false,
         })
     })? {
         result.push(row?);

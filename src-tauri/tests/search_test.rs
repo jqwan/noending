@@ -1082,7 +1082,7 @@ fn navigation_finds_registered_agents_and_board_catalogs_by_id() {
 }
 
 #[test]
-fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
+fn task_board_search_matches_item_titles_and_delivery_only_within_the_candidate_set() {
     use noending::search::objects::{matching_ids, ObjectKind};
     let db = open_db("shared-conclusions");
     for id in ["visible", "excluded"] {
@@ -1090,8 +1090,14 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
             .unwrap();
         db.write()
             .execute(
-                "INSERT INTO task_items(id, task_id, title, conclusion, created_at, updated_at)
-            VALUES(?1,?1,'compile','待补跨平台验收',?2,?2)",
+                "UPDATE workstreams SET conclusion='已交付功能' WHERE id=?",
+                [id],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id, task_id, title, created_at, updated_at)
+            VALUES(?1,?1,'待补跨平台验收',?2,?2)",
                 rusqlite::params![id, noending::storage::now()],
             )
             .unwrap();
@@ -1116,5 +1122,6 @@ fn task_board_search_matches_public_conclusions_within_the_candidate_set() {
     let search =
         |query| matching_ids(&db, ObjectKind::Workstream, query, &["visible".into()]).unwrap();
     assert_eq!(search("跨平台"), ["visible"]);
+    assert_eq!(search("已交付"), ["visible"]);
     assert!(search("私有指令").is_empty());
 }

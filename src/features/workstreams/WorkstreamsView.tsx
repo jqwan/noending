@@ -63,16 +63,16 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
 
   const remoteProjects = useLinkedItems("project");
   const projectOptions = useMemo(() => {
-    const projects = new Map<string, { name: string; workspace?: string; origin?: string }>();
+    const projects = new Map<string, { name: string; workspace?: string; origin?: string; agent?: boolean }>();
     if (match("workspace", "local")) for (const card of scopedCards ?? []) {
-      for (const project of card.projects) projects.set(project.id, projectLabel(project));
+      for (const project of card.projects) projects.set(project.id, { ...projectLabel(project), agent: project.is_agent });
     }
     if (!archivedMode) for (const p of remoteProjects) {
-      if (match("workspace", p.route.origin)) projects.set(p.ref_id, { name: p.title, workspace: p.name, origin: p.route.origin });
+      if (match("workspace", p.route.origin)) projects.set(p.ref_id, { name: p.title, workspace: p.name, origin: p.route.origin, agent: p.isAgent });
     }
     return [...projects.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "zh-Hans"))
-      .map(([value, { name, workspace, origin }]) => ({
-        value, label: name, icon: workspace ? <DeviceMark name={workspace} origin={origin} /> : undefined,
+      .map(([value, { name, workspace, origin, agent }]) => ({
+        value, label: name, icon: workspace ? <DeviceMark name={workspace} origin={origin} /> : agent ? <Icon name="spark" /> : undefined,
       }));
   }, [scopedCards, archivedMode, remoteProjects, match]);
   const directory = useLinkedItems("workstream");

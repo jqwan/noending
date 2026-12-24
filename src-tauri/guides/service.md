@@ -29,4 +29,5 @@
 本机已核验的有效会话（含外部终端和桌面应用）用 MCP `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 安装 NoEndingReleases 下的本机构建。
 
 - `staged` 表示已交接。内嵌发起者结束本轮等待接续，外部发起者留在原宿主。
-- 后台重启后在原会话用 `mailbox_receive {request_id}` 查系统信，对照 `service_status.build_id` 核实目标构建、实际构建及工作区状态。受派时回复原信。结果不明勿重复安装。
+- 重启后先核对已有结果，接续未完成的工作。等待用户输入的会话恢复后继续等待。
+- 升级发起会话用 `mailbox_receive` 查 `upgrade.status`。`installed` 表示已安装，`rolled_back` 表示已回滚，`unverified` 需核实。对照 `service_status.build_id` 和 `current_build` 检查工作区及互联。构建不符时另有 `target_build`。受派时回复原派工信，结果不明勿重复安装。

@@ -74,11 +74,7 @@ impl GuideFile {
         let file = if available {
             files::inspect_document(root, filename)
         } else {
-            AgentFile {
-                content: String::new(),
-                revision: None,
-                state: "unavailable",
-            }
+            AgentFile::unavailable()
         };
         Ok(Self {
             path: path
@@ -108,12 +104,12 @@ fn list(db: &Db, home: &NoEndingHome, scope: &GuideScope, writing: bool) -> Resu
             {
                 return Err(other("已归档智能体的运行指南只可查看"));
             }
-            let (id, path) = profiles::registered_path_conn(&db.read(), project_id)?
+            let (_, path) = profiles::registered_path_conn(&db.read(), project_id)?
                 .ok_or_else(|| other("项目没有智能体设置"))?;
             let guide = Path::new(&path.canonical_path).join(preset::GUIDE_NAME);
             Ok(vec![GuideFile::inspect(
                 &guide,
-                preset::profile_guide(db, id)?,
+                files::STANDARD_ENTRY,
                 profiles::validate_directory(home, &path).is_ok(),
             )?])
         }

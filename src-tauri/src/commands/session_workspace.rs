@@ -48,10 +48,10 @@ fn session_tasks_follow_the_lead_and_count_only_non_cancelled_items() {
             ('one','First','lead','normal','active','1','2'),
             ('two','Second','lead','normal','completed','1','1'),
             ('hidden','Hidden','lead','archived','active','1','3');
-        INSERT INTO task_items(id,task_id,title,status,created_at,updated_at,conclusion) VALUES
-            ('done','one','Done','completed','1','1','Verified'),
-            ('work','one','Work','active','1','1',''),
-            ('omit','one','Omit','cancelled','1','1','Skipped');").unwrap();
+        INSERT INTO task_items(id,task_id,title,status,created_at,updated_at) VALUES
+            ('done','one','Done','completed','1','1'),
+            ('work','one','Work','active','1','1'),
+            ('omit','one','Omit','cancelled','1','1');").unwrap();
     let list = |id: &str| managed_tasks(&db, id).unwrap();
     let rows = list("lead");
     assert_eq!(rows.len(), 2);

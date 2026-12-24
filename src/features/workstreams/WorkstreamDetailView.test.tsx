@@ -117,11 +117,12 @@ it("offers unarchive and permanent delete in the archived task menu", async () =
 it("allows associating projects directly from task detail page", async () => {
   const p1 = { id: "pr", name: "Main" } as any;
   const p2 = { id: "p2", name: "后端服务" } as any;
-  vi.mocked(api.listProjectCards).mockResolvedValue([p1, p2]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([p1, p2, {...p1,id:"internal",name:"Mora",is_agent:true}]);
   await renderDetail();
   fireEvent.click(screen.getByRole("button", { name: "关联项目" }));
   const dialog = screen.getByRole("dialog", { name: "选择关联项目" });
   const checkboxMain = await within(dialog).findByRole("checkbox", { name: "Main" });
+  expect(within(dialog).queryByRole("checkbox", {name:"Mora"})).toBeNull();
   const checkboxBackend = within(dialog).getByRole("checkbox", { name: "后端服务" });
   expect(checkboxMain).toHaveProperty("checked", true);
   expect(checkboxBackend).toHaveProperty("checked", false);
@@ -134,7 +135,7 @@ it("allows associating projects directly from task detail page", async () => {
 
 function twoItems() {
   const rows = ["检查配置", "复测同步"].map((title, i) => ({
-    id: "item-" + i, title, status: i ? "review" : "active", blocked: !i, revision: 1, description: "可恢复", conclusion: "",
+    id: "item-" + i, title, status: i ? "review" : "active", blocked: !i, revision: 1, self_completed: false,
   }));
   return { ...context(), items: rows };
 }
@@ -168,10 +169,10 @@ it("keeps the list and both panel scroll positions while switching items, hiding
   expect(list.scrollTop).toBe(39);
   const updated = twoItems();
   updated.items.reverse();
-  updated.items[1].description = "已核对配置";
+  Object.assign(updated.items[1], {status:"completed", blocked:false, self_completed:true, revision:2});
   vi.mocked(api.taskRead).mockResolvedValue(updated);
   fireEvent(window, new Event("focus"));
-  expect(await within(scroll).findByText("已核对配置")).toBeTruthy();
+  expect(await within(scroll).findByText("负责人自办")).toBeTruthy();
   expect(within(scroll).getByText("检查配置")).toBeTruthy();
   expect(list.scrollTop).toBe(39);
 });
@@ -242,4 +243,25 @@ it("keeps task requirements visible beside an item and confirms archival", async
   modal.getByText(/撤销待发调度/);
   fireEvent.click(modal.getByRole("button", { name: "取消" }));
   expect(api.taskWrite).not.toHaveBeenCalled();
+});
+
+it("locks the internal project and opens it from the agent board on either edit path", async () => {
+  const navigate = vi.fn();
+  const project = {id:"agent-p",name:"Mora",is_agent:true};
+  vi.mocked(api.taskRead).mockResolvedValue({...context(), projects:[project]});
+  vi.mocked(api.listProjectCards).mockResolvedValue([]);
+  render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
+  const rows=within(await screen.findByRole("region",{name:"关联项目列表"}));
+  expect(screen.queryByRole("button",{name:"关联项目"})).toBeNull();
+  fireEvent.click(rows.getByRole("button",{name:"Mora"}));
+  expect(navigate).toHaveBeenCalledWith({view:"project",projectId:"agent-p",initialTitle:"Mora",fromAgents:true});
+  fireEvent.click(screen.getByRole("button",{name:"编辑任务"}));
+  const modal=within(screen.getByRole("dialog",{name:"编辑任务"}));
+  expect(modal.getByText("Mora")).toBeTruthy();
+  expect(modal.queryByRole("button",{name:"添加关联项目"})).toBeNull();
+  expect(modal.queryByRole("button",{name:/移除项目/})).toBeNull();
+  fireEvent.change(modal.getByRole("textbox",{name:"标题"}),{target:{value:"新题目"}});
+  fireEvent.click(modal.getByRole("button",{name:"保存"}));
+  await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_update",
+    {task_id:"w1",version:3,title:"新题目"},expect.any(String)));
 });

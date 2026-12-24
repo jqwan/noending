@@ -240,11 +240,13 @@ it("distinguishes a reply awaiting a follow-up from a read-only notification", a
 });
 
 it("opens only a verified local work letter's exact item and protects the original letter",async()=>{
-  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
+  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"远程联机 · 保留草稿",dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
   vi.mocked(api.taskRead).mockResolvedValueOnce({items:[{id:"task"}]}).mockResolvedValueOnce({id:"dispatch",item_id:"item"});
   mount();
   fireEvent.click(await screen.findByRole("button",{name:/查看来信/}));
   expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
+  expect(screen.getAllByText("远程联机 · 保留草稿")).toHaveLength(2);
+  expect(screen.getByRole("dialog").textContent).toContain(message.body);
   fireEvent.click(screen.getByRole("button",{name:"查看关联事项"}));
   await waitFor(()=>expect(navigate).toHaveBeenCalledWith({view:"workstream",workstreamId:"task",itemId:"item"}));
   expect(api.taskRead).toHaveBeenCalledWith("task_list",{dispatch_id:"dispatch",limit:2});

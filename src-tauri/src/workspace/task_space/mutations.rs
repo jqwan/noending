@@ -1,15 +1,24 @@
 //! The caller holds an immediate transaction through receipt insertion.
 use super::*;
-fn validate_projects(c: &Connection, id: &str, a: &Value) -> Result<()> {
-    if let Some(raw) = a.get("project_ids") {
-        let ids: Vec<String> = serde_json::from_value(raw.clone())?;
-        for p in ids.iter().filter(|p| !p.starts_with("peer:")) {
-            if p=="noending-system" || !c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND visibility='normal' AND id NOT IN (SELECT project_id FROM project_agents))",[p],|r|r.get::<_,bool>(0))?{return Err(denied())}
+fn projects(c: &Connection, a: &Value) -> Result<Vec<String>> {
+    let ids: Vec<String> = match a.get("project_ids") {
+        Some(raw) => serde_json::from_value(raw.clone())?,
+        None => Vec::new(),
+    };
+    for p in ids.iter().filter(|p| !p.starts_with("peer:")) {
+        if p == "noending-system"
+            || !c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND visibility='normal')",
+                [p],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(denied());
         }
-        set_projects_conn(c, id, &ids)?;
     }
-    Ok(())
+    Ok(ids)
 }
+
 fn check_lead(c: &Connection, task: &str, lead: Option<&str>) -> Result<()> {
     if !valid_lead(c, task, lead.ok_or_else(denied)?)? {
         return Err(denied());
@@ -29,17 +38,15 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
  VALUES(?1,?2,?3,?4,?5,?6,?6)",
         params![id, title, description, lead, status, now()],
     )?;
-    validate_projects(c, id, a)?;
-    if let Some(project) = lead
-        .map(|who| ordinary_project(c, who))
-        .transpose()?
-        .flatten()
-    {
-        c.execute(
-            "INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) VALUES(?,?)",
-            params![id, project],
-        )?;
+    let mut ids = projects(c, a)?;
+    if let Some(who) = lead {
+        if let Some(project) = ordinary_project(c, who)? {
+            ids.push(project);
+        } else if ids.is_empty() {
+            ids.extend(agent_project_for_session(c, who)?);
+        }
     }
+    crate::storage::workstream_projects::initial_projects_conn(c, id, &ids)?;
     if lead.is_some() {
         check_lead(c, id, lead)?;
     }
@@ -89,7 +96,7 @@ impl Task {
     }
     fn transfer(&self, c: &Connection, id: &str, sender: Option<&str>, a: &Value) -> Result<()> {
         let next = field(a, "lead_session_id")?;
-        let text = field(a, "text")?.trim();
+        let text = field(a, "text")?;
         if self.lead.as_deref() == Some(next)
             || (sender.is_some() && matches!(self.status.as_str(), "completed" | "cancelled"))
         {
@@ -99,22 +106,16 @@ impl Task {
         let title: String = c.query_row("SELECT title FROM workstreams WHERE id=?", [id], |r| {
             r.get(0)
         })?;
-        let status = match self.status.as_str() {
-            "active" => "进行中",
-            "paused" => "已暂停",
-            "draft" => "草稿",
-            "cancelled" => "已取消",
-            "completed" => "已完成",
-            _ => return Err(invalid()),
-        };
-        let notice=format!("【任务交接】{title}（{status}）\n任务 ID：{id}\n\n{text}\n\n请用 task_get 核对当前负责会话和任务状态。仅在本会话仍负责且任务进行中时接续。先核实在途工作，避免重复派工。");
-        if notice.len() > 65536
-            || notice
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        {
+        if !crate::workspace::dispatch::valid_body(text) {
             return Err(other("invalid_arguments: 交接信含控制字符或超过 64 KiB"));
         }
+        let fields = crate::storage::mailbox::LetterFields {
+            task_id: Some(id.into()),
+            ..crate::storage::mailbox::LetterFields::titled(format!(
+                "任务交接 · {}",
+                crate::workspace::dispatch::title_label(&title)
+            ))
+        };
         // Revocation, reassignment, notification, activity and receipt all
         // share the same transaction. No recipient confirmation is needed.
         revoke(c, id, "负责会话变更，请核实原会话")?;
@@ -122,7 +123,7 @@ impl Task {
             "UPDATE workstreams SET lead_session_id=?,reviewed_through=0 WHERE id=?",
             params![next, id],
         )?;
-        crate::storage::mailbox::insert_message(c, &new_id(), next, sender, &notice)
+        crate::storage::mailbox::insert_handoff(c, &new_id(), next, sender, text, &fields)
     }
     fn update(&self, c: &Connection, id: &str, name: &str, a: &Value) -> Result<()> {
         let status = a["status"].as_str().unwrap_or(&self.status);
@@ -176,11 +177,10 @@ impl Task {
         )?;
         let mut projects_changed = false;
         if a.get("project_ids").is_some() {
-            let projects =
-                || crate::storage::workstream_projects::project_ids_for_workstream(c, id);
-            let before = projects()?;
-            validate_projects(c, id, a)?;
-            let after = projects()?;
+            let current = || crate::storage::workstream_projects::project_ids_for_workstream(c, id);
+            let before = current()?;
+            set_projects_conn(c, id, &projects(c, a)?)?;
+            let after = current()?;
             if self.lead.is_some() {
                 check_lead(c, id, self.lead.as_deref())
                     .map_err(|_| other("请保留负责会话所属项目，或先变更负责会话。"))?;
@@ -201,8 +201,10 @@ impl Task {
 fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     if name == "item_create" {
         let id = new_id();
-        c.execute("INSERT INTO task_items(id,task_id,title,description,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
-  params![id,task,field(a,"title")?.trim(),a["description"].as_str().unwrap_or(""),now()])?;
+        c.execute(
+            "INSERT INTO task_items(id,task_id,title,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)",
+            params![id, task, field(a, "title")?.trim(), now()],
+        )?;
         return Ok(json!({"id":id,"item_id":id,"revision":1}));
     }
     let id = field(a, "item_id")?;
@@ -218,27 +220,21 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
         return Err(stale());
     }
     let next = a["status"].as_str().unwrap_or(&status);
-    if (!a["status"].is_null() && !matches!(next, "active" | "cancelled"))
+    if (!a["status"].is_null() && !matches!(next, "active" | "completed" | "cancelled"))
         || (matches!(status.as_str(), "completed" | "cancelled") && next != "active")
+        || (a["status"].is_null() && a["title"].is_null())
     {
         return Err(invalid());
     }
-    let conclusion = if next == "cancelled" {
-        field(a, "text")?
-    } else {
-        if !a["text"].is_null() {
-            return Err(invalid());
-        }
-        ""
-    };
-    if a.get("title").is_some() {
-        field(a, "title")?;
-    }
-    // Editing requirements can retire a queued, never-attempted order.
-    // Any other outstanding delivery must be resolved by the lead first.
-    if a.get("title").is_some() || a.get("description").is_some() {
+    let title = a
+        .get("title")
+        .map(|_| field(a, "title").map(str::trim))
+        .transpose()?;
+    // A rename may retire a never-attempted order. It cannot double as a
+    // shortcut to completion while an assignment is outstanding.
+    if title.is_some() && next != "completed" {
         c.execute(
-            "UPDATE dispatches SET active=0,closure='superseded',reason='事项要求已变更',
+            "UPDATE dispatches SET active=0,closure='superseded',reason='事项标题已变更',
                    updated_at=?2,delivery='revoked'
                    WHERE item_id=?1 AND active=1 AND delivery='queued' AND attempted_at IS NULL",
             params![id, now()],
@@ -246,16 +242,8 @@ fn item(c: &Connection, task: &str, name: &str, a: &Value) -> Result<Value> {
     }
     ensure_resolved(c, task, id)?;
     c.execute(
-        "UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,
-        title=coalesce(?4,title),description=coalesce(?5,description),conclusion=?6 WHERE id=?1",
-        params![
-            id,
-            next,
-            now(),
-            a["title"].as_str(),
-            a["description"].as_str(),
-            conclusion
-        ],
+        "UPDATE task_items SET status=?2,revision=revision+1,updated_at=?3,title=coalesce(?4,title) WHERE id=?1",
+        params![id, next, now(), title],
     )?;
     Ok(json!({"item_id":id,"revision":revision+1,"status":next}))
 }
@@ -302,19 +290,9 @@ pub(super) fn apply(
             "text",
             "reviewed_through",
         ],
-        "item_create" => &["task_id", "title", "description"],
-        "item_update" => &[
-            "task_id",
-            "item_id",
-            "revision",
-            "title",
-            "description",
-            "status",
-            "text",
-        ],
-        "task_review" => &[
-            "task_id", "item_id", "reply_id", "revision", "approved", "text",
-        ],
+        "item_create" => &["task_id", "title"],
+        "item_update" => &["task_id", "item_id", "revision", "title", "status"],
+        "task_review" => &["task_id", "item_id", "reply_id", "approved", "text"],
         _ => &[],
     };
     if !allowed.is_empty() {
@@ -363,7 +341,7 @@ pub(super) fn apply(
             return if name == "task_assign" {
                 assignments::assign(c, id, s.ok_or_else(denied)?, t.version, a)
             } else {
-                assignments::review(c, id, s, t.version, a)
+                assignments::review(c, id, s.ok_or_else(denied)?, t.version, a)
             };
         }
         if name.starts_with("task_") {

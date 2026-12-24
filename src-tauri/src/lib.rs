@@ -151,6 +151,11 @@ pub fn run() {
                 background::upgrade::database::commit(&home)?;
             }
 
+            // Recreate registered working directories before mailbox wakeups or session recovery.
+            if let Err(error) = agent::refresh_archive_files(&app.state::<commands::AppState>().db, &home) {
+                eprintln!("[noending] could not refresh agent archives: {error}");
+            }
+
             // Observe standalone CLI writes for binding, notifications and UI refresh.
             {
                 let state = app.state::<commands::AppState>();
@@ -181,14 +186,8 @@ pub fn run() {
                 if let Err(error) = packages::official::shortcuts::sync(&state.db, &home, None) {
                     eprintln!("[noending] native shortcuts unavailable: {error}");
                 }
-                if let Err(error) = agent::prepare_preset_agent_templates(&home) {
-                    eprintln!("[noending] could not prepare preset agent templates: {error}");
-                }
-                if let Err(error) = agent::prepare_preset_profiles(&state.db, &home, &layer) {
-                    eprintln!("[noending] could not prepare preset agents: {error}");
-                }
-                if let Err(error) = agent::refresh_archive_files(&state.db, &home) {
-                    eprintln!("[noending] could not refresh agent archives: {error}");
+                if let Err(error) = agent::retire_template_fields(&home) {
+                    eprintln!("[noending] could not clean retired template fields: {error}");
                 }
             }
             app.manage(schedules::Scheduler::start(app.handle().clone()));
@@ -296,7 +295,8 @@ pub fn run() {
             commands::project::clean_missing_project_paths,
             commands::project::archive_project,
             commands::project::restore_project,
-            commands::project::delete_project_permanently,
+            commands::project::project_deletion_impact,
+            commands::project::delete_projects_permanently,
             commands::workspace::get_workspace_settings,
             commands::workstream::probe_workspace_path,
             commands::workstream::list_recent_workspace_paths,
@@ -337,7 +337,6 @@ pub fn run() {
             commands::remove_ingest_source,
             commands::preview_new_session,
             commands::launch_embedded_resume,
-            commands::reset_directory_confirmation,
             commands::launch_embedded_new,
             commands::continue_session_desktop,
             commands::terminal_list,
@@ -384,7 +383,6 @@ pub fn run() {
             agent::guide_files::apply_guide_template,
             agent::guide_files::reveal_guide_file,
             commands::agent::create_agent_profile,
-            commands::agent::prepare_agent_files,
             commands::agent::list_agent_templates,
             commands::agent::save_agent_template,
             commands::agent::delete_agent_template,

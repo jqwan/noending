@@ -1,27 +1,26 @@
+import { useState } from "react";
 import type { Route } from "../../app/routes";
-import { DetailContent, DetailSection } from "../../components/DetailSection";
+import { DetailSection } from "../../components/DetailSection";
 import Icon, { type IconName } from "../../components/Icon";
 import { projectLabel, TaskSession } from "./taskPeers";
-import MailId from "../../components/MailId";
-import { feedbackLabel } from "../sessions/mailboxOrigin";
-import { taskDate } from "../../taskDate";
-import { peerAddress, itemOutcome, itemStatus } from "../../taskLabels";
+import Notice from "../../components/Notice";
+import { peerAddress, itemCompletion, itemStatus } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
-import { unresolved, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
-import { RoundDetails, TextPreview } from "./RoundDetails";
+import { unresolved, useTaskWrite, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
+import { RoundDetails } from "./RoundDetails";
 import { RoundEntry } from "./ExecutionRounds";
 import "./TaskItemPanel.css";
 
 type Navigate = (route: Route) => void;
 
-function Action({ label, icon, onClick }: { label: string; icon: IconName; onClick: () => void }) {
-  return <button type="button" className="btn ghost icon-button small" aria-label={label} title={label} onClick={onClick}>
+function Action({ label, icon, disabled, onClick }: { label: string; icon: IconName; disabled?: boolean; onClick: () => void }) {
+  return <button type="button" className="btn ghost icon-button small" aria-label={label} title={label} disabled={disabled} onClick={onClick}>
     <Icon name={icon} />
   </button>;
 }
 
-function Round({ d, item, task, navigate, focused, previewId }: {
-  d: Dispatch; item: FlowItem; task: Overview; navigate: Navigate; focused?: { dispatchId?: string }; previewId?: string;
+function Round({ d, item, task, navigate, focused, defaultOpen }: {
+  d: Dispatch; item: FlowItem; task: Overview; navigate: Navigate; focused?: { dispatchId?: string }; defaultOpen: boolean;
 }) {
   const sessionId = d.target_session_id;
   const target = sessionId && peerAddress(sessionId);
@@ -32,10 +31,10 @@ function Round({ d, item, task, navigate, focused, previewId }: {
     <span> · {target ? <TaskSession projects={task.projects} address={sessionId} /> : sessionId.slice(0, 8)}</span>
   </span> : projectName && <span className="round-project" title={projectName.label}>{projectName.label}</span>;
 
-  return <RoundEntry round={d} item={item} reveal={focused} executor={executor}
+  return <RoundEntry round={d} item={item} defaultOpen={defaultOpen} reveal={focused} executor={executor}
     action={sessionId && !target && <Action icon="chat" label={d.approved == null ? "核实原会话" : "查看执行会话"}
       onClick={() => navigate({ view: "session", sessionId })} />}>
-    <RoundDetails d={d} item={item} task={task} previewId={previewId} />
+    <RoundDetails d={d} />
   </RoundEntry>;
 }
 
@@ -43,52 +42,49 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   item: FlowItem; rounds: Dispatch[]; task: Overview; navigate: Navigate; focused?: { dispatchId?: string };
   act?: (intent: Intent) => void;
 }) {
-  // History is newest first. Never reuse an older verdict after reopening or self-completion.
-  const outcome = itemOutcome(item, rounds[0]);
-  const accepted = item.status === "completed" && !item.conclusion && rounds[0]?.approved;
-  const source = accepted ? rounds[0] : outcome ? undefined : rounds.find(d => d.active);
-  const latest = source?.replies?.filter(r => !r.late).pop();
-  const label = outcome?.label ?? "最新回信";
-  const result = latest?.body || outcome?.text;
-  const icon = item.status === "cancelled" ? "minus" : outcome ? "check" : "inbox";
+  const write = useTaskWrite(task.id);
+  const [attempt, setAttempt] = useState<{ revision: number; error?: string }>();
+  const current = attempt?.revision === item.revision ? attempt : undefined;
+  const busy = !!current && !current.error;
+  const completion = itemCompletion(item);
   const editable = !rounds.some(unresolved) && item.status !== "review" && !item.blocked;
   const reopen = item.status === "completed" || item.status === "cancelled";
-  const replyKind = feedbackLabel(latest?.feedback);
   const editLabel = reopen ? "重新打开事项" : "更新事项";
   const lead = task.lead_session_id;
+  const complete = async () => {
+    if (busy || !editable || reopen || !act) return;
+    // Keep this revision locked until the refreshed item arrives.
+    const { revision } = item;
+    setAttempt({ revision });
+    try {
+      await write({ kind: "item_update", item_id: item.id, revision, status: "completed" });
+    } catch (e) {
+      setAttempt(previous => previous?.revision === revision ? { revision, error: String(e) || "更新事项失败" } : previous);
+    }
+  };
   return <div className="task-inspector flow-fields" role="region" aria-label="事项详情">
     <header>
       <h3 className="flow-wrap" tabIndex={-1}>{item.title}</h3>
       <div className="flow-meta">
         <span className="task-state" data-state={itemStatus[item.status]}>{itemStatus[item.status]}</span>
         {item.blocked && <span className="task-state" data-state="受阻">受阻</span>}
+        {completion && <span>{completion}</span>}
         {act && editable && <div className="flow-buttons" role="group" aria-label="事项操作">
-          <Action label={editLabel} icon={reopen ? "undo" : "edit"} onClick={() => act({ type: "edit", task, item })} />
-          {!reopen && <Action label="完成自办事项" icon="check" onClick={() => act({ type: "review", task, item })} />}
+          <Action disabled={busy} label={editLabel} icon={reopen ? "undo" : "edit"} onClick={() => act({ type: "edit", task, item })} />
+          {!reopen && <Action disabled={busy} label="完成自办事项" icon="check" onClick={complete} />}
         </div>}
         {item.status === "review" && <>
-          <span>由负责会话核对最新回信</span>
+          <span>由负责会话验收</span>
           {lead && <Action label="前往负责会话" icon="chat" onClick={() => navigate({ view: "session", sessionId: lead })} />}
         </>}
       </div>
     </header>
-    {(outcome || latest) && <DetailSection variant="row" sectionId={outcome ? "item-outcome" : "item-latest"} label={label}
-      title={<><Icon name={icon} />{label}</>}
-      actions={latest && <MailId key={latest.message_id} id={latest.message_id} label="回信 ID" />}>
-      {source && latest && <div className="flow-meta">
-        <span>来自第 {source.round} 轮{accepted ? " · 验收通过" : replyKind && " · " + replyKind}</span>
-        <time dateTime={latest.created_at}>{taskDate(latest.created_at)}</time>
-      </div>}
-      {result && <TextPreview key={latest?.message_id ?? item.revision} body={result} label={latest ? "回信" : label} />}
-    </DetailSection>}
-    {item.description && <DetailSection variant="row" sectionId="item-requirements" label="工作要求"
-      title={<><Icon name="file" />工作要求</>}>
-      <DetailContent label="工作要求正文" className="flow-wrap">{item.description}</DetailContent>
-    </DetailSection>}
+    {current?.error && <Notice>{current.error}</Notice>}
     {!!rounds.length && <DetailSection variant="row" sectionId="item-rounds" label="执行轮次"
       title={<><Icon name="clock" />执行轮次（{rounds.length}）</>}>
-      <ol className="execution-rounds">{rounds.map(d => <Round key={d.id} d={d} item={item} task={task} navigate={navigate}
-        previewId={latest?.message_id} focused={d.id === focused?.dispatchId ? focused : undefined} />)}</ol>
+      <ol className="execution-rounds">{rounds.map((d, index) => <Round key={d.id} d={d} item={item} task={task} navigate={navigate}
+        defaultOpen={index === 0 && !focused?.dispatchId && !!(d.instruction || d.replies?.length)}
+        focused={d.id === focused?.dispatchId ? focused : undefined} />)}</ol>
     </DetailSection>}
   </div>;
 }

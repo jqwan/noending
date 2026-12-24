@@ -11,7 +11,7 @@ afterEach(() => {
   clearReadResources();
 });
 
-it("edits only the guide and restores the default when the user clears it", async () => {
+it("edits only the guide and leaves the content empty when the user clears it", async () => {
   const template = { id: "review", revision: "v1", name: "验收模板", documents: { agents: "核对需求" } };
   vi.mocked(api.listAgentTemplates).mockResolvedValue({ templates: [template], unreadable_templates: [] });
   vi.mocked(api.saveAgentTemplate).mockImplementation(async input => ({ ...template, ...input, revision: "v2" }));
@@ -32,5 +32,5 @@ it("edits only the guide and restores the default when the user clears it", asyn
     { name: template.name, documents: { agents: null } },
     { id: template.id, revision: template.revision },
   );
-  expect(guide.getByText("使用默认运行指南")).toBeTruthy();
+  expect(guide.getByText("尚未填写运行指南。")).toBeTruthy();
 });

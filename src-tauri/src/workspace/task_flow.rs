@@ -17,7 +17,11 @@ CREATE TABLE IF NOT EXISTS task_events (
 // Only the latest linked, on-time reply of the current round can affect
 // shared state. Expose its markers, never its text or mailbox identifiers.
 pub(crate) const ITEMS: &str = "(
-    SELECT i.id,i.task_id,i.title,i.description,i.conclusion,i.revision,i.created_at,i.updated_at,
+    SELECT i.id,i.task_id,i.title,i.revision,i.created_at,i.updated_at,
+           i.status='completed' AND NOT EXISTS(
+               SELECT 1 FROM dispatches accepted
+               WHERE accepted.item_id=i.id AND accepted.accepted_revision=i.revision
+           ) AS self_completed,
            CASE WHEN m.feedback='review' THEN 'review' ELSE i.status END AS status,
            coalesce(m.feedback='blocked',0) AS blocked
     FROM task_items i

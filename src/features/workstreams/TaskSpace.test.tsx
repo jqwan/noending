@@ -13,8 +13,8 @@ function TaskFlow(props: React.ComponentProps<typeof Flow>) {
 }
 
 const item: FlowItem = {
-  id:"one",title:"验证同步",description:"已登录",status:"active",revision:4,
-  blocked:false,conclusion:"",
+  id:"one",title:"验证同步",status:"active",revision:4,
+  blocked:false,self_completed:false,
 };
 const task: Overview = {
   id:"task",title:"测试任务",description:"",version:2,visibility:"normal",created_at:"",updated_at:"",last_activity_at:null,
@@ -97,21 +97,42 @@ it("hands off directly to a different session and records the new lead", async (
   expect(navigate).toHaveBeenLastCalledWith({view:"session",sessionId:"next-session"});
 });
 
-it("completes self-managed work with only the inspected revision and a nonempty conclusion",async()=>{
-  const ui=render(<TaskFlow task={task} navigate={vi.fn()} initialItem="one"/>);
-  fireEvent.click(screen.getByRole("button",{name:"完成自办事项"}));
-  const form=within(screen.getByRole("dialog",{name:"完成自办事项"}));
-  const submit=form.getByRole("button",{name:"确认完成"});
-  expect(submit).toHaveProperty("disabled",true);
-  fireEvent.change(form.getByRole("textbox",{name:"完成结果"}),{target:{value:"核实通过"}});
-  ui.rerender(<TaskFlow task={{...task,items:[{...item,revision:5}]}} navigate={vi.fn()}/>);
-  fireEvent.click(submit);
-  await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_review",
-    {task_id:"task",item_id:"one",revision:4,approved:true,text:"核实通过"},expect.any(String)));
+it("completes self-managed work directly and keeps prior rounds after a retry", async () => {
+  vi.mocked(api.taskWrite).mockRejectedValueOnce(new Error("更新失败"));
+  const view = (selected: FlowItem) => <TaskFlow task={{...task,items:[selected],dispatches:[invalidated]}}
+    navigate={vi.fn()} initialItem="one"/>;
+  const ui=render(view(item));
+  const complete = screen.getByRole("button",{name:"完成自办事项"});
+  fireEvent.click(complete);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await screen.findByRole("alert")).textContent).toContain("更新失败");
+  fireEvent.click(complete);
+  expect(complete).toHaveProperty("disabled",true);
+  const request = vi.mocked(api.taskWrite).mock.calls[0][2];
+  const action = ["item_update", {task_id:"task",item_id:"one",revision:4,status:"completed"}, request];
+  expect(vi.mocked(api.taskWrite).mock.calls).toEqual([action,action]);
+  ui.rerender(view({...item, revision:5, status:"completed", self_completed:true}));
+  within(screen.getByRole("region",{name:"事项详情"})).getByText("负责人自办");
+  within(screen.getByRole("region",{name:"任务事项列表"})).getByText("负责人自办");
+  screen.getByRole("button",{name:/第 1 轮，已失效/});
+  expect(screen.queryByRole("button",{name:"完成自办事项"})).toBeNull();
+});
+
+it("prevents self-completion until all active and unresolved rounds are cleared", () => {
+  const view = (round: Dispatch) => <TaskFlow task={{...task,items:[item],dispatches:[round]}}
+    navigate={vi.fn()} initialItem="one"/>;
+  const ui=render(view({...invalidated,active:true,delivery:"queued",feedback:"none",stop_verified:false}));
+  expect(screen.queryByRole("button",{name:"完成自办事项"})).toBeNull();
+  ui.rerender(view({...invalidated,stop_verified:false}));
+  expect(screen.queryByRole("button",{name:"完成自办事项"})).toBeNull();
+  ui.rerender(view({...invalidated,delivery:"uncertain",stop_verified:false}));
+  expect(screen.queryByRole("button",{name:"完成自办事项"})).toBeNull();
+  ui.rerender(view(invalidated));
+  screen.getByRole("button",{name:"完成自办事项"});
 });
 
 it("keeps blocked work active and hides cancelled items until selected, then permits reopening", async () => {
-  const cancelled: FlowItem = {...item, status:"cancelled", conclusion:"范围调整"};
+  const cancelled: FlowItem = {...item, status:"cancelled"};
   render(<TaskFlow task={{...task,items:[task.items[0],cancelled]}} navigate={vi.fn()} />);
   const list = within(screen.getByRole("region",{name:"任务事项列表"}));
   list.getByRole("button",{name:/检查窗口/});
@@ -122,25 +143,38 @@ it("keeps blocked work active and hides cancelled items until selected, then per
   expect(screen.queryByRole("option",{name:/等待反馈|待处理回信/})).toBeNull();
   fireEvent.click(screen.getByRole("option",{name:"已取消 1"}));
   fireEvent.click(list.getByRole("button",{name:/验证同步/}));
-  within(screen.getByRole("region",{name:"事项详情"})).getByText("范围调整");
+  within(screen.getByRole("region",{name:"事项详情"})).getByText("已取消");
   fireEvent.click(screen.getByRole("button",{name:"重新打开事项"}));
   fireEvent.click(screen.getByRole("button",{name:"保存"}));
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("item_update",
     {task_id:"task",item_id:"one",revision:4,status:"active"},expect.any(String)));
 });
 
-it("requires a reason when cancelling and sends it only as text", async () => {
+it("renames the inspected item using only the title and its original revision", async () => {
+  const ui = render(<TaskFlow task={task} navigate={vi.fn()} initialItem="one" />);
+  fireEvent.click(screen.getByRole("button",{name:"更新事项"}));
+  const form = within(screen.getByRole("dialog",{name:"更新事项"}));
+  const submit = form.getByRole("button",{name:"保存"});
+  expect(submit).toHaveProperty("disabled",true);
+  fireEvent.change(form.getByRole("textbox",{name:"事项标题"}), {target:{value:"  复测同步  "}});
+  ui.rerender(<TaskFlow task={{...task,items:[{...item,revision:5}]}} navigate={vi.fn()}/>);
+  fireEvent.click(submit);
+  await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("item_update",
+    {task_id:"task",item_id:"one",revision:4,title:"复测同步"},expect.any(String)));
+});
+
+it("cancels an item without a reason", async () => {
   render(<TaskFlow task={task} navigate={vi.fn()} initialItem="one" />);
   fireEvent.click(screen.getByRole("button",{name:"更新事项"}));
   const dialog = within(screen.getByRole("dialog"));
   fireEvent.click(dialog.getByRole("button",{name:/事项状态/}));
   fireEvent.click(screen.getByRole("option",{name:"已取消"}));
   const submit=dialog.getByRole("button",{name:"保存"});
-  expect(submit).toHaveProperty("disabled",true);
-  fireEvent.change(dialog.getByRole("textbox",{name:"取消原因"}),{target:{value:"合并处理"}});
+  expect(dialog.getAllByRole("textbox")).toHaveLength(1);
+  expect(submit).toHaveProperty("disabled",false);
   fireEvent.click(submit);
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("item_update",
-    {task_id:"task",item_id:"one",revision:4,status:"cancelled",text:"合并处理"},expect.any(String)));
+    {task_id:"task",item_id:"one",revision:4,status:"cancelled"},expect.any(String)));
 });
 
 it("shows late replies in their own round and never offers to resend uncertain work",()=>{
@@ -192,7 +226,7 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   ui.rerender(view({ ...accepted, feedback: "replied" }));
   log.getByRole("button", {name:/第 1 轮，待验收/, expanded:true});
   log.getByText(/已投递 · 已回复/);
-  screen.getByText(/由负责会话核对最新回信/);
+  screen.getByText(/由负责会话验收/);
   fireEvent.click(screen.getByRole("button", {name:"前往负责会话"}));
   expect(navigate).toHaveBeenLastCalledWith({view:"session",sessionId:"lead"});
   expect(screen.queryByRole("button",{name:/完成自办事项|更新事项/})).toBeNull();
@@ -241,7 +275,7 @@ it("surfaces an invalidated delivered round until its stop is verified", () => {
 
 it("does not offer task edits when management is disallowed",()=>{
   render(<TaskFlow task={{...task,can_manage:false}} initialItem="one" navigate={vi.fn()}/>);
-  within(screen.getByRole("region",{name:"事项详情"})).getByText("已登录");
+  within(screen.getByRole("region",{name:"事项详情"})).getByText("验证同步");
   expect(screen.queryByRole("button",{name:/完成自办事项|更新事项|新建事项/})).toBeNull();
 });
 
@@ -294,16 +328,15 @@ it("opens a linked round inside a collapsed section and respects manual collapse
   expect(row.getAttribute("aria-expanded")).toBe("false");
 });
 
-it("creates an item from just its name and the requirements used in the work letter", async () => {
+it("creates an item with the title alone", async () => {
   render(<TaskFlow task={task} navigate={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", {name:"新建事项"}));
   const form = within(screen.getByRole("dialog", {name:"新建事项"}));
-  expect(form.getAllByRole("textbox")).toHaveLength(2);
+  expect(form.getAllByRole("textbox")).toHaveLength(1);
   fireEvent.change(form.getByLabelText("事项标题"), {target:{value:"重连"}});
-  fireEvent.change(form.getByLabelText(/事项描述/), {target:{value:"断线后保留草稿"}});
   fireEvent.click(form.getByRole("button", {name:"保存"}));
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith(
-    "item_create", {task_id:"task",title:"重连",description:"断线后保留草稿"}, expect.any(String)));
+    "item_create", {task_id:"task",title:"重连"}, expect.any(String)));
 });
 
 it.each([null, "unlinked-project"])("opens a manually selected local session outside the task's projects (%s)", project_id => {
@@ -348,6 +381,6 @@ it("expands a short multiline reply only when clipped, and resets for the next r
   ui.rerender(view("b", "已核实"));
   const panel = within(screen.getByRole("region", {name:"事项详情"}));
   expect(panel.getAllByText("已核实")).toHaveLength(1);
-  panel.getByRole("button",{name:"复制完整回信 ID b"});
+  panel.getByText("回信");
   expect(screen.queryByRole("button", { name: /展开完整回信|收起回信/ })).toBeNull();
 });

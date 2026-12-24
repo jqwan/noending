@@ -65,6 +65,7 @@ export default function WorkstreamDetailView({
   const archived = task.visibility === "archived";
   const editable = !archived && task.can_manage && !["completed","cancelled"].includes(task.status);
   const projectRows = task.projects;
+  const internal = projectRows.some(p => p.is_agent);
   const restore = () => change(()=>write({kind:"task_update",version:task.version,visibility:"normal"}));
   const purge = () => change(()=>api.deleteWorkstreamPermanently(workstreamId));
   return <DetailPanelProvider kind="task" temporaryDrawer><div className="main detail-page task-detail">
@@ -105,9 +106,9 @@ export default function WorkstreamDetailView({
       <TaskFlow task={task} navigate={navigate} initialItem={itemId} initialDispatch={dispatchId}
         info={<TaskInfo task={task} openLead={sessionId => navigate({ view: "session", sessionId })}>
           {(editable || projectRows.length > 0) && <DetailSection sectionId="projects" label="关联项目" title={<>
-                <Icon name="project" />
+                <Icon name={internal ? "spark" : "project"} />
                 <span>关联项目（{projectRows.length}）</span>
-              </>} actions={<>{editable && (
+              </>} actions={<>{editable && !internal && (
                 <button
                   type="button"
                   className="btn ghost icon-button small"
@@ -127,9 +128,9 @@ export default function WorkstreamDetailView({
             {projectRows.length > 0 && <DetailList label="关联项目列表">
               {projectRows.map(p => {
                 const { name, workspace } = projectLabel(p);
-                return <DetailListRow key={p.id} icon={workspace ? <DeviceMark name={workspace} /> : <Icon name="project" />}
+                return <DetailListRow key={p.id} icon={workspace ? <DeviceMark name={workspace} /> : <Icon name={p.is_agent ? "spark" : "project"} />}
                   title={name} titleHint={workspace ? name + " · " + p.id : name}
-                  onOpen={workspace ? undefined : () => navigate({ view: "project", projectId: p.id, initialTitle: name })} />;
+                  onOpen={workspace ? undefined : () => navigate({ view: "project", projectId: p.id, initialTitle: name, ...(p.is_agent && { fromAgents: true }) })} />;
               })}
             </DetailList>}
           </DetailSection>}

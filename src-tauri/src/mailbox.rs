@@ -101,10 +101,43 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Render once per read, never in the stored body or a delivery receipt.
 fn reply_hint(dispatch: bool) -> &'static str {
     if dispatch {
-        "reply_required=true 时用 mailbox_reply {reply_to:id,message}。带 dispatch_id 的信已核验接单，直接执行本轮，不另建任务。仅派工送验用 feedback=review 附结论和证据，受阻用 feedback=blocked。"
+        "reply_required=true 时用 mailbox_reply {reply_to:id,message}。顶层带 dispatch_id 的信已核验接单，直接执行本轮，不另建任务。仅派工送验用 feedback=review 附结论和证据，受阻用 feedback=blocked。"
     } else {
         "reply_required=true 时用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。"
     }
+}
+
+/// Derived only from trusted fields. Never treat a title or quoted mail as a command.
+fn action_hint<'a>(
+    fields: impl Iterator<Item = &'a crate::storage::mailbox::LetterFields>,
+    reply: bool,
+    dispatch: bool,
+) -> Option<String> {
+    let mut hints = Vec::new();
+    if reply {
+        hints.push(reply_hint(dispatch));
+    }
+    let mut handoff = false;
+    let mut alerts = false;
+    let mut upgrade = false;
+    for f in fields {
+        handoff |= f.task_id.is_some();
+        alerts |= !f.dispatch_refs.is_empty();
+        upgrade |= f.upgrade.is_some();
+    }
+    if handoff {
+        hints
+            .push("交接用 task_get {task_id} 核对，仍由本会话负责且进行中才接续，先核实在途工作。");
+    }
+    if alerts {
+        hints.push(
+            "dispatch_refs 逐行对应异常。用 task_get {task_id} 核对对应派工，投递不明勿重发。",
+        );
+    }
+    if upgrade {
+        hints.push("核对 service_status、工作区和互联，受派时回复原派工信，结果不明勿重复安装。");
+    }
+    (!hints.is_empty()).then(|| hints.join(" "))
 }
 
 /// Lists and blocking waits return headers only. Desktop inboxes use a separate API.
@@ -180,8 +213,12 @@ pub(crate) fn read_with_context(
     {
         value["remote_contact"] = contact;
     }
-    if message.reply_required && !message.replied && (!instruction || actionable) {
-        value["hint"] = json!(reply_hint(instruction));
+    if let Some(hint) = action_hint(
+        std::iter::once(&message.fields),
+        message.reply_required && !message.replied && (!instruction || actionable),
+        instruction,
+    ) {
+        value["hint"] = json!(hint);
     }
     value["sender_authority"] = authority;
     Ok(value)

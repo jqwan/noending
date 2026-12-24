@@ -182,141 +182,37 @@ fn assert_guide_only(root: &std::path::Path) {
 }
 
 #[test]
-fn mora_template_seeds_only_the_guide_and_respects_edits_and_deletion() {
+fn new_workspace_is_empty_and_a_named_agent_can_have_a_blank_guide() {
     let f = Fixture::new();
-    let prepare = || agent::prepare_preset_agent_templates(&f.home).unwrap();
-    prepare();
-    let catalog = agent::list_agent_templates(&f.home).unwrap();
-    assert_eq!(catalog.templates.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&catalog.templates[0].input.documents)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        1
-    );
-    let template_id = catalog.templates[0].version.id;
-    let mora = || {
-        agent::list_agent_templates(&f.home)
-            .unwrap()
-            .templates
-            .into_iter()
-            .find(|t| t.version.id == template_id)
-            .unwrap()
-    };
-    let template = mora();
-    let default_guide = include_str!("../src/agent/templates/MORA.md");
-    assert_eq!(
-        template.input.documents.agents.as_deref(),
-        Some(default_guide)
-    );
-
-    let mut input = template.input;
-    input.name = "我的模板".into();
-    input.documents.agents = None;
-    let edited = agent::save_agent_template(&f.home, input, Some(template.version)).unwrap();
-    let marker = f.home.data_dir.join("agent-templates/.mora-initialized");
-    std::fs::write(&marker, "1\n").unwrap();
-    prepare();
-    let current = mora();
-    assert_eq!(
-        current.input.documents.agents.as_deref(),
-        Some(default_guide)
-    );
-    assert_eq!(current.input.name, edited.input.name);
-    let mut input = current.input;
-    input.documents.agents = None;
-    let cleared = agent::save_agent_template(&f.home, input, Some(current.version)).unwrap();
-    prepare();
-    let current = mora();
-    assert_eq!(current.version.revision, cleared.version.revision);
-    assert!(current.input.documents.agents.is_none());
-    agent::delete_agent_template(&f.home, current.version).unwrap();
-    std::fs::write(&marker, "1\n").unwrap();
-    prepare();
-    let survivors = agent::list_agent_templates(&f.home).unwrap().templates;
-    assert!(survivors.is_empty());
-    assert!(survivors.iter().all(|t| t.input.name != "Mora"));
-}
-
-#[test]
-fn initial_mora_is_once_only_even_after_rename_archival_and_last_deletion() {
-    let f = Fixture::new();
-    let prepare = || agent::prepare_preset_profiles(f.db(), &f.home, &f.layer).unwrap();
-    std::thread::scope(|threads| {
-        threads.spawn(&prepare);
-        prepare();
-    });
-    let projects = f.db().list_projects().unwrap();
-    assert_eq!(projects.len(), 1);
-    let p = &projects[0];
-    assert_eq!(p.name, "Mora");
-    let profile = f.project_detail(&p.id).unwrap().agent.unwrap();
-    assert_guide_only(&agent::directory(&f.home).join(profile.id.to_string()));
-    assert_eq!(
-        serde_json::to_value(&profile.files)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["agents"]
-    );
-    assert_eq!(
-        profile.files.agents.content,
-        include_str!("../src/agent/templates/MORA.md")
-    );
-    assert!(!profile.files.agents.content.contains("workspace_tools"));
-    project::rename_project(f.db(), &f.home, &p.id, "用户命名").unwrap();
-    project::set_project_archived(f.db(), &p.id, true).unwrap();
-    prepare();
-    let retained = f.db().get_project(&p.id).unwrap().unwrap();
-    assert_eq!(retained.name, "用户命名");
-    assert_eq!(retained.visibility, "archived");
-    assert_eq!(
-        f.project_detail(&p.id).unwrap().agent.unwrap().id,
-        profile.id
-    );
-    project::delete_project_permanently(
+    assert!(agent::board_profiles(f.db(), &f.home).unwrap().is_empty());
+    assert!(agent::list_agent_templates(&f.home)
+        .unwrap()
+        .templates
+        .is_empty());
+    let existing = create_profile(&f, "Mora");
+    let root = PathBuf::from(&existing.workspace_path.canonical_path);
+    assert_guide_only(&root);
+    assert!(existing.files.agents.content.is_empty());
+    assert_eq!(existing.files.agents.state, "current");
+    assert!(existing.files.agents.revision.is_some());
+    project::rename_project(f.db(), &f.home, &existing.project.id, "用户命名").unwrap();
+    project::set_project_archived(f.db(), &existing.project.id, true).unwrap();
+    let retained = f
+        .project_detail(&existing.project.id)
+        .unwrap()
+        .agent
+        .unwrap();
+    assert_eq!(retained.id, existing.id);
+    assert!(retained.files.agents.content.is_empty());
+    support::delete_one_project(
         f.db(),
-        &p.id,
+        &existing.project.id,
         f.layer.projection().policy(),
         Some(&f.home),
     )
     .unwrap();
     let reopened = Db::open(&f.home.db_path).unwrap();
-    agent::prepare_preset_profiles(&reopened, &f.home, &f.layer).unwrap();
     assert!(reopened.list_projects().unwrap().is_empty());
-}
-
-#[test]
-fn existing_profile_is_never_adopted_or_supplemented() {
-    for name in ["Mora", "个人助手"] {
-        let f = Fixture::new();
-        let existing = create_profile(&f, name);
-        agent::prepare_preset_profiles(f.db(), &f.home, &f.layer).unwrap();
-        assert_eq!(f.db().list_projects().unwrap().len(), 1);
-        assert_eq!(
-            f.db()
-                .get_setting("agent.preset.mora.id")
-                .unwrap()
-                .as_deref(),
-            Some("")
-        );
-        let retained = f
-            .project_detail(&existing.project.id)
-            .unwrap()
-            .agent
-            .unwrap();
-        assert_eq!(retained.id, existing.id);
-        assert_eq!(retained.files.agents.content, existing.files.agents.content);
-        assert_eq!(
-            retained.files.agents.content,
-            include_str!("../src/agent/templates/AGENTS.md")
-        );
-    }
 }
 
 #[test]
@@ -412,44 +308,7 @@ fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconc
     );
 }
 #[test]
-fn archive_repair_fills_missing_files_and_preserves_existing_content() {
-    let f = Fixture::new();
-    let profile = create_profile(&f, "Curator");
-    let peer = create_profile(&f, "Reviewer");
-    let root = PathBuf::from(&profile.workspace_path.canonical_path);
-    let guide = root.join("AGENTS.md");
-    let claude_entry = root.join("CLAUDE.md");
-    let guide_template = std::fs::read_to_string(&guide).unwrap();
-    assert_eq!(
-        guide_template,
-        std::fs::read_to_string(
-            PathBuf::from(&peer.workspace_path.canonical_path).join("AGENTS.md")
-        )
-        .unwrap()
-    );
-    assert_guide_only(&root);
-    assert!(!root.join("ROLE.toml").exists());
-    assert_eq!(
-        std::fs::read_to_string(&claude_entry).unwrap(),
-        "@AGENTS.md\n"
-    );
-
-    let custom_guide = "已有的自定义运行指南。\n";
-    std::fs::write(&guide, custom_guide).unwrap();
-    std::fs::remove_file(&claude_entry).unwrap();
-    let prepared = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
-    assert_guide_only(&root);
-    assert_eq!(std::fs::read_to_string(&guide).unwrap(), custom_guide);
-    assert_eq!(prepared.agents.content, custom_guide);
-    std::fs::remove_file(&guide).unwrap();
-    agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
-    assert_eq!(std::fs::read_to_string(&guide).unwrap(), guide_template);
-    assert!(!root.join("ROLE.toml").exists());
-    assert_guide_only(&root);
-}
-
-#[test]
-fn retired_identity_cannot_affect_rename_or_repair() {
+fn retired_identity_cannot_affect_rename_or_guide() {
     let f = Fixture::new();
     let profile = create_profile(&f, "Initial");
     let root = PathBuf::from(&profile.workspace_path.canonical_path);
@@ -464,8 +323,7 @@ fn retired_identity_cannot_affect_rename_or_repair() {
         .agent
         .unwrap();
     assert_eq!(detail.id, profile.id);
-    let repaired = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
-    assert_eq!(repaired.agents.revision, profile.files.agents.revision);
+    assert_eq!(detail.files.agents.revision, profile.files.agents.revision);
     assert!(path.is_dir());
     assert_eq!(
         std::fs::read_to_string(root.join("USER.md")).unwrap(),
@@ -562,7 +420,7 @@ fn agent_project_uses_one_identity_for_all_registered_directories() {
     assert_eq!(perms["agent_session_start"], true);
     assert_eq!(perms["own_session_resume"], true);
     assert_eq!(perms["supports_instruction"], true);
-    assert_eq!(perms["supports_auto_assign"], false);
+    assert_eq!(perms["supports_auto_assign"], true);
     let card = client.ok("agent_get", serde_json::json!({"id":who["id"]}));
     assert!(card["contacts"]
         .as_array()
@@ -611,7 +469,7 @@ fn agent_project_with_an_archived_session_cannot_be_deleted() {
     noending::lifecycle::archive_session(f.db(), &session).unwrap();
     project::set_project_archived(f.db(), &first.project.id, true).unwrap();
     let projection = f.layer.projection();
-    let error = project::delete_project_permanently(
+    let error = support::delete_one_project(
         f.db(),
         &first.project.id,
         projection.policy(),
@@ -640,7 +498,7 @@ fn creating_a_profile_never_installs_or_links_plugin_skills() {
 }
 
 #[test]
-fn missing_generated_working_directory_can_be_recovered_while_the_profile_exists() {
+fn missing_archive_stays_registered_and_reading_the_project_does_not_recreate_it() {
     let f = Fixture::new();
     let p = create_profile(&f, "Retained role");
     std::fs::remove_dir_all(&p.workspace_path.canonical_path).unwrap();
@@ -664,17 +522,11 @@ fn missing_generated_working_directory_can_be_recovered_while_the_profile_exists
         .get_workspace_path(&p.workspace_path.id)
         .unwrap()
         .is_some());
-    agent::prepare_profile_files(f.db(), &f.home, &p.project.id).unwrap();
-    assert!(
-        f.db()
-            .get_workspace_path(&p.workspace_path.id)
-            .unwrap()
-            .unwrap()
-            .exists
+    assert!(!std::path::Path::new(&p.workspace_path.canonical_path).exists());
+    assert_eq!(
+        before.agent.unwrap().archive_error.as_deref(),
+        Some("档案目录不存在")
     );
-    assert!(std::path::Path::new(&p.workspace_path.canonical_path)
-        .join("AGENTS.md")
-        .is_file());
 }
 
 #[test]
@@ -686,6 +538,20 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
     let projection = f.layer.projection();
     let policy = projection.policy();
     let directory = PathBuf::from(&profile.workspace_path.canonical_path);
+    let task = noending::workspace::workstream::create_workstream(
+        f.db(),
+        "internal",
+        "",
+        std::slice::from_ref(project_id),
+    )
+    .unwrap();
+    f.db()
+        .write()
+        .execute(
+            "UPDATE workstreams SET status='completed' WHERE id=?",
+            [&task.id],
+        )
+        .unwrap();
     let notes = directory.join("notes.md");
     std::fs::write(&notes, "role notes").unwrap();
     let ordinary_dir = f.root.join("project");
@@ -731,6 +597,9 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
         "normal"
     );
     project::set_project_archived(f.db(), project_id, true).unwrap();
+    project::set_project_archived(f.db(), &peer.project.id, true).unwrap();
+    let ids = [project_id.clone(), peer.project.id.clone()];
+    let impact = project::project_deletion_impact(f.db(), &ids, policy).unwrap();
     f.db()
         .write()
         .execute_batch(
@@ -739,9 +608,17 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
         )
         .unwrap();
     assert!(
-        project::delete_project_permanently(f.db(), project_id, policy, Some(&f.home)).is_err()
+        project::delete_projects_permanently(f.db(), &ids, &impact, policy, Some(&f.home)).is_err()
     );
+    assert!(PathBuf::from(&peer.workspace_path.canonical_path)
+        .join("AGENTS.md")
+        .is_file());
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "role notes");
+    assert!(f.db().get_workstream(&task.id).unwrap().is_some());
+    assert_eq!(
+        project::project_deletion_impact(f.db(), &ids, policy).unwrap(),
+        impact
+    );
     assert!(f
         .project_detail(&profile.project.id)
         .unwrap()
@@ -751,10 +628,10 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
         .write()
         .execute_batch("DROP TRIGGER refuse_project_removal")
         .unwrap();
-    let removed =
-        project::delete_project_permanently(f.db(), project_id, policy, Some(&f.home)).unwrap();
+    let removed = support::delete_one_project(f.db(), project_id, policy, Some(&f.home)).unwrap();
     assert!(removed.warnings.is_empty());
     assert!(!directory.exists());
+    assert!(f.db().get_workstream(&task.id).unwrap().is_none());
 
     assert!(f.db().get_project(project_id).unwrap().is_none());
     assert!(PathBuf::from(&peer.workspace_path.canonical_path).is_dir());
@@ -776,7 +653,7 @@ fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_targ
     #[cfg(windows)]
     junction::create(&moved, &directory).unwrap();
     project::set_project_archived(f.db(), &profile.project.id, true).unwrap();
-    let error = project::delete_project_permanently(
+    let error = support::delete_one_project(
         f.db(),
         &profile.project.id,
         f.layer.projection().policy(),

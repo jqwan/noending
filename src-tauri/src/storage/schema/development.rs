@@ -21,8 +21,10 @@ struct Plan {
 #[serde(rename_all = "snake_case")]
 enum Retirement {
     SessionSummaries,
+    ItemText,
 }
 
+mod item_letters;
 mod retire_summaries;
 
 fn catalog(conn: &Connection) -> Result<String> {
@@ -88,6 +90,12 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
     // here, in memory, then execute the very same CREATE used during trial.
     let mut previous = None;
     let without_table = match clauses {
+        [clause] if clause == "retire-item-text" => {
+            item_letters::predecessor(&tx)?;
+            previous = Some(catalog(&tx)?);
+            item_letters::apply(&tx)?;
+            None
+        }
         [clause, rest @ ..] if clause == "retire-session-summaries" => {
             // Only on this empty, throwaway database. Some installations skipped
             // the build that introduced the library.
@@ -157,6 +165,7 @@ pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) 
     let expected = Connection::open_in_memory()?;
     create(&expected)?;
     match (&plan.retire, &plan.add_table, plan.alter.as_slice()) {
+        (Some(Retirement::ItemText), None, []) => item_letters::apply(tx)?,
         (Some(Retirement::SessionSummaries), None, []) => retire_summaries::apply(tx)?,
         (Some(Retirement::SessionSummaries), Some(name), []) if name == "ideas" => {
             tx.execute(&table_ddl(&expected, "ideas")?, [])?;

@@ -57,7 +57,7 @@ function AgentTemplatesBoard({ navigate, header }: { header: (count?: string) =>
     const guide = template.documents.agents?.trim();
     return {
       id: template.id, name: template.name, description: guide?.slice(0, 160) ?? "",
-      meta: guide ? "AGENTS.md" : "默认运行指南", category: guide ? "written" : "blank",
+      meta: guide ? "AGENTS.md" : "未填写", category: guide ? "written" : "blank",
       search: [template.name, guide ?? ""],
       route: { view: "agent-template", templateId: template.id, initialTitle: template.name },
     };

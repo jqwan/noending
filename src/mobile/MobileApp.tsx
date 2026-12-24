@@ -1,7 +1,7 @@
 import { SharedRounds } from "../features/workstreams/ExecutionRounds";
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
-import {attention,taskLeadLabel,itemOutcome,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
+import {attention,taskLeadLabel,itemCompletion,needsStopCheck,itemRows,filterItems,taskStatus} from "../taskLabels";
 import { taskDate } from "../taskDate";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -126,7 +126,7 @@ function Tasks({ selected, api, epoch, onError, open, query, setQuery, filter, s
   const { data, error } = useRead(() => api.tasks(), epoch, onError);
   const search = query.trim().toLowerCase();
   const shown = data?.filter(task => {
-    if (search && ![task.title, task.description, task.id, taskLeadLabel(task)].some(value => value?.toLowerCase().includes(search))) return false;
+    if (search && ![task.title, task.description, task.id, taskLeadLabel(task), task.agent_project_name].some(value => value?.toLowerCase().includes(search))) return false;
     if (filter === "attention") return attention(task.counts).length > 0;
     if (filter === "unowned") return !task.lead_session_id;
     return filter === "blocked" || filter === "review" ? !!task.counts?.[filter] : true;
@@ -162,7 +162,8 @@ function TaskRow({ task, open, current }: { task: Task; open: (route: Route) => 
   const subtitle = task.counts
     ? [taskLeadLabel(task), task.status && taskStatus[task.status], ...attention(task.counts)].filter(Boolean).join(" · ")
     : task.description;
-  return <Row current={current} icon="tasks" title={task.title} subtitle={subtitle} counts={task.counts}
+  return <Row current={current} icon={task.agent_project_name ? "spark" : "tasks"} title={task.title} subtitle={subtitle} counts={task.counts}
+    badge={task.agent_project_name && <span className="muted">智能体项目 · {task.agent_project_name}</span>}
     onClick={() => open({ kind: "task", id: task.id, title: task.title })} />;
 }
 
@@ -176,6 +177,7 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
     {data.status && <p className="mobile-list-caption">{[taskStatus[data.status], !data.lead_session_id && "未指定负责会话",
       data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
       data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
+    {data.agent_project_name && <p className="mobile-list-caption">智能体项目 · {data.agent_project_name}</p>}
     {data.lead_session_id && <button type="button" className="btn small ghost mobile-task-lead" title={data.lead_session_id}
       onClick={() => open({kind:"session", id:data.lead_session_id!, title:taskLeadLabel(data)})}>
       <span className="truncate">负责会话 · {taskLeadLabel(data)}</span><Icon name="chevronRight" /></button>}
@@ -191,15 +193,14 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
         aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} {count}</button>)}
     </div>}
     {shown.map(({item,history,states}) => {
-      const outcome = itemOutcome(item, history[0]);
+      const completion = itemCompletion(item);
       return <article className="mobile-document mobile-task-item" key={item.id}>
         <div className="mobile-task-title" data-status={item.status} data-blocked={item.blocked}><strong>{item.title}</strong>
           <span>{states.join(" · ")}</span></div>
-        {outcome && <p>{outcome.label} · {outcome.text}</p>}
+        {completion && <p>{completion}</p>}
         {history.some(needsStopCheck) &&
           <p><strong>指令已失效，请核实原执行已停止后再改派。</strong></p>}
-        {(item.description || history.length > 0) && <details><summary>成果与调度</summary>
-          {item.description && <p>{item.description}</p>}
+        {history.length > 0 && <details><summary>执行轮次</summary>
           <SharedRounds item={item} rounds={history} />
         </details>}
       </article>;
@@ -249,6 +250,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
         <span>{mailState(letter)}</span>
       </div>
       {mailLabel(letter) && <span className="badge">{mailLabel(letter)}</span>}
+      {letter.subject && <strong className="mobile-mail-subject">{letter.subject}</strong>}
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}
     {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
@@ -338,16 +340,21 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
   </div>;
 }
 function AgentDetail({ api, id, epoch, onError, open }: ViewProps & { id: string; open: (route: Route) => void }) {
-  const { data: sessions, error } = useRead(async () => {
+  const { data, error } = useRead(async () => {
     const agent = (await api.agents()).find(a => a.id === id);
     if (!agent) throw new Error("智能体已不可用");
-    return agent.project_id ? api.sessions(agent.project_id) : [];
+    if (!agent.project_id) return { sessions: [], tasks: [] };
+    const [sessions, tasks] = await Promise.all([api.sessions(agent.project_id), api.tasks(agent.project_id)]);
+    return { sessions, tasks };
   }, epoch, onError);
-  return <><Loading loaded={!!sessions} error={error} />
-    {sessions && <>
+  return <><Loading loaded={!!data} error={error} />
+    {data && <>
       <h3>最近会话</h3>
-      <SessionRows sessions={sessions} open={open} />
-      {!sessions.length && <EmptyState title="暂无关联会话" />}
+      <SessionRows sessions={data.sessions} open={open} />
+      {!data.sessions.length && <EmptyState title="暂无关联会话" />}
+      <h3>关联任务</h3>
+      {data.tasks.map(t => <TaskRow key={t.id} task={t} open={open} />)}
+      {!data.tasks.length && <EmptyState title="暂无关联任务" />}
     </>}
   </>;
 }

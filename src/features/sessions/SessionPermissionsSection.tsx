@@ -39,7 +39,7 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
 
   const project = p.history_scope === "project" && p.project_id;
   const history = { ordinary_projects: "全部普通项目与本人档案", profile: "本人档案", project: "本项目", self: "仅本会话" };
-  const tasks = { workspace: "全部共享任务", project: "本项目关联任务", self: null, none: null };
+  const tasks = { workspace: "共享任务和本人智能体项目任务", project: "本项目关联任务", self: null, none: null };
   const automatic = [p.supports_mail_wake && "来信唤醒", p.supports_auto_resume && "续接",
     p.supports_auto_start && "新建会话"].filter(Boolean).join("、");
 
@@ -51,7 +51,7 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
       ? <button className="link truncate" title={p.project_name || "本项目"} onClick={() => navigate({ view: "project", projectId: project })}>{p.project_name || "本项目"}</button>
       : history[p.history_scope]}</Field>
     {tasks[p.task_scope] && <Field label="任务查阅">{tasks[p.task_scope]}</Field>}
-    {p.supports_instruction && <Field label="接单方式">{p.supports_auto_assign ? "指定或项目自动分配" : "仅接受指定"}</Field>}
+    {p.supports_instruction && <Field label="接单方式">{p.supports_auto_assign ? (p.agent_id ? "指定或本智能体内自动分配" : "指定或项目自动分配") : "仅接受指定"}</Field>}
     {automatic && <Field label="自动操作">{automatic}</Field>}
   </DetailFields>;
 }

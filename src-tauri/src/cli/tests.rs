@@ -41,26 +41,30 @@ impl Fixture {
     }
     fn managed() -> Self {
         let f = Self::new();
+        f.add_agent_session("manager");
+        f.actor.set("manager".into()).unwrap();
+        f
+    }
+    fn add_agent_session(&self, session: &str) -> String {
         let agent = uuid::Uuid::new_v4();
-        let directory = crate::agent::directory(&f.home).join(agent.to_string());
+        let directory = crate::agent::directory(&self.home).join(agent.to_string());
         std::fs::create_dir_all(&directory).unwrap();
-        let layer = crate::workspace::wiring::WorkspaceLayer::new(&f.home);
+        let layer = crate::workspace::wiring::WorkspaceLayer::new(&self.home);
         let observation = layer
             .projection()
             .observer()
             .observe(directory.to_str().unwrap());
-        let path = f
+        let path = self
             .db()
             .tx(|tx| crate::workspace::project::create_profile_directory_conn(tx, &observation))
             .unwrap();
-        crate::storage::agent_profiles::register(&f.db().write(), agent, &path).unwrap();
-        f.db().write().execute(
+        crate::storage::agent_profiles::register(&self.db().write(), agent, &path).unwrap();
+        self.db().write().execute(
             "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
-             VALUES ('manager','codex','manager','jsonl','manager',?1,?2)",
-            [path.id,path.canonical_path],
+             VALUES (?3,'codex',?3,'jsonl',?3,?1,?2)",
+            [path.id.as_str(),path.canonical_path.as_str(),session],
         ).unwrap();
-        f.actor.set("manager".into()).unwrap();
-        f
+        path.project_id
     }
     fn register(&self, directory: &Path) -> crate::domain::WorkspacePath {
         let layer = crate::workspace::wiring::WorkspaceLayer::new(&self.home);
@@ -77,11 +81,14 @@ impl Fixture {
         self.db.as_ref().unwrap()
     }
     fn call(&self, name: &str, args: Value) -> CliResult<Value> {
+        self.call_as(self.actor.get().unwrap(), name, args)
+    }
+    fn call_as(&self, actor: &str, name: &str, args: Value) -> CliResult<Value> {
         let (command, id) = crate::mcp::test_command(name, args)?;
         let service = service::Service::from_verified_host(
             &self.home,
             self.db.as_ref().unwrap().clone(),
-            self.actor.get().unwrap().clone(),
+            actor.to_owned(),
         )?;
         let command = match id.clone() {
             Some(request_id) => service::Command::ExecuteOnce {
@@ -484,17 +491,18 @@ fn task_writes_are_versioned_and_reject_forged_identity_or_mail_links() {
     let start = json!({"task_id":id,"item_id":item["item_id"],"revision":item["revision"],"status":"active"});
     let started = f.call("item_update", start.clone()).unwrap();
     assert_eq!(started["status"], "active");
-    let mut args = json!({"task_id":id,"item_id":item["item_id"],"revision":item["revision"],"approved":true,"text":"passed"});
+    let mut args = json!({"task_id":id,"item_id":item["item_id"],"revision":item["revision"],"status":"completed"});
     assert_eq!(
-        f.call("task_review", args.clone()).unwrap_err().code,
+        f.call("item_update", args.clone()).unwrap_err().code,
         "version_conflict"
     );
     args["revision"] = started["revision"].clone();
-    let reviewed = f.call("task_review", args.clone()).unwrap();
-    assert_eq!(reviewed["status"], "completed");
+    let completed = f.call("item_update", args).unwrap();
+    assert_eq!(completed["status"], "completed");
     let detail = f.call("task_get", json!({"task_id":id})).unwrap();
     assert_eq!(detail["items"][0]["status"], "completed");
-    assert_eq!(detail["items"][0]["conclusion"], "passed");
+    assert_eq!(detail["items"][0]["self_completed"], true);
+    assert!(detail["items"][0].get("conclusion").is_none());
     assert_eq!(detail["dispatches"], json!([]));
     assert_eq!(
         f.call("task_list", json!({"mine":true})).unwrap()["items"][0]["id"],
@@ -534,6 +542,86 @@ fn task_writes_are_versioned_and_reject_forged_identity_or_mail_links() {
             "{args}"
         );
     }
+}
+
+#[test]
+fn agent_project_listing_and_permissions_follow_the_verified_session() {
+    let f = Fixture::managed();
+    let other_project = f.add_agent_session("other");
+    let ordinary = f.session();
+    let project = |session| {
+        f.db()
+            .get_session(session)
+            .unwrap()
+            .unwrap()
+            .project_id
+            .unwrap()
+    };
+    let own = project("manager");
+    let ordinary_id = project(&ordinary);
+    for (session, internal) in [
+        ("manager", Some(&own)),
+        ("other", Some(&other_project)),
+        (ordinary.as_str(), None),
+    ] {
+        let list = f
+            .call_as(session, "object_list", json!({"kind":"project"}))
+            .unwrap();
+        let count = f
+            .call_as(
+                session,
+                "object_list",
+                json!({"kind":"project","count_only":true}),
+            )
+            .unwrap();
+        let projects = list["items"].as_array().unwrap();
+        assert_eq!(projects.len(), 1 + usize::from(internal.is_some()));
+        assert_eq!(count["count"], projects.len());
+        assert!(projects
+            .iter()
+            .any(|p| p["id"] == ordinary_id && p["is_agent"] == false));
+        if let Some(own) = internal {
+            assert!(projects
+                .iter()
+                .any(|p| p["id"] == *own && p["is_agent"] == true));
+        }
+    }
+
+    let task = f
+        .call(
+            "task_create",
+            json!({"title":"内部任务","description":"","request_id":"private"}),
+        )
+        .unwrap();
+    let id = &task["task_id"];
+    let permissions = |session| {
+        f.call_as(session, "session_permissions", json!({"task":id}))
+            .unwrap()
+    };
+    let owner = permissions("manager");
+    assert_eq!(owner["supports_auto_assign"], true);
+    assert_eq!(owner["task"], json!({"id":id,"read":true,"manage":true}));
+    let denied = json!({"id":id,"read":false,"manage":false});
+    assert_eq!(permissions("other")["task"], denied);
+    assert_eq!(permissions(&ordinary)["task"], denied);
+
+    // A persisted lead ID cannot grant an unbound session access to an agent task.
+    crate::storage::session_paths::attach_session_workspace_path_conn(
+        &f.db().write(),
+        "manager",
+        None,
+    )
+    .unwrap();
+    let detached = permissions("manager");
+    assert_eq!(detached["task"], denied);
+    assert_eq!(detached["can_dispatch"], false);
+    assert_eq!(detached["supports_auto_assign"], false);
+    assert_eq!(
+        f.call("request_get", json!({"id":"private"}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
 }
 
 #[test]

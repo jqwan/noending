@@ -66,7 +66,7 @@ function LinkedProject({ project, source, open, agent }: Pick<Detail, "source" |
 }) {
   const agentView = Boolean(agent || project.is_agent);
   const sessions = source.sessions.filter(s => s.project_id === project.id);
-  const tasks = agentView ? [] : source.tasks.filter(t => t.project_ids?.includes(project.id));
+  const tasks = source.tasks.filter(t => t.project_ids?.includes(project.id));
   const online = source.state === "online";
   return <DetailPanelProvider kind="project" temporaryDrawer>
     <div className="main project-detail detail-page">
@@ -84,17 +84,17 @@ function LinkedProject({ project, source, open, agent }: Pick<Detail, "source" |
           </DetailFields>
         </DetailSection>}
         <DetailIdentifiers label="标识与统计">
-          <Field label="项目统计">{!agentView && <>{tasks.length} 个任务 · </>}{sessions.length} 个会话</Field>
+          <Field label="项目统计">{tasks.length} 个任务 · {sessions.length} 个会话</Field>
           <Field label="项目 ID" copyValue={project.id}>{project.id}</Field>
           {agent && <Field label="智能体 ID" copyValue={agent.id}>{agent.id}</Field>}
         </DetailIdentifiers>
       </>}>
         {!online && <Notice tone="warning">暂时无法连接电脑，正在重试。</Notice>}
-        {!agentView && <DetailSection sectionId="tasks" label="任务" title={<><Icon name="tasks" />任务（{tasks.length}）</>}>
+        <DetailSection sectionId="tasks" label="任务" title={<><Icon name="tasks" />任务（{tasks.length}）</>}>
           {!tasks.length ? <div className="detail-empty">未关联任何任务</div> :
             <DetailList label="任务列表">{recentFirst(tasks, t => t.updated_at).map(t => <DetailListRow key={t.id} icon={<Icon name="tasks" />}
               title={t.title} onOpen={() => open({ kind: "task", id: t.id, title: t.title })} />)}</DetailList>}
-        </DetailSection>}
+        </DetailSection>
         <DetailSection sectionId="sessions" label="会话" className="project-sessions-section"
           title={<><Icon name="chat" />会话（{sessions.length}）</>}>
           <DetailList label="会话列表" compact>

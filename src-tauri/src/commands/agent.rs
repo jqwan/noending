@@ -29,20 +29,6 @@ pub async fn create_agent_profile(
     changed(&app);
     Ok(result)
 }
-#[tauri::command(rename_all = "snake_case")]
-pub async fn prepare_agent_files(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<ProjectAgent> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    let result =
-        run_on_blocking_worker(move || agent::prepare_profile_files(&db, &home, &id)).await??;
-    changed(&app);
-    Ok(result)
-}
-
 #[tauri::command]
 pub async fn list_agent_templates(app: AppHandle) -> Result<AgentTemplateCatalog> {
     let home = home(&app)?;
@@ -196,7 +182,7 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
     let card = inspect("review");
     assert_eq!(card["project_name"], "Reviewer");
     assert_eq!(card["supports_instruction"], true);
-    assert_eq!(card["supports_auto_assign"], false);
+    assert_eq!(card["supports_auto_assign"], true);
     assert_eq!(card["history_scope"], "ordinary_projects");
     assert_eq!(card["can_lead"], true);
     assert!(card.get("positions").is_none());
