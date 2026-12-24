@@ -373,6 +373,4 @@ pub fn search_messages(
     .collect())
 }
 
-pub mod summary;
-
 pub mod mcp;

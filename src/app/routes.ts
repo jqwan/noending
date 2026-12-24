@@ -15,7 +15,7 @@ export type WorkstreamScope = "unarchived" | "archived";
 export type SessionEntry = "conversation";
 
 
-export type TemplateTab = "schedule-templates" | "agent-templates";
+export type TemplateTab = "ideas" | "schedule-templates" | "agent-templates";
 
 export type LinkedRoute = { view: "linked"; origin: string; target: import("../features/workspaces/clients").Destination };
 
@@ -47,6 +47,7 @@ export type Route =
   | { view: "package"; packageId: string; initialTitle?: string; agent?: AgentTool }
   | { view: "projects"; scope?: "unarchived" | "archived"; agentOnly?: boolean }
   | { view: "templates"; tab: TemplateTab }
+  | { view: "idea"; ideaId: string; initialTitle?: string }
   | { view: "schedule-template"; templateId: string; initialTitle?: string }
   | { view: "agent-template"; templateId: string; initialTitle?: string }
   | { view: "project"; projectId: string; initialTitle?: string; fromAgents?: boolean }

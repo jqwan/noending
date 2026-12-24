@@ -2,6 +2,23 @@
 //! task prose, private messages, or candidate identities in a stored receipt.
 use super::*;
 
+// An empty personal task list or a filtered page is not a project-wide duplicate check.
+// Keep listing read-only. Only a separate user request to collaborate calls for writes.
+pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
+    if args["after"].as_u64().unwrap_or(0) != 0
+        || args["pending_changes"] == true
+        || !args["status"].is_null()
+        || args["visibility"] == "archived"
+        || !args["dispatch_id"].is_null()
+    {
+        return None;
+    }
+    if args["mine"] == true {
+        return Some("仅查了我负责的任务。协作查重时去掉 mine。");
+    }
+    Some("若在发起协作且目标明确，用 task_create 建任务和事项，再用 task_assign 分工。")
+}
+
 pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> Result<String> {
     let task = overview(c, id)?;
     let hint = next(&task);
@@ -23,36 +40,36 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
 pub(super) fn next(task: &Value) -> &'static str {
     let count = |key: &str| task["counts"][key].as_u64().unwrap_or_default();
     if count("checks") > 0 {
-        return "禁止自动重发，核实原会话已停止后用 task_stop 记录依据。";
+        return "先核实原会话是否已停止，确认后用 task_stop 记录依据，避免重复投递。";
     }
     match task["status"].as_str() {
-        Some("paused") => return "任务已暂停，确认继续后用 task_update 恢复。",
-        Some("completed") => return "任务已交付，无需继续派工。",
-        Some("cancelled") => return "任务已取消，无需继续派工。",
+        Some("paused") => return "任务已暂停，继续时用 task_update 恢复。",
+        Some("completed") => return "任务已交付。",
+        Some("cancelled") => return "任务已取消。",
         Some("active") => {}
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "先核对受阻回信，协调解决阻碍。确认收尾后可用 task_review 传最新 reply_id 打回。";
+        return "先协调受阻事项，需补做时用 task_review 传最新 reply_id 退回。";
     }
     if count("replies") > 0 {
-        return "先核对回信，确认收尾后用 task_review 传最新 reply_id 验收或打回。";
+        return "核对回信，收尾后用 task_review 传最新 reply_id 验收或退回。";
     }
     if count("total") == 0 {
         return "用 item_create 添加可独立验收的事项。";
     }
     let pending = task["pending_count"].as_u64().unwrap_or_default();
     if pending > 0 && pending >= count("pending") + count("active") {
-        return "等待回信或异常通知，久无反馈再用 task_get 核对，勿重复派工。";
+        return "等待回信或异常通知，久无反馈再用 task_get 核对。";
     }
     if count("pending") > 0 {
         if task["project_ids"].as_array().is_some_and(Vec::is_empty) {
             return "用 task_targets 查可指定会话，或先用 task_update 关联普通项目再自动派工。";
         }
-        return "未派事项默认用 task_assign 传 project_id，需特定上下文才查 task_targets 指定会话。";
+        return "用 task_assign 传 project_id 自动分工。指定会话时可查 task_targets。";
     }
     if count("active") > 0 {
-        return "自办完成用 task_review 传当前 revision、approved=true 和结论 text，需派工用 task_assign 传关联的 project_id 随机分配。";
+        return "自办完成后用 task_review 传 revision、approved=true 和结论 text。";
     }
     if count("completed") > 0 {
         return "整体验收通过后用 task_close 提交交付结论。";
@@ -119,7 +136,7 @@ mod tests {
     #[test]
     fn unresolved_rounds_and_reviews_precede_new_assignments() {
         let mut task = json!({"status":"active","project_ids":["p"],"counts":{"checks":1,"replies":1,"review":1,"pending":1,"total":4}});
-        assert!(next(&task).contains("禁止自动重发"));
+        assert!(next(&task).contains("task_stop"));
         task["counts"]["checks"] = 0.into();
         assert!(next(&task).contains("task_review"));
         task["counts"]["blocked"] = 1.into();

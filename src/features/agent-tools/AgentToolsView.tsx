@@ -512,7 +512,7 @@ export default function AgentToolsView({
               将从头重新同步 <span className="mono">{reingestTarget.path}</span> 的全部会话文件。
             </p>
             <p className="small" style={{ color: "var(--text-secondary)" }}>
-              未变化的消息、会话、任务关联和已有 Context 将保留。
+              将保留会话、任务关联和未变化的消息。
               <strong>完整读取成功后，将清理已失效的旧消息</strong>；读取或解析失败时保留上次可靠的消息结果。
             </p>
             <DialogActions>
@@ -826,7 +826,7 @@ export default function AgentToolsView({
             将从头重新同步 <span className="mono">{reingestTarget.path}</span> 的全部会话文件。
           </p>
           <p className="small" style={{ color: "var(--text-secondary)" }}>
-            未变化的消息、会话、任务关联和已有 Context 将保留。
+            将保留会话、任务关联和未变化的消息。
             <strong>完整读取成功后，将清理已失效的旧消息</strong>；读取或解析失败时保留上次可靠的消息结果。
           </p>
           <DialogActions>

@@ -1,7 +1,8 @@
 import { scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
+import { ideasResource } from "../features/ideas/resources";
 import { api } from "../api";
-import { prepareSessionPermissions, sessionDetailCache, sessionContextCache, summaryReceipts } from "../features/sessions/sessionDetailCache";
+import { prepareSessionPermissions, sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
@@ -41,6 +42,10 @@ function prepareSession(detail: SessionDetail, conversation: boolean) {
 }
 
 export function prepareNavigationData(route: Route): Route | Promise<Route> {
+  if (route.view === "idea" || (route.view === "templates" && route.tab === "ideas")) {
+    const pending = ideasResource.ensure("catalog");
+    return pending ? pending.then(() => route) : route;
+  }
   if (route.view === "projects" && projectCardsCache.cards === null) {
     return api.listProjectCards().then(cards => {
       projectCardsCache.cards = cards.filter(card => !removedTargets.projects.has(card.id));
@@ -138,11 +143,7 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   }
   if (route.view === "session") add(prepareSessionPermissions(route.sessionId));
   if (route.view === "session" && route.entry !== "conversation") {
-    if (!sessionContextCache.has(route.sessionId)) add(Promise.resolve().then(() => api.getSessionContext(route.sessionId)).then(context => {
-      if (!isRemovedRoute(route)) sessionContextCache.set(route.sessionId, context);
-    }));
     add(mailboxes.all.ensure(route.sessionId));
-    add(summaryReceipts.ensure(route.sessionId));
   }
   if (route.view === "terminal") {
     const snapshot = liveTerminals.get(route.terminalId)?.snapshot;

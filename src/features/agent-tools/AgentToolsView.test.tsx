@@ -1,3 +1,4 @@
+import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import { clearRuntimeCatalog } from "./useAgentRuntime";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -19,6 +20,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("../../api", () => ({
   api: {
     getOperationStatus: vi.fn().mockResolvedValue([]), matchObjects: vi.fn().mockResolvedValue([]),
+    listGuideFiles: vi.fn().mockResolvedValue([]),
+    applyGuideTemplate: vi.fn(),
+    revealGuideFile: vi.fn().mockResolvedValue(undefined),
+    listAgentTemplates: vi.fn().mockResolvedValue({ templates: [], unreadable_templates: [] }),
     listPackages: vi.fn(async () => ({ packages: [], warnings: [] })),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn(),
@@ -82,6 +87,10 @@ const mockIngestStatus: IngestTaskStatus = {
 };
 
 beforeEach(() => {
+  clearReadResources();
+  vi.mocked(api.listGuideFiles).mockReset().mockResolvedValue([]);
+  vi.mocked(api.applyGuideTemplate).mockReset();
+  vi.mocked(api.revealGuideFile).mockClear();
   viewState.clear();
   localStorage.clear();
   clearRuntimeCatalog();
@@ -109,6 +118,37 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AgentToolsView", () => {
+  it("applies a global guide immediately and reports duplicate appends from disk", async () => {
+    const scope = { kind: "tool", tool: "claude_code" };
+    const guide = { filename: "CLAUDE.md", path: "/user/.claude/CLAUDE.md", revision: "v1",
+      state: "current" as const, content: "我的规则", preset: "## 预置原则" };
+    vi.mocked(api.listGuideFiles).mockResolvedValue([guide]);
+    const latest = { ...guide, content: "外部修改\n\n## 预置原则", revision: "v2" };
+    vi.mocked(api.applyGuideTemplate)
+      .mockResolvedValueOnce({ status: "applied", file: latest })
+      .mockResolvedValueOnce({ status: "unchanged", file: latest });
+    render(<AgentToolsView initialTool="claude_code" navigate={vi.fn()} />);
+    const card = within(await screen.findByRole("region", { name: "全局运行指南" }));
+    expect(api.listGuideFiles).toHaveBeenCalledWith(scope);
+    fireEvent.click(card.getByRole("button", { name: "打开指南所在位置" }));
+    expect(api.revealGuideFile).toHaveBeenCalledWith(scope, guide.path);
+    const selectPreset = async () => {
+      fireEvent.click(card.getByRole("button", { name: "选择运行指南模板" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "选择运行指南模板" }));
+      fireEvent.click(dialog.getByRole("radio", { name: "预置指南" }));
+      return dialog.getByRole("button", { name: "追加" });
+    };
+    expect(card.queryByRole("button", { name: "编辑 CLAUDE.md" })).toBeNull();
+    fireEvent.click(await selectPreset());
+    await card.findByRole("heading", { name: "预置原则" });
+    expect(card.getByText("外部修改")).toBeTruthy();
+    expect(card.queryByRole("textbox")).toBeNull();
+    expect(api.applyGuideTemplate).toHaveBeenCalledWith(scope, guide.path, guide.revision, "append", null);
+    fireEvent.click(await selectPreset());
+    expect(await card.findByText("已包含该模板，未重复追加。")).toBeTruthy();
+    expect(card.getAllByRole("heading", { name: "预置原则" })).toHaveLength(1);
+  });
+
   it.each(["codex", "workbuddy"] as const)("shows read-only desktop support for the %s detail", async agent => {
     vi.mocked(api.desktopLaunchStatus).mockResolvedValue({ supported: true, enabled: true, connected: false });
     render(<AgentToolsView initialTool={agent} navigate={vi.fn()} />);

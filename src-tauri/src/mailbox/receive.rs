@@ -275,7 +275,15 @@ mod tests {
         let a = page["items"].as_array().unwrap();
         assert_eq!(a.len(), 3, "{page}");
         assert_eq!(a[0]["id"], d.message_id);
-        assert_eq!(page["hint"], crate::mailbox::reply_hint(true));
+        let hint = page["hint"].as_str().unwrap();
+        for key in [
+            "reply_required=true",
+            "dispatch_id",
+            "feedback=review",
+            "feedback=blocked",
+        ] {
+            assert!(hint.contains(key), "mixed mail hint must distinguish {key}");
+        }
         assert!(!a[0]["body"].as_str().unwrap().contains("mailbox_reply"));
 
         assert_eq!(a[1]["id"], mail.id);

@@ -1,0 +1,6 @@
+interface:
+  display_name: "记录想法"
+  short_description: "整理并记录想法，留待以后讨论或实施"
+  default_prompt: "$noending:ne-idea 请帮我记下这个想法。"
+policy:
+  allow_implicit_invocation: false

@@ -1090,10 +1090,13 @@ pub(crate) fn dispatch(
             package,
             verified_session,
         } => {
-            let terminal = sender_terminal.ok_or_else(crate::cli::access::denied)?;
+            // Only dispatch_verified sets this non-serializable identity. External
+            // connectors have a verified local session but no embedded terminal.
             let session = verified_session.ok_or_else(crate::cli::access::denied)?;
-            sender_session(&registry, &state.db, Some(terminal), Some(&session))?;
-            crate::background::upgrade::submit(app, &session, terminal, &package)
+            if let Some(terminal) = sender_terminal {
+                sender_session(&registry, &state.db, Some(terminal), Some(&session))?;
+            }
+            crate::background::upgrade::submit(app, &session, sender_terminal, &package)
         }
         ControlCommand::Schedule {
             verified_session,

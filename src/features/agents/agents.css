@@ -1,18 +1,17 @@
 .agent-document-body { overflow-wrap: anywhere; }
 
-.instructions-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
+.guide-file-select.custom-select-control {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  font-family: var(--mono);
 }
 
-.agent-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-}
-
-.notice .agent-editor-actions {
-  margin-top: var(--space-sm);
+/* 路径仅在左端折叠，保留区分不同工作树的末级目录和文件名。 */
+.guide-file-option {
+  display: block;
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

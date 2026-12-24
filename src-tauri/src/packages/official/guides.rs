@@ -17,7 +17,7 @@ pub(super) const PAGES: &[(&str, &str)] = pages![
     "review",
     "handoff",
     "memory",
-    "extraction",
+    "ideas",
     "identity",
     "schedule",
     "service",
@@ -48,28 +48,42 @@ macro_rules! skill {
 pub(crate) const SKILLS: &[BundledSkill] = &[
     skill!("ne-task", "tasks", "agents/openai.yaml"),
     skill!("ne-recall", "memory", "agents/openai.yaml"),
-    skill!("ne-extract", "extraction", "agents/openai.yaml"),
+    skill!("ne-idea", "ideas", "agents/openai.yaml"),
 ];
 
 pub(super) struct RetiredSkill {
     pub name: &'static str,
     pub title: &'static str,
-    pub entry: &'static str,
-    pub interface: &'static str,
+    pub entries: &'static [&'static str],
+    pub interfaces: &'static [&'static str],
 }
 
 pub(super) const RETIRED: &[RetiredSkill] = &[
     RetiredSkill {
         name: "ne-mail",
         title: "查收信件",
-        entry: "8c9523ffcc837e75bce2ecd6892f61b78c58cb1412bdbe2d46eeec7a2b2657b4",
-        interface: "3d76d30634fef3be13275163cecd495987b2bcff39e9e44b1b03f3c04979457f",
+        entries: &["8c9523ffcc837e75bce2ecd6892f61b78c58cb1412bdbe2d46eeec7a2b2657b4"],
+        interfaces: &["3d76d30634fef3be13275163cecd495987b2bcff39e9e44b1b03f3c04979457f"],
     },
     RetiredSkill {
         name: "ne-brief",
         title: "工作简报",
-        entry: "82083664f68f054d7035de3d1c4b7dc2211cc7e268452fba8c2450e6389e7f7c",
-        interface: "3d53c4f3d00bce03b71dce62c7c9e47e93aa0a18aa35f9019c10b91579aa19f1",
+        entries: &["82083664f68f054d7035de3d1c4b7dc2211cc7e268452fba8c2450e6389e7f7c"],
+        interfaces: &["3d53c4f3d00bce03b71dce62c7c9e47e93aa0a18aa35f9019c10b91579aa19f1"],
+    },
+    RetiredSkill {
+        name: "ne-extract",
+        title: "提取摘要",
+        entries: &[
+            "cbc2da7cab52c254b6e6af2ff02e41049addfbcdf385691ecb9520a131223138",
+            "e383adfe14b317e4ee896f90ce6e52b09693c81be3afd955cc503e4c1e8b9e88",
+            "69b333bbff5942829f08cba5e4eb0c888cbf76fb6ee137d047a5b71ea9497a94",
+        ],
+        interfaces: &[
+            "b5ea5b4280fbb8aa029a52267e3b71779c5bfe7b492de10d3d840329eb1547da",
+            "703e9acb88edbb23e5aaa67b292e6132df977dfc5dfbd23bd7f73d190c32ce2a",
+            "26b462801b482be54bcfdf8c17005629d58f5594b34c0dfbe8f2a3f05f516a77",
+        ],
     },
 ];
 
@@ -148,10 +162,14 @@ pub(super) fn retire_shortcuts(parent: &Path) -> Result<()> {
         if crate::skills::shortcuts::is_link(&dir) || !dir.is_dir() {
             continue;
         }
-        remove_bundled_file(&dir.join("SKILL.md"), skill.entry)?;
+        for digest in skill.entries {
+            remove_bundled_file(&dir.join("SKILL.md"), digest)?;
+        }
         let agents = dir.join("agents");
         if !crate::skills::shortcuts::is_link(&agents) && agents.is_dir() {
-            remove_bundled_file(&agents.join("openai.yaml"), skill.interface)?;
+            for digest in skill.interfaces {
+                remove_bundled_file(&agents.join("openai.yaml"), digest)?;
+            }
             let _ = fs::remove_dir(agents);
         }
         let _ = fs::remove_dir(dir);

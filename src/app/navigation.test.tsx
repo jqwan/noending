@@ -13,7 +13,7 @@ import WorkstreamDetailView from "../features/workstreams/WorkstreamDetailView";
 import SettingsView from "../features/settings/SettingsView";
 import PackagesView from "../features/packages/PackagesView";
 import TemplateBoard from "../features/agents/TemplateBoard";
-import { sessionContextCache, sessionDetailCache } from "../features/sessions/sessionDetailCache";
+import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import SessionPermissionsSection from "../features/sessions/SessionPermissionsSection";
 import { DetailLayout, DetailPanelProvider } from "../components/DetailLayout";
 import { useSessionFiles } from "../features/sessions/useSessionFiles";
@@ -23,11 +23,11 @@ import { setPackageCatalogCache } from "../features/packages/packageDetailCache"
 vi.mock("./Router", () => ({ prepareRouteModule: vi.fn() }));
 vi.mock("../api", () => ({ api: {
   getProjectDetail: vi.fn(), listSessionSchedules: vi.fn(),
-  getSessionTerminalStates: vi.fn(), latestSummaryDelegation: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
+  getSessionTerminalStates: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
-  getSessionPermissions: vi.fn(), getSessionContext: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(),
+  getSessionPermissions: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(),
   getOperationStatus: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
-  listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listAgentBoardProfiles: vi.fn(),
+  listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listAgentBoardProfiles: vi.fn(), listIdeas: vi.fn(), listProjects: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
 } }));
 const pending = () => new Promise<never>(() => {});
@@ -35,14 +35,16 @@ const task = { id: "task", title: "统一首屏加载", description: "目标：�
 
 beforeEach(() => {
   cleanup(); vi.resetAllMocks(); clearReadResources(); clearProjectCardsCache(); viewState.clear(); localStorage.clear();
-  sessionDetailCache.clear(); sessionContextCache.clear(); clearProjectDetailCache(); clearAgentToolsCache();
-  vi.mocked(api.latestSummaryDelegation).mockResolvedValue(null);
+  sessionDetailCache.clear(); clearProjectDetailCache(); clearAgentToolsCache();
   vi.mocked(api.listSessionSchedules).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   setPackageCatalogCache(null);
   vi.mocked(api.getDefaultTool).mockResolvedValue(null);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.listAgentBoardProfiles).mockResolvedValue([]);
+  vi.mocked(api.listIdeas).mockResolvedValue([]);
+  vi.mocked(api.listProjects).mockResolvedValue([]);
+  vi.mocked(api.listProjectCards).mockResolvedValue([]);
   vi.mocked(api.taskRead).mockResolvedValue({...task,projects:[],status:"active",can_manage:true,items:[{id:"one",title:"接入公共加载流程",status:"pending"}],dispatches:[],activities:[]});
 });
 
@@ -194,11 +196,30 @@ it("prepares the agent template board without reading inactive tabs", async () =
   vi.mocked(api.listAgentTemplates).mockImplementation(pending);
   const navigate = vi.fn();
   render(<TemplateBoard tab="agent-templates" navigate={navigate} />);
-  expect(screen.getByRole("heading", { name: "模板" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "资料库" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "运行指南模板", pressed: true })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "指令模板" }));
   expect(navigate).toHaveBeenCalledWith({ view: "templates", tab: "schedule-templates" });
   expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
+});
+
+it("preloads ideas as the first library tab without reading either template catalog", async () => {
+  vi.mocked(api.listIdeas).mockResolvedValue([{ id: "idea", title: "新想法", body: "内容", project_id: null,
+    project_name: null, source_session_id: null, source_name: null, created_at: "2026-12-01", updated_at: "2026-12-02", revision: 1 }]);
+  await prepareNavigation({ view: "templates", tab: "ideas" });
+  expect(api.listScheduleTemplates).not.toHaveBeenCalled();
+  expect(api.listAgentTemplates).not.toHaveBeenCalled();
+  vi.mocked(api.listIdeas).mockImplementation(pending);
+  vi.mocked(api.listProjectCards).mockImplementation(pending);
+  render(<TemplateBoard tab="ideas" navigate={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "资料库" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "想法", pressed: true })).toBeTruthy();
+  const tabs = screen.getByRole("group", { name: "资料库类型" });
+  expect(tabs.textContent).toBe("");
+  expect(tabs.querySelectorAll("button svg")).toHaveLength(3);
+  expect(Array.from(tabs.querySelectorAll("button"), button => button.title)).toEqual(["想法", "指令模板", "运行指南模板"]);
+  expect(screen.getByRole("button", { name: "新想法" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
 
@@ -211,7 +232,7 @@ it("preloads instruction templates under the template board without reading task
   expect(api.listWorkstreamCards).not.toHaveBeenCalled();
   vi.mocked(api.listScheduleTemplates).mockImplementation(pending);
   render(<TemplateBoard tab="schedule-templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "模板" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "资料库" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
   expect(screen.getByRole("button", { name: "每日回顾" })).toBeTruthy();
 });

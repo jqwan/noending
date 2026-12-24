@@ -109,7 +109,7 @@ mod tests {
     fn shortcuts_follow_plugin_enablement_and_home_without_touching_user_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let names = ["ne-extract", "ne-recall"];
+        let names = ["ne-task", "ne-recall"];
         let target = |home: &str| {
             let base = root.join(home).join("official-plugins/codex/skills");
             for name in names {
@@ -135,11 +135,11 @@ mod tests {
         }
         fs::write(dir.join("notes"), "user").unwrap();
         project(root, &second, &names, false).unwrap();
-        assert!(!dir.join("ne-extract").exists());
-        assert!(second.join("ne-extract/SKILL.md").exists());
+        assert!(!dir.join("ne-task").exists());
+        assert!(second.join("ne-task/SKILL.md").exists());
         assert_eq!(fs::read_to_string(dir.join("notes")).unwrap(), "user");
         fs::remove_file(dir.join(MARKER)).unwrap();
         assert!(project(root, &first, &names, true).is_err());
-        assert!(!dir.join("ne-extract").exists());
+        assert!(!dir.join("ne-task").exists());
     }
 }

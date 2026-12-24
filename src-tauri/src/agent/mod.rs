@@ -4,6 +4,7 @@
 mod contacts;
 pub(crate) use contacts::{public_card, valid_contact_directory, ContactProfile};
 mod files;
+pub(crate) mod guide_files;
 pub(crate) use files::document_hash;
 mod models;
 mod preset;

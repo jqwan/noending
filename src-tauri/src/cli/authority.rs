@@ -130,13 +130,17 @@ impl Service {
             _ => {}
         }
         let access = self.access()?;
-        access.check_read(&self.home, command)?;
+        access.check_read(command)?;
         match command {
             AgentHealth { id } => {
                 require(access.active_agent && uuid::Uuid::parse_str(id).ok() == access.agent_id)
             }
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
-            MailboxReceive {}
+            IdeaList(_)
+            | IdeaGet { .. }
+            | IdeaCreate(_)
+            | IdeaUpdate(_)
+            | MailboxReceive {}
             | SessionControl {
                 command: ControlCommand::Schedule { .. } | ControlCommand::UpgradeInstall { .. },
             } => require(access.active_session),
@@ -165,21 +169,16 @@ impl Service {
                     .is_none_or(|id| access.base_session_access(id)),
             ),
             SessionControl { .. } => require(false),
-            SubmitExtraction { .. }
-            | AgentList { .. }
+            AgentList { .. }
             | AgentGet { .. }
             | Freshness { .. }
             | ResolveProject { .. }
             | ResolveSession { .. }
-            | ExtractionContext { .. }
-            | ReadExtraction { .. }
             | List { .. }
             | Count { .. }
             | Search { .. }
             | Show { .. }
-            | Messages(_)
-            | Summary { .. }
-            | SearchSummaries { .. } => require(access.active_session),
+            | Messages(_) => require(access.active_session),
             _ => Err(super::access::denied()),
         }
     }

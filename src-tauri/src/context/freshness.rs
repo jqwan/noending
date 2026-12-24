@@ -1,42 +1,8 @@
-//! Read-only memory coverage. Counts refer to ingested user/assistant messages
-//! and exclude unseen bytes and private correspondence.
+//! Read-only synchronization status for visible sources and sessions.
 use crate::error::{other, Result};
 use crate::storage::{freshness as repo, Db};
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use serde::Serialize;
-
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct SummaryFreshness {
-    pub refreshed_at: Option<String>,
-    /// None when a rewrite or an unknown consumed frontier prevents an exact count.
-    pub pending_messages: Option<i64>,
-    pub history_rewritten_sessions: usize,
-    pub unknown_coverage_sessions: usize,
-    pub pending: bool,
-}
-
-pub fn summary(conn: &Connection, id: &str) -> Result<SummaryFreshness> {
-    let mut result = SummaryFreshness::default();
-    let (generation,latest,consumed,through,exists,refreshed) = conn.query_row(
-        "SELECT s.fact_generation,s.latest_message_seq,c.ingest_generation,c.processed_through_seq,c.session_id IS NOT NULL,c.refreshed_at
-         FROM sessions s LEFT JOIN session_contexts c ON c.session_id=s.id WHERE s.id=?1",
-        [id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,bool>(4)?,r.get(5)?)))?;
-    result.refreshed_at = refreshed;
-    result.pending_messages = match (exists, consumed, through) {
-        (false, ..) => Some(latest),
-        (true, Some(g), Some(n)) if g == generation && n <= latest => Some(latest - n),
-        (true, Some(_), Some(_)) => {
-            result.history_rewritten_sessions = 1;
-            None
-        }
-        _ => {
-            result.unknown_coverage_sessions = 1;
-            None
-        }
-    };
-    result.pending = result.pending_messages != Some(0);
-    Ok(result)
-}
 
 #[derive(Serialize)]
 pub struct SourceCheck {
@@ -63,7 +29,6 @@ pub struct FreshnessView {
     pub sources: Vec<SourceCheck>,
     pub sessions: SessionChecks,
     pub session_check: Option<repo::SyncCheck>,
-    pub summary: Option<SummaryFreshness>,
 }
 
 pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessView> {
@@ -86,7 +51,7 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
             |r| r.get(0),
         )?;
         if !exists {
-            return Err(other("记忆目标不存在"));
+            return Err(other("同步目标不存在"));
         }
     }
     let mut stats = SessionChecks::default();
@@ -171,11 +136,6 @@ pub fn view(db: &Db, kind: Option<&str>, id: Option<&str>) -> Result<FreshnessVi
         } else {
             None
         },
-        summary: kind
-            .filter(|k| *k == "session")
-            .zip(id)
-            .map(|(_, id)| summary(&tx, id))
-            .transpose()?,
     };
     drop(stmt);
     tx.commit()?;

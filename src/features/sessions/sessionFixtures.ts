@@ -34,8 +34,6 @@ export function detail(me: Session, over: Partial<SessionDetail> = {}): SessionD
   return {
     session: me,
     workspace_path: null,
-    ingested_message_sequence: 0,
-    processed_message_sequence: 0,
     source_status: "present",
     can_resume: true,
     forked_from: null,

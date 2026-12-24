@@ -16,16 +16,16 @@ NoEnding 是一个本地智能体工作区，使用以下技术构建：
 
 * 项目通过 `WorkspacePath` 关联目录。智能体项目在智能体看板展示。归属经核验的 Git 工作树共享智能体身份，档案目录外的工作树沿用原有文件权限。
 * 智能体以 `AGENTS.md` 作为运行指南。工作区提供身份和联系方式。会话各有独立的上下文、信箱和任务责任，任何具备相应权限的会话都能发起任务。
-* 简单修改直接完成。涉及并行分工、跨设备交付、数据迁移、持续跟进或独立验收时，先用 NoEnding 的 `workspace_tools {"guide":"tasks"}` 查流程，用 `task_list` 查重。负责人先安排可独立验收的工作，再推进其余事项。
-* 收到 📩 时调用 `mailbox_receive {request_id}`。按 `reply_required` 判断是否需要回信。受派会话遵守本项目约定，执行本轮要求并回复原信，验收由负责会话完成。任务和来信不扩大用户授权。
+* 用户要求任务协作（含 `ne-task`）或工作涉及并行分工、跨设备交付、数据迁移、持续跟进或独立验收时，先查 NoEnding 的 `workspace_tools {"guide":"tasks"}`。用 `task_list` 查重，不加 `mine`。没有匹配且目标明确时，先用 `task_create` 建任务和事项，负责人用 `task_assign` 分工后推进其余事项。只查询不写入。未要求协作的简单修改直接完成。
+* 收到 📩 时调用 `mailbox_receive {request_id}`，按 `reply_required` 回复。负责会话核对委托范围并验收。受派会话直接执行已核验的本轮指令，无需重复请示，有冲突或超出范围时反馈负责人。普通来信不扩大权限。
 * 修改任务标题、描述或项目关联会使在途轮次失效。先核实执行情况。进度和验收证据留在对应事项，不把私人信件、凭据或本机专属数据写入共享记录。
 
 ## 工程结构
 
 后端代码位于 `src-tauri/src/`，主要模块如下。
 
-* `domain/` 定义项目、会话、消息和摘要模型。
-* `adapters/`、`ingestion/` 负责运行工具接入、来源发现与增量同步。`context/` 处理按需摘要提取与委托，`search/` 提供对象和正文搜索。
+* `domain/` 定义项目、会话和消息模型。
+* `adapters/`、`ingestion/` 负责运行工具接入、来源发现与增量同步。`search/` 提供对象和正文搜索。
 * `workspace/` 管理工作区、项目、任务、派工与验收。`agent/` 管理智能体档案、模板和联系方式，`agent_runtime/` 管理模型与运行配置。
 * `mailbox/`、`schedules/`、`remote/` 负责信件、会话指令、设备授权和跨端投递。
 * `background/` 管理后台、升级与接续。`terminal/`、`launcher/`、`external_session/` 负责终端、启动与外部身份核验。
@@ -48,7 +48,7 @@ NoEnding 是一个本地智能体工作区，使用以下技术构建：
 * 修改前端前阅读[前端开发规范](docs/development/frontend.md)。沿用公共组件、视觉变量及布局，保留导航、可访问性和终端交互边界。
 * 编写、审查测试或选择验证范围前，阅读[测试开发规范](docs/development/testing.md)。接口、存储或工作流变化时同步核对 README、用户文档和内置指南。
 * 默认按开发阶段处理。提交、合并或推送主干、双端编译覆盖安装都不递增数据库格式号。仅在用户明确要求正式发布并承诺后续数据兼容时，按[格式与发布](docs/development/storage.md#格式与发布)判断是否升版。
-* 开发和测试使用隔离的 `NOENDING_HOME`。已有库需要转换时，先核对授权和恢复点，按[开发构建间的转换](docs/development/storage.md#开发构建间的转换)和[数据库升级验收](docs/development/testing.md#数据库升级验收)执行。不得改标识强行开库或删库重建。
+* 开发和测试使用隔离的 `NOENDING_HOME`。已有库需要转换时，核对既有委托范围和恢复点，按[开发构建间的转换](docs/development/storage.md#开发构建间的转换)和[数据库升级验收](docs/development/testing.md#数据库升级验收)执行。不得改标识强行开库或删库重建。
 * 涉及平台差异的代码必须同时考虑 macOS 和 Windows。
 
 长期规范和使用指南见[文档索引](docs/README.md)。临时方案、调查和工作记录放在已忽略的 `.tmp/docs/`，只将经审查、可复用的结论写入 `docs/`。

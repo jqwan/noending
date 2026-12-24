@@ -1,6 +1,0 @@
-.summary-recipients {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: var(--space-md);
-}
-.summary-delegation-status { margin: 0; overflow-wrap: anywhere; }

@@ -105,54 +105,7 @@ fn validate_baseline(conn: &Connection) -> Result<()> {
 /// do not change it; data and environment-dependent defaults are excluded.
 fn definition_fingerprint() -> &'static str {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    FINGERPRINT.get_or_init(|| {
-        // JSON field names/types matter; documentation and input defaults do not.
-        use sha2::{Digest, Sha256};
-        let mut summary =
-            serde_json::to_value(rmcp::schemars::schema_for!(crate::domain::Summary)).unwrap();
-        remove_schema_annotations(&mut summary);
-        let definition =
-            serde_json::json!({"sql": fingerprint(&schema_parts().join("\n")), "summary": summary});
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&definition).unwrap())
-        )
-    })
-}
-
-fn remove_schema_annotations(schema: &mut serde_json::Value) {
-    match schema {
-        serde_json::Value::Object(object) => {
-            for annotation in ["$schema", "title", "description", "default", "examples"] {
-                object.remove(annotation);
-            }
-            for (key, child) in object {
-                if matches!(
-                    key.as_str(),
-                    "properties"
-                        | "$defs"
-                        | "definitions"
-                        | "patternProperties"
-                        | "dependentSchemas"
-                ) {
-                    // These maps use domain field/type names, including "title".
-                    if let Some(entries) = child.as_object_mut() {
-                        for value in entries.values_mut() {
-                            remove_schema_annotations(value);
-                        }
-                    }
-                } else {
-                    remove_schema_annotations(child);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for child in items {
-                remove_schema_annotations(child);
-            }
-        }
-        _ => {}
-    }
+    FINGERPRINT.get_or_init(|| fingerprint(&schema_parts().join("\n")))
 }
 
 fn fingerprint(definition: &str) -> String {
@@ -261,6 +214,19 @@ fn validate(conn: &Connection) -> Result<()> {
     }
     for (table, columns) in [
         (
+            "ideas",
+            &[
+                "id",
+                "title",
+                "body",
+                "project_id",
+                "source_session_id",
+                "created_at",
+                "updated_at",
+                "revision",
+            ][..],
+        ),
+        (
             "remote_mail_epochs",
             &["namespace", "peer_id", "remote_epoch"][..],
         ),
@@ -322,10 +288,7 @@ fn validate(conn: &Connection) -> Result<()> {
             "message_facts",
             &["msg_key", "session_key", "source_identity_hash"][..],
         ),
-        (
-            "message_order",
-            &["session_key", "ordinal", "msg_key", "part_end"][..],
-        ),
+        ("message_order", &["session_key", "ordinal", "msg_key"][..]),
         ("session_search", &["session_key", "title", "body"][..]),
         (
             "workstreams",
@@ -421,7 +384,6 @@ fn validate(conn: &Connection) -> Result<()> {
                 "finished",
             ][..],
         ),
-        ("session_contexts", &["refreshed_at"][..]),
         (
             "mailbox_messages",
             &[
@@ -559,6 +521,16 @@ const CURRENT_SCHEMA: &str = r#"
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ideas (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL CHECK(length(trim(title)) > 0),
+      body TEXT NOT NULL DEFAULT '',
+      project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+      source_session_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+    );
     CREATE TABLE IF NOT EXISTS workstreams (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -679,11 +651,9 @@ const CURRENT_SCHEMA: &str = r#"
       session_key INTEGER NOT NULL,
       ordinal INTEGER NOT NULL CHECK(ordinal>0),
       msg_key INTEGER NOT NULL REFERENCES message_facts(msg_key) ON DELETE CASCADE,
-      part_end INTEGER NOT NULL CHECK(part_end>0),
       PRIMARY KEY(session_key, ordinal)
     ) WITHOUT ROWID;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_message ON message_order(msg_key);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_projection_parts ON message_order(session_key,part_end);
     CREATE TRIGGER IF NOT EXISTS order_owns_message BEFORE INSERT ON message_order
       WHEN NOT EXISTS(SELECT 1 FROM message_facts WHERE msg_key=new.msg_key AND session_key=new.session_key)
       BEGIN SELECT RAISE(ABORT,'message belongs to a different session'); END;
@@ -696,24 +666,8 @@ const CURRENT_SCHEMA: &str = r#"
              m.ts,m.role,m.content,m.turn_final
         FROM message_facts m JOIN sessions s USING(session_key);
     CREATE VIEW IF NOT EXISTS session_message_projection AS
-      SELECT s.id AS session_id,o.ordinal,m.id AS session_message_id,o.part_end
+      SELECT s.id AS session_id,o.ordinal,m.id AS session_message_id
         FROM message_order o JOIN sessions s USING(session_key) JOIN message_facts m USING(msg_key);
-    -- The Logical Session's Context: system-derived, read-only, one current
-    -- row per Session. No row means "never generated". Summary is a structured JSON object;
-    -- revision is the CAS guard, and
-    -- (ingest_generation, processed_through_seq) is the Session frontier in
-    -- CURRENT-message-projection ordinals.
-    CREATE TABLE IF NOT EXISTS session_contexts (
-      session_id TEXT PRIMARY KEY
-        REFERENCES sessions(id) ON DELETE CASCADE,
-      summary TEXT NOT NULL DEFAULT '{"items":[]}'
-        CHECK(json_valid(summary) AND json_type(summary) = 'object' AND json_type(summary, '$.items') IS 'array'),
-      revision INTEGER NOT NULL DEFAULT 0,
-      ingest_generation INTEGER NOT NULL DEFAULT 0,
-      processed_through_seq INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL,
-      refreshed_at TEXT
-    );
     CREATE TABLE IF NOT EXISTS agent_tool_installations (
       agent_tool TEXT PRIMARY KEY,
       executable_path TEXT,
@@ -888,14 +842,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_id ON mailbox_messages(peer_id,remot
 CREATE UNIQUE INDEX IF NOT EXISTS mail_peer_sequence ON mailbox_messages(peer_id,remote_epoch,remote_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_event ON mailbox_messages(recipient_session_id,event_key);
 CREATE INDEX IF NOT EXISTS mail_reply ON mailbox_messages(reply_to);
-CREATE TABLE IF NOT EXISTS summary_delegations (
-  message_id TEXT PRIMARY KEY,
-  event_key TEXT NOT NULL UNIQUE,
-  recipient_session_id TEXT NOT NULL,
-  target_id TEXT NOT NULL,
-  mode TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS summary_delegations_by_target ON summary_delegations(target_id);
 CREATE INDEX IF NOT EXISTS mailbox_recipient ON mailbox_messages(recipient_session_id,seq);
 CREATE INDEX IF NOT EXISTS mailbox_unread ON mailbox_messages(recipient_session_id,seq) WHERE read_at IS NULL;
 
@@ -913,23 +859,6 @@ fn create(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn json_format_identity_ignores_documentation_but_preserves_domain_field_names_and_types() {
-        let mut base = serde_json::json!({"type":"object","properties":{"title":{"type":"string"},"id":{"type":"string"}},"required":["title","id"]});
-        let mut documented = base.clone();
-        documented["title"] = serde_json::json!("Summary item");
-        documented["properties"]["title"]["description"] = serde_json::json!("Editable heading");
-        documented["properties"]["id"]["default"] = serde_json::json!("");
-        remove_schema_annotations(&mut base);
-        remove_schema_annotations(&mut documented);
-        assert_eq!(documented, base);
-        assert_eq!(base["properties"]["title"]["type"], "string");
-        let mut changed = base.clone();
-        changed["properties"]["id"]["type"] = serde_json::json!("integer");
-        remove_schema_annotations(&mut changed);
-        assert_ne!(changed, base);
-    }
 
     #[test]
     fn definition_identity_ignores_formatting_but_preserves_columns_and_literal_content() {

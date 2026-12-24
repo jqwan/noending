@@ -8,7 +8,7 @@ import { showToast } from "../components/Toast";
 import { sessionPages, sessionTerminals } from "../features/sessions/sessionNavigation";
 import type { Route } from "./routes";
 import { api } from "../api";
-import { sessionDetailCache, sessionContextCache } from "../features/sessions/sessionDetailCache";
+import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useRefreshSignal } from "../components/common";
@@ -36,7 +36,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 vi.mock("../api", () => ({ api: {
-  desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), getSessionContext: vi.fn(), taskRead: vi.fn(),
+  desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), taskRead: vi.fn(),
   listProjectCards: vi.fn(), listWorkstreamCards: vi.fn(), getDefaultTool: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
   listSkillCatalog: vi.fn(), listPackages: vi.fn(),   mailboxList: vi.fn(), getOperationStatus: vi.fn(),
   getWorkspaceSettings: vi.fn(), getProjectDetail: vi.fn(),
@@ -80,14 +80,9 @@ beforeEach(() => {
   Object.values(removedTargets).forEach(ids => ids.clear());
   vi.mocked(listen).mockClear();
   sessionDetailCache.clear();
-  sessionContextCache.clear();
   projectDetailCache.clear(); taskOverview.clear(); skillDetailCache.clear();
   modulePreparation.mockReset();
   vi.mocked(api.getSessionDetail).mockReset();
-  vi.mocked(api.getSessionContext).mockReset().mockImplementation(async session_id => ({
-    session_id, fields: null, revision: 0, ingest_generation: 0,
-    processed_through_seq: 0, latest_message_seq: 0, freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, pending: false }, updated_at: null, pending: false,
-  }));
   sessionPages.clear(); sessionTerminals.clear();
   localStorage.clear();
   appForeground.mockClear();

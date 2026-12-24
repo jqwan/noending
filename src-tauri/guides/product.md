@@ -5,8 +5,10 @@
 - 「设置 → 数据存储目录」可查看、打开或复制工作区和数据库路径。正式版使用固定位置。开发和测试用独立的 `NOENDING_HOME`。
 - 顶部查找按名称或目录定位。「会话 → 已归档」可取消归档。项目、会话和终端右栏可只读浏览文件，支持 `路径:行:列`。
 - 「智能体 → 新建会话」默认使用档案目录。关联工作树共享智能体身份，按所在目录加载 `AGENTS.md`。「任务」看目标、进展、阻碍和验收，可按事项追溯调度与反馈。「技能」或项目详情配置技能。
-- 回顾历史用 `guide=memory`。提取并保存会话摘要用 `guide=extraction`，也能从会话详情发信委托。
+- 运行工具、普通项目和智能体详情都可预览指南。选择模板后直接替换或追加，追加自动查重，替换前文件有变化才需确认。
+- 「资料库」管理想法、指令模板和运行指南模板。想法可按普通项目筛选，通过标题和正文查找，只有用户可以删除。
+- 在会话标题栏打开「历史消息」查看原文，跨会话可搜索历史消息。通过 MCP 回顾时用 `guide=memory`。
 
 ## 统计与进展
 
-`object_list {kind:"project",count_only:true}` 统计可见未归档项目，`count` 包含智能体项目 `agent_count`。`scope:"all"` 包括归档。会话用 `session`，可带 `project`。计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `guide=memory` 的历史覆盖和 `guide=tasks` 中的事项核对。
+`object_list {kind:"project",count_only:true}` 返回可见普通项目的 `count`，不含智能体项目。统计会话改用 `kind:"session"`，可带 `project`。默认不计归档，计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展结合 `guide=memory` 的历史原文和 `guide=tasks` 中的事项核对。

@@ -1651,3 +1651,32 @@ fn embedded_login_survives_relaunch_without_sharing_launch_settings() {
     std::os::unix::fs::symlink(root.join("elsewhere"), &keychains).unwrap();
     assert!(launch(AgentTool::Antigravity).is_err());
 }
+
+#[test]
+fn embedded_launch_reuses_global_guides_without_copying_or_seeding_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let roots = fixture_roots(&root);
+    for (tool, dir, file) in [
+        (AgentTool::Pi, ".pi/agent", "AGENTS.md"),
+        (AgentTool::ClaudeCode, ".claude", "CLAUDE.md"),
+        (AgentTool::Codex, ".codex", "AGENTS.override.md"),
+        (AgentTool::Antigravity, ".gemini", "config/GEMINI.md"),
+    ] {
+        let source = roots.home.join(dir).join(file);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "existing").unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let tool_home = stage.path().join(dir);
+        fs::create_dir_all(&tool_home).unwrap();
+        link_tool_resources(tool, &roots, stage.path(), &tool_home).unwrap();
+        let linked = tool_home.join(file);
+        assert_eq!(linked.canonicalize().unwrap(), source);
+        assert_eq!(fs::read_to_string(&linked).unwrap(), "existing");
+        if file != "AGENTS.md" {
+            assert!(!tool_home.join("AGENTS.md").exists());
+        }
+        drop(stage);
+        assert_eq!(fs::read_to_string(source).unwrap(), "existing");
+    }
+}

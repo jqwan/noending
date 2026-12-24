@@ -1,10 +1,10 @@
 # 本会话指令
 
-到期时 NoEnding 生成不可修改的定时信。用 `mailbox_receive {request_id}` 查收，按 系统发来的 `body` 执行。手动触发直接发送原文。用户委托管理 NoEnding 指令时才写入或触发。ChatGPT 自动化独立，勿两边重复创建。仅限当前核验会话的普通指令，无需会话 ID。`own_schedules` 不含其他会话和全局模板。
+到期时 NoEnding 生成不可修改的定时信。用 `mailbox_receive {request_id}` 查收，核对系统信的 `body` 后执行。手动触发直接发送原文。用户委托管理 NoEnding 指令时才写入或触发。ChatGPT 自动化独立，勿两边重复创建。仅限当前核验会话的普通指令，无需会话 ID。`own_schedules` 不含其他会话和全局模板。
 
 ## 操作
 
-通过按需调用（`guide=service`）执行。`schedule_list {}` 定位，`schedule_get {id}` 取完整正文和最新字符串 `revision`。列表及写入响应省略正文。
+查询用 `workspace_read`，创建、修改和控制用 `workspace_write`。`schedule_list {}` 定位，`schedule_get {id}` 取完整正文和最新字符串 `revision`。列表及写入响应省略正文。
 
 - `schedule_create {name,description,frequency?}`，名称和投递正文均不能为空。
 - `schedule_update {id,revision,definition:{name,description,frequency?}}` 完整替换，**省略频率会变为手动**。

@@ -12,6 +12,7 @@ mod diagnostic_log;
 pub mod domain;
 pub mod error;
 mod external_session;
+mod guide_paths;
 pub mod ingestion;
 pub mod launcher;
 pub mod lifecycle;
@@ -303,7 +304,6 @@ pub fn run() {
             commands::workstream::list_workstream_cards,
             commands::workstream::delete_workstream_permanently,
             commands::get_default_tool,
-            commands::get_session_context,
             commands::workstream::task_read,
             commands::workstream::task_write,
             commands::open_remote_url,
@@ -348,6 +348,9 @@ pub fn run() {
             commands::terminal_attach,
             commands::terminal_activity_seen,
             schedules::preview_schedule,
+            workspace::ideas::list_ideas,
+            workspace::ideas::save_idea,
+            workspace::ideas::delete_idea,
             schedules::list_schedule_templates,
             schedules::save_schedule_template,
             schedules::delete_schedule_template,
@@ -358,8 +361,6 @@ pub fn run() {
             schedules::delete_session_schedule,
         commands::mailbox_list,
         commands::get_session_mailbox_message,
-            commands::send_summary_delegation,
-            commands::latest_summary_delegation,
             commands::mailbox_edit,
             commands::mailbox_remind,
             commands::terminal_send_message,
@@ -379,8 +380,10 @@ pub fn run() {
             commands::redetect_tool,
             commands::get_tool_runtime_settings,
             commands::refresh_tool_runtime_options,
+            agent::guide_files::list_guide_files,
+            agent::guide_files::apply_guide_template,
+            agent::guide_files::reveal_guide_file,
             commands::agent::create_agent_profile,
-            commands::agent::update_agent_profile,
             commands::agent::prepare_agent_files,
             commands::agent::list_agent_templates,
             commands::agent::save_agent_template,

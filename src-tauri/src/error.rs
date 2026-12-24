@@ -19,15 +19,6 @@ pub enum AppError {
     /// Its prompt may already have been consumed, so callers must not retry it.
     #[error("{0}")]
     AgentLaunchUncertain(String),
-    /// A session summary submission failed validation or persistence.
-    #[error("context: {0:?}")]
-    Context(crate::domain::ContextUpdateError),
-}
-
-impl AppError {
-    pub fn context(err: crate::domain::ContextUpdateError) -> Self {
-        AppError::Context(err)
-    }
 }
 
 impl serde::Serialize for AppError {

@@ -1019,9 +1019,9 @@ fn a_native_title_renames_and_a_fallback_title_only_fills() {
 
 /// Cold storage is a representation change, not a new conversation or activity.
 #[test]
-fn codex_compression_roundtrip_preserves_identity_context_and_activity() {
+fn codex_compression_roundtrip_preserves_identity_history_and_activity() {
     use noending::adapters::AgentAdapter;
-    use noending::domain::{SessionContextFields, SourceAvailability};
+    use noending::domain::SourceAvailability;
     let root = temp_root("compressed-roundtrip");
     let mut meta: serde_json::Value =
         serde_json::from_str(&meta_line(ROOT_ID, serde_json::json!({}))).unwrap();
@@ -1049,21 +1049,6 @@ fn codex_compression_roundtrip_preserves_identity_context_and_activity() {
         .iter()
         .map(|m| m.id.clone())
         .collect();
-    let expected_summary = noending_lib::domain::Summary::single("已有摘要");
-    db.tx(|tx| {
-        noending::storage::context_repo::commit_session_context_conn(
-            tx,
-            &before.id,
-            &SessionContextFields {
-                summary: expected_summary.clone(),
-                ..Default::default()
-            },
-            0,
-            before.fact_generation,
-            2,
-        )
-    })
-    .unwrap();
     let adapter = noending::adapters::codex::CodexAdapter;
     std::fs::write(&compressed, zstd::encode_all(body.as_bytes(), 3).unwrap()).unwrap();
     std::fs::remove_file(&plain).unwrap();
@@ -1080,10 +1065,6 @@ fn codex_compression_roundtrip_preserves_identity_context_and_activity() {
     assert_eq!(cold.fact_generation, before.fact_generation);
     assert_eq!(cold.last_activity_at, before.last_activity_at);
     assert_eq!(cold.last_conversation_at, before.last_conversation_at);
-    let summary = db.get_session_context(&before.id).unwrap().unwrap();
-    assert_eq!(summary.fields.summary, expected_summary);
-    assert_eq!(summary.ingest_generation, before.fact_generation);
-    assert_eq!(summary.processed_through_seq, 2);
     // A completed raw-byte cursor means the unchanged archive is not decoded again.
     assert!(adapter
         .read_session_delta(&cold, &cold.source_cursor())

@@ -220,11 +220,6 @@ impl Request<'_> {
                 let sent = self.db.mailbox_request_receipt(self.session, &event)?;
                 return Ok(sent.map(Ok).or(stored));
             }
-            "submit_extraction" => crate::context::interactive::check_access(
-                self.home,
-                subject.ok_or_else(interrupted)?,
-                &access,
-            )?,
             "resume" => super::authority::check_resume(
                 self.db,
                 self.home,
@@ -269,7 +264,7 @@ impl Request<'_> {
                 )?)?;
                 return Ok(Some(Ok(sent)));
             }
-            "schedule" | "upgrade_install" => {}
+            "idea_create" | "idea_update" | "schedule" | "upgrade_install" => {}
             _ => return Err(interrupted()),
         }
         Ok(stored)
@@ -315,7 +310,13 @@ fn by_reference(operation: &str) -> bool {
     operation.starts_with("task:")
         || matches!(
             operation,
-            "mailbox_send" | "mailbox_reply" | "mailbox_receive" | "peer_send" | "peer_reply"
+            "idea_create"
+                | "idea_update"
+                | "mailbox_send"
+                | "mailbox_reply"
+                | "mailbox_receive"
+                | "peer_send"
+                | "peer_reply"
         )
 }
 
@@ -330,6 +331,27 @@ pub(crate) fn show_for(db: &Db, home: &NoEndingHome, id: &str, session: &str) ->
         Err(e) if e.code == "request_running" => Ok(json!({"request_id":id,"status":"running"})),
         result => Ok(status(id, result?)),
     }
+}
+
+pub(super) fn execute_idea(
+    request: Request<'_>,
+    command: &[u8],
+    change: crate::workspace::ideas::Change,
+) -> CliResult<Value> {
+    use crate::workspace::ideas;
+    let name = match change {
+        ideas::Change::Create(_) => "idea_create",
+        ideas::Change::Update(_) => "idea_update",
+    };
+    request.execute(name, &Sha256::digest(command), None, || {
+        ideas::write(
+            request.db,
+            request.home,
+            request.session,
+            request.id,
+            change,
+        )
+    })
 }
 
 pub(super) fn execute_receive(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
@@ -382,13 +404,12 @@ pub(crate) fn execute_for(
 ) -> CliResult<Value> {
     let session = session.ok_or_else(super::access::denied)?;
     let payload: Value = serde_json::from_slice(command)?;
-    let (operation, subject) = match payload["action"].as_str() {
-        Some("mailbox_send") => ("peer_send", None),
-        Some("mailbox_reply") => ("peer_reply", None),
-        Some("submit_extraction") => ("submit_extraction", payload["context_id"].as_str()),
+    let operation = match payload["action"].as_str() {
+        Some("mailbox_send") => "peer_send",
+        Some("mailbox_reply") => "peer_reply",
         Some("session_control") => match payload["command"]["action"].as_str() {
-            Some("schedule") => ("schedule", None),
-            Some("upgrade_install") => ("upgrade_install", None),
+            Some("schedule") => "schedule",
+            Some("upgrade_install") => "upgrade_install",
             _ => return Err(interrupted()),
         },
         _ => return Err(interrupted()),
@@ -399,7 +420,7 @@ pub(crate) fn execute_for(
         id,
         session,
     }
-    .execute(operation, &Sha256::digest(command), subject, run)
+    .execute(operation, &Sha256::digest(command), None, run)
 }
 
 pub(crate) fn execute_launch(

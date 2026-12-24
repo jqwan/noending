@@ -125,19 +125,6 @@ pub(crate) fn refresh_installation(db: &Db, agent: AgentTool) -> Result<()> {
     record_installation_probe(db, agent, resolved)
 }
 
-// ---------------- Session summaries ----------------
-
-/// Read the Session's summary + pending state. A pure read: no ingestion, no AI.
-#[tauri::command]
-pub fn get_session_context(
-    state: State<AppState>,
-    session_id: String,
-) -> Result<crate::context::SessionContextView> {
-    with_db(&state, |db| {
-        crate::context::session_context_view(db, &session_id)
-    })
-}
-
 /// Open a remote repository URL in the default browser. The platform layer
 /// only passes http/https through; the frontend normalizes scp/ssh spellings
 /// to https before it gets here.
@@ -1146,38 +1133,6 @@ pub async fn get_session_mailbox_message(
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
     let db = state.db.clone();
     run_on_blocking_worker(move || db.mailbox_read_with_sender(&session_id, &message_id)).await?
-}
-
-#[tauri::command]
-pub(crate) async fn send_summary_delegation(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    target: String,
-    mode: crate::context::interactive::Mode,
-    recipient: String,
-    request_id: String,
-) -> Result<()> {
-    let db = state.db.clone();
-    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
-    let created = run_on_blocking_worker(move || {
-        crate::context::delegation::send(&db, &home, &target, mode, &recipient, &request_id)
-    })
-    .await??;
-    if created {
-        notify_mailbox_changed(&app);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub(crate) async fn latest_summary_delegation(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    target: String,
-) -> Result<Option<crate::context::delegation::Status>> {
-    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
-    let db = state.db.clone();
-    run_on_blocking_worker(move || crate::context::delegation::latest(&db, &home, &target)).await?
 }
 
 pub(crate) fn notify_mailbox_changed(app: &AppHandle) {

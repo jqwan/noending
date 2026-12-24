@@ -1,6 +1,6 @@
 //! SQLite storage: current schema and repository helpers. Owns domain data, the
 //! Logical Session graph (one row per session: identity, source, read cursor
-//! and fact frontier), context items and FTS search.
+//! and fact frontier) and FTS search.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -13,24 +13,21 @@ use crate::error::{other, Result};
 // The WorkspacePath registry, explicit task/project memberships and Session→path
 // attach each live in their own impl file rather than growing this monolith.
 pub mod agent_profiles;
-pub mod context_repo;
 pub mod freshness;
 pub mod mailbox;
+pub mod message_projection;
 pub mod message_query;
 pub mod schema;
 pub mod session_lifecycle;
 pub mod session_paths;
 mod session_queries;
 mod source_identity;
-mod summary;
 pub mod workspace;
 pub mod workstream_projects;
 
-pub use context_repo::{
-    apply_projection_conn, commit_session_context_conn, get_ingest_state_conn,
-    get_session_context_conn, projection_ids_conn, ProjectionOutcome,
+pub use message_projection::{
+    apply_projection_conn, get_ingest_state_conn, projection_ids_conn, ProjectionOutcome,
 };
-
 pub use schema::{DATABASE_APPLICATION_ID, DATABASE_FORMAT_VERSION};
 pub use session_lifecycle::PermanentDeletionCounts;
 

@@ -205,7 +205,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                "收到📩调用 mailbox_receive。按 reply_required 回复原信。协作用 workspace_tools {\"guide\":\"tasks\"}。",
+                r#"收到📩用 mailbox_receive。用户要求协作或需并行、持续跟进时查 workspace_tools {"guide":"tasks"}。值得记录的想法查 {"guide":"ideas"}。"#,
             )
         } else {
             config

@@ -4,7 +4,7 @@ import { Modal } from "../../components/common";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import type { CreateAgentInput } from "../../types";
-import { GuideTemplatePicker } from "./ProjectAgentSection";
+import { GuideTemplatePicker } from "./GuideSection";
 
 export default function CreateAgentModal({
   open,
@@ -70,7 +70,7 @@ export default function CreateAgentModal({
             placeholder="留空时使用默认运行指南" value={guide} onChange={event => setGuide(event.target.value)} />
         </div>
 
-        <p className="small muted">智能体可查阅全部普通项目的会话、摘要和任务，并读写普通项目目录。其他智能体的私人档案不开放。</p>
+        <p className="small muted">智能体可查阅全部普通项目的会话历史和任务，并读写普通项目目录。其他智能体的私人档案不开放。</p>
         <DialogActions>
           <button
             type="button"

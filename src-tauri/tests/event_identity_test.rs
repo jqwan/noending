@@ -1192,8 +1192,7 @@ fn a_stale_read_cannot_overwrite_a_newer_cursor_messages_or_search() {
 }
 
 #[test]
-fn message_parts_preserve_unicode_ranges_and_offsets_across_append_and_reorder() {
-    use noending::storage::message_query::{part_count, parts};
+fn history_keeps_complete_unicode_messages_across_append_and_reorder() {
     let db = open_db("message-parts");
     let first_chunk = format!("{}😀", "甲".repeat(1999));
     let first = msg(
@@ -1209,36 +1208,17 @@ fn message_parts_preserve_unicode_ranges_and_offsets_across_append_and_reorder()
         "message-parts",
         &[first.clone(), empty.clone(), exact.clone()],
     );
-    {
-        let conn = db.read();
-        assert_eq!(part_count(&conn, &session.id, 0, 3).unwrap(), 5);
-        assert_eq!(part_count(&conn, &session.id, 1, 99).unwrap(), 3);
-        assert_eq!(part_count(&conn, &session.id, 99, 100).unwrap(), 0);
-        let page = parts(&conn, &session.id, 0, 3, 0, 4, None).unwrap();
-        assert_eq!(page.len(), 4);
-        assert_eq!(page[0]["record"]["content"], first_chunk);
-        assert_eq!(page[1]["record"]["content"], "乙");
-        assert_eq!(page[2]["record"]["content"], "");
-        assert_eq!(page[3]["record"]["content"], "é".repeat(2000));
-        assert_eq!(page[3]["record"]["last_part"], false);
-        let page = parts(&conn, &session.id, 1, 3, 3, 10, None).unwrap();
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0]["cursor"], 3);
-        assert_eq!(page[0]["record"]["sequence"], 3);
-        assert_eq!(page[0]["record"]["part"], 2);
-        assert_eq!(page[0]["record"]["last_part"], true);
-        assert_eq!(page[0]["record"]["content"], "é".repeat(2000));
-        assert!(parts(&conn, &session.id, 0, 3, 6, 10, None)
+    let texts = || {
+        db.get_messages(&session.id, None, 10)
             .unwrap()
-            .is_empty());
-        let search = parts(&conn, &session.id, 0, 3, 1, 10, Some("😀乙")).unwrap();
-        assert_eq!(
-            search.len(),
-            2,
-            "search matches the whole message, including across chunks"
-        );
-        assert_eq!(search[1]["record"]["content"], "乙");
-    }
+            .into_iter()
+            .map(|m| m.content)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(),
+        [format!("{first_chunk}乙"), String::new(), "é".repeat(4000)]
+    );
     let appended = msg("parts-appended", SessionMessageRole::Assistant, "追加");
     db.commit_ingest(
         &session.id,
@@ -1251,20 +1231,8 @@ fn message_parts_preserve_unicode_ranges_and_offsets_across_append_and_reorder()
         },
     )
     .unwrap();
-    {
-        let conn = db.read();
-        assert_eq!(part_count(&conn, &session.id, 0, 4).unwrap(), 6);
-        assert_eq!(
-            part_count(&conn, &session.id, 0, 3).unwrap(),
-            5,
-            "existing cutoffs remain stable"
-        );
-        let page = parts(&conn, &session.id, 3, 4, 1, 2, None).unwrap();
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0]["record"]["content"], "追加");
-    }
-    // Reorder retained messages, retire one and append a new message. Offsets
-    // must follow current ordinals rather than retained storage sequences.
+    assert_eq!(texts().last().unwrap(), "追加");
+    // A rewrite changes display order and retires the append.
     let tail = msg("parts-tail", SessionMessageRole::User, "新的末尾");
     db.commit_ingest(
         &session.id,
@@ -1272,12 +1240,13 @@ fn message_parts_preserve_unicode_ranges_and_offsets_across_append_and_reorder()
         &support::seed_source(1),
     )
     .unwrap();
-    let conn = db.read();
-    assert_eq!(part_count(&conn, &session.id, 0, 4).unwrap(), 6);
-    let page = parts(&conn, &session.id, 2, 4, 2, 10, None).unwrap();
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0]["record"]["sequence"], 3);
-    assert_eq!(page[0]["record"]["content"], "乙");
-    assert_eq!(page[1]["record"]["sequence"], 4);
-    assert_eq!(page[1]["record"]["content"], "新的末尾");
+    assert_eq!(
+        texts(),
+        [
+            "é".repeat(4000),
+            String::new(),
+            format!("{first_chunk}乙"),
+            "新的末尾".to_owned()
+        ]
+    );
 }

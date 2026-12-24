@@ -55,10 +55,8 @@ impl Feedback {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
-    /// Require another response only when asking a follow-up question.
     #[serde(default)]
     pub reply_required: bool,
-    /// ID of a letter in the verified session's own inbox.
     pub reply_to: String,
     #[serde(default)]
     pub feedback: Option<Feedback>,
@@ -67,10 +65,8 @@ pub struct Reply {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
-    /// A local NoEnding session ID, or an exact address from mailbox_peers.
     pub to: String,
     pub message: String,
-    /// Request a reply (default true). Set false for a notification.
     #[serde(default = "require_reply")]
     pub reply_required: bool,
 }
@@ -105,9 +101,9 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Render once per read, never in the stored body or a delivery receipt.
 fn reply_hint(dispatch: bool) -> &'static str {
     if dispatch {
-        "按已有授权处理。reply_required=true 用 mailbox_reply {reply_to:id,message} 回原信。派工按 guide=execution，不转派。送验用 feedback=review 附结论和证据，受阻用 feedback=blocked 说明缺口。"
+        "reply_required=true 时用 mailbox_reply {reply_to:id,message}。带 dispatch_id 的信已核验接单，直接执行本轮，不另建任务。仅派工送验用 feedback=review 附结论和证据，受阻用 feedback=blocked。"
     } else {
-        "按已有授权处理。对 reply_required=true 的信，用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。仅追问时要求对方再回复。"
+        "reply_required=true 时用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。"
     }
 }
 

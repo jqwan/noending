@@ -11,7 +11,7 @@ import PageHeader from "../../layout/PageHeader";
 import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, openRemoteUrl } from "../../components/common";
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
-import ProjectAgentSection from "../agents/ProjectAgentSection";
+import GuideSection from "../agents/GuideSection";
 import ProjectLifecycleActions from "./ProjectLifecycleActions";
 import { clearProjectCardsCache } from "./projectCardsCache";
 import { showToast } from "../../components/Toast";
@@ -462,8 +462,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                 ? <CompactPath path={session.cwd} /> : null : undefined}
               emptyText={agentView ? "这个智能体还没有会话。" : "这个项目下还没有会话。"} navigate={navigate} />
           </DetailSection>
-        {agent && <ProjectAgentSection projectId={projectId} agent={agent}
-            archived={project.visibility === "archived"} onSaved={onAgentSaved} onRefresh={refresh} />}
+        {project.id !== "noending-system" && <GuideSection key={project.id}
+          scope={{ kind: agent ? "agent" : "project", project_id: project.id }}
+          archived={project.visibility === "archived"}
+          agent={agent ? { profile: agent, onSaved: onAgentSaved, onRefresh: refresh } : undefined} />}
       </DetailLayout>
 
 

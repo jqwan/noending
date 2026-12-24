@@ -1075,6 +1075,25 @@ fn ordinary_lead_default_project_and_revocation_are_checked_at_delivery() {
         )
     };
     assert!(create("missing-session").is_err());
+    let list = |args: Value| read(&f.db, Some("engineering"), "task_list", &args).unwrap();
+    let empty = list(json!({"project_id":"p"}));
+    assert_eq!(empty["items"], json!([]));
+    let hint = empty["hint"].as_str().unwrap();
+    assert!(hint.contains("task_create") && hint.contains("task_assign"));
+    for args in [
+        json!({"after":10}),
+        json!({"pending_changes":true}),
+        json!({"status":"completed"}),
+        json!({"visibility":"archived"}),
+        json!({"dispatch_id":"none"}),
+    ] {
+        assert!(list(args).get("hint").is_none());
+    }
+    assert!(read(&f.db, None, "task_list", &json!({}))
+        .unwrap()
+        .get("hint")
+        .is_none());
+    assert!(list(json!({}))["items"].as_array().unwrap().is_empty());
     let task = create("planning").unwrap();
     let id = &task["task_id"];
     let get = || read(&f.db, None, "task_get", &json!({"task_id":id})).unwrap();

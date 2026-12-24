@@ -11,7 +11,7 @@ import { apply } from "./session-bridge.mjs";
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
-function mockConnector(tools, data) {
+function mockConnector(tools, data, instructions) {
   readFile.mockResolvedValue(JSON.stringify({ executable: resolve("fixture-ne"), home: resolve("fixture-home") }));
   const calls = [];
   spawn.mockImplementation(() => {
@@ -23,6 +23,7 @@ function mockConnector(tools, data) {
       const { id, method, params } = JSON.parse(bytes.toString());
       if (!id) return;
       let result = {};
+      if (method === "initialize") result.instructions = instructions;
       if (method === "tools/list") {
         result.tools = tools;
       } else if (method === "tools/call") {
@@ -84,4 +85,15 @@ test("DSH forwards only the host session and preserves the mailbox receive reque
   expect(calls).toHaveLength(0);
   await expect(tool.execute(input, { agent: { session: { id: "host" } } })).resolves.toEqual({ items: [], more: false });
   expect(calls).toEqual([{ name: "mailbox_receive", arguments: input, _meta: { sessionId: "host" } }]);
+});
+
+test("DSH exposes the server guidance once using its own registered tool names", async () => {
+  mockConnector(["workspace_tools", "mailbox_receive"].map(name => ({
+    name, inputSchema: { type: "object" }, description: "description",
+  })), {}, '📩 mailbox_receive, workspace_tools {"guide":"tasks"}');
+  const register = vi.fn();
+  await apply({ tools: { register } });
+  const [[catalog], [receive]] = register.mock.calls;
+  expect(catalog.description).toContain('noending_mailbox_receive, noending_workspace_tools {"guide":"tasks"}');
+  expect(receive.description).toBe("description");
 });

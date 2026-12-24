@@ -51,11 +51,3 @@ pub fn record(
         params![scope,id,started,finished,outcome])?;
     Ok(())
 }
-
-pub fn mark_refreshed(conn: &Connection, session: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE session_contexts SET refreshed_at=?2 WHERE session_id=?1",
-        params![session, super::now()],
-    )?;
-    Ok(())
-}

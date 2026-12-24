@@ -86,6 +86,28 @@ export type ProjectKind = "git" | "single_directory" | "directory_group";
 
 export type ProjectPurpose = "chat";
 
+export interface Idea {
+  id: string;
+  title: string;
+  body: string;
+  project_id: string | null;
+  project_name: string | null;
+  source_session_id: string | null;
+  source_missing?: boolean;
+  source_name: string | null;
+  created_at: string;
+  updated_at: string;
+  revision: number;
+}
+
+export interface IdeaInput {
+  id?: string;
+  revision?: number;
+  title: string;
+  body: string;
+  project_id: string | null;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -270,7 +292,7 @@ export interface WorkstreamCardData extends Workstream {
   last_activity_at: string | null;
 }
 
-/** Global lookup opens existing objects; it never returns message/summary content. */
+/** Global lookup opens existing objects; it never returns message content. */
 export interface NavigationItem {
   kind: "project" | "workstream" | "session" | "agent_tool" | "skill"
     | "agent" | "schedule_template" | "package";
@@ -376,8 +398,6 @@ export interface LocalDeletePreview {
    *  同步作为新会话重新入库，所以弹窗要如实说明，而不是禁用按钮。 */
   root_source_status: SourceAvailability;
   message_count: number;
-  /** 本会话的当前摘要行。 */
-  session_context_count: number;
 }
 
 /** outcome of permanently_delete_session. */
@@ -393,47 +413,6 @@ export interface IngestSource {
   origin: "default" | "user";
   exists: boolean;
 }
-
-
-export interface SummaryItem {
-  id: string;
-  title: string;
-  description: string;
-  details: string[];
-}
-
-export interface SummaryDocument {
-  items: SummaryItem[];
-}
-
-interface SummaryFreshness {
-  refreshed_at: string | null;
-  pending_messages: number | null;
-  history_rewritten_sessions: number;
-  unknown_coverage_sessions: number;
-  pending: boolean;
-}
-
-/** Session 的事项摘要（后端 `SessionContextFields`）。 */
-interface SessionContextFields {
-  summary: SummaryDocument;
-}
-
-/** `get_session_context`：Session 摘要 + 待更新状态。纯读取。 */
-export interface SessionContextView {
-  session_id: string;
-  /** `null` = 当前没有有效摘要。 */
-  fields: SessionContextFields | null;
-  revision: number;
-  ingest_generation: number;
-  processed_through_seq: number;
-  latest_message_seq: number;
-  freshness: SummaryFreshness;
-  updated_at: string | null;
-  /** 有新消息尚未并入摘要。 */
-  pending: boolean;
-}
-
 
 /** `get_ingestion_status`：最近一次后台摄入任务；两个时间都为空表示已排队。 */
 export interface IngestTaskStatus {
@@ -479,12 +458,10 @@ export interface SessionDetail {
   /** 会话消息统计：用户消息与 模型回复总数。 */
   message_stats?: SessionMessageStats;
   workspace_path: SessionWorkspacePath | null;
-  ingested_message_sequence: number;
-  processed_message_sequence: number;
   /** 详情加载时对源文件的新鲜结论，驱动警告与 Resume 门槛。 */
   source_status: SourceAvailability;
   can_resume: boolean;
-  /** fork 来源会话摘要（当本地仍存在时）。 */
+  /** fork 来源会话信息（当本地仍存在时）。 */
   forked_from: Session | null;
 }
 
@@ -647,14 +624,6 @@ export interface AgentRuntimeOverrides {
   effort: string | null;
 }
 
-export interface SummaryDelegation {
-  message_id: string;
-  recipient: string;
-  title: string | null;
-  state: "delivered" | "read" | "submitting" | "saved" | "no_change" | "skipped" | "failed" | "interrupted";
-  error: string | null;
-}
-
 /** dynamic = 来自 AgentTool CLI；suggested = NoEnding 建议值；unavailable = 获取失败。 */
 type ModelSource = "not_loaded" | "dynamic" | "suggested" | "unavailable";
 
@@ -797,7 +766,16 @@ export interface AgentFile {
   state: "missing" | "current" | "unavailable";
 }
 
-export type AgentPatch = { file: "agents"; content: string };
+export type GuideScope =
+  | { kind: "tool"; tool: AgentTool }
+  | { kind: "project" | "agent"; project_id: string };
+
+export interface GuideFile extends AgentFile {
+  path: string;
+  filename: string;
+  preset: string | null;
+}
+
 export type AgentTemplateDocuments = { agents: string | null };
 export type AgentTemplateVersion = { id: string; revision: string };
 export type AgentTemplateInput = { name: string; documents: AgentTemplateDocuments };

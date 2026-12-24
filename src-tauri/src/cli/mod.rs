@@ -8,7 +8,6 @@ pub(crate) mod receipts;
 mod runtimes;
 mod search;
 pub(crate) mod service;
-mod summaries;
 pub(crate) mod task_space;
 pub(crate) mod transport;
 mod watcher;
@@ -45,15 +44,6 @@ impl From<crate::error::AppError> for CliError {
     fn from(error: crate::error::AppError) -> Self {
         use crate::error::AppError;
         let code = match &error {
-            AppError::Context(crate::domain::ContextUpdateError::ConcurrencyConflict(_)) => {
-                "stale_result"
-            }
-            AppError::Context(crate::domain::ContextUpdateError::ModelCallFailed(_)) => {
-                "agent_failed"
-            }
-            AppError::Context(crate::domain::ContextUpdateError::InvalidOutput(_)) => {
-                "invalid_result"
-            }
             AppError::Db(_) => "database_error",
             AppError::Io(error) if error.kind() == std::io::ErrorKind::Interrupted => "cancelled",
             AppError::Io(_) => "io_error",

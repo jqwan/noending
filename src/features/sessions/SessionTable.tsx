@@ -17,7 +17,7 @@ import {
   useToolStatus,
 } from "./continueDesktop";
 import { api } from "../../api";
-import { sessionDetailCache, sessionContextCache } from "./sessionDetailCache";
+import { sessionDetailCache } from "./sessionDetailCache";
 import { useTerminalResumeStates } from "./useTerminalResumeStates";
 import { useSessionTerminals } from "./useSessionTerminals";
 import type { Route } from "../../app/routes";
@@ -266,9 +266,6 @@ const SessionListRowItem = memo(function SessionListRowItem({
         if (!sessionDetailCache.has(s.id)) {
           void api.getSessionDetail(s.id).then(d => sessionDetailCache.set(s.id, d)).catch(() => {});
         }
-        if (!sessionContextCache.has(s.id)) {
-          void api.getSessionContext(s.id).then(c => sessionContextCache.set(s.id, c)).catch(() => {});
-        }
       }}
     >
       <button className="session-open" onClick={() => onOpen(s.id)}>
@@ -355,9 +352,6 @@ const SessionCardItem = memo(function SessionCardItem({
       onPointerEnter={() => {
         if (!sessionDetailCache.has(s.id)) {
           void api.getSessionDetail(s.id).then(d => sessionDetailCache.set(s.id, d)).catch(() => {});
-        }
-        if (!sessionContextCache.has(s.id)) {
-          void api.getSessionContext(s.id).then(c => sessionContextCache.set(s.id, c)).catch(() => {});
         }
       }}
       onKeyDown={(e) => {

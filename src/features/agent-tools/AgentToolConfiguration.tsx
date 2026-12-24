@@ -8,6 +8,7 @@ import { onEvent, EVT_SYNCED, EVT_TERMINALS, type Route } from "../../app/routes
 import Icon from "../../components/Icon";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
 import { AGENT_TOOL_LABELS } from "../../types";
+import GuideSection from "../agents/GuideSection";
 import SessionMiniList from "../sessions/SessionMiniList";
 import { CatalogStatus } from "./RuntimeFields";
 import { readRuntimeCatalog } from "./runtimeCatalog";
@@ -183,6 +184,7 @@ export default function AgentToolConfiguration({
               navigate={navigate}
             />}
           </DetailSection>
+          <GuideSection key={agent} scope={{ kind: "tool", tool: agent }} />
           {packagesSection}
       </DetailLayout>
     </div>

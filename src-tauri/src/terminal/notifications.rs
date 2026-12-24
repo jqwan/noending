@@ -183,7 +183,7 @@ impl ReminderKind<'_> {
 }
 pub(crate) const MAIL_CONTEXT: &str = "📩调用 NoEnding mailbox_receive，传入新的 request_id。";
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "📩";
-const MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源，按已有授权处理。";
+const MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源并处理。";
 
 // A managed terminal can receive reminders as before. Starting a new process
 // requires a specific unread arrival, not an unrelated unread count.

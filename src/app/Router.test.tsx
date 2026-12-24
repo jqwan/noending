@@ -14,6 +14,7 @@ vi.mock("../features/sessions/SessionConversationView", () => ({ default: conver
 vi.mock("../features/sessions/SessionTerminalView", () => ({ default: terminal }));
 vi.mock("../features/skills/SkillDetailView", () => ({ default: skill }));
 vi.mock("../features/packages/PackageDetailView", () => ({ default: () => <div>已预载的插件包详情</div> }));
+vi.mock("../features/ideas/IdeaDetailView", () => ({ default: ({ ideaId }: { ideaId: string }) => <div>想法详情 {ideaId}</div> }));
 vi.mock("../features/agents/TemplateBoard", () => ({ default: () => <div>已预载的模板看板</div> }));
 vi.mock("../features/sessions/NewSessionView", () => ({
   default: ({ agent, projectId, preferArchive }: { agent?: AgentTool; projectId?: string; preferArchive?: boolean }) => (
@@ -69,6 +70,7 @@ it("dispatches the skill detail route", async () => {
 
 it.each([
   [{ view: "package" as const, packageId: "package-1" }, "已预载的插件包详情"],
+  [{ view: "idea" as const, ideaId: "test-id" }, "想法详情 test-id"],
   [{ view: "templates" as const, tab:"agent-templates" as const }, "已预载的模板看板"],
 ])("renders the prepared %j route on its first commit", async (route, expected) => {
   await prepareRouteModule(route);

@@ -428,7 +428,7 @@ it("uses the same package row and header switch for the built-in plugin", async 
     name: "NoEnding 官方插件", marketplace: null, capabilities: { toggle: true, uninstall: false } });
   inventory.packages = [pkg, entry()];
   vi.mocked(api.getPackageDetail).mockImplementation(async () => ({
-    ...detailOf(pkg), contents: { skills: ["ne-extract", "ne-recall", "ne-task"], mcp_files: ["mcp.json"] },
+    ...detailOf(pkg), contents: { skills: ["ne-idea", "ne-recall", "ne-task"], mcp_files: ["mcp.json"] },
   }));
   vi.mocked(api.disablePackage).mockImplementationOnce(async () => {
     pkg.scopes[0].state = "disabled";
@@ -450,6 +450,8 @@ it("uses the same package row and header switch for the built-in plugin", async 
 
   render(<PackageDetailView packageId={pkg.id} navigate={navigation} />);
   await screen.findByText("Skill · ne-task");
+  screen.getByText("Skill · ne-recall");
+  screen.getByText("Skill · ne-idea");
   screen.getByText("MCP · mcp.json");
   expect(screen.queryByRole("button", { name: /检查更新|修复|卸载插件包/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "启用" }));

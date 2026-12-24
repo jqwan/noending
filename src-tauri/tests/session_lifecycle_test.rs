@@ -126,34 +126,6 @@ fn workstream(db: &Db, title: &str) -> noending::domain::Workstream {
     w
 }
 
-/// Commit the Session Context frontier through the v1 commit path — what an
-/// explicit "更新摘要" writes. Only the frontier is asserted here, so the
-/// summary fields stay at their defaults.
-fn set_context_frontier(db: &Db, session_id: &str, seq: i64) {
-    db.tx(|tx| {
-        noending::storage::commit_session_context_conn(
-            tx,
-            session_id,
-            &noending::domain::SessionContextFields::default(),
-            0,
-            0,
-            seq,
-        )
-    })
-    .unwrap();
-}
-
-/// The Session Context's processed-through frontier, or 0 when the Session has
-/// never had a summary generated.
-fn context_frontier(db: &Db, session_id: &str) -> i64 {
-    db.get_session_context(session_id)
-        .unwrap()
-        .map(|c| c.processed_through_seq)
-        .unwrap_or(0)
-}
-
-/// A context item whose head revision points at one of the session's messages
-/// (current provenance spelling).
 #[test]
 fn archive_keeps_every_fact_and_never_touches_the_source() {
     let db = open_db("trash-freezes");
@@ -161,7 +133,6 @@ fn archive_keeps_every_fact_and_never_touches_the_source() {
     let s = seeded_session(&db, &dir, SourceKind::File);
     let source_file = PathBuf::from(&s.source_path);
     commit_message(&db, &s.id, "决定使用 SQLite 存储", 100);
-    set_context_frontier(&db, &s.id, 1);
 
     let cursor_before = db.get_session(&s.id).unwrap().unwrap().source_cursor();
     let trashed = lifecycle::archive_session(&db, &s.id).unwrap();
@@ -177,7 +148,7 @@ fn archive_keeps_every_fact_and_never_touches_the_source() {
         "trash must never touch the AgentTool source"
     );
 
-    // The flip itself rewrites nothing: messages, cursor and frontier
+    // The flip itself rewrites nothing: messages and cursor
     // are all exactly as they were.
     assert_eq!(db.message_count(&s.id).unwrap(), 1);
     let cursor_after = db.get_session(&s.id).unwrap().unwrap().source_cursor();
@@ -188,11 +159,6 @@ fn archive_keeps_every_fact_and_never_touches_the_source() {
     assert_eq!(
         cursor_before.identity_tail_hash,
         cursor_after.identity_tail_hash
-    );
-    assert_eq!(
-        context_frontier(&db, &s.id),
-        1,
-        "the Context frontier is session-lifecycle-independent"
     );
 }
 
@@ -253,7 +219,7 @@ fn inflight_ingest_commits_after_archive() {
     assert_eq!(db.message_count(&s.id).unwrap(), 2);
 }
 
-/// Restore keeps the same id/messages/cursors/frontier. Trash is a thin
+/// Restore keeps the same id/messages/cursors. Trash is a thin
 /// filter: search was never disabled, so nothing needs reindexing.
 #[test]
 fn unarchive_keeps_identity_data_and_search() {
@@ -261,7 +227,6 @@ fn unarchive_keeps_identity_data_and_search() {
     let dir = TempDir::new("restore-src");
     let s = seeded_session(&db, &dir, SourceKind::File);
     let stored = commit_message(&db, &s.id, "the sqlite decision message", 100);
-    set_context_frontier(&db, &s.id, 1);
     let cursor_before = db.get_session(&s.id).unwrap().unwrap().source_cursor();
 
     lifecycle::archive_session(&db, &s.id).unwrap();
@@ -277,11 +242,6 @@ fn unarchive_keeps_identity_data_and_search() {
     );
     let cursor_after = db.get_session(&s.id).unwrap().unwrap().source_cursor();
     assert_eq!(cursor_before.byte_offset, cursor_after.byte_offset);
-    assert_eq!(
-        context_frontier(&db, &s.id),
-        1,
-        "the frontier was never touched"
-    );
 }
 
 /// An ACTIVE session with a freshly Missing root must NOT be purgeable —
@@ -353,7 +313,7 @@ fn archived_session_is_purgeable_whatever_the_root_source_says() {
 /// rows 4-5 — the full purge: Trash + fresh Missing, execute re-checks
 /// the source freshly, and ONE transaction removes exactly the session-owned
 /// rows while redacting provenance in place. Content, authority and actor
-/// survive; another session's identical-looking context is untouched.
+/// survive. Other sessions are untouched.
 #[test]
 fn permanent_delete_purges_local_rows_only() {
     let db = open_db("full-purge");
@@ -361,26 +321,19 @@ fn permanent_delete_purges_local_rows_only() {
     let s = seeded_session(&db, &dir, SourceKind::File);
     commit_message(&db, &s.id, "决定使用 SQLite 存储", 100);
     let ws = workstream(&db, "Surviving WS");
-    set_context_frontier(&db, &s.id, 1);
     let other_dir = TempDir::new("purge-other");
     let other = seeded_session(&db, &other_dir, SourceKind::File);
     commit_message(&db, &other.id, "保留其他会话", 100);
-    set_context_frontier(&db, &other.id, 1);
     lifecycle::archive_session(&db, &s.id).unwrap();
     let preview = lifecycle::get_session_local_delete_preview(&db, &s.id).unwrap();
     assert_eq!(preview.counts.message_count, 1);
-    assert_eq!(preview.counts.session_context_count, 1);
     assert!(
         lifecycle::permanently_delete_session(&db, &s.id)
             .unwrap()
             .purged
     );
     assert!(db.get_session(&s.id).unwrap().is_none());
-    for table in [
-        "session_messages",
-        "session_contexts",
-        "session_message_projection",
-    ] {
+    for table in ["session_messages", "session_message_projection"] {
         assert_eq!(
             count(
                 &db,
@@ -400,7 +353,6 @@ fn permanent_delete_purges_local_rows_only() {
     );
     assert!(PathBuf::from(&s.source_path).exists());
     assert!(db.get_session(&other.id).unwrap().is_some());
-    assert_eq!(context_frontier(&db, &other.id), 1);
     assert!(db.get_workstream(&ws.id).unwrap().is_some());
 }
 
@@ -454,7 +406,7 @@ fn a_purged_root_may_be_reingested_as_a_new_session() {
     );
 
     // Discovery re-reads the same source: a brand-new Logical Session, no
-    // Context or launch history.
+    // previous launch history.
     let (s2, is_new) = db
         .upsert_logical_session_unchecked(
             AgentTool::Codex,

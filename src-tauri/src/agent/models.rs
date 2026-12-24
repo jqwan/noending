@@ -46,9 +46,3 @@ pub struct AgentCreate {
     pub name: String,
     pub agents: Option<String>,
 }
-
-#[derive(Deserialize)]
-#[serde(tag = "file", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AgentPatch {
-    Agents { content: String },
-}

@@ -62,13 +62,13 @@ struct Assignment {
 }
 
 operations! {
-    "task_list", "List shared tasks visible to this session. Use mine for tasks led by this session. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
+    "task_list", "List shared tasks visible to this session. Use mine only for personal status, omit it when checking for duplicate work. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_projects","List online personal workspaces and ordinary projects. Use workspace_id for task_targets, or link a project id for automatic assignment.",false,true,TaskProjects {};
     "task_targets","List eligible sessions for explicit assignment by the active task lead. Default local, or filter by project_id or a personal workspace_id from task_projects. No project link required. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
-    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. The latest valid reply kind determines review status or the blocked flag. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. Feedback on the latest valid reply determines review or blocked status. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create a task led by this session. Its ordinary project is automatically included. Link additional ordinary projects via project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };

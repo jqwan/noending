@@ -13,6 +13,7 @@ export interface CustomSelectProps {
   value: string;
   onChange: (value: string) => void;
   options: CustomSelectOption[];
+  renderLabel?: (label: string) => React.ReactNode;
   ariaLabel?: string;
   title?: string;
   disabled?: boolean;
@@ -22,7 +23,7 @@ export interface CustomSelectProps {
   placement?: "auto" | "top" | "bottom";
 }
 
-export default function CustomSelect({ value, onChange, options, ariaLabel, title, disabled = false, className = "", placeholder, prefix, placement = "auto" }: CustomSelectProps) {
+export default function CustomSelect({ value, onChange, options, renderLabel, ariaLabel, title, disabled = false, className = "", placeholder, prefix, placement = "auto" }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
@@ -44,7 +45,7 @@ export default function CustomSelect({ value, onChange, options, ariaLabel, titl
           }
         }}>
         {prefix}
-        <span className="custom-select-label truncate">{displayLabel}</span>
+        <span className="custom-select-label truncate">{renderLabel ? renderLabel(displayLabel) : displayLabel}</span>
         <Icon name="chevronDown" className="custom-select-chevron" />
       </button>
       {open && !disabled && (
@@ -60,7 +61,7 @@ export default function CustomSelect({ value, onChange, options, ariaLabel, titl
             <PopupMenuItem key={option.value} data-value={option.value} role="option" selected={option.value === value} disabled={option.disabled}
               title={option.label} onClick={() => select(option.value)}>
               {option.icon && <span className="custom-select-item-icon">{typeof option.icon === "string" ? <Icon name={option.icon as IconName} /> : option.icon}</span>}
-              <span className="popup-menu-label">{option.label}</span>
+              <span className="popup-menu-label">{renderLabel ? renderLabel(option.label) : option.label}</span>
             </PopupMenuItem>
           ))}
         </PopupMenu>

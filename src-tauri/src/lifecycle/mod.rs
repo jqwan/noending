@@ -47,7 +47,7 @@ pub struct PermanentDeleteResult {
     pub purged: bool,
 }
 
-/// Archive without changing messages, Context, search or the agent tool source.
+/// Archive without changing messages, search or the agent tool source.
 pub fn archive_session(db: &Db, session_id: &str) -> Result<Session> {
     let changed = db
         .tx(|tx| session_lifecycle::archive_session_conn(tx, session_id, &crate::storage::now()))?;
@@ -59,8 +59,8 @@ pub fn archive_session(db: &Db, session_id: &str) -> Result<Session> {
 }
 
 /// Archive → Normal: same Session id; tracking, members, messages,
-/// cursors and the Context frontier were never touched. The next reconcile
-/// simply continues. Search and Context were never disabled.
+/// cursors were never touched. The next reconcile
+/// simply continues. Search was never disabled.
 pub fn restore_session(db: &Db, session_id: &str) -> Result<Session> {
     let restored = db.tx(|tx| session_lifecycle::restore_session_conn(tx, session_id))?;
     if !restored {

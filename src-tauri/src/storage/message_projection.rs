@@ -1,21 +1,9 @@
-//! Current summaries and conversation ingestion state.
-//!
-//! Two shapes of state, deliberately kept apart:
-//!
-//! * **facts** — `sessions.fact_generation` (the fact generation of the current
-//!   conversation) and `session_message_projection` (which messages ARE that
-//!   conversation, in order). Only ingestion writes these.
-//! * Session summaries are written only by explicit extraction.
-//!
-//! Every read of the conversation goes through the projection, so a message a
-//! source rewrite retired can never reappear. Conversations and Context are
-//! deliberately kept apart: ingestion never writes Context.
-
+//! Maintain the current conversation order and turn boundaries during ingestion.
+//! A full rewrite retires old facts from the projection without changing message IDs.
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::domain::{SessionContextFields, SessionContextRecord};
 use crate::error::{other, Result};
-use crate::storage::{now, Db};
+use crate::storage::Db;
 
 // Fact generation and the current-message projection
 
@@ -105,26 +93,16 @@ fn append_projection_conn(
     start_ordinal: i64,
 ) -> Result<i64> {
     let mut ordinal = start_ordinal;
-    let mut part_end = if start_ordinal == 0 {
-        0
-    } else {
-        conn.query_row(
-            "SELECT part_end FROM session_message_projection WHERE session_id=?1 AND ordinal=?2",
-            params![session_id, start_ordinal],
-            |r| r.get::<_, i64>(0),
-        )?
-    };
-    {
-        let mut ins = conn.prepare(
-            "INSERT INTO message_order(session_key,ordinal,msg_key,part_end)
-             SELECT m.session_key,?2,m.msg_key,?4+MAX(1,(LENGTH(m.content)+1999)/2000)
-             FROM message_facts m JOIN sessions s USING(session_key)
-             WHERE m.id=?3 AND s.id=?1
-             RETURNING part_end",
-        )?;
-        for id in ids {
-            ordinal += 1;
-            part_end = ins.query_row(params![session_id, ordinal, id, part_end], |r| r.get(0))?;
+    let mut ins = conn.prepare(
+        "INSERT INTO message_order(session_key,ordinal,msg_key)
+         SELECT m.session_key,?2,m.msg_key
+         FROM message_facts m JOIN sessions s USING(session_key)
+         WHERE m.id=?3 AND s.id=?1",
+    )?;
+    for id in ids {
+        ordinal += 1;
+        if ins.execute(params![session_id, ordinal, id])? != 1 {
+            return Err(other("会话消息与当前顺序不匹配"));
         }
     }
     Ok(ordinal)
@@ -195,73 +173,6 @@ pub fn apply_projection_conn(
     Ok(ProjectionOutcome::NewGeneration)
 }
 
-// Session Context
-
-pub fn get_session_context_conn(
-    conn: &Connection,
-    session_id: &str,
-) -> Result<Option<SessionContextRecord>> {
-    Ok(conn
-        .query_row(
-            "SELECT session_id, summary,
-                    revision, ingest_generation, processed_through_seq, updated_at
-             FROM session_contexts WHERE session_id = ?1",
-            params![session_id],
-            |r| {
-                Ok(SessionContextRecord {
-                    session_id: r.get(0)?,
-                    fields: SessionContextFields { summary: r.get(1)? },
-                    revision: r.get(2)?,
-                    ingest_generation: r.get(3)?,
-                    processed_through_seq: r.get(4)?,
-                    updated_at: r.get(5)?,
-                })
-            },
-        )
-        .optional()?)
-}
-
-/// Commit one Session Context inside a caller-held transaction. The CAS is on
-/// `expected_revision`: a mismatch is a concurrency conflict, never a silent
-/// overwrite. Returns the new revision.
-#[allow(clippy::too_many_arguments)]
-pub fn commit_session_context_conn(
-    conn: &Connection,
-    session_id: &str,
-    fields: &SessionContextFields,
-    expected_revision: i64,
-    ingest_generation: i64,
-    processed_through_seq: i64,
-) -> Result<i64> {
-    let current = get_session_context_conn(conn, session_id)?;
-    let current_revision = current.as_ref().map(|c| c.revision).unwrap_or(0);
-    if current_revision != expected_revision {
-        return Err(other(format!(
-            "会话摘要已被并发更新（期望 revision {expected_revision}，当前 {current_revision}）"
-        )));
-    }
-    let revision = current_revision + 1;
-    let updated_at = now();
-    conn.execute(
-        "INSERT INTO session_contexts
-           (session_id, summary,
-            revision, ingest_generation, processed_through_seq, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(session_id) DO UPDATE SET
-           summary = ?2, revision = ?3, ingest_generation = ?4,
-           processed_through_seq = ?5, updated_at = ?6",
-        params![
-            session_id,
-            fields.summary,
-            revision,
-            ingest_generation,
-            processed_through_seq,
-            updated_at,
-        ],
-    )?;
-    Ok(revision)
-}
-
 // Db-level wrappers
 
 impl Db {
@@ -269,11 +180,6 @@ impl Db {
     pub fn get_session_ingest_state(&self, session_id: &str) -> Result<(i64, i64)> {
         let conn = self.read();
         get_ingest_state_conn(&conn, session_id)
-    }
-
-    pub fn get_session_context(&self, session_id: &str) -> Result<Option<SessionContextRecord>> {
-        let conn = self.read();
-        get_session_context_conn(&conn, session_id)
     }
 
     /// The ordered message ids of a Session's CURRENT conversation.

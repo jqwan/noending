@@ -44,8 +44,8 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
         assert!(!root.join("skills").exists());
         project(root, *tool, true).unwrap();
         let parent = root.join("skills");
-        assert_eq!(fs::read_dir(&parent).unwrap().count(), 3);
-        for name in ["ne-recall", "ne-extract", "ne-task"] {
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), SKILLS.len());
+        for name in ["ne-idea", "ne-recall", "ne-task"] {
             let dir = parent.join(name);
             assert!(!skills::shortcuts::is_link(&dir));
             let body = fs::read_to_string(dir.join("SKILL.md")).unwrap();
@@ -74,7 +74,7 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
         };
         project_skill(&parent, *tool, &old, true).unwrap();
         fs::write(refs.join("planning.md"), "edited").unwrap();
-        let entry = parent.join("ne-extract/SKILL.md");
+        let entry = parent.join("ne-recall/SKILL.md");
         let before = entry.metadata().unwrap().modified().unwrap();
 
         project(root, *tool, true).unwrap();
@@ -95,7 +95,7 @@ fn native_shortcuts_follow_each_plugin_without_registering_extra_skills() {
             assert!(other.join("skills/ne-task/SKILL.md").exists());
         }
         project(root, *tool, true).unwrap();
-        assert!(root.join("skills/ne-extract/SKILL.md").exists());
+        assert!(root.join("skills/ne-recall/SKILL.md").exists());
     }
 }
 
@@ -105,14 +105,18 @@ fn preserve_overlapping_user_skills_prompts_and_edits() {
     let roots = roots(tmp.path());
     let root = &roots.pi;
     let parent = root.join("skills");
-    let user = parent.join("ne-extract");
+    let user = parent.join("ne-recall");
     let prompt = root.join("prompts/ne-task.md");
     fs::create_dir_all(&user).unwrap();
     fs::create_dir_all(prompt.parent().unwrap()).unwrap();
     fs::write(&prompt, "custom prompt").unwrap();
     fs::write(user.join("SKILL.md"), "user skill").unwrap();
     assert!(project(root, AgentTool::Pi, true).is_err());
-    assert!(!root.join("prompts/ne-extract.md").exists());
+    assert!(!root.join("prompts/ne-recall.md").exists());
+    // A user-owned skill stays intact even when its name is later retired.
+    let retired = parent.join("ne-extract");
+    fs::rename(user, &retired).unwrap();
+    project(root, AgentTool::Pi, true).unwrap_err(); // custom ne-task prompt
     let edit = parent.join("ne-recall/SKILL.md");
     let note = parent.join("ne-task/note");
     fs::write(&edit, "user edit").unwrap();
@@ -123,7 +127,7 @@ fn preserve_overlapping_user_skills_prompts_and_edits() {
     assert_eq!(fs::read_to_string(note).unwrap(), "note");
     assert_eq!(fs::read_to_string(prompt).unwrap(), "custom prompt");
     assert_eq!(
-        fs::read_to_string(user.join("SKILL.md")).unwrap(),
+        fs::read_to_string(retired.join("SKILL.md")).unwrap(),
         "user skill"
     );
     assert!(!parent.join("ne-task/SKILL.md").exists());
@@ -142,7 +146,7 @@ fn redirected_resources_are_never_replaced_or_removed() {
     fs::create_dir(&private).unwrap();
     fs::write(private.join("review.md"), "private").unwrap();
     symlink(&private, &refs).unwrap();
-    let alias = root.join("prompts/ne-extract.md");
+    let alias = root.join("prompts/ne-recall.md");
     fs::remove_file(&alias).unwrap();
     symlink(private.join("review.md"), &alias).unwrap();
     for active in [true, false] {
@@ -167,6 +171,8 @@ fn retired_skills_drop_only_owned_entries_and_unchanged_pi_aliases() {
         project_skill(&root.join("skills"), tool, &skill, true).unwrap();
         pi_prompt(root, old.name, old.title, true).unwrap();
     }
+    assert!(root.join("skills/ne-extract/SKILL.md").exists());
+    assert!(root.join("prompts/ne-extract.md").exists());
     let edited = root.join("skills/ne-brief/SKILL.md");
     let note = root.join("skills/ne-mail/my-note");
     let prompt = root.join("prompts/ne-brief.md");
@@ -178,6 +184,8 @@ fn retired_skills_drop_only_owned_entries_and_unchanged_pi_aliases() {
         assert!(!root.join("skills/ne-mail/SKILL.md").exists());
         assert!(!root.join("skills/ne-mail").join(NATIVE_MARKER).exists());
         assert!(!root.join("prompts/ne-mail.md").exists());
+        assert!(!root.join("prompts/ne-extract.md").exists());
+        assert!(!root.join("skills/ne-extract").exists());
         assert_eq!(fs::read_to_string(&note).unwrap(), "keep");
         assert_eq!(fs::read_to_string(&edited).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&prompt).unwrap(), "custom");
@@ -185,31 +193,42 @@ fn retired_skills_drop_only_owned_entries_and_unchanged_pi_aliases() {
 }
 
 #[test]
-fn codex_keeps_only_three_manual_shortcuts() {
+fn codex_keeps_only_current_manual_shortcuts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let base = root.join("official-plugins/codex/skills");
     let links = root.join("skills/noending-official");
-    for name in SKILLS
-        .iter()
-        .map(|s| s.name)
-        .chain(["ne-mail", "ne-brief", "noending"])
+    for name in
+        SKILLS
+            .iter()
+            .map(|s| s.name)
+            .chain(["ne-mail", "ne-brief", "ne-extract", "noending"])
     {
         fs::create_dir_all(base.join(name)).unwrap();
     }
-    skills::shortcuts::project(root, &base, &["ne-mail", "ne-brief", "noending"], true).unwrap();
+    skills::shortcuts::project(
+        root,
+        &base,
+        &["ne-mail", "ne-brief", "ne-extract", "noending"],
+        true,
+    )
+    .unwrap();
+    // Bundle installation can remove the target before the host's links sync.
+    assert!(links.join("ne-extract").exists());
+    fs::remove_dir(base.join("ne-extract")).unwrap();
     fs::write(links.join("note"), "keep").unwrap();
     project_codex(root, &base, true).unwrap();
-    for name in ["ne-task", "ne-recall", "ne-extract"] {
+    for name in ["ne-task", "ne-recall", "ne-idea"] {
         assert_eq!(
             links.join(name).canonicalize().unwrap(),
             base.join(name).canonicalize().unwrap()
         );
     }
-    for name in ["noending", "ne-mail", "ne-brief"] {
+    for name in ["noending", "ne-mail", "ne-brief", "ne-extract"] {
         assert!(fs::symlink_metadata(links.join(name)).is_err());
     }
     project_codex(root, &base, false).unwrap();
     assert!(!links.join("ne-task").exists());
+    assert!(fs::symlink_metadata(links.join("ne-idea")).is_err());
     assert_eq!(fs::read_to_string(links.join("note")).unwrap(), "keep");
 }

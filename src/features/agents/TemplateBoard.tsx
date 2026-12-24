@@ -13,25 +13,33 @@ import { ReadFailure, ActionDialog } from "../../components/ActionDialog";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import AgentTemplateForm from "../agents/AgentTemplateForm";
 import { agentTemplateCatalog, changeAgentTemplateCatalog } from "../agents/agentTemplates";
+import IdeasBoard from "../ideas/IdeasBoard";
+
+const libraryTabs = [
+  { tab: "ideas", label: "想法", icon: "bulb" },
+  { tab: "schedule-templates", label: "指令模板", icon: "clock" },
+  { tab: "agent-templates", label: "运行指南模板", icon: "file" },
+] as const;
 
 type BoardEntry = { id: string; name: string; description: string; meta?: string; category: string; search: string[]; route: Route };
 export default function TemplateBoard({ tab, navigate }: {tab: TemplateTab; navigate: (route: Route) => void}) {
   const [creating,setCreating] = useState(false);
   const agents = tab === "agent-templates";
-  const label = agents ? "运行指南模板" : "指令模板";
+  const ideas = tab === "ideas";
+  const label = libraryTabs.find(item => item.tab === tab)!.label;
   const close = () => setCreating(false);
-  const header = (count?: string) => <PageHeader title="模板" count={count} icon={<Icon name="templates"/>}
-    navigation={<div className="settings-seg" role="group" aria-label="模板类型">
-      <button type="button" className={agents ? "" : "on"} aria-pressed={!agents}
-        onClick={() => navigate({ view: "templates", tab: "schedule-templates" })}>指令模板</button>
-      <button type="button" className={agents ? "on" : ""} aria-pressed={agents}
-        onClick={() => navigate({ view: "templates", tab: "agent-templates" })}>运行指南模板</button>
+  const header = (count?: string) => <PageHeader title="资料库" count={count} icon={<Icon name="templates"/>}
+    navigation={<div className="settings-seg icon-seg" role="group" aria-label="资料库类型">
+      {libraryTabs.map(item => <button key={item.tab} type="button" className={tab === item.tab ? "on" : ""}
+        aria-pressed={tab === item.tab} aria-label={item.label} title={item.label}
+        onClick={() => navigate({ view: "templates", tab: item.tab })}><Icon name={item.icon} /></button>)}
     </div>}
     actions={
       <button className="btn ghost icon-button" aria-label={"新建"+label} title={"新建"+label}
         onClick={() => setCreating(true)}><Icon name="plus"/></button>}/>;
   return <div className="main board-page">
-    {agents ? <AgentTemplatesBoard header={header} navigate={navigate}/> :
+    {ideas ? <IdeasBoard navigate={navigate} header={header} creating={creating} onCloseCreate={close}/> :
+    agents ? <AgentTemplatesBoard header={header} navigate={navigate}/> :
       <ScheduleTemplatesBoard header={header} navigate={navigate} creating={creating} onCloseCreate={close}/>}
     {creating && agents && <ActionDialog wide title="新建运行指南模板" onClose={close}>
       {({ busy, onCancel, run }) => <AgentTemplateForm busy={busy} onCancel={onCancel} onSave={input => void run(async () => {

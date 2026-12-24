@@ -2,7 +2,7 @@
 //! of records previously keyed by a physical rollout ID.
 mod support;
 use noending_lib::{
-    domain::{AgentTool, IngestSource, Summary},
+    domain::{AgentTool, IngestSource},
     ingestion,
     storage::{new_id, Db},
 };
@@ -368,7 +368,7 @@ fn invalid_byte_boundaries_and_changed_ancestor_prefixes_cannot_silently_reuse_a
     assert!(old.is_file());
 }
 #[test]
-fn stored_rollout_aliases_merge_into_the_original_app_id_without_losing_summaries() {
+fn stored_rollout_aliases_merge_into_the_original_app_id_with_complete_history() {
     let f = Fixture::new();
     let old = f.write(
         THREAD,
@@ -407,9 +407,6 @@ fn stored_rollout_aliases_merge_into_the_original_app_id_without_losing_summarie
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(&f.db, &canonical.id, 1, Summary::single("原会话的人工摘要"))
-        .unwrap();
-    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("新版本的人工摘要")).unwrap();
     let complete = std::fs::read(&active).unwrap();
     std::fs::OpenOptions::new()
         .append(true)
@@ -427,32 +424,13 @@ fn stored_rollout_aliases_merge_into_the_original_app_id_without_losing_summarie
     assert_eq!(f.session(THREAD).id, canonical.id);
     assert!(f.db.get_session(&alias).unwrap().is_none());
     assert_eq!(f.texts(THREAD), ["保留的历史", "当前消息"]);
-    let summary = f.db.get_session_context(&canonical.id).unwrap().unwrap();
-    assert_eq!(
-        summary
-            .fields
-            .summary
-            .items
-            .iter()
-            .map(|i| i.title.as_str())
-            .collect::<Vec<_>>(),
-        ["原会话的人工摘要", "新版本的人工摘要"]
-    );
-    assert_eq!(summary.processed_through_seq, 0);
     assert!(old.is_file());
     assert!(active.is_file());
-    let revision = summary.revision;
     f.sync().unwrap();
-    assert_eq!(
-        f.db.get_session_context(&canonical.id)
-            .unwrap()
-            .unwrap()
-            .revision,
-        revision
-    );
+    assert_eq!(f.texts(THREAD), ["保留的历史", "当前消息"]);
 }
 #[test]
-fn a_lone_rollout_alias_keeps_its_app_id_and_summary_when_the_native_identity_is_corrected() {
+fn a_lone_rollout_alias_keeps_its_app_id_when_the_native_identity_is_corrected() {
     let f = Fixture::new();
     f.write(
         THREAD,
@@ -485,7 +463,6 @@ fn a_lone_rollout_alias_keeps_its_app_id_and_summary_when_the_native_identity_is
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("保留人工摘要")).unwrap();
     f.sync().unwrap();
     assert_eq!(f.session(THREAD).id, alias);
     assert!(f
@@ -493,21 +470,11 @@ fn a_lone_rollout_alias_keeps_its_app_id_and_summary_when_the_native_identity_is
         .find_session_by_root_native_id(AgentTool::Codex, VERSION)
         .unwrap()
         .is_none());
-    assert_eq!(
-        f.db.get_session_context(&alias)
-            .unwrap()
-            .unwrap()
-            .fields
-            .summary
-            .items[0]
-            .title,
-        "保留人工摘要"
-    );
     assert_eq!(f.texts(THREAD), ["此前消息", "后续消息"]);
 }
 
 #[test]
-fn failed_alias_absorption_rolls_back_app_owned_content_and_succeeds_on_retry() {
+fn failed_alias_absorption_preserves_both_sessions_and_succeeds_on_retry() {
     let f = Fixture::new();
     f.write(
         THREAD,
@@ -542,44 +509,15 @@ fn failed_alias_absorption_rolls_back_app_owned_content_and_succeeds_on_retry() 
             &json!({}),
         )
         .unwrap();
-    support::summary::seed_summary(&f.db, &canonical.id, 1, Summary::single("原摘要")).unwrap();
-    support::summary::seed_summary(&f.db, &alias, 1, Summary::single("版本摘要")).unwrap();
     f.db.write().execute_batch("CREATE TRIGGER prevent_alias_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'injected deletion failure'); END;").unwrap();
     assert!(f.sync().is_err());
     assert!(f.db.get_session(&alias).unwrap().is_some());
-    assert_eq!(
-        f.db.get_session_context(&canonical.id)
-            .unwrap()
-            .unwrap()
-            .fields
-            .summary
-            .items[0]
-            .title,
-        "原摘要"
-    );
-    assert_eq!(
-        f.db.get_session_context(&alias)
-            .unwrap()
-            .unwrap()
-            .fields
-            .summary
-            .items[0]
-            .title,
-        "版本摘要"
-    );
+    assert!(f.db.get_session(&canonical.id).unwrap().is_some());
     f.db.write()
         .execute_batch("DROP TRIGGER prevent_alias_delete")
         .unwrap();
     f.sync().unwrap();
     assert!(f.db.get_session(&alias).unwrap().is_none());
-    assert_eq!(
-        f.db.get_session_context(&canonical.id)
-            .unwrap()
-            .unwrap()
-            .fields
-            .summary
-            .items
-            .len(),
-        2
-    );
+    assert_eq!(f.session(THREAD).id, canonical.id);
+    assert_eq!(f.texts(THREAD), ["共同历史", "新的讨论"]);
 }

@@ -9,6 +9,7 @@ export type RemovedTargets = {
   terminalIds?: readonly string[];
   workstreamIds?: readonly string[];
   projectIds?: readonly string[];
+  ideaIds?: readonly string[];
   scheduleTemplateIds?: readonly string[];
   agentTemplateIds?: readonly string[];
   replacement?: Route;
@@ -18,6 +19,7 @@ export type RemovedTargets = {
 export const removedTargets = {
   sessions: new Set<string>(), terminals: new Set<string>(),
   workstreams: new Set<string>(), projects: new Set<string>(),
+  ideas: new Set<string>(),
   scheduleTemplates: new Set<string>(),
   agentTemplates: new Set<string>(),
 };
@@ -28,6 +30,7 @@ export function isRemovedRoute(route: Route): boolean {
     case "terminal": return removedTargets.terminals.has(route.terminalId);
     case "workstream": return removedTargets.workstreams.has(route.workstreamId);
     case "project": return removedTargets.projects.has(route.projectId);
+    case "idea": return removedTargets.ideas.has(route.ideaId);
     case "schedule-template": return removedTargets.scheduleTemplates.has(route.templateId);
     case "agent-template": return removedTargets.agentTemplates.has(route.templateId);
     case "new-session": return !!route.projectId && removedTargets.projects.has(route.projectId);
@@ -50,6 +53,7 @@ export function invalidateTargets(targets: RemovedTargets) {
   }
   for (const id of targets.workstreamIds ?? []) removedTargets.workstreams.add(id);
   for (const id of targets.projectIds ?? []) removedTargets.projects.add(id);
+  for (const id of targets.ideaIds ?? []) removedTargets.ideas.add(id);
   for (const id of targets.scheduleTemplateIds ?? []) removedTargets.scheduleTemplates.add(id);
   for (const id of targets.agentTemplateIds ?? []) removedTargets.agentTemplates.add(id);
   for (const [id, route] of sessionPages) if (isRemovedRoute(route)) sessionPages.delete(id);

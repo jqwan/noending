@@ -32,6 +32,8 @@ impl Client {
         if let Some(guidance) = initialized["result"]["instructions"].as_str() {
             assert!(guidance.contains("mailbox_receive") && guidance.contains("workspace_tools"));
             assert!(guidance.contains(r#""guide":"tasks""#));
+            assert!(guidance.contains("并行") && guidance.contains("持续跟进"));
+            assert!(guidance.contains(r#""guide":"ideas""#));
             assert!(guidance.chars().count() <= 100);
         } else {
             assert!(!external);
@@ -116,19 +118,18 @@ impl Client {
         // Exercise the same on-demand envelope as an embedded host. Direct tools
         // remain direct and malformed public calls use request() below.
         let via = match name {
-            "object_list" | "object_get" | "project_resolve" | "session_search"
-            | "session_messages" | "summary_get" | "summary_search" | "agent_get"
-            | "agent_list" | "agent_health" | "session_resolve" | "session_terminals"
-            | "freshness" | "schedule_list" | "mailbox_peers" | "summary_context"
-            | "summary_input" | "task_get" | "task_targets" | "task_projects" | "task_list" => {
-                "workspace_read"
-            }
-            "upgrade_install"
+            "idea_list" | "idea_get" | "object_list" | "object_get" | "project_resolve"
+            | "session_search" | "session_messages" | "agent_get" | "agent_list"
+            | "agent_health" | "session_resolve" | "session_terminals" | "freshness"
+            | "schedule_list" | "mailbox_peers" | "task_get" | "task_targets" | "task_projects"
+            | "task_list" => "workspace_read",
+            "idea_create"
+            | "idea_update"
+            | "upgrade_install"
             | "session_resume"
             | "session_start"
             | "agent_session_start"
             | "schedule_create"
-            | "summary_submit"
             | "task_create"
             | "task_update"
             | "task_transfer"

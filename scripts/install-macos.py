@@ -99,7 +99,7 @@ def install_locked(candidate, destination, backups):
         check = subprocess.run([staged / BIN / "noending", "--check-installed-database"],
                                env=dict(os.environ, NOENDING_HOME=str(home)))
         if check.returncode:
-            raise RuntimeError("数据库无法由候选版本直接打开，请使用受保护的内嵌升级。未替换程序。")
+            raise RuntimeError("数据库无法由候选版本直接打开，请通过本机已核验会话发起受保护升级。未替换程序。")
     registration = home / "vault/data/desktop-connector/service-desktop.json"
     before = identity(registration)
     if replacing:

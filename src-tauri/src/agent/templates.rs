@@ -135,7 +135,11 @@ fn read_template(root: &Path, id: Uuid, clean: bool) -> Result<Option<AgentTempl
                     preset::follows(&digest, None)
                 })
         {
-            docs.insert("agents", toml_edit::value(files::STANDARD_ENTRY));
+            let guide = preset::MEMBERS
+                .iter()
+                .find(|member| member.template_id == id)
+                .map_or(files::STANDARD_ENTRY, |member| member.guide);
+            docs.insert("agents", toml_edit::value(guide));
         }
     }
     let stored: StoredTemplate = parse(&file, &raw.to_string())?;
@@ -291,7 +295,7 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
     installed.retain(|key, _| key == field);
     let value = &mut input.documents.agents;
     let current = value.as_deref().map(preset::fingerprint);
-    let desired = preset::fingerprint(files::STANDARD_ENTRY);
+    let desired = preset::fingerprint(member.guide);
     let follows = match current.as_deref() {
         Some(hash) => {
             hash == desired || preset::follows(hash, installed.get(field).map(String::as_str))
@@ -301,7 +305,7 @@ fn refresh_template(root: &Path, member: &preset::Member) -> Result<()> {
     };
     if follows {
         if current.as_ref() != Some(&desired) {
-            *value = Some(files::STANDARD_ENTRY.into());
+            *value = Some(member.guide.into());
             store(root, member.template_id, input, revision.as_deref())?;
         }
         installed.insert(field.into(), desired);

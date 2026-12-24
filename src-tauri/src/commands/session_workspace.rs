@@ -88,10 +88,6 @@ pub struct SessionDetail {
     /// alone would make the UI join a table it has no command for — and the
     /// Project shown here is derived through that path, never picked by a user.
     pub workspace_path: Option<SessionWorkspacePath>,
-    /// The two frontiers the detail page shows: messages ingested, and how
-    /// far Context processing has consumed them.
-    pub ingested_message_sequence: i64,
-    pub processed_message_sequence: i64,
     /// Fresh (detail-load time) verdict on the session's source.
     /// `missing` means the adapter confirmed it absent; every other failure
     /// stays `unavailable`.
@@ -184,13 +180,6 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             .session_source_path(&session)
             .to_string_lossy()
             .into_owned();
-        // The two frontiers the detail page shows: messages ingested, and how
-        // far Context processing has consumed them.
-        let ingested_message_sequence = db.ingested_message_sequence(&session_id)?;
-        let processed_message_sequence = db
-            .get_session_context(&session_id)?
-            .map(|c| c.processed_through_seq)
-            .unwrap_or(0);
         let cwd_usable = session
             .cwd
             .as_deref()
@@ -225,8 +214,6 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             session,
             message_stats,
             workspace_path: workspace_path.transpose()?,
-            ingested_message_sequence,
-            processed_message_sequence,
             source_status,
             can_resume,
             forked_from,

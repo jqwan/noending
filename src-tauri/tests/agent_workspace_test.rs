@@ -206,7 +206,7 @@ fn mora_template_seeds_only_the_guide_and_respects_edits_and_deletion() {
             .unwrap()
     };
     let template = mora();
-    let default_guide = include_str!("../src/agent/templates/AGENTS.md");
+    let default_guide = include_str!("../src/agent/templates/MORA.md");
     assert_eq!(
         template.input.documents.agents.as_deref(),
         Some(default_guide)
@@ -264,7 +264,11 @@ fn initial_mora_is_once_only_even_after_rename_archival_and_last_deletion() {
             .collect::<Vec<_>>(),
         ["agents"]
     );
-    assert!(!profile.files.agents.content.contains("任命"));
+    assert_eq!(
+        profile.files.agents.content,
+        include_str!("../src/agent/templates/MORA.md")
+    );
+    assert!(!profile.files.agents.content.contains("workspace_tools"));
     project::rename_project(f.db(), &f.home, &p.id, "用户命名").unwrap();
     project::set_project_archived(f.db(), &p.id, true).unwrap();
     prepare();
@@ -308,6 +312,10 @@ fn existing_profile_is_never_adopted_or_supplemented() {
             .unwrap();
         assert_eq!(retained.id, existing.id);
         assert_eq!(retained.files.agents.content, existing.files.agents.content);
+        assert_eq!(
+            retained.files.agents.content,
+            include_str!("../src/agent/templates/AGENTS.md")
+        );
     }
 }
 
@@ -427,43 +435,12 @@ fn archive_repair_fills_missing_files_and_preserves_existing_content() {
     );
 
     let custom_guide = "已有的自定义运行指南。\n";
-    let saved = agent::update_profile(
-        f.db(),
-        &f.home,
-        &profile.project.id,
-        profile.files.agents.revision.as_deref(),
-        serde_json::from_value(serde_json::json!({
-            "file": "agents",
-            "content": custom_guide,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved.agents.content, custom_guide);
-    assert!(agent::update_profile(
-        f.db(),
-        &f.home,
-        &profile.project.id,
-        profile.files.agents.revision.as_deref(),
-        agent::AgentPatch::Agents {
-            content: "过期指南".into()
-        },
-    )
-    .is_err());
-    for file in ["identity", "claude", "user", "soul", "peers", "heartbeat"] {
-        assert!(
-            serde_json::from_value::<agent::AgentPatch>(serde_json::json!({
-                "file": file,
-                "content": "不允许编辑的文件",
-            }))
-            .is_err()
-        );
-    }
+    std::fs::write(&guide, custom_guide).unwrap();
     std::fs::remove_file(&claude_entry).unwrap();
     let prepared = agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
     assert_guide_only(&root);
     assert_eq!(std::fs::read_to_string(&guide).unwrap(), custom_guide);
-    assert_eq!(prepared.agents.revision, saved.agents.revision);
+    assert_eq!(prepared.agents.content, custom_guide);
     std::fs::remove_file(&guide).unwrap();
     agent::prepare_profile_files(f.db(), &f.home, &profile.project.id).unwrap();
     assert_eq!(std::fs::read_to_string(&guide).unwrap(), guide_template);

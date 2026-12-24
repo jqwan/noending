@@ -2,14 +2,11 @@
 //!
 //! Ingestion is the AUTOMATIC half: AgentTool sources flow through the typed
 //! adapters, resolve against the logical Session graph, and land as messages,
-//! cursors and the fact generation. It NEVER calls AI and NEVER writes
-//! the session summary. Updating a summary requires a separate submission.
+//! cursors and the fact generation.
 //! Pinned end to end through `ingestion::ingest_session`, the one path
 //! reconcilers and launch preparation share.
 
-use noending::domain::{
-    AgentTool, Session, SessionContextFields, SessionMessageRole, SourceCursorUpdate,
-};
+use noending::domain::{AgentTool, Session, SessionMessageRole, SourceCursorUpdate};
 use noending::storage::{new_id, now, Db};
 use noending::{ingestion, lifecycle};
 use noending_lib as noending;
@@ -87,7 +84,7 @@ fn session_row(db: &Db, path: &std::path::Path) -> Session {
 }
 
 #[test]
-fn an_empty_replacement_generation_preserves_the_current_session_summary() {
+fn empty_replacement_advances_generation_and_retires_previous_history() {
     let db = open_db("empty-generation-context");
     let (session, _) = support::seed_conversation(
         &db,
@@ -99,23 +96,7 @@ fn an_empty_replacement_generation_preserves_the_current_session_summary() {
             "old transcript",
         )],
     );
-    let expected_summary = noending_lib::domain::Summary::single("summary of old transcript");
     let initial_generation = db.get_session_ingest_state(&session.id).unwrap().0;
-    db.tx(|tx| {
-        noending::storage::context_repo::commit_session_context_conn(
-            tx,
-            &session.id,
-            &SessionContextFields {
-                summary: expected_summary.clone(),
-                ..Default::default()
-            },
-            0,
-            initial_generation,
-            1,
-        )?;
-        Ok(())
-    })
-    .unwrap();
 
     db.commit_ingest(
         &session.id,
@@ -132,24 +113,15 @@ fn an_empty_replacement_generation_preserves_the_current_session_summary() {
     )
     .unwrap();
 
-    let view = noending::context::session_context_view(&db, &session.id).unwrap();
-    assert!(view.pending);
-    assert_eq!(view.revision, 1);
-    assert_eq!(view.processed_through_seq, 0);
-    assert_eq!(view.freshness.history_rewritten_sessions, 1);
-    assert_eq!(view.fields.as_ref().unwrap().summary, expected_summary);
-    assert_eq!(view.ingest_generation, initial_generation + 1);
+    assert_eq!(
+        db.get_session_ingest_state(&session.id).unwrap(),
+        (initial_generation + 1, 0)
+    );
+    assert!(db.message_projection_ids(&session.id).unwrap().is_empty());
 }
 
-fn count(db: &Db, table: &str) -> i64 {
-    db.read()
-        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-        .unwrap()
-}
-
-/// Ingestion writes facts independently of Context.
 #[test]
-fn ingestion_writes_facts_and_zero_context() {
+fn ingestion_persists_ordered_facts() {
     let dir = unique_dir("facts-only");
     let db = open_db("facts-only");
     let file = write_transcript(&dir, 3);
@@ -193,13 +165,6 @@ fn ingestion_writes_facts_and_zero_context() {
             .any(|h| h.kind == "message" && h.parent_id == s.id),
         "search indexing stays on"
     );
-
-    // The Context footprint is exactly zero: no AI call, no Context write.
-    assert_eq!(count(&db, "session_contexts"), 0, "zero Context writes");
-    assert!(
-        db.get_session_context(&s.id).unwrap().is_none(),
-        "no Session summary was ever generated"
-    );
 }
 
 /// Two logical sessions whose transcripts share the same message ids — a fork
@@ -238,8 +203,7 @@ fn sessions_sharing_message_ids_ingest_independently() {
 
 /// Re-scanning an unchanged source adds nothing: the session cursor already
 /// covers the file, so the same content is never stored twice.
-/// A source that grew between passes contributes exactly its new delta, and
-/// the fact generation still never moves a Context byte.
+/// A source that grew between passes contributes exactly its new delta.
 #[test]
 fn incremental_ingest_skips_an_unchanged_source_and_adds_only_the_append() {
     let dir = unique_dir("delta");
@@ -266,7 +230,6 @@ fn incremental_ingest_skips_an_unchanged_source_and_adds_only_the_append() {
         generation,
         "an append extends the current generation"
     );
-    assert_eq!(count(&db, "session_contexts"), 0);
 }
 
 /// Trash is a visibility filter, not an ingestion gate: a trashed Session keeps
@@ -299,7 +262,6 @@ fn per_session_refresh_still_ingests_source_appends_after_archive() {
             > cursor_before.byte_offset,
         "the session cursor advances exactly as it would for an active session"
     );
-    assert_eq!(count(&db, "session_contexts"), 0);
 }
 
 /// The Conversation reader: a preview is the TAIL of the conversation, and the

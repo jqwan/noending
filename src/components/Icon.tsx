@@ -6,6 +6,7 @@ const lockOutline = "M4.5 7.5h9A1.5 1.5 0 0 1 15 9v5A1.5 1.5 0 0 1 13.5 15.5h-9A
 const shieldOutline = "M9 2 15 4.5v4C15 12 12.7 14.5 9 16 5.3 14.5 3 12 3 8.5v-4Z";
 
 const paths = {
+  bulb: "M7 12.5h4c0-2.3 3-2.9 3-6a5 5 0 0 0-10 0c0 3.1 3 3.7 3 6ZM7.5 15h3M8.5 16.5h1",
   clock: "M9 16A7 7 0 1 0 9 2a7 7 0 0 0 0 14ZM9 5v4l3 2",
   bolt: "M10.5 2 3.5 10h5L7.5 16l7-9h-5Z",
   pulse: "M2 9h3l2.5-4.5 3 9L13 9h3",

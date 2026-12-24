@@ -233,7 +233,7 @@ fn project(root: &Path, tool: AgentTool, active: bool) -> Result<()> {
             let title = match skill.entry {
                 "tasks" => "任务协作",
                 "memory" => "回顾历史",
-                "extraction" => "提取摘要",
+                "ideas" => "记录想法",
                 _ => continue,
             };
             if let Err(err) = pi_prompt(root, skill.name, title, active && result.is_ok()) {

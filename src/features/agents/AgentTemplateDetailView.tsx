@@ -13,7 +13,7 @@ import type { AgentTemplate } from "../../types";
 import { ConfirmAction } from "../schedules/ScheduleForm";
 import AgentTemplateForm from "./AgentTemplateForm";
 import { agentTemplateCatalog, changeAgentTemplateCatalog } from "./agentTemplates";
-import { AgentMarkdown } from "./ProjectAgentSection";
+import { AgentMarkdown } from "./GuideSection";
 
 export default function AgentTemplateDetailView({ templateId, initialTitle }: {
   templateId: string;

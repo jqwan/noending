@@ -257,7 +257,6 @@ fn help_scopes_to_an_operation_and_rejects_unknown_paths() {
     for name in [
         "unknown",
         "task list",
-        "summary context",
         "agent self",
         "project list",
         "search",
@@ -269,8 +268,6 @@ fn help_scopes_to_an_operation_and_rejects_unknown_paths() {
         "session resume",
         "session list",
         "mailbox mark",
-        "extraction",
-        "extraction inputs",
     ] {
         assert!(help_for(
             &name

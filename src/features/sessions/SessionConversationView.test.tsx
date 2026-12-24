@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionConversationView from "./SessionConversationView";
 import SessionDetailView from "./SessionDetailView";
-import { sessionDetailCache, sessionContextCache } from "./sessionDetailCache";
+import { sessionDetailCache } from "./sessionDetailCache";
 import { viewState } from "../../hooks/useViewState";
 import { api } from "../../api";
 import type {
@@ -29,7 +29,6 @@ vi.mock("../../api", () => ({
     terminalList: vi.fn().mockResolvedValue([]),
     getToolStatus: vi.fn().mockResolvedValue({}),
     getSessionDetail: vi.fn(),
-    getSessionContext: vi.fn(),
     mailboxList: vi.fn(),
     getSessionMessages: vi.fn(),
     getSessionMessageContext: vi.fn(),
@@ -48,16 +47,13 @@ beforeEach(() => {
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   vi.mocked(api.terminalList).mockResolvedValue([]);
   vi.mocked(api.getToolStatus).mockResolvedValue({});
-  vi.mocked(api.getSessionContext).mockResolvedValue({ session_id: "me", fields: null, revision: 0, ingest_generation: 0,
-    processed_through_seq: 0, latest_message_seq: 0, updated_at: null, pending: false,
-    freshness: { refreshed_at: null, pending_messages: 0, history_rewritten_sessions: 0, unknown_coverage_sessions: 0, pending: false } });
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
-  viewState.clear(); localStorage.clear(); sessionDetailCache.clear(); sessionContextCache.clear();
+  viewState.clear(); localStorage.clear(); sessionDetailCache.clear();
 });
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  viewState.clear(); localStorage.clear(); sessionDetailCache.clear(); sessionContextCache.clear();
+  viewState.clear(); localStorage.clear(); sessionDetailCache.clear();
 });
 
 function session(id: string) {

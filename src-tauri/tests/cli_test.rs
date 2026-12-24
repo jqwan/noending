@@ -109,9 +109,33 @@ fn schema_rehearsal_neither_opens_a_home_nor_uses_terminal_rpc() {
     assert_eq!(changed["ok"], true);
     assert_eq!(changed["data"]["catalog"], data["catalog"]);
     assert_ne!(changed["data"]["result"], data["catalog"]);
+    let addition = run(&["add-table:ideas"]);
+    assert_eq!(addition["ok"], true);
+    assert!(addition["data"]["without_table"].is_string());
+    assert_ne!(addition["data"]["without_table"], data["catalog"]);
+    assert_eq!(addition["data"]["result"], data["catalog"]);
+    let combined = run(&["retire-session-summaries", "add-table:ideas"]);
+    assert_eq!(combined["ok"], true);
+    assert_eq!(combined["data"]["result"], data["catalog"]);
+    assert_ne!(
+        combined["data"]["before_retirement"],
+        run(&["retire-session-summaries"])["data"]["before_retirement"]
+    );
     assert_eq!(run(&[]), first);
     for args in [
         &["--home", "unused"][..],
+        &["add-table:ideas; DROP TABLE settings"],
+        &["add-table:missing_table"],
+        &["retire-session-summaries", "add-table:settings"],
+        &[
+            "retire-session-summaries",
+            "add-table:ideas",
+            "settings ADD COLUMN extra",
+        ],
+        &["add-table:search_index"],
+        &["add-table:search_index_data"],
+        &["add-table:session_schedules"],
+        &["add-table:ideas", "settings ADD COLUMN extra"],
         &["settings DROP COLUMN absent"],
         &["settings ADD COLUMN bad; COMMIT"],
     ] {
@@ -130,6 +154,9 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         let (success, guide) = f.run(Path::new(exe), &["guide", "tasks"]);
         assert!(success, "{guide}");
         assert_eq!(guide["data"]["body"], include_str!("../guides/tasks.md"));
+        let (success, ideas) = f.run(Path::new(exe), &["guide", "ideas"]);
+        assert!(success, "{ideas}");
+        assert_eq!(ideas["data"]["body"], include_str!("../guides/ideas.md"));
         let (success, error) = f.run(Path::new(exe), &["guide", "../AGENTS.md"]);
         assert!(!success);
         assert_eq!(error["error"]["code"], "invalid_arguments");
@@ -138,14 +165,13 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
         assert_eq!(status["data"]["connected"], true);
         assert_eq!(status["data"]["connector_revision"], 2);
         assert!(status["data"].get("api_revision").is_none());
-        assert!(status["data"]["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|capability| capability == "dispatch"));
+        let capabilities = status["data"]["capabilities"].as_array().unwrap();
+        for name in ["search", "dispatch", "freshness"] {
+            assert!(capabilities.iter().any(|c| c == name), "{name}");
+        }
+        assert!(!capabilities.iter().any(|c| c == "summary"));
         for args in [
-            &["summary", "--help"][..],
-            &["session", "messages", "x"],
+            &["session", "messages", "x"][..],
             &["agent", "self"],
             &["search", "--query", "x"],
             &["project", "list"],
@@ -155,8 +181,6 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
             &["wake", "pull", "--request-id", "a"],
             &["mailbox", "list"],
             &["request", "show", "a"],
-            &["extraction", "--help"][..],
-            &["--connection", "unused", "extraction", "inputs"],
             &["--connection", "unused", "status"],
         ] {
             let (success, error) = f.run(Path::new(exe), args);
@@ -166,7 +190,10 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
     }
     let mut client = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
     let mut desktop = Client::for_session(env!("CARGO_BIN_EXE_noending"), &f.home.root, "manager");
-    assert_eq!(client.ok("freshness", json!({}))["id"], "manager");
+    let freshness = client.ok("freshness", json!({}));
+    assert_eq!(freshness["id"], "manager");
+    assert_eq!(freshness["sessions"]["total"], 1);
+    assert!(freshness.get("summary").is_none());
     let content = "literal $() `text`\n中文 ' quotes";
     let args =
         json!({"title":content,"description":"clear","project_ids":[],"request_id":"task-process"});
@@ -627,9 +654,6 @@ exit 1
     let (success, availability) = run(&["runtime", "list"]);
     assert!(success, "{availability}");
     let items = availability["data"]["items"].as_array().unwrap();
-    assert!(items
-        .iter()
-        .all(|item| item.get("supports_extraction").is_none()));
     let codex = items.iter().find(|item| item["tool"] == "codex").unwrap();
     assert_eq!(codex["cli_available"], true);
     assert_eq!(codex["executable_path"], agent.to_str().unwrap());

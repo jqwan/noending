@@ -1,6 +1,6 @@
 interface:
   display_name: "任务协作"
-  short_description: "用 NoEnding 规划任务、安排并行执行、跟进回信和验收"
-  default_prompt: "$noending:ne-task 查看我负责的任务和待验收事项，先不派工。"
+  short_description: "组织其他会话分工协作，跟进到验收交付"
+  default_prompt: "$noending:ne-task 请组织其他会话协作完成我的需求。"
 policy:
   allow_implicit_invocation: false

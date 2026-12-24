@@ -120,8 +120,18 @@ pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<
 }
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let mut result = projection::read(db, session, name, args)?;
-    if name == "task_get" && session.is_some() && result["can_manage"] == true {
-        result["hint"] = hints::next(&result).into();
+    if session.is_some() {
+        match name {
+            "task_get" if result["can_manage"] == true => {
+                result["hint"] = hints::next(&result).into()
+            }
+            "task_list" if result["items"].as_array().is_some_and(Vec::is_empty) => {
+                if let Some(hint) = hints::empty_list(args) {
+                    result["hint"] = hint.into();
+                }
+            }
+            _ => {}
+        }
     }
     Ok(result)
 }

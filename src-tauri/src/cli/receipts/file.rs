@@ -1,4 +1,4 @@
-// File-scoped requests belong to remote API and delegation protocols.
+// File-scoped requests belong to the remote API.
 // They do not participate in the verified session request namespace.
 use super::*;
 use serde::{Deserialize, Serialize};

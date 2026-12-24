@@ -29,6 +29,14 @@ struct Entry {
     attempt: i64,
 }
 
+impl Entry {
+    // Every embedded recovery has a previous terminal. External callers
+    // keep their own process and only need the result in their inbox.
+    fn external_upgrade(&self) -> bool {
+        self.previous_terminal.is_none() && matches!(self.reason, Reason::Upgrade { .. })
+    }
+}
+
 fn select(state: ActivityState, upgrade: Option<Reason>) -> Option<Reason> {
     upgrade.or(match state {
         ActivityState::Working => Some(Reason::Working),
@@ -118,7 +126,11 @@ fn load_plan(db: &Db, retry: Option<&str>) -> Result<Vec<(String, Entry)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason)>) -> Result<()> {
+pub(super) fn save(
+    app: &AppHandle,
+    restore: bool,
+    upgrade: Option<(&crate::domain::Session, Option<&str>, Reason)>,
+) -> Result<()> {
     let registry = app.state::<TerminalRegistry>();
     let state = app.state::<AppState>();
     let mut next = Plan::new();
@@ -129,8 +141,10 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
             };
             let special = upgrade
                 .as_ref()
-                .filter(|(id, _)| *id == session)
-                .map(|(_, r)| r.clone());
+                .filter(|(s, terminal, _)| {
+                    s.id == session && *terminal == Some(t.terminal_id.as_str())
+                })
+                .map(|(_, _, r)| r.clone());
             let Some(reason) = select(t.activity.state, special) else {
                 continue;
             };
@@ -155,8 +169,30 @@ pub(super) fn save(app: &AppHandle, restore: bool, upgrade: Option<(&str, Reason
                 attempt: 0,
             });
         }
-        if upgrade.is_some_and(|(session, _)| !next.contains_key(session)) {
-            return Err(other("升级发起会话已关闭或切换。"));
+        if let Some((sender, terminal, reason)) = upgrade {
+            if let Some(id) = terminal {
+                if !next.get(&sender.id).is_some_and(|e| {
+                    e.previous_terminal.as_deref() == Some(id)
+                        && e.native == sender.root_native_session_id
+                        && e.tool == sender.agent.as_str()
+                        && e.reason == reason
+                }) {
+                    return Err(other("升级发起会话已关闭或切换。"));
+                }
+            } else {
+                next.insert(
+                    sender.id.clone(),
+                    Entry {
+                        id: crate::storage::new_id(),
+                        native: sender.root_native_session_id.clone(),
+                        previous_terminal: None,
+                        tool: sender.agent.as_str().into(),
+                        managed: false,
+                        reason,
+                        attempt: 0,
+                    },
+                );
+            }
         }
     }
     save_plan(&state.db, next)
@@ -177,7 +213,7 @@ fn body(reason: &Reason, build: &str) -> Option<String> {
                 "unverified"
             };
             Some(format!(
-                "升级结果 {status}，当前构建 {build}，目标构建 {expected}。核对安装结果、工作区和互联状态，向原委托会话回信。失败时报告原因，不重复安装。"
+                "升级结果 {status}，当前构建 {build}，目标构建 {expected}。核对安装结果、工作区和互联状态。受派时回复原信。失败时报告原因，不重复安装。"
             ))
         }
     }
@@ -209,7 +245,18 @@ fn claim(db: &Db, session: &str, entry: &mut Entry) -> Result<bool> {
         }
         if let Some(text) = notice {
             let key = format!("recovery:{}", entry.id);
-            crate::storage::mailbox::insert_notice(tx, session, &key, &text)?;
+            let (notice, _) = crate::storage::mailbox::insert_notice(tx, session, &key, &text)?;
+            if entry.external_upgrade() {
+                // Publish and finish atomically. A passive notice is visible
+                // to the connector but cannot start a second local writer.
+                tx.execute(
+                    "INSERT OR IGNORE INTO mailbox_reminder_progress(seq,disposition)
+                     SELECT seq,'passive' FROM mailbox_messages WHERE id=? AND read_at IS NULL",
+                    [notice],
+                )?;
+                tx.execute("DELETE FROM session_recovery WHERE operation_id=?", [&entry.id])?;
+                return Ok(false);
+            }
         }
         Ok(true)
     })?;
@@ -354,6 +401,7 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
     *active = Some(
         entries
             .iter()
+            .filter(|(_, e)| !e.external_upgrade())
             .map(|(s, e)| (s.clone(), e.managed))
             .collect(),
     );
@@ -365,6 +413,10 @@ pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
             let db = &app.state::<AppState>().db;
             let restore = |s: String, mut e: Entry| -> Result<()> {
                 if stopping(&app) {
+                    return Ok(());
+                }
+                if e.external_upgrade() {
+                    claim(db, &s, &mut e)?;
                     return Ok(());
                 }
                 let _permit = begin_terminal(Some(&app))?;
@@ -536,12 +588,75 @@ mod tests {
     }
 
     #[test]
+    fn external_upgrade_reports_once_without_claiming_an_embedded_terminal() {
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let path = std::path::PathBuf::from(db.read().path().unwrap());
+        let mut external = Entry {
+            id: crate::storage::new_id(),
+            native: "ns".into(),
+            previous_terminal: None,
+            tool: "codex".into(),
+            managed: false,
+            attempt: 0,
+            reason: Reason::Upgrade {
+                expected: service::build_id().to_owned(),
+                previous: "old".into(),
+            },
+        };
+        let mut working = external.clone();
+        working.id = crate::storage::new_id();
+        working.native = "nx".into();
+        working.reason = Reason::Working;
+        working.previous_terminal = Some("embedded".into());
+        save_plan(
+            &db,
+            Plan::from([("s".into(), external.clone()), ("x".into(), working)]),
+        )
+        .unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        let (session, mut entry) = load_plan(&db, None).unwrap().remove(0);
+        assert_eq!(session, "s");
+        assert!(entry.external_upgrade());
+        assert!(!claim(&db, &session, &mut entry).unwrap());
+        assert!(!claim(&db, &session, &mut external).unwrap());
+        let remaining = load_plan(&db, None).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, "x");
+        assert!(!remaining[0].1.external_upgrade());
+        assert!(failures(&db).unwrap().is_empty());
+        assert_eq!(db.mailbox_unread("s").unwrap(), 1);
+        let registry = TerminalRegistry::new(None);
+        registry.initialize_mailboxes(&db).unwrap();
+        registry.check_mailboxes(&db).unwrap();
+        assert!(!registry.has_live("s"));
+        assert_eq!(
+            crate::terminal::notifications::hint_candidates(&db, "s")
+                .unwrap()
+                .len(),
+            1
+        );
+        let result = crate::mailbox::receive::batch(&db, "s", "result").unwrap();
+        assert!(result["items"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("installed"));
+        assert_eq!(
+            crate::mailbox::receive::batch(&db, "s", "again").unwrap()["items"],
+            json!([])
+        );
+        assert!(crate::terminal::notifications::hint_candidates(&db, "s")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn managed_upgrade_uses_only_the_current_unread_notice() {
         let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
         let mut entry = Entry {
             id: crate::storage::new_id(),
             native: "ns".into(),
-            previous_terminal: None,
+            previous_terminal: Some("original".into()),
             tool: "codex".into(),
             managed: true,
             attempt: 0,

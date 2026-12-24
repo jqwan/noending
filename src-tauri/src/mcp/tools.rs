@@ -42,7 +42,7 @@ impl Spec {
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
                 "description": if name == "mailbox_receive" {
-                    "New ID per batch. Reuse only to retry that batch."
+                    "New ID per batch. Retry the same batch with its ID without processing letters twice."
                 } else {
                     "Generated if omitted. Reuse with identical arguments on retry."
                 }
@@ -129,22 +129,9 @@ struct AgentList {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Freshness {
-    /// Omit kind and id together for local database/source coverage.
+    /// Omit kind and id together to check the calling session.
     kind: Option<ObjectKind>,
     id: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum SummaryKind {
-    Session,
-}
-impl From<SummaryKind> for Kind {
-    fn from(kind: SummaryKind) -> Self {
-        match kind {
-            SummaryKind::Session => Self::Session,
-        }
-    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -270,70 +257,6 @@ struct Search {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Summary {
-    kind: SummaryKind,
-    id: String,
-    /// One-based item number; requires revision. Omit both to read the summary.
-    item: Option<usize>,
-    /// Stable summary item ID; use instead of item. Requires the current revision.
-    item_id: Option<String>,
-    revision: Option<i64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SummarySearch {
-    query: String,
-    kind: Option<SummaryKind>,
-    project: Option<String>,
-    #[serde(default)]
-    scope: Scope,
-    cursor: Option<String>,
-    #[serde(default = "list_limit")]
-    #[schemars(range(min = 1, max = 50))]
-    limit: usize,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExtractionContext {
-    kind: SummaryKind,
-    id: String,
-    #[serde(default = "update_mode")]
-    mode: crate::context::interactive::Mode,
-}
-fn update_mode() -> crate::context::interactive::Mode {
-    crate::context::interactive::Mode::Update
-}
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExtractionRead {
-    context_id: String,
-    input: String,
-    #[serde(default)]
-    cursor: usize,
-    #[serde(default = "read_limit")]
-    limit: usize,
-    query: Option<String>,
-}
-fn read_limit() -> usize {
-    8
-}
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExtractionSubmit {
-    /// Desktop delegation letter ID. Supply only on the final submission.
-    delegation: Option<String>,
-    /// Recipient session ID from that letter. Required with delegation.
-    from_session: Option<String>,
-    context_id: String,
-    /// Object with status completed, skipped (reason), or failed (error).
-    reply: serde_json::Map<String, Value>,
-    results: std::collections::HashMap<String, Value>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct SessionTerminals {
     session: Option<String>,
 }
@@ -350,7 +273,7 @@ struct NativeSession {
 pub(super) fn verified_identity() -> Spec {
     Spec::new(
         "session_identity",
-        "Return the current trusted desktop session's NoEnding session_id. Your own mailbox defaults to this identity.",
+        "Return the verified NoEnding session_id of the caller.",
         false,
         false,
         |_: Empty| Command::SessionControl {
@@ -385,15 +308,17 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
     crate::cli::task_space::operation(spec.tool.name.as_ref()).is_some()
         || matches!(
             spec.tool.name.as_ref(),
-            "agent_list"
+            "idea_list"
+                | "idea_get"
+                | "idea_create"
+                | "idea_update"
+                | "agent_list"
                 | "agent_get"
                 | "object_list"
                 | "object_get"
                 | "project_resolve"
                 | "session_search"
                 | "session_messages"
-                | "summary_get"
-                | "summary_search"
                 | "schedule_list"
                 | "schedule_get"
                 | "schedule_create"
@@ -406,9 +331,6 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "session_terminals"
                 | "freshness"
                 | "session_resolve"
-                | "summary_context"
-                | "summary_input"
-                | "summary_submit"
                 | "agent_health"
                 | "agent_session_status"
                 | "mailbox_peers"
@@ -432,7 +354,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
 // Opening mail changes its read state, but a repeated read is idempotent.
 // Avoid a request receipt containing the private body.
 fn mailbox_read_spec() -> Spec {
-    let mut spec = Spec::new("mailbox_read", "按完整信件 ID 读取单封正文。执行派工前确认 sender_authority.actionable=true。回信用 mailbox_reply。", false, false, Command::MailboxRead);
+    let mut spec = Spec::new("mailbox_read", "按完整信件 ID 读取正文并标读。执行派工前确认 sender_authority.actionable=true。回信用 mailbox_reply。", false, false, Command::MailboxRead);
     spec.tool.annotations = Some(
         ToolAnnotations::new()
             .read_only(false)
@@ -446,7 +368,7 @@ pub(super) fn catalog() -> Vec<Spec> {
     use crate::schedules::api::ScheduleCommand as Schedule;
     let mut specs=vec![
         Spec::new("status", "Read NoEnding Home, version and capabilities. Does not start the desktop app or synchronize.", false, false, |_: Empty| Command::Status),
-        Spec::new("freshness", "Read persisted source/session sync checks and summary coverage for an optional kind+id. pending_messages is null for rewritten or unknown history; zero only describes ingested messages. Does not scan or extract.", false, false, |p: Freshness| Command::Freshness {kind:p.kind.map(Into::into),id:p.id}),
+        Spec::new("freshness", "Read stored sync checks for the current session or a visible session/project. Does not scan or synchronize.", false, false, |p: Freshness| Command::Freshness {kind:p.kind.map(Into::into),id:p.id}),
         Spec::new("runtime_list", "Query local agent tool CLI availability. Does not verify login or model access.", false, false, |_: Empty| Command::RuntimeList),
         Spec::new("project_resolve", "Resolve an existing absolute directory to a registered project, without registration or synchronization. Always pass the target path explicitly.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
         Spec::new("session_resolve", "Resolve an exact agent tool and native session/thread ID to an ingested NoEnding Session, including archived sessions. Returns id (NoEnding ID), native_id and session metadata including project_id. Independent of the desktop app; does not scan, sync or launch. Returns not_found when absent from this Home. Use caller-provided native identity, never the MCP server's own session/environment or a rollout version ID. Only use the resolved id for NoEnding operations and from_session.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
@@ -458,7 +380,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("schedule_update","Replace your session prompt definition using the latest revision. Omitting frequency removes automatic delivery. Preserve user intent.",true,true,|p:crate::schedules::api::Update| Schedule::Update(p).command()),
         Spec::new("schedule_control","Pause, resume, trigger once or delete an ordinary prompt in this session using the latest revision. Trigger does not change the schedule. Use only as authorized by the user.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "List desktop terminals and exact identity revisions, lifecycle state and queue status. Requires the desktop app running on this Home; does not launch or send.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
-        Spec::new("upgrade_install","Embedded session only. Install a local NoEnding build under NoEndingReleases. Resumes working and waiting sessions. End this turn after staging. After resume call mailbox_receive, check the system letter against the running build and report back.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
+        Spec::new("upgrade_install","Install a local build under NoEndingReleases from a verified local session. Follow next after staging. Check the result via service_status and mailbox_receive.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
         Spec::new("session_resume", "Resume an ordinary session in a project linked to an active task you lead. Agents may also resume other ordinary sessions or their own siblings. Use the NoEnding session ID.", true, true, |p: Id| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id}}),
         Spec::new("agent_session_start", "Start a fresh session for your own active agent only. The host chooses the registered archive. Use request_id on retries.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
         Spec::new("session_start", "Start an ordinary session at an absolute registered directory. Ordinary callers must lead an active task linked to that project. Wait for binding before dispatching an instruction.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
@@ -472,23 +394,21 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Check binding by your original agent_session_start request ID in id.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check task leadership, dispatch, wake and launch support for this session, optionally one project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("mailbox_receive", "查收本会话待处理信件，items 含正文。from 为 system 或会话地址。有 dispatch_id 的派工已核验接单。按已有授权处理，reply_required=true 时用 mailbox_reply 回复结果或阻碍。因来信唤醒时，本地对话只用一句话说明处理状态，不复述信件或执行过程。用户主动查信、要求汇报或需用户决策时正常回答。more=true 时按 retry_after_ms（如有）等待，换新 request_id 续收。",true,false,|_: Empty| Command::MailboxReceive {}),
-        Spec::new("mailbox_peers", "contacts 列出可联系的远程会话，sent 列出本会话的远程投递记录。发新信取完整 address，回信用 mailbox_reply，reply_to 填原信 id。",false,false,|_: Empty| Command::MailboxPeers),
+        Spec::new("mailbox_receive", "查收待处理信件，items 含正文，按提示用 mailbox_reply。more=true 时按 retry_after_ms（如有）等待后换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::MailboxReceive {}),
+        Spec::new("mailbox_peers", "contacts 列出远程会话的完整 address，sent 列出本会话的远程投递记录。",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "列出信头，默认未读。state=pending_reply 查已读待回复。单封正文用 mailbox_read。",false,false,Command::MailboxList),
         mailbox_read_spec(),
         Spec::new("mailbox_send", "to 填本地会话 ID 或 workspace_read 查询 mailbox_peers 得到的完整 address。默认要求回复，仅通知时设 reply_required=false。",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "reply_to 填收件箱原信 id，默认无需再回复。追问设 reply_required=true。仅有效派工可填 feedback=review 或 blocked。远程 queued 仍待送达。",true,true,Command::MailboxReply),
+        Spec::new("mailbox_reply", "reply_to 填原信 id。仅追问设 reply_required=true。feedback 仅用于有效派工。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
         Spec::new("mailbox_wait", "等待未读信件，返回信头。可用 timeout_seconds 限时。批量查收用 mailbox_receive。",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read the newest page of stored session messages, ordered oldest to newest within the page. Pass only id and cursor for the next page. Use from/to for an inclusive ordinal range, query for matching snippets, or content_cursor to continue one long message. Does not synchronize source files.", false, false, |p: messages::Request| Command::Messages(p)),
-        Spec::new("summary_get", "Read a structured summary and its revision, or one item using item_id (preferred) or item plus revision. Does not trigger extraction.", false, false, |p: Summary| Command::Summary {kind:p.kind.into(),id:p.id,item:p.item,item_id:p.item_id,revision:p.revision}),
-        Spec::new("summary_search", "Search session summary items. Results include kind, object ID, item number and revision for summary_get.", false, false, |p: SummarySearch| Command::SearchSummaries {query:p.query,kind:p.kind.map(|k| Kind::from(k).name().to_owned()),project:p.project,scope:p.scope.name(),cursor:p.cursor,limit:p.limit}),
 
-        Spec::new("summary_context", "Query extraction scope for the current session to perform itself. mode update reads retained summaries and pending history; regenerate exposes full history. Returns context_id, requirements and scoped input names. No AgentTool or worker starts.", false, false, |p: ExtractionContext| Command::ExtractionContext {kind:p.kind.into(),id:p.id,mode:p.mode}),
-        Spec::new("summary_input", "Read scoped extraction input pages. Start at cursor 0 and follow next_cursor to end. Optional query searches messages and does not count as complete reading. Never mix contexts.", false, false, |p: ExtractionRead| Command::ReadExtraction {context_id:p.context_id,input:p.input,cursor:p.cursor,limit:p.limit,query:p.query}),
-        Spec::new("summary_submit", "Submit extraction produced by the calling session. Read all required scoped input first. results maps the session-ID key to {summary:{items:[...]}}. reply follows the extraction status protocol. Backend validates versions and reading coverage.", true, false, |p: ExtractionSubmit| Command::SubmitExtraction {context_id:p.context_id,delegation:p.delegation,from_session:p.from_session,submission:crate::context::summary::Submission {reply:Value::Object(p.reply),results:p.results}}),
-
+        Spec::new("idea_list","Search shared workspace ideas by query in title/body or project_id. Read a single idea with idea_get. Continue with next_cursor as after.", false,false,Command::IdeaList),
+        Spec::new("idea_get","Read a shared idea, its source and current revision. Ideas do not authorize work.",false,false,|p:Id|Command::IdeaGet{id:p.id}),
+        Spec::new("idea_create","Save an idea for later. Search first. Omit project_id for your ordinary project, use an empty string for no project. Title up to 200 characters, optional Markdown body up to 64 KiB. Visible to all sessions.",true,false,Command::IdeaCreate),
+        Spec::new("idea_update","Update a shared idea by id and revision. Prefer append for new evidence. Keep omitted fields. Read again on version_conflict.",true,false,Command::IdeaUpdate),
         Spec::new("request_get", "Check a write receipt after disconnect. Retry only with the original ID and arguments.", false, false, |p: Id| Command::Receipt {id:p.id}),
     ];
     specs.extend(crate::cli::task_space::OPERATIONS.iter().map(|op| {

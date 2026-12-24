@@ -30,23 +30,6 @@ pub async fn create_agent_profile(
     Ok(result)
 }
 #[tauri::command(rename_all = "snake_case")]
-pub async fn update_agent_profile(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    revision: Option<String>,
-    patch: AgentPatch,
-) -> Result<ProjectAgent> {
-    let home = home(&app)?;
-    let db = state.db.clone();
-    let result = run_on_blocking_worker(move || {
-        agent::update_profile(&db, &home, &id, revision.as_deref(), patch)
-    })
-    .await??;
-    changed(&app);
-    Ok(result)
-}
-#[tauri::command(rename_all = "snake_case")]
 pub async fn prepare_agent_files(
     app: AppHandle,
     state: State<'_, AppState>,

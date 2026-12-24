@@ -296,16 +296,18 @@ fn claude(roots: &Roots, dir: &str) -> Result<Option<tempfile::TempDir>> {
     }
     // Do not copy login material. Use links only within this tool's own
     // profile, never in a shared temporary directory.
-    for name in [
-        ".credentials.json",
-        "settings.json",
-        "settings.local.json",
-        "CLAUDE.md",
-        "CLAUDE.local.md",
-    ] {
+    for name in [".credentials.json", "settings.json", "settings.local.json"] {
         let src = root.join(name);
         if src.is_file() {
             fs::hard_link(src, base.join(name))?
+        }
+    }
+    // Guide edits publish by replacing a file. A hard link would leave the
+    // editor seeing multiple links for the duration of an embedded session.
+    for name in ["CLAUDE.md", "CLAUDE.local.md"] {
+        let src = root.join(name);
+        if src.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            fs::copy(src, base.join(name))?;
         }
     }
     Ok(Some(temp))
@@ -350,6 +352,7 @@ mod tests {
     fn only_explicit_same_directory_choices_cross_tool_boundaries() {
         let t = physical_tempdir();
         let r = roots(t.path());
+        fs::write(r.claude.join("CLAUDE.md"), "my global instructions").unwrap();
         let cwd = t.path().join("项目 with spaces");
         fs::create_dir_all(cwd.join("child")).unwrap();
         let dir = cwd.to_str().unwrap();
@@ -422,6 +425,16 @@ mod tests {
                                 config(&shadow.join(".claude.json")).unwrap()["projects"]
                                     [dir.replace('\\', "/")]["hasTrustDialogAccepted"],
                                 true
+                            );
+                            let guide = shadow.join("CLAUDE.md");
+                            assert_eq!(
+                                fs::read_to_string(&guide).unwrap(),
+                                "my global instructions"
+                            );
+                            fs::write(&guide, "session-only change").unwrap();
+                            assert_eq!(
+                                fs::read_to_string(r.claude.join("CLAUDE.md")).unwrap(),
+                                "my global instructions"
                             );
                             let page = shadow.join("projects/page");
                             fs::write(&page, "fixture").unwrap();

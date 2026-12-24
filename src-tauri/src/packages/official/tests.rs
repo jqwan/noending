@@ -30,10 +30,7 @@ fn startup_and_enable_restore_bundled_files_and_keep_custom_content() {
         assert_eq!(tool(&installed.id), Some(agent));
         let detail = detail(&db, &home, agent, &exe).unwrap();
         assert!(detail.entry.error.is_none());
-        assert_eq!(
-            detail.contents.skills,
-            ["ne-extract", "ne-recall", "ne-task"]
-        );
+        assert_eq!(detail.contents.skills, ["ne-idea", "ne-recall", "ne-task"]);
         let dir = bundle::Bundle::new(&home, agent, &exe).root();
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join("noending.json")).unwrap()).unwrap();
@@ -227,13 +224,64 @@ fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
     assert!(!bundle.root().join("skills/noending").exists());
     assert!(!tasks.join("references").exists());
     assert!(guide("noending").is_err());
+    assert!(guide("extraction").is_err());
+    let memory = guide("memory").unwrap();
+    let body = memory["body"].as_str().unwrap();
+    assert!(body.contains("freshness"));
+    assert!(!body.contains("summary_"));
     assert!(guide("index").unwrap()["body"]
         .as_str()
         .unwrap()
         .contains("mailbox_receive"));
     let index = guide("tasks").unwrap();
     assert_eq!(index["name"], "ne-task");
-    assert!(index["body"].as_str().unwrap().contains("task_list"));
+    for (name, intent, page, operations) in [
+        (
+            "ne-idea",
+            "留待以后",
+            "ideas",
+            &["idea_list", "idea_get", "idea_create", "idea_update"][..],
+        ),
+        (
+            "ne-task",
+            "其他会话",
+            "tasks",
+            &["task_list", "task_create", "task_assign"][..],
+        ),
+        (
+            "ne-recall",
+            "依据",
+            "memory",
+            &["session_search", "session_messages"][..],
+        ),
+    ] {
+        let dir = bundle.root().join("skills").join(name);
+        let skill = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+        let prompt = fs::read_to_string(dir.join("agents/openai.yaml")).unwrap();
+        let default = prompt
+            .lines()
+            .find(|l| l.trim_start().starts_with("default_prompt:"))
+            .unwrap();
+        let guide = guide(page).unwrap();
+        let flow = guide["body"].as_str().unwrap();
+        assert!(
+            skill.contains(intent)
+                && skill.contains(&format!(r#"workspace_tools {{"guide":"{page}"}}"#))
+        );
+        assert!(default.contains(&format!("$noending:{name}")));
+        for op in operations {
+            assert!(flow.contains(op), "{page} must explain {op}");
+            assert!(
+                !skill.contains(op) && !default.contains(op),
+                "{name} duplicates {op}"
+            );
+        }
+        assert!(!flow.contains(name), "{page} must work without a shortcut");
+        if name == "ne-task" {
+            assert!(default.contains("其他会话") && skill.contains("任务看板"));
+            assert!(!default.contains("先不派工") && !flow.contains("不自动建任务或派工"));
+        }
+    }
     for page in ["dispatch", "planning", "execution", "review", "handoff"] {
         assert!(!guide(page).unwrap()["body"]
             .as_str()

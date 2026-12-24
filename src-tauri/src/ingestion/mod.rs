@@ -1,10 +1,7 @@
 //! Session ingestion: discover sources → ensure Sessions → ingest changed
 //! sources.
 //!
-//! Ingestion is the AUTOMATIC half of the pipeline and it NEVER calls AI: it
-//! writes facts only (messages, the source cursor, the current-message
-//! projection and the fact generation). Context is written only by an explicit
-//! user action elsewhere.
+//! Only facts, source cursors, message order and fact generation are persisted.
 //!
 //! Invariants:
 //! - raw agent sources are never modified;
@@ -846,11 +843,8 @@ fn reconcile_source_inner<F: Fn(&Session)>(
 /// Re-ingest one source: read every session under its path from the beginning
 /// without changing persisted cursors before a successful commit. Unchanged messages keep their ids;
 /// a complete snapshot removes retired messages. Failed reads keep the old
-/// messages and cursor. Context content and Tracking are untouched.
-///
-/// A re-scan that finds the conversation rewritten, truncated or reordered raises
-/// the Session's fact generation (via the projection), which makes its Context
-/// pending again — without touching any Context itself.
+/// messages and cursor. Rewriting, truncating or reordering a conversation
+/// advances its fact generation through the projection.
 ///
 /// Deliberately passes the all-false "unchanged" predicate: a re-ingest WANTS to
 /// re-read every source, cursor match or not.

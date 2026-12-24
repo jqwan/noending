@@ -331,7 +331,7 @@ export default function SessionsView({ navigate, scope }: {
           onClose={() => { if (!archiveBusy) setArchiveSessionId(null); }}
         >
           <p style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
-            <b>{sessionDisplayTitle(archiveTarget.title)}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。搜索、同步和摘要更新保持可用。
+            <b>{sessionDisplayTitle(archiveTarget.title)}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。仍可同步和搜索历史消息。
           </p>
           <div className="card hairline" style={{ marginBottom: 12 }}>
             <p style={{ margin: 0 }}>运行工具 原始会话不会被删除，之后可以从已归档恢复。</p>
@@ -358,7 +358,7 @@ export default function SessionsView({ navigate, scope }: {
           </div>
           <p className="small" style={{ margin: "0 0 14px", maxWidth: "72ch" }}>
             每个会话都会删除 NoEnding 的本地副本；源文件不会被删除，所以源仍存在的会话
-            会在后续同步中作为<b>新会话</b>重新入库（新 id、无摘要）。
+            会在后续同步中作为<b>新会话</b>重新入库（新 ID）。
           </p>
           <DialogActions>
             <button className="btn" onClick={() => setBulkPurgeOpen(false)} disabled={bulkPurgeBusy}>取消</button>

@@ -13,9 +13,9 @@ use std::sync::OnceLock;
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
-    /// Omit for a compact list. Supply an exact name for its argument schema.
+    /// Exact operation name for its schema and via. Omit guide.
     name: Option<String>,
-    /// Read a guide on demand: index, tasks, execution, memory or extraction.
+    /// Guide page. Start with index, tasks, ideas or memory. Omit name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guide: Option<String>,
 }
@@ -55,9 +55,9 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","Discover tasks, projects, sessions, history, agents and schedules. Pass name for schema, guide=tasks for collaboration or guide=index for all guides. Results follow session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
+        Spec::new("workspace_tools","Discover tasks, ideas, projects, sessions, agents, history and schedules. Pass {} to list operations allowed by session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
         Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
-        Spec::new("workspace_write","Run an authorized change from workspace_tools. Keep request_id outside arguments.",true,true, |p:Invocation| wrap(Operation::Write(p))),
+        Spec::new("workspace_write","Run an authorized change from workspace_tools.",true,true, |p:Invocation| wrap(Operation::Write(p))),
     ]
 }
 
@@ -128,6 +128,12 @@ impl BridgeRequest {
                     )
                 })?;
             if !scope.allows(name) {
+                if name == "task_assign" && scope.can_lead {
+                    return Err(CliError::new(
+                        "permission_denied",
+                        "只有任务负责人可以派工。新需求查重后用 task_create 建任务和事项，再查询 task_assign。已有任务请先核对负责人。",
+                    ));
+                }
                 return Err(crate::cli::access::denied());
             }
             // Receiving and replying may also use the same
@@ -472,6 +478,11 @@ mod tests {
                 );
             }
         }
+        let err = resolve("workspace_tools", json!({"name":"task_assign"}), ordinary)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "permission_denied");
+        assert!(err.message.contains("task_create"));
         let request = json!({"name":"task_assign","arguments":{"task_id":"t","assignments":[{"item_id":"i","session_id":"s"}]},"request_id":"issue"});
         assert_eq!(
             resolve("workspace_write", request.clone(), ordinary)

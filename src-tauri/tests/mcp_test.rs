@@ -195,17 +195,32 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         entry("workspace_write")["annotations"]["openWorldHint"],
         true
     );
-    for (page, skill, action) in [
-        ("memory", "ne-recall", "summary_get"),
-        ("extraction", "ne-extract", "summary_submit"),
-    ] {
-        let result = manager.ok("workspace_tools", json!({"guide":page}));
-        assert_eq!(result["name"], skill);
-        assert!(result["body"].as_str().unwrap().contains(action));
-    }
+    let memory = manager.ok("workspace_tools", json!({"guide":"memory"}));
+    assert_eq!(memory["name"], "ne-recall");
+    let recall = memory["body"].as_str().unwrap();
+    assert!(recall.contains("session_messages") && recall.contains("session_search"));
+    assert!(!recall.contains("summary_"));
+    assert_eq!(
+        manager.call("workspace_tools", json!({"guide":"extraction"}))["error"]["code"],
+        "invalid_arguments"
+    );
     let guide = manager.ok("workspace_tools", json!({"guide":"tasks"}));
     assert_eq!(guide["name"], "ne-task");
-    assert!(guide["body"].as_str().unwrap().contains("dispatch"));
+    let flow = guide["body"].as_str().unwrap();
+    for step in [
+        "task_list",
+        "task_create",
+        "task_assign",
+        "dispatch",
+        "task_review",
+        "task_close",
+    ] {
+        assert!(flow.contains(step), "{step}");
+    }
+    let execution = manager.ok("workspace_tools", json!({"guide":"execution"}));
+    let worker = execution["body"].as_str().unwrap();
+    assert!(worker.contains("dispatch_id") && worker.contains("不另建任务"));
+    assert!(worker.contains("mailbox_reply") && worker.contains("request_get"));
     let dispatch = manager.ok("workspace_tools", json!({"guide":"dispatch"}));
     assert!(dispatch["body"].as_str().unwrap().contains("task_assign"));
     assert!(guide.get("pages").is_none());
@@ -214,7 +229,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|p| p == "access" || p == "mailbox" || p == "brief"));
+        .any(|p| p == "access" || p == "mailbox" || p == "brief" || p == "extraction"));
     assert_eq!(
         manager.call("workspace_tools", json!({"guide":"../access.json"}))["error"]["code"],
         "invalid_arguments"
@@ -241,8 +256,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         for name in [
             "agent_get",
             "agent_list",
-            "summary_get",
-            "summary_search",
+            "freshness",
             "object_list",
             "object_get",
             "project_resolve",
@@ -253,6 +267,25 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
                 deferred
                     .iter()
                     .any(|t| t["name"] == name && t["via"] == "workspace_read"),
+                "{name}"
+            );
+        }
+        for tool in deferred
+            .iter()
+            .chain(catalog["result"]["tools"].as_array().unwrap())
+        {
+            assert!(!tool["name"].as_str().unwrap().starts_with("summary_"));
+        }
+        for (via, name) in [
+            ("workspace_read", "summary_get"),
+            ("workspace_read", "summary_search"),
+            ("workspace_read", "summary_context"),
+            ("workspace_read", "summary_input"),
+            ("workspace_write", "summary_submit"),
+        ] {
+            assert_eq!(
+                manager.call(via, json!({"name":name}))["error"]["code"],
+                "tool_unavailable",
                 "{name}"
             );
         }
@@ -291,6 +324,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     );
     for name in [
         "service_stop",
+        "agent_publish",
         "workspace_read",
         "workspace_write",
         "workspace_tools",
@@ -1103,7 +1137,9 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     let note = send(false, "notice-1");
     let batch = recipient.ok("mailbox_receive", json!({"request_id":"questions"}));
     assert_eq!(batch["items"][0]["id"], question["message_id"]);
-    assert!(batch["hint"].as_str().unwrap().contains("mailbox_reply"));
+    let hint = batch["hint"].as_str().unwrap();
+    assert!(hint.contains("mailbox_reply") && hint.contains("reply_required=true"));
+    assert!(!hint.contains("feedback="));
     assert_eq!(batch["items"][0]["body"], "question");
     assert_eq!(batch["items"][1]["id"], note["message_id"]);
     assert_eq!(batch["items"][1]["reply_required"], false);
@@ -1258,111 +1294,6 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-#[test]
-fn current_session_extraction_uses_scoped_mcp_pages_and_commits_without_an_agent() {
-    let f = Fixture::new();
-
-    let db = Db::open(&f.home.db_path).unwrap();
-    let (session, _) = support::seed_conversation(
-        &db,
-        AgentTool::Codex,
-        "native",
-        &[support::parsed_message(
-            "m1",
-            noending_lib::domain::SessionMessageRole::User,
-            "MCP extraction",
-        )],
-    );
-    let id = session.id.as_str();
-    let _host = support::session_desktop(&f.home, &[id]);
-    let mut client = f.start_as(id);
-
-    let c = client.call(
-        "summary_context",
-        json!({"kind":"session","id":id,"mode":"regenerate"}),
-    );
-    assert_eq!(c["ok"], true, "{c}");
-    let cid = c["data"]["context_id"].as_str().unwrap();
-    let page = client.call(
-        "summary_input",
-        json!({"context_id":cid,"input":format!("session-{id}.jsonl")}),
-    );
-    assert_eq!(page["ok"], true, "{page}");
-    assert_eq!(page["data"]["end"], true);
-    assert!(page["data"]["records"]
-        .to_string()
-        .contains("MCP extraction"));
-
-    let out=client.call("summary_submit",json!({"context_id":cid,"reply":{"status":"completed"},"results":{format!("session-{id}"):{"summary":{"items":[{"title":"MCP goal","description":"Goal","details":[]}]}}}}));
-    assert_eq!(out["ok"], true, "{out}");
-    let summary = client.call("summary_get", json!({"kind":"session","id":id}));
-    assert_eq!(summary["data"]["freshness"]["pending_messages"], 0);
-    assert_eq!(summary["data"]["processed_through_seq"], 1);
-    assert_eq!(summary["data"]["summary"]["items"][0]["title"], "MCP goal");
-    // All summary entry points must reject unsupported kinds before lookup.
-    for (tool, args) in [
-        ("summary_context", json!({"kind":"task","id":id})),
-        ("summary_get", json!({"kind":"task","id":id})),
-        ("summary_search", json!({"kind":"task","query":"MCP goal"})),
-    ] {
-        assert_eq!(
-            client.call(tool, args)["error"]["code"],
-            "invalid_arguments",
-            "{tool}"
-        );
-    }
-}
-
-#[test]
-fn agent_extracts_a_named_session_only_with_its_own_verified_context() {
-    let f = Fixture::new();
-    let db = Db::open(&f.home.db_path).unwrap();
-    support::workspace_manager(&db, &f.home, "writer");
-    let directory = f.root.join("ordinary");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = support::register_directory(&db, &f.home, &directory);
-    let (target, _) = support::seed_conversation(
-        &db,
-        AgentTool::Codex,
-        "selected",
-        &[support::parsed_message(
-            "m1",
-            noending_lib::domain::SessionMessageRole::User,
-            "selected input",
-        )],
-    );
-    let id = target.id.as_str();
-    db.write()
-        .execute(
-            "UPDATE sessions SET workspace_path_id=?1,cwd=?2 WHERE id=?3",
-            rusqlite::params![path.id, path.canonical_path, id],
-        )
-        .unwrap();
-    let _host = support::session_desktop(&f.home, &["writer", id]);
-    let mut agent = f.start_as("writer");
-    let mut owner = f.start_as(id);
-    let ctx = agent.ok(
-        "summary_context",
-        json!({"kind":"session","id":id,"mode":"update"}),
-    );
-    let input = json!({"context_id":ctx["context_id"],"input":ctx["inputs"][0]["name"],"cursor":0});
-    assert_eq!(owner.call("summary_input", input.clone())["ok"], false);
-    assert_eq!(
-        owner.call("summary_context", json!({"kind":"session","id":"writer"}))["ok"],
-        false
-    );
-    let page = agent.ok("summary_input", input);
-    assert!(page["records"].to_string().contains("selected input"));
-    assert_eq!(page["end"], true);
-    let key = ctx["result_key"].as_str().unwrap();
-    assert_eq!(key, format!("session-{id}"));
-    agent.ok("summary_submit",json!({"context_id":ctx["context_id"],"reply":{"status":"completed"},
-        "results":{(key):{"summary":{"items":[{"title":"selected summary","description":"verified","details":[]}]}}}}));
-    let result = owner.ok("summary_get", json!({"kind":"session","id":id}));
-    assert_eq!(result["summary"]["items"][0]["title"], "selected summary");
-    assert_eq!(result["processed_through_seq"], 1);
 }
 
 #[test]
@@ -2138,6 +2069,57 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
 }
 
 #[test]
+fn ordinary_session_starts_collaboration_from_an_empty_project() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    let directory = f.root.join("project");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = support::register_directory(&db, &f.home, &directory);
+    for actor in ["developer", "reviewer"] {
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
+          VALUES(?1,'codex',?1,'jsonl',?1,?2,?3)",rusqlite::params![actor,path.id,path.canonical_path]).unwrap();
+    }
+    let _host = support::session_desktop(&f.home, &["developer", "reviewer"]);
+    let mut lead = f.start_as("developer");
+    let mut peer = f.start_as("reviewer");
+    let list = json!({"project_id":path.project_id});
+    let empty = lead.ok("task_list", list.clone());
+    assert_eq!(empty["items"], json!([]));
+    assert!(empty["hint"].as_str().unwrap().contains("task_create"));
+    let lookup = json!({"name":"task_assign"});
+    assert_eq!(
+        lead.call("workspace_tools", lookup.clone())["error"]["code"],
+        "permission_denied"
+    );
+    let task = lead.ok(
+        "task_create",
+        json!({
+            "title":"空白页重试","description":"无数据时显示空状态并允许重试",
+            "items":[{"title":"实现空状态"},{"title":"独立复核重试行为"}]
+        }),
+    );
+    assert_eq!(
+        lead.ok("workspace_tools", lookup)["tool"]["via"],
+        "workspace_write"
+    );
+    let batch = lead.ok(
+        "task_assign",
+        json!({"task_id":task["task_id"],"assignments":[{
+            "item_id":task["items"][1]["item_id"],"session_id":"reviewer"
+        }]}),
+    );
+    assert_eq!(batch["assignments"][0]["delivery"], "queued");
+    let personal = peer.ok("task_list", json!({"mine":true}));
+    assert_eq!(personal["items"], json!([]));
+    assert!(personal["hint"].as_str().unwrap().contains("mine"));
+    let shared = peer.ok("task_list", list);
+    assert_eq!(shared["items"].as_array().unwrap().len(), 1);
+    assert_eq!(shared["items"][0]["id"], task["task_id"]);
+    assert_eq!(shared["items"][0]["lead_session_id"], "developer");
+    assert_eq!(shared["items"][0]["can_manage"], false);
+}
+
+#[test]
 fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
@@ -2361,4 +2343,96 @@ fn mcp_requires_full_letter_ids_for_read_and_reply_even_when_prefixes_match() {
         assert_eq!(uuid::Uuid::parse_str(id).unwrap().to_string(), id);
     }
     reader.finish();
+}
+
+#[test]
+fn library_is_shared_but_its_source_and_revisions_are_verified() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "manager");
+    let directory = f.root.join("project");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = support::register_directory(&db, &f.home, &directory);
+    db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd,title)
+      VALUES('worker','codex','worker','jsonl','worker',?1,?2,'private-title')",rusqlite::params![path.id,path.canonical_path]).unwrap();
+    let _host = support::session_desktop(&f.home, &["manager", "worker"]);
+    let mut manager = f.start_as("manager");
+    let mut worker = f.start_as("worker");
+    let catalog = worker.ok("workspace_tools", json!({}));
+    let guide = worker.ok("workspace_tools", json!({"guide":"ideas"}));
+    assert_eq!(guide["name"], "ne-idea");
+    for op in ["idea_list", "idea_get", "idea_create", "idea_update"] {
+        assert!(guide["body"].as_str().unwrap().contains(op));
+        assert!(catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == op));
+    }
+    assert!(!catalog.to_string().contains("idea_delete"));
+    let anonymous = f.start().request(
+        "tools/call",
+        json!({"name":"workspace_read","arguments":{"name":"idea_list","arguments":{}}}),
+    );
+    assert_eq!(anonymous["error"]["code"], -32602);
+    let create = json!({"title":"  Git 工作树 ","request_id":"record-one"});
+    assert_eq!(
+        worker.call(
+            "idea_create",
+            json!({"title":"x","source_session_id":"manager"})
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+    let created = worker.ok("idea_create", create.clone());
+    assert_eq!(worker.ok("idea_create", create), created);
+    let id = &created["id"];
+    let original = manager.ok("idea_get", json!({"id":id}));
+    assert_eq!(original["title"], "Git 工作树");
+    assert_eq!(original["body"], "");
+    assert_eq!(original["source_session_id"], "worker");
+    assert!(!original.to_string().contains("private-title"));
+    assert_eq!(original["project_id"], path.project_id);
+    let append = json!({"id":id,"append":"避免并发覆盖","revision":original["revision"],"request_id":"evidence"});
+    let result = manager.ok("idea_update", append.clone());
+    assert_eq!(result["revision"], 2);
+    assert_eq!(manager.ok("idea_update", append), result);
+    assert_eq!(
+        worker.call("idea_update", json!({"id":id,"revision":1,"title":"old"}))["error"]["code"],
+        "version_conflict"
+    );
+    let changed = worker.ok("idea_get", json!({"id":id}));
+    assert_eq!(changed["source_session_id"], "worker");
+    assert_eq!(changed["body"], "避免并发覆盖");
+    let hits = manager.ok(
+        "idea_list",
+        json!({"project_id":path.project_id,"query":"并发"}),
+    );
+    assert_eq!(hits["items"].as_array().unwrap().len(), 1);
+    assert_eq!(hits["items"][0]["id"], *id);
+    assert!(hits["items"][0].get("body").is_none());
+    assert_eq!(
+        worker.call("idea_create", json!({"title":"bad","project_id":"missing"}))["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        worker.call("idea_create", json!({"title":"  "}))["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        worker.call(
+            "idea_create",
+            json!({"title":"Changed","request_id":"record-one"})
+        )["error"]["code"],
+        "request_conflict"
+    );
+    let other = worker.ok("idea_create", json!({"title":"No project","project_id":""}));
+    assert_eq!(
+        worker.ok("idea_get", json!({"id":other["id"]}))["project_id"],
+        Value::Null
+    );
+    assert_eq!(worker.ok("idea_list", json!({"limit":1}))["next_cursor"], 1);
+    assert_eq!(
+        manager.ok("idea_list", json!({"after":1}))["items"][0]["id"],
+        *id
+    );
 }

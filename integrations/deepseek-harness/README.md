@@ -6,6 +6,8 @@ NoEnding 在桌面 profile 中安装 `session-bridge.mjs`，并在 `profiles/des
 
 Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEnding 核验官方桌面应用、后台进程、连接器及其通信两端，再按当前会话的权限执行操作。查阅直接使用当前会话。发信只需提供收件人的 NoEnding 会话 ID 和正文。旧版曾关闭的桌面会话授权会自动启用，已单独撤权的会话仍会被拒绝。
 
+连接器的操作入口指引只在 `noending_workspace_tools` 说明中显示一次。外层工具名带 `noending_` 前缀，指南名和内部操作名不变。
+
 当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示为 `📩`，请用 `noending_mailbox_receive` 和新的 `request_id` 查收。提示本身不含正文，查收后返回正文并标读。
 
 | 工具 | 用法 |

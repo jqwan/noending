@@ -75,30 +75,9 @@ impl Db {
             if duplicates.is_empty() {
                 return Ok(());
             }
-            let mut combined: Option<(Summary, i64)> = tx.query_row(
-                "SELECT summary,revision FROM session_contexts WHERE session_id=?1",
-                [&session.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
-            let mut summary_changed = false;
             for id in duplicates {
                 if id == session.id {
                     continue;
-                }
-                let summary: Option<(Summary, i64)> = tx.query_row(
-                    "SELECT summary,revision FROM session_contexts WHERE session_id=?1",
-                    [&id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                ).optional()?;
-                if let Some((summary, revision)) = summary {
-                    let (target, version) = combined.get_or_insert_with(|| (Summary::default(), 0));
-                    *version = (*version).max(revision);
-                    for item in summary.items {
-                        if !target.items.contains(&item) {
-                            target.items.push(item);
-                        }
-                    }
-                    summary_changed = true;
                 }
                 // Genuine forks of a historical source version still belong
                 // to this thread, not to the absorbed physical-file record.
@@ -107,20 +86,6 @@ impl Db {
                     params![session.id, id],
                 )?;
                 session_lifecycle::purge_session_data_conn(tx, &id)?;
-            }
-            if summary_changed {
-                if let Some((summary, revision)) = combined {
-                    tx.execute(
-                        "INSERT INTO session_contexts(
-                            session_id,summary,revision,ingest_generation,processed_through_seq,updated_at,refreshed_at
-                         ) VALUES(?1,?2,?3,?4,0,?5,NULL)
-                         ON CONFLICT(session_id) DO UPDATE SET
-                            summary=excluded.summary,revision=excluded.revision,
-                            ingest_generation=excluded.ingest_generation,processed_through_seq=0,
-                            updated_at=excluded.updated_at,refreshed_at=NULL",
-                        params![session.id, summary, revision + 1, session.fact_generation, now()],
-                    )?;
-                }
             }
             index_session_conn(tx, &session.id)?;
             Ok(())

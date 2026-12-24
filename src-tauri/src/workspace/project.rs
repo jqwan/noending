@@ -1130,6 +1130,10 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         project_link_changed(conn, task)?;
     }
     conn.execute("INSERT OR IGNORE INTO workstream_projects(workstream_id,project_id) SELECT workstream_id,?1 FROM workstream_projects WHERE project_id=?2",rusqlite::params![survivor.id,loser.id])?;
+    conn.execute(
+        "UPDATE ideas SET project_id=?1, revision=revision+1 WHERE project_id=?2",
+        rusqlite::params![survivor.id, loser.id],
+    )?;
     // Preserve the canonical Git owner's lifecycle during identity merges.
     delete_merged_project_conn(conn, &loser.id)?;
     record_project_merge_conn(conn, &loser.id, &survivor.id)?;

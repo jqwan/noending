@@ -26,8 +26,6 @@ fn session_lists_keep_old_rows_without_loading_source_metadata_and_counts_are_co
             }
             Ok(())
         }).unwrap();
-        let expected_summary = noending_lib::domain::Summary::single("仅详情显示的摘要");
-        db.write().execute("INSERT INTO session_contexts(session_id,summary,updated_at) VALUES('s0628',?1,'now')", [&expected_summary]).unwrap();
         let rows = db
             .list_session_items(SessionFilter::default(), None)
             .unwrap();
@@ -39,15 +37,6 @@ fn session_lists_keep_old_rows_without_loading_source_metadata_and_counts_are_co
             "old/pinned identities stay available to the sidebar"
         );
         let json = serde_json::to_value(&rows[0]).unwrap();
-        assert!(!json.to_string().contains("仅详情显示的摘要"));
-        assert_eq!(
-            db.get_session_context("s0628")
-                .unwrap()
-                .unwrap()
-                .fields
-                .summary,
-            expected_summary
-        );
         assert_eq!(json["root_native_session_id"], "s0628");
         assert_eq!(json["latest_message_seq"], 0);
         for field in [

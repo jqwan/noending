@@ -3914,8 +3914,7 @@ mod tests {
         }
     }
 
-    const EXPECTED_MANUAL_MAIL_REMINDER: &str =
-        "用 NoEnding 查收未读信件，核对来源，按已有授权处理。";
+    const EXPECTED_MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源并处理。";
 
     #[test]
     fn pi_late_startup_cannot_clear_a_live_turn_or_rebind() {

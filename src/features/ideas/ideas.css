@@ -1,0 +1,7 @@
+.idea-preview {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.idea-body { overflow-wrap: anywhere; }

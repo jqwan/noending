@@ -1,6 +1,6 @@
 //! The archive files are the source of the content shown in the project.
-use super::{preset, AgentFile, AgentPatch, AgentTemplateDocuments, ProjectAgent};
-use crate::error::{other, AppError, Result};
+use super::{preset, AgentFile, AgentTemplateDocuments, ProjectAgent};
+use crate::error::{other, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
@@ -11,8 +11,8 @@ use std::{
 use preset::GUIDE_NAME as AGENTS;
 const CLAUDE: &str = "CLAUDE.md";
 pub(super) const STANDARD_ENTRY: &str = include_str!("templates/AGENTS.md");
-pub(super) fn initialize(root: &Path, guide: Option<&str>) -> Result<()> {
-    create_missing_document(root, AGENTS, guide.unwrap_or(STANDARD_ENTRY))?;
+pub(super) fn initialize(root: &Path, guide: &str) -> Result<()> {
+    create_missing_document(root, AGENTS, guide)?;
     create_missing_document(root, CLAUDE, "@AGENTS.md\n")
 }
 
@@ -22,8 +22,9 @@ pub(super) fn record_created_defaults(
     tx: &rusqlite::Transaction<'_>,
     id: uuid::Uuid,
     documents: &AgentTemplateDocuments,
+    default: &str,
 ) -> Result<()> {
-    let desired = preset::fingerprint(STANDARD_ENTRY);
+    let desired = preset::fingerprint(default);
     let installed = if documents
         .agents
         .as_deref()
@@ -41,12 +42,13 @@ pub(super) fn record_created_defaults(
 }
 
 pub(super) fn refresh_defaults(db: &crate::storage::Db, id: uuid::Uuid, root: &Path) -> Result<()> {
-    initialize(root, None)?;
+    let guide = preset::profile_guide(db, id)?;
+    initialize(root, guide)?;
     let Some((text, revision)) = read_document(root, AGENTS)? else {
         return Ok(());
     };
-    preset::refresh(db, id, &text, STANDARD_ENTRY, || {
-        save_document(root, AGENTS, &revision, STANDARD_ENTRY)
+    preset::refresh(db, id, &text, guide, || {
+        save_document(root, AGENTS, &revision, guide)
     })
 }
 
@@ -76,7 +78,7 @@ pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
-        Ok(metadata) if !metadata.is_dir() => return Err(other("智能体档案目录不可用")),
+        Ok(metadata) if !metadata.is_dir() => return Err(other("文件所在目录不可用")),
         Ok(_) => {}
     }
     match fs::symlink_metadata(&path) {
@@ -85,7 +87,20 @@ pub(super) fn read_document_bytes(root: &Path, name: &str) -> Result<Option<(Vec
         Ok(metadata) if !metadata.is_file() => return Err(other(format!("{name} 必须是普通文件"))),
         Ok(_) => {}
     }
-    let instructions = fs::read(&path)?;
+    // Project and global guides may live in externally managed directories.
+    // Check the actual open handle too, including hard links and swapped files.
+    use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt, OpenOptionsSyncExt};
+    use std::io::Read;
+    let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let mut file = directory.open_with(name, &options)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(other(format!("{name} 必须是独立的普通文件")));
+    }
+    let mut instructions = Vec::new();
+    file.read_to_end(&mut instructions)?;
     let revision = document_hash(&instructions);
     Ok(Some((instructions, revision)))
 }
@@ -108,7 +123,7 @@ pub fn inspect(root: &Path) -> ProjectAgent {
     }
 }
 
-fn inspect_document(root: &Path, name: &str) -> AgentFile {
+pub(super) fn inspect_document(root: &Path, name: &str) -> AgentFile {
     match read_document(root, name) {
         Ok(Some((content, revision))) => AgentFile {
             content,
@@ -177,17 +192,6 @@ pub(crate) fn write_document(
             let _ = fs::remove_file(staged);
             Ok(result?)
         }
-    }
-}
-
-pub(super) fn save(root: &Path, revision: Option<&str>, patch: AgentPatch) -> Result<()> {
-    let AgentPatch::Agents { content } = patch;
-    let name = AGENTS;
-    match write_document(root, name, revision, &content) {
-        Err(AppError::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
-            Err(other(format!("{name} 已变化，请重新读取")))
-        }
-        result => result,
     }
 }
 

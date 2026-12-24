@@ -437,52 +437,6 @@ pub struct SessionMessage {
     pub source_identity_hash: String,
 }
 
-/// A system-derived structured summary. Extra fields are rejected at the model
-/// boundary; revisions and processing positions remain backend-owned.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct SessionContextFields {
-    pub summary: super::Summary,
-}
-
-/// The current Session Context plus its CAS/frontier state. No row means the
-/// Session has never had a summary generated.
-#[derive(Debug, Clone, Serialize)]
-pub struct SessionContextRecord {
-    pub session_id: Id,
-    pub fields: SessionContextFields,
-    /// CAS guard: a committed update writes `revision + 1`.
-    pub revision: i64,
-    /// The fact generation of the last inspected message projection.
-    pub ingest_generation: i64,
-    /// How far into the current-message projection this summary consumed.
-    pub processed_through_seq: i64,
-    pub updated_at: String,
-}
-
-/// Successful outcomes of a session summary submission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextUpdateStatus {
-    /// Everything the snapshot covered was written.
-    Updated,
-    /// The snapshot contains no pending changes.
-    NoChange,
-    /// Materials were inspected and contained no meaningful summary update.
-    Skipped,
-}
-
-/// Session summary failures mapped to CLI and MCP error codes.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "message")]
-pub enum ContextUpdateError {
-    /// The submitting session explicitly reported a failure.
-    ModelCallFailed(String),
-    /// The submission did not satisfy the result contract.
-    InvalidOutput(String),
-    /// The snapshot changed before submission.
-    ConcurrencyConflict(String),
-}
-
 /// Adapter's strict verdict about one member's source. The semantics
 /// are load-bearing for permanent deletion:
 ///

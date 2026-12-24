@@ -20,6 +20,13 @@ it("opens the existing primary pages", () => {
   }
 });
 
+it("opens ideas from the library rail entry", () => {
+  const navigate = vi.fn();
+  render(<NavigationRail route={{ view: "sessions" }} navigate={navigate} />);
+  fireEvent.click(screen.getByRole("button", { name: "资料库" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "templates", tab: "ideas" });
+});
+
 it("highlights the section that owns the route and returns to its board when clicked", () => {
   const cases: [Route, string, Route][] = [
     [{ view: "terminal", terminalId: "t1" }, "会话", { view: "sessions" }],
@@ -27,8 +34,9 @@ it("highlights the section that owns the route and returns to its board when cli
     [{ view: "workstream", workstreamId: "w1" }, "任务", { view: "workstreams" }],
     [{ view: "project", projectId: "p1" }, "项目", { view: "projects" }],
     [{ view: "project", projectId: "p1", fromAgents: true }, "智能体", { view: "projects", agentOnly: true }],
-    [{ view: "agent-template", templateId: "review" }, "模板", { view: "templates", tab: "agent-templates" }],
-    [{ view: "schedule-template", templateId: "daily-check" }, "模板", { view: "templates", tab: "schedule-templates" }],
+    [{ view: "idea", ideaId: "note" }, "资料库", { view: "templates", tab: "ideas" }],
+    [{ view: "agent-template", templateId: "review" }, "资料库", { view: "templates", tab: "agent-templates" }],
+    [{ view: "schedule-template", templateId: "daily-check" }, "资料库", { view: "templates", tab: "schedule-templates" }],
     [{ view: "skill", resourceId: "skill1" }, "技能", { view: "skills" }],
     [{ view: "settings" }, "设置", { view: "settings" }],
   ];

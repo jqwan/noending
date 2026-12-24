@@ -1,9 +1,8 @@
 //! Session Launcher — New / Resume flows (技术实现).
 //!
 //! Resume: starts the agent tool in the Session's own directory. Neither flow
-//! synchronizes or injects Context: a launch carries only launch facts (agent tool,
+//! synchronizes history. A launch carries only launch facts (agent tool,
 //! cwd, runtime) and an optional first user turn for New.
-//! Context is consumed on demand from the Session / Workstream pages.
 //!
 //! Working directory: every launch resolves
 //! its directory through `resolve_new_cwd` / `resolve_resume_cwd`, which read

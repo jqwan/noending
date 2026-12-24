@@ -164,9 +164,6 @@ impl Access {
     pub(crate) fn base_session_access(&self, id: &str) -> bool {
         self.session_read(id)
     }
-    pub(crate) fn summary_read(&self, kind: Kind, id: &str) -> bool {
-        kind == Kind::Session && self.session_read(id)
-    }
     pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
         match kind {
             Kind::Project => &self.projects,
@@ -184,10 +181,9 @@ impl Access {
             Err(denied())
         }
     }
-    pub(crate) fn check_read(&self, home: &NoEndingHome, command: &Command) -> CliResult<()> {
+    pub(crate) fn check_read(&self, command: &Command) -> CliResult<()> {
         let allowed = match command {
             Command::Show { kind, id } => self.scoped_ids(*kind).contains(id),
-            Command::Summary { kind, id, .. } => self.summary_read(*kind, id),
             Command::Messages(r) => self.session_read(&r.id),
             Command::Freshness {
                 kind: Some(kind),
@@ -197,21 +193,8 @@ impl Access {
                 kind: None,
                 id: None,
             } => true, // Defaults to the caller in Service.
-            Command::ExtractionContext { kind, id, .. } => self.can_extract(*kind, id),
-            Command::ReadExtraction { context_id, .. }
-            | Command::SubmitExtraction { context_id, .. } => {
-                return crate::context::interactive::check_access(home, context_id, self);
-            }
             _ => true, // Other command families are checked by the service's mutation policy.
         };
         self.require(allowed)
-    }
-    pub(crate) fn can_extract(&self, kind: Kind, id: &str) -> bool {
-        self.active_session
-            && match kind {
-                Kind::Project => false,
-                Kind::Session => self.session_read(id) && (self.active_agent || id == self.session),
-                Kind::Task => false,
-            }
     }
 }

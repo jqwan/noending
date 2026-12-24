@@ -43,6 +43,7 @@ pub(crate) mod archive_paths;
 pub(crate) mod dispatch;
 pub mod files;
 pub mod home;
+pub(crate) mod ideas;
 pub mod identity;
 pub(crate) mod linked_tasks;
 pub mod probe;

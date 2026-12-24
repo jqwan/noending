@@ -24,13 +24,14 @@ vi.mock("../../api", () => ({
     disableSkillProjects: vi.fn(),
     listProjectCards: vi.fn(),
     listSessions: vi.fn(),
-    sendSummaryDelegation: vi.fn(),
     taskWrite: vi.fn(),
     renameProject: vi.fn(),
     cleanMissingProjectPaths: vi.fn(),
     getToolStatus: vi.fn(),
     continueSessionDesktop: vi.fn(),
-    updateAgentProfile: vi.fn(),
+    listGuideFiles: vi.fn().mockResolvedValue([]),
+    applyGuideTemplate: vi.fn(),
+    revealGuideFile: vi.fn().mockResolvedValue(undefined),
     listAgentTemplates: vi.fn(),
     prepareAgentFiles: vi.fn(),
     saveSessionSchedule: vi.fn(),
@@ -66,6 +67,8 @@ beforeEach(() => {
   clearReadResources();
   clearProjectDetailCache();
   navigate.mockReset();
+  vi.mocked(api.listGuideFiles).mockReset().mockResolvedValue([]);
+  vi.mocked(api.applyGuideTemplate).mockReset();
   vi.mocked(api.getOperationStatus).mockReset().mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockReset().mockImplementation(async ids => Object.fromEntries(
     ids.map(id => [id, { available: true, reason: null }]),
@@ -76,7 +79,6 @@ beforeEach(() => {
   vi.mocked(api.listProjectFiles).mockReset();
   vi.mocked(api.readProjectFile).mockReset();
   vi.mocked(api.refreshProjectPaths).mockReset().mockResolvedValue({ refreshed: false, moved_to: null, failed: 0 });
-  vi.mocked(api.updateAgentProfile).mockReset();
   vi.mocked(api.listAgentTemplates).mockReset().mockResolvedValue({ templates: [], unreadable_templates: [] });
   vi.mocked(api.prepareAgentFiles).mockReset();
   vi.mocked(api.saveSessionSchedule).mockReset();
@@ -277,94 +279,92 @@ describe("ProjectDetail", () => {
     expect(list.queryByRole("button",{ name:/写信/ })).toBeNull();
   });
 
-  it("allows creating a missing guide and clears its repair prompt after saving", async () => {
+  it("creates the missing agent guide from a versioned template without an editor", async () => {
     const detail = agentProject();
+    const missing = { filename: "AGENTS.md", path: "/agents/one/AGENTS.md", preset: "默认指南",
+      state: "missing" as const, content: "", revision: null };
     const content = "### 复核流程\n\n- 验证交付物";
+    vi.mocked(api.listGuideFiles).mockResolvedValue([missing]);
     vi.mocked(api.getProjectDetail).mockResolvedValue({
-      ...detail, agent: { ...detail.agent, agents: { content: "", revision: null, state: "missing" } },
+      ...detail, agent: { ...detail.agent, agents: missing },
     });
-    vi.mocked(api.updateAgentProfile).mockImplementation(async () => {
-      const saved = { agents: { ...detail.agent.agents, content } };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, ...saved } });
-      return saved;
-    });
-    render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
-
-    const section = within(await screen.findByRole("region", { name: "AGENTS.md" }));
-    expect(screen.getByRole("button", { name: "修复档案" })).toBeTruthy();
-    const edit = section.getByRole("button", { name: "编辑 AGENTS.md" });
-    fireEvent.click(edit);
-    const editor = section.getByRole("textbox", { name: "AGENTS.md" });
-    expect(editor).toHaveProperty("value", "");
-    fireEvent.change(editor, { target: { value: content } });
-    fireEvent.click(section.getByRole("button", { name: "保存修改" }));
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", null, { file: "agents", content });
-    expect(await section.findByRole("heading", { name: "复核流程" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "修复档案" })).toBeNull();
-    expect(document.activeElement).toBe(edit);
-  });
-
-  it("shows only AGENTS.md on the agent page and preserves its draft when collapsed", async () => {
-    vi.mocked(api.getProjectDetail).mockResolvedValue(agentProject());
-    render(<ProjectDetail projectId="p1" navigate={navigate} />);
-    await screen.findByRole("region", { name: "AGENTS.md" });
-    const archives = screen.getAllByRole("region", { name: /\.md$/ });
-    expect(archives).toHaveLength(1);
-    const guide = within(archives[0]);
-    const toggle = guide.getByRole("button", { name: "AGENTS.md", expanded: false });
-    fireEvent.click(guide.getByRole("button", { name: "编辑 AGENTS.md" }));
-    fireEvent.change(guide.getByRole("textbox", { name: "AGENTS.md" }), { target: { value: "一份草稿" } });
-    fireEvent.click(toggle);
-    expect(guide.queryByRole("textbox")).toBeNull();
-    fireEvent.click(toggle);
-    expect(guide.getByRole("textbox", { name: "AGENTS.md" })).toHaveProperty("value", "一份草稿");
-  });
-
-  it("previews a guide and writes an edited copy only after explicit save", async () => {
-    const detail = agentProject();
-    const guide = "### 按验收清单工作";
-    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
       templates: [
         { id: "default", revision: "v1", name: "未填写模板", documents: { agents: null } },
-        { id: "review", revision: "v1", name: "验收模板", documents: { agents: guide } },
-      ],
-      unreadable_templates: [],
+        { id: "review", revision: "v1", name: "验收模板", documents: { agents: content } },
+      ], unreadable_templates: [],
     });
-    vi.mocked(api.updateAgentProfile).mockImplementation(async (_id, revision, patch) => {
-      if (patch.file !== "agents") throw new Error("Expected guide patch");
-      const saved = { ...detail.agent, agents: { ...detail.agent.agents, revision: `${revision}-next`, content: patch.content } };
-      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: saved });
-      return saved;
+    const file = { ...missing, ...detail.agent.agents, content };
+    vi.mocked(api.applyGuideTemplate).mockImplementation(async () => {
+      vi.mocked(api.getProjectDetail).mockResolvedValue({ ...detail, agent: { ...detail.agent, agents: file } });
+      return { status: "applied", file };
     });
     render(<ProjectDetail projectId="p1" navigate={navigate} fromAgents />);
-
     const card = within(await screen.findByRole("region", { name: "AGENTS.md" }));
-    fireEvent.click(card.getByRole("button", { name: "编辑 AGENTS.md" }));
-    fireEvent.change(card.getByRole("textbox", { name: "AGENTS.md" }), { target: { value: "本地运行指南" } });
-    fireEvent.click(card.getByRole("button", { name: "保存修改" }));
-    await card.findByText("本地运行指南");
-    expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "agents-hash", { file: "agents", content: "本地运行指南" });
-
-    fireEvent.click(card.getByRole("button", { name: "选择运行指南模板" }));
-    const picker = within(screen.getByRole("dialog", { name: "选择运行指南模板" }));
+    expect(screen.getAllByRole("region", { name: /\.md$/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "修复档案" })).toBeTruthy();
+    expect(card.queryByRole("button", { name: "编辑 AGENTS.md" })).toBeNull();
+    fireEvent.click(await card.findByRole("button", { name: "选择运行指南模板" }));
+    const picker = within(await screen.findByRole("dialog", { name: "选择运行指南模板" }));
     fireEvent.click(await picker.findByRole("radio", { name: "验收模板" }));
     expect(picker.queryByRole("radio", { name: "未填写模板" })).toBeNull();
-    expect(picker.getByRole("heading", { name: "按验收清单工作" })).toBeTruthy();
-    expect(card.getByText("本地运行指南")).toBeTruthy();
-    fireEvent.click(picker.getByRole("button", { name: "填入草稿" }));
-    const editor = card.getByRole("textbox", { name: "AGENTS.md" });
-    expect(editor).toHaveProperty("value", guide);
-    expect(api.updateAgentProfile).toHaveBeenCalledTimes(1);
-    fireEvent.change(editor, { target: { value: "### 新的验收清单" } });
+    expect(picker.getByRole("heading", { name: "复核流程" })).toBeTruthy();
+    expect(api.applyGuideTemplate).not.toHaveBeenCalled();
+    fireEvent.click(picker.getByRole("button", { name: "替换" }));
+    expect(api.applyGuideTemplate).toHaveBeenCalledWith({ kind: "agent", project_id: "p1" }, missing.path,
+      null, "replace", { id: "review", revision: "v1" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(card.getByRole("heading", { name: "复核流程" })).toBeTruthy();
+    expect(card.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "修复档案" })).toBeNull();
+  });
+
+  it.each([true, false])("checks the selected project file against the preview on replace (confirm %s)", async confirm => {
+    const main = { filename: "AGENTS.md", path: "/z/main/worktree/AGENTS.md", preset: "预置内容",
+      state: "current" as const, content: "原文", revision: "v1" };
+    const linked = { ...main, path: "/a/linked/worktree/AGENTS.md", state: "missing" as const, revision: null, content: "" };
+    const latest = { ...main, path: linked.path, revision: "v2", content: "外部内容" };
+    const scope = { kind: "project", project_id: "p1" };
+    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+    vi.mocked(api.listGuideFiles).mockResolvedValue([linked, main]);
+    vi.mocked(api.applyGuideTemplate)
+      .mockResolvedValueOnce({ status: "conflict", file: latest })
+      .mockResolvedValueOnce({ status: "applied", file: { ...latest, revision: "v3", content: main.preset } });
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    const card = within(await screen.findByRole("region", { name: "运行指南" }));
+    fireEvent.click(card.getByRole("button", { name: "运行指南" }));
+    expect(card.queryByRole("textbox")).toBeNull();
+    expect(card.getByText("原文")).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: /^指南文件/ }));
+    fireEvent.click(screen.getByRole("option", { name: linked.path }));
+    expect(card.getByText("尚未创建运行指南。")).toBeTruthy();
     fireEvent.click(card.getByRole("button", { name: "选择运行指南模板" }));
-    fireEvent.click(await screen.findByRole("radio", { name: "验收模板" }));
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(editor).toHaveProperty("value", "### 新的验收清单");
-    fireEvent.click(card.getByRole("button", { name: "保存修改" }));
-    await card.findByRole("heading", { name: "新的验收清单" });
-    expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "agents-hash-next", { file: "agents", content: "### 新的验收清单" });
+    fireEvent.click(await screen.findByRole("radio", { name: "预置指南" }));
+    vi.mocked(api.listGuideFiles).mockResolvedValue([latest, main]);
+    fireEvent.focus(window);
+    await card.findByText("外部内容");
+    fireEvent.click(screen.getByRole("button", { name: "替换" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "文件已变化" }));
+    expect(api.applyGuideTemplate).toHaveBeenCalledWith(scope, linked.path, null, "replace", null);
+    fireEvent.click(dialog.getByRole("button", { name: confirm ? "确认替换" : "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.applyGuideTemplate).toHaveBeenCalledTimes(confirm ? 2 : 1);
+    if (confirm) expect(api.applyGuideTemplate).toHaveBeenLastCalledWith(scope, linked.path, "v2", "replace", null);
+    expect(card.getByText(confirm ? "预置内容" : "外部内容")).toBeTruthy();
+  });
+
+  it("shows archived project guides read-only", async () => {
+    const detail = mockDetail();
+    detail.project.visibility = "archived";
+    vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+    vi.mocked(api.listGuideFiles).mockResolvedValue([{ path: "/z/main/worktree/AGENTS.md", filename: "AGENTS.md",
+      preset: null, content: "已归档项目指南", state: "current", revision: "v1" }]);
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+    const card = within(await screen.findByRole("region", { name: "运行指南" }));
+    fireEvent.click(card.getByRole("button", { name: "运行指南" }));
+    expect(card.getByText("已归档项目指南")).toBeTruthy();
+    expect(card.queryByRole("button", { name: "编辑 AGENTS.md" })).toBeNull();
+    expect(card.queryByRole("button", { name: "选择运行指南模板" })).toBeNull();
   });
 
   it("repairs a missing archive through its properties card", async () => {
@@ -387,7 +387,7 @@ describe("ProjectDetail", () => {
     expect(api.prepareAgentFiles).toHaveBeenCalledWith("p1");
     expect(await archive.findByRole("button", { name: "打开档案目录" })).toBeTruthy();
     expect(archive.queryByRole("button", { name: "修复档案" })).toBeNull();
-    expect(screen.getByRole("button", { name: "编辑 AGENTS.md" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "编辑 AGENTS.md" })).toBeNull();
   });
 
   it("uses project deletion and returns to the originating archive filter", async () => {

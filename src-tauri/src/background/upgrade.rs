@@ -235,21 +235,33 @@ fn inspect(install: &Path, path: &Path) -> Result<Release> {
 pub(crate) fn submit(
     app: &AppHandle,
     session: &str,
-    terminal: &str,
+    terminal: Option<&str>,
     package: &str,
 ) -> CliResult<Value> {
     let home = app.state::<NoEndingHome>();
     let registry = app.state::<TerminalRegistry>();
-    let live = registry
-        .for_session(session)
-        .filter(|t| t.terminal_id == terminal)
-        .ok_or_else(|| CliError::new("sender_unavailable", "升级只能由本机已核验的内嵌终端发起"))?;
+    let binding = || {
+        terminal
+            .map(|id| {
+                registry
+                    .for_session(session)
+                    .filter(|t| t.terminal_id == id && t.live)
+                    .map(|t| t.identity_revision)
+                    .ok_or_else(|| {
+                        CliError::new("sender_unavailable", "升级发起终端已关闭或切换。")
+                    })
+            })
+            .transpose()
+    };
+    let revision = binding()?;
     let state = app.state::<AppState>();
     let row = state
         .db
         .get_session(session)?
         .ok_or_else(|| other("找不到升级会话"))?;
-    crate::launcher::availability::validate_resume_session(&row)?;
+    if terminal.is_some() {
+        crate::launcher::availability::validate_resume_session(&row)?;
+    }
     let runtime = app.state::<Runtime>();
     runtime.program.verify()?;
     let root = install_root()?;
@@ -283,12 +295,11 @@ pub(crate) fn submit(
         .lifecycle
         .drain(|| registry.terminal_snapshot().map(|(_, writing)| writing))
         .map_err(|e| CliError::new("service_busy", e.to_string()))?;
-    if !registry
-        .for_session(session)
-        .is_some_and(|t| t.terminal_id == terminal && t.identity_revision == live.identity_revision)
-    {
+    if binding()? != revision {
         return Err(other("升级发起会话发生变化").into());
     }
+    crate::packages::official::require_session(&state.db, session)?;
+    crate::schedules::api::require_active(&state.db.read(), session)?;
     let parent =
         ProcessIdentity::for_pid(std::process::id()).ok_or_else(|| other("无法核验当前进程"))?;
     let job = Job {
@@ -335,7 +346,8 @@ pub(crate) fn submit(
         app,
         true,
         Some((
-            session,
+            &row,
+            terminal,
             recovery::Reason::Upgrade {
                 expected: release.build.clone(),
                 previous: release.previous.clone(),
@@ -360,8 +372,13 @@ pub(crate) fn submit(
             drain.commit();
             owner.exit(0);
         })?;
+    let next = if terminal.is_some() {
+        "结束本轮。恢复后用 mailbox_receive 核对升级结果。"
+    } else {
+        "保持当前会话。等待后台重启，用 service_status 和 mailbox_receive 核对升级结果。"
+    };
     Ok(
-        json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":"结束本轮。恢复后用 mailbox_receive 核对升级结果并回复原委托会话。"}),
+        json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":next}),
     )
 }
 

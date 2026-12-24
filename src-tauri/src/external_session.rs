@@ -1169,7 +1169,7 @@ impl ExternalSessions {
         command.check_letter_id()?;
         // Notice selection uses the verified host's session, never the
         // session, agent or path named by the tool. Never decorate receipts,
-        // status probes, identity checks, extraction, or mailbox operations.
+        // status probes, identity checks or mailbox operations.
         let notify = matches!(
             &command,
             Command::TaskSpaceRead { .. }
@@ -1178,8 +1178,6 @@ impl ExternalSessions {
                 | Command::Search { .. }
                 | Command::Show { .. }
                 | Command::Messages(_)
-                | Command::Summary { .. }
-                | Command::SearchSummaries { .. }
                 | Command::AgentGet { .. }
                 | Command::ResolveProject { .. }
                 | Command::ResolveSession { .. }
@@ -1235,7 +1233,10 @@ impl ExternalSessions {
                 // desktop DB. Its own commits do not advance PRAGMA data_version.
                 let task_changed = matches!(
                     &command,
-                    Command::TaskSpaceWrite { .. } | Command::MailboxReceive {}
+                    Command::TaskSpaceWrite { .. }
+                        | Command::IdeaCreate(_)
+                        | Command::IdeaUpdate(_)
+                        | Command::MailboxReceive {}
                 );
                 let service = crate::cli::service::Service::from_verified_host(
                     home,
@@ -1325,6 +1326,63 @@ mod tests {
             .unwrap();
         }
         (home, db, agent_id)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn external_upgrade_binds_only_the_verified_local_session_and_replays_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, db, _) = external_agent_home(&root.path().canonicalize().unwrap());
+        let sessions = ExternalSessions::new(db.clone(), home.clone());
+        let session = sessions
+            .resolve_native_session(ExternalHost::Codex, "peer".into(), false)
+            .unwrap()
+            .id;
+        let runs = std::cell::Cell::new(0);
+        let call = |args: Value, receipt: Option<&str>| {
+            let request = serde_json::from_value(json!({
+                "connector_revision":CONNECTOR_PROTOCOL,
+                "operation":{"kind":"write","name":"upgrade_install","arguments":args}
+            }))
+            .unwrap();
+            sessions.dispatch(
+                &home,
+                session.clone(),
+                Command::Mcp { request },
+                receipt,
+                &mut false,
+                || unreachable!(),
+                &|control| {
+                    let ControlCommand::UpgradeInstall {
+                        package,
+                        verified_session,
+                    } = control
+                    else {
+                        panic!("unexpected command")
+                    };
+                    runs.set(runs.get() + 1);
+                    assert_eq!(verified_session.as_deref(), Some(session.as_str()));
+                    Ok(json!({"status":"staged","package":package}))
+                },
+            )
+        };
+        let args = json!({"package":"/local/build"});
+        assert!(call(
+            json!({"package":"/local/build","verified_session":"someone-else"}),
+            Some("spoof")
+        )
+        .is_err());
+        assert!(call(args.clone(), None).is_err());
+        assert_eq!(runs.get(), 0);
+        let first = call(args.clone(), Some("upgrade")).unwrap();
+        assert_eq!(first["status"], "staged");
+        assert_eq!(call(args.clone(), Some("upgrade")).unwrap(), first);
+        assert!(call(json!({"package":"/other"}), Some("upgrade")).is_err());
+        db.write()
+            .execute("UPDATE sessions SET archived_at='x' WHERE id=?", [&session])
+            .unwrap();
+        assert!(call(args, Some("archived")).is_err());
+        assert_eq!(runs.get(), 1);
     }
 
     #[cfg(any(windows, target_os = "macos"))]

@@ -18,8 +18,11 @@ export async function apply(ctx) {
   }
 
   // Use the exact schemas offered by this installed NoEnding version.
-  const catalog = await withConnector(executable, home, AbortSignal.timeout(CALL_TIMEOUT_MS),
-    request => request("tools/list", {}));
+  const { catalog, instructions } = await withConnector(executable, home, AbortSignal.timeout(CALL_TIMEOUT_MS),
+    async (request, instructions) => ({ catalog: await request("tools/list", {}), instructions }));
+  // This host registers individual tools, not the MCP server instructions.
+  // Keep the short entry points on discovery alone, using the registered names.
+  const guidance = instructions?.replace(/\b(mailbox_receive|workspace_tools)\b/g, "noending_$1");
   for (const tool of catalog.tools) {
     const ownMailbox = ["mailbox_list", "mailbox_read"].includes(tool.name);
     const parameters = structuredClone(tool.inputSchema);
@@ -29,7 +32,8 @@ export async function apply(ctx) {
     }
     ctx.tools.register({
       name: `noending_${tool.name}`,
-      description: tool.description,
+      description: tool.name === "workspace_tools" && guidance
+        ? [tool.description, guidance].filter(Boolean).join("\n") : tool.description,
       parameters,
       output: {
         schema: { type: "object" },
@@ -100,14 +104,14 @@ async function withConnector(executable, home, signal, operation) {
       clientInfo: { name: "NoEnding DeepSeek Harness bridge", version: "0.1.0" },
       capabilities: {},
     } });
-    await response(1);
+    const initialized = await response(1);
     send({ method: "notifications/initialized" });
     let nextId = 2;
     return await operation(async (method, params) => {
       const id = nextId++;
       send({ id, method, params });
       return response(id);
-    });
+    }, initialized?.instructions);
   } finally {
     output.close();
     child.stdin.end();

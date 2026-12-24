@@ -87,7 +87,7 @@ export default function SessionHeaderActions({ sessionId, agent, sourceKind, tit
     {confirmArchive && (
       <Modal title="归档" onClose={() => { if (!archiveBusy) setConfirmArchive(false); }}>
         <p style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
-          <b>{title}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。消息同步、搜索和摘要更新保持可用。
+          <b>{title}</b> 会移至「已归档」，归档后不能通过 NoEnding 继续。仍可同步和搜索历史消息。
         </p>
         <p className="small muted">运行工具 原始会话会保留。</p>
         <DialogActions>

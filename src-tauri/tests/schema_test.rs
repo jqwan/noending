@@ -242,7 +242,7 @@ fn logical_session_schema_enforces_its_invariants() {
         "a (agent, root_native_session_id) pair must be unique"
     );
 
-    // Public IDs stay textual. Fact storage and both order indexes use compact keys.
+    // Public IDs stay textual. Fact storage and order use compact keys.
     let shape: (String, i64, String) = db
         .read()
         .query_row(
@@ -254,7 +254,7 @@ fn logical_session_schema_enforces_its_invariants() {
         .unwrap();
     assert_eq!(shape, ("integer".to_string(), 32, "blob".to_string()));
     insert_session(&db, "s2", "root-2");
-    assert!(db.write().execute("INSERT INTO message_order SELECT (SELECT session_key FROM sessions WHERE id='s2'),1,msg_key,1 FROM message_facts WHERE id='msg-1'",[]).is_err());
+    assert!(db.write().execute("INSERT INTO message_order SELECT (SELECT session_key FROM sessions WHERE id='s2'),1,msg_key FROM message_facts WHERE id='msg-1'",[]).is_err());
     assert!(db
         .write()
         .execute(
@@ -264,17 +264,11 @@ fn logical_session_schema_enforces_its_invariants() {
         .is_err());
 
     // CASCADE — deleting the session takes everything with it in one step:
-    // messages, the projection, and the Context frontier.
-    db.write()
-        .execute(
-            "INSERT INTO session_contexts (session_id, updated_at) VALUES ('s1', 't')",
-            [],
-        )
-        .unwrap();
+    // messages and the projection.
 
     db.write()
         .execute(
-            "INSERT INTO message_order SELECT session_key,1,msg_key,1 FROM message_facts WHERE id='msg-1'",
+            "INSERT INTO message_order SELECT session_key,1,msg_key FROM message_facts WHERE id='msg-1'",
             [],
         )
         .unwrap();
@@ -300,7 +294,6 @@ fn logical_session_schema_enforces_its_invariants() {
     for (table, key_column, what) in [
         ("session_messages", "session_id", "messages"),
         ("session_message_projection", "session_id", "projection"),
-        ("session_contexts", "session_id", "context frontier"),
     ] {
         let n: i64 = db
             .read()
@@ -398,11 +391,7 @@ fn a_refused_database_is_never_switched_to_wal() {
 #[test]
 fn incomplete_current_format_database_is_refused_without_repair() {
     for (tag, damage, missing) in [
-        (
-            "missing-table",
-            vec!["DROP TABLE session_contexts"],
-            "session_contexts",
-        ),
+        ("missing-table", vec!["DROP TABLE ideas"], "ideas"),
         (
             "missing-index",
             vec!["DROP INDEX idx_projection_message"],
@@ -412,11 +401,6 @@ fn incomplete_current_format_database_is_refused_without_repair() {
             "missing-fts",
             vec!["DROP TABLE search_index"],
             "search_index",
-        ),
-        (
-            "missing-projection-index",
-            vec!["DROP INDEX idx_projection_parts"],
-            "idx_projection_parts",
         ),
         (
             "missing-search-view",
@@ -432,11 +416,8 @@ fn incomplete_current_format_database_is_refused_without_repair() {
         // matches on `sqlite_master.type` too.
         (
             "view-impersonator",
-            vec![
-                "DROP TABLE session_contexts",
-                "CREATE VIEW session_contexts AS SELECT 1 AS id",
-            ],
-            "session_contexts",
+            vec!["DROP TABLE ideas", "CREATE VIEW ideas AS SELECT 1 AS id"],
+            "ideas",
         ),
     ] {
         let path = db_path(tag);

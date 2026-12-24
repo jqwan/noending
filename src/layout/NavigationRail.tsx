@@ -17,7 +17,7 @@ function getRouteSection(route: Route): RailSection | null {
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
-  if (route.view === "templates" || route.view === "schedule-template" || route.view === "agent-template") return "templates";
+  if (route.view === "templates" || route.view === "idea" || route.view === "schedule-template" || route.view === "agent-template") return "templates";
   if (route.view === "agent-tools") return "agent-tools";
   if (route.view === "skills" || route.view === "skill") return "skills";
   if (route.view === "packages" || route.view === "package") return "packages";
@@ -36,7 +36,7 @@ function getSectionRootRoute(section: RailSection): Route {
     case "agents":
       return { view: "projects", agentOnly: true };
     case "templates":
-      return { view: "templates", tab: "schedule-templates" };
+      return { view: "templates", tab: "ideas" };
     case "agent-tools":
       return { view: "agent-tools" };
     case "skills":
@@ -91,7 +91,7 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
     { section: "workstreams", label: "任务", icon: "tasks", active: currentSection === "workstreams" },
     { section: "projects", label: "项目", icon: "project", active: currentSection === "projects" },
     { section: "agents", label: "智能体", icon: "spark", active: currentSection === "agents" },
-    { section: "templates", label: "模板", icon: "templates", active: currentSection === "templates" },
+    { section: "templates", label: "资料库", icon: "templates", active: currentSection === "templates" },
     { section: "agent-tools", label: "运行工具", icon: "agent", active: route.view === "agent-tools" },
     { section: "skills", label: "技能", icon: "skill", active: currentSection === "skills" },
     { section: "packages", label: "插件包", icon: "puzzle", active: currentSection === "packages" },

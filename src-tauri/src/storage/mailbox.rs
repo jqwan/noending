@@ -279,12 +279,6 @@ impl<'a> Incoming<'a> {
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,self.session,self.sender,self.body,stamp,self.event,self.peer,self.remote,self.seq,self.reply,self.feedback.map(Feedback::as_str),self.reply_required,self.epoch])?;
         Ok(())
     }
-    fn event(session: &'a str, sender: Option<&'a str>, body: &'a str, event: &'a str) -> Self {
-        Self {
-            event: Some(event),
-            ..Self::instruction(Some(session), sender, body, false)
-        }
-    }
     fn save(&self, c: &Connection, id: &str, keys: &[String]) -> Result<(String, String, bool)> {
         require_id(id)?;
         if c.is_autocommit()
@@ -348,29 +342,6 @@ pub(crate) fn insert_notice(
     }
     let existing=c.query_row("SELECT id FROM mailbox_messages WHERE recipient_session_id=? AND event_key=? AND sender_session_id='system'",params![session,event_key],|r|r.get(0))?;
     Ok((existing, false))
-}
-
-pub(crate) fn insert_event_with_id(
-    c: &Connection,
-    id: &str,
-    event_key: &str,
-    session: &str,
-    sender: Option<&str>,
-    body: &str,
-) -> Result<(String, bool)> {
-    let key = serde_json::to_string(&("notification", session, event_key))?;
-    let (mid, _, fresh) = Incoming::event(session, sender, body, event_key).save(c, id, &[key])?;
-    Ok((mid, fresh))
-}
-#[cfg(test)]
-pub(crate) fn insert_event(
-    c: &Connection,
-    event_key: &str,
-    session: &str,
-    sender: Option<&str>,
-    body: &str,
-) -> Result<(String, bool)> {
-    insert_event_with_id(c, &new_id(), event_key, session, sender, body)
 }
 
 pub(crate) fn active_recipient(c: &Connection, session: &str) -> Result<bool> {
@@ -1148,7 +1119,7 @@ mod tests {
     fn concurrent_event_replay_wakes_once() {
         let (_dir, db) = seeded();
         let write = || {
-            db.tx(|tx| insert_event(tx, "notice", "a", None, "hello"))
+            db.tx(|tx| insert_notice(tx, "a", "notice", "hello"))
                 .unwrap()
         };
         let (a, b) = std::thread::scope(|scope| {
@@ -1162,9 +1133,11 @@ mod tests {
             "system"
         );
         assert_ne!(a.1, b.1);
-        assert!(db
-            .tx(|tx| insert_event(tx, "notice", "a", None, "edit"))
-            .is_err());
+        assert_eq!(
+            db.tx(|tx| insert_notice(tx, "a", "notice", "hello"))
+                .unwrap(),
+            (a.0, false)
+        );
         assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 1);
     }
 }

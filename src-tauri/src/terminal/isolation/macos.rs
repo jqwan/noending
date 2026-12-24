@@ -488,11 +488,8 @@ fn link_tool_resources(
                 locks.canonicalize()?,
                 tool_home.join("thread-writer-locks"),
             )?;
-            link(
-                &roots.codex,
-                tool_home,
-                &["skills", "plugins", "prompts", "AGENTS.md"],
-            )
+            link(&roots.codex, tool_home, &["skills", "plugins", "prompts"])?;
+            link(&roots.codex, tool_home, crate::guide_paths::CODEX)
         }
         AgentTool::ClaudeCode => link(
             &roots.claude,
@@ -501,21 +498,29 @@ fn link_tool_resources(
         ),
         AgentTool::Pi => {
             stage_pi_tools(&roots.pi, tool_home);
+            link(&roots.pi, tool_home, crate::guide_paths::PI)?;
             link(
                 &roots.pi,
                 tool_home,
                 &["skills", "extensions", "themes", "prompts"],
             )
         }
-        AgentTool::Antigravity => link(
-            &roots.home,
-            user_home,
-            &[
-                ".agents/skills",
-                ".gemini/config/skills",
-                ".gemini/config/mcp_config.json",
-            ],
-        ),
+        AgentTool::Antigravity => {
+            link(
+                &roots.home.join(".gemini"),
+                &user_home.join(".gemini"),
+                crate::guide_paths::AGY,
+            )?;
+            link(
+                &roots.home,
+                user_home,
+                &[
+                    ".agents/skills",
+                    ".gemini/config/skills",
+                    ".gemini/config/mcp_config.json",
+                ],
+            )
+        }
         _ => Err(super::unavailable(agent)),
     }
 }

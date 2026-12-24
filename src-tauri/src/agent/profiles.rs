@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(crate) const MORA_PRESET_ID: &str = "agent.preset.mora.id";
-const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
+pub(super) const PREVIOUS_MORA_PRESET_ID: &str = "agent.preset.mom.id";
 
 pub(crate) fn lock(home: &NoEndingHome) -> Result<std::fs::File> {
     fs::create_dir_all(&home.runtime_dir)?;
@@ -484,7 +484,13 @@ fn create_profile_locked(
     let root = directory(home).join(&id);
     let staging = home.runtime_dir.join(format!("agent-create-{id}"));
     fs::create_dir(&staging)?;
-    if let Err(error) = files::initialize(&staging, documents.agents.as_deref()) {
+    let default = if preset_key == Some(MORA_PRESET_ID) {
+        preset::MORA.guide
+    } else {
+        files::STANDARD_ENTRY
+    };
+    if let Err(error) = files::initialize(&staging, documents.agents.as_deref().unwrap_or(default))
+    {
         // This unpublished staging directory was allocated by this call in the
         // application's runtime area and contains only its generated entries.
         let _ = fs::remove_dir_all(&staging);
@@ -506,7 +512,7 @@ fn create_profile_locked(
         let path = project::create_profile_directory_conn(tx, &observation)?;
         let project = crate::storage::workspace::rename_project_conn(tx, &path.project_id, name)?;
         repo::register(tx, agent_id, &path)?;
-        files::record_created_defaults(tx, agent_id, &documents)?;
+        files::record_created_defaults(tx, agent_id, &documents, default)?;
         if let Some(key) = preset_key {
             tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, &id])?;
         }
@@ -542,27 +548,13 @@ pub(crate) fn project_agent(
         .transpose()
 }
 
-pub fn update_profile(
-    db: &Db,
-    home: &NoEndingHome,
-    project_id: &str,
-    revision: Option<&str>,
-    patch: AgentPatch,
-) -> Result<ProjectAgent> {
-    let _lock = lock(home)?;
-    let (_, path) = registered_path(db, project_id)?;
-    let root = validate_directory(home, &path)?;
-    files::save(&root, revision, patch)?;
-    Ok(files::inspect(&root))
-}
-
 pub fn prepare_profile_files(
     db: &Db,
     home: &NoEndingHome,
     project_id: &str,
 ) -> Result<ProjectAgent> {
     let _lock = lock(home)?;
-    let (_, path) = registered_path(db, project_id)?;
+    let (id, path) = registered_path(db, project_id)?;
     let expected = expected_directory(home, &path)?;
     if let Err(error) = fs::symlink_metadata(&expected) {
         if error.kind() != std::io::ErrorKind::NotFound {
@@ -572,7 +564,7 @@ pub fn prepare_profile_files(
         fs::create_dir(&expected)?;
     }
     let root = validate_directory(home, &path)?;
-    files::initialize(&root, None)?;
+    files::initialize(&root, preset::profile_guide(db, id)?)?;
     if !path.exists {
         crate::storage::workspace::update_workspace_path_observation_conn(
             &db.write(),

@@ -39,6 +39,7 @@ const modules = {
   "terminal": deferredRoute(() => import("../features/sessions/SessionTerminalView")),
   "projects": deferredRoute(() => import("../features/projects/ProjectsView")),
   "templates": deferredRoute(() => import("../features/agents/TemplateBoard")),
+  "idea": deferredRoute(() => import("../features/ideas/IdeaDetailView")),
   "schedule-template": deferredRoute(() => import("../features/schedules/ScheduleTemplateDetailView")),
   "agent-template": deferredRoute(() => import("../features/agents/AgentTemplateDetailView")),
   "project": deferredRoute(() => import("../features/projects/ProjectDetail")),
@@ -166,6 +167,10 @@ function renderRoute(
       return <ProjectsView key={route.agentOnly ? "agents" : "projects"} navigate={navigate} scope={route.scope} agentOnly={route.agentOnly} />;
     case "templates":
       return <TemplateBoard key={route.tab} tab={route.tab} navigate={navigate} />;
+    case "idea": {
+      const View = modules.idea.View;
+      return <View key={route.ideaId} ideaId={route.ideaId} initialTitle={route.initialTitle} navigate={navigate} />;
+    }
     case "schedule-template": {
       const View = modules["schedule-template"].View;
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;

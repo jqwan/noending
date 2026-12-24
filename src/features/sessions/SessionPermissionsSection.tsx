@@ -47,7 +47,7 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
     {p.agent_id && <Field label="智能体" copyValue={p.agent_id} copyTitle="复制智能体 ID">
       <div className="truncate" title={p.project_name ?? undefined}>{p.project_name || p.agent_id}</div>
     </Field>}
-    <Field label="原文与摘要">{project
+    <Field label="历史消息">{project
       ? <button className="link truncate" title={p.project_name || "本项目"} onClick={() => navigate({ view: "project", projectId: project })}>{p.project_name || "本项目"}</button>
       : history[p.history_scope]}</Field>
     {tasks[p.task_scope] && <Field label="任务查阅">{tasks[p.task_scope]}</Field>}

@@ -7,11 +7,11 @@ import type {
 
   CwdResolution, IngestTaskStatus, LaunchResult, LocalDeletePreview, PathProbe,
   PermanentDeleteResult,
-  Project, ProjectCardData, ProjectDetailData, ProjectFileRoots, ProjectFileListing, ProjectFilePreview,
+  AgentTemplateVersion, GuideFile, GuideScope, Idea, IdeaInput, Project, ProjectCardData, ProjectDetailData, ProjectFileRoots, ProjectFileListing, ProjectFilePreview,
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
-  Session, SessionListItem, SessionContextView, SessionDetail, SessionPermissions,
+  Session, SessionListItem, SessionDetail, SessionPermissions,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
   WorkstreamCardData,
 } from "./types";
@@ -67,6 +67,9 @@ export const api = {
     invoke<Record<string, import("./types").TerminalResumeState>>("get_session_terminal_states", { sessionIds }),
   // Project membership derives from paths; archive state is independent.
   listProjects: () => invoke<Project[]>("list_projects"),
+  listIdeas: () => invoke<Idea[]>("list_ideas"),
+  saveIdea: (input: IdeaInput) => invoke<Idea>("save_idea", { input }),
+  deleteIdea: (id: string, revision: number) => invoke<void>("delete_idea", { id, revision }),
   /** 一次拿完整 Board 数据，替代 1 + N 的 getProjectDetail。 */
   listProjectCards: () => invoke<ProjectCardData[]>("list_project_cards"),
   getProjectDetail: (projectId: string) =>
@@ -203,12 +206,6 @@ export const api = {
   appForeground: () => invoke<{ queued: boolean }>("app_foreground"),
   /** 最近一次后台摄入任务的结果（高级维护页展示）。 */
   getIngestionStatus: () => invoke<IngestTaskStatus | null>("get_ingestion_status"),
-
-
-  /** Session 摘要 + 待更新状态。纯读取，不摄入、不调用模型。 */
-  getSessionContext: (sessionId: string) =>
-    invoke<SessionContextView>("get_session_context", { sessionId }),
-
   previewNewSession: (agent: AgentTool, cwd?: string, runtime?: AgentRuntimeOverrides) =>
     invoke<CwdResolution>("preview_new_session", {
       agent,
@@ -264,10 +261,6 @@ export const api = {
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
-  sendSummaryDelegation: (target: string, mode: "update" | "regenerate", recipient: string, requestId: string) =>
-    invoke<void>("send_summary_delegation", { target, mode, recipient, requestId }),
-  latestSummaryDelegation: (target: string) =>
-    invoke<import("./types").SummaryDelegation | null>("latest_summary_delegation", { target }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
@@ -326,8 +319,14 @@ export const api = {
   deleteSessionSchedule: (sessionId: string, id: string) => invoke<void>("delete_session_schedule", { sessionId, id }),
   createAgentProfile: (input: import("./types").CreateAgentInput) =>
     invoke<Project>("create_agent_profile", { input }),
-  updateAgentProfile: (id: string, revision: string | null, patch: import("./types").AgentPatch) =>
-    invoke<import("./types").ProjectAgent>("update_agent_profile", { id, revision, patch }),
+  listGuideFiles: (scope: GuideScope) =>
+    invoke<GuideFile[]>("list_guide_files", { scope }),
+  applyGuideTemplate: (scope: GuideScope, path: string, revision: string | null,
+    mode: "replace" | "append", template: AgentTemplateVersion | null) =>
+    invoke<{ status: "applied" | "unchanged" | "conflict"; file: GuideFile }>(
+      "apply_guide_template", { scope, path, revision, mode, template }),
+  revealGuideFile: (scope: GuideScope, path: string) =>
+    invoke<void>("reveal_guide_file", { scope, path }),
   prepareAgentFiles: (id: string) =>
     invoke<import("./types").ProjectAgent>("prepare_agent_files", { id }),
   listAgentTemplates: () => invoke<import("./types").AgentTemplateCatalog>("list_agent_templates"),

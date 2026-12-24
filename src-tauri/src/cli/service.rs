@@ -84,6 +84,12 @@ pub(crate) enum Command {
     Receipt {
         id: String,
     },
+    IdeaList(crate::workspace::ideas::List),
+    IdeaGet {
+        id: String,
+    },
+    IdeaCreate(crate::workspace::ideas::Create),
+    IdeaUpdate(crate::workspace::ideas::Update),
     MailboxReceive {},
     MailboxPeers,
     MailboxList(crate::mailbox::List),
@@ -118,26 +124,6 @@ pub(crate) enum Command {
         tool: String,
         native_id: String,
     },
-    ExtractionContext {
-        kind: Kind,
-        id: String,
-        mode: context::interactive::Mode,
-    },
-    ReadExtraction {
-        context_id: String,
-        input: String,
-        cursor: usize,
-        limit: usize,
-        query: Option<String>,
-    },
-    SubmitExtraction {
-        context_id: String,
-        submission: context::summary::Submission,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delegation: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from_session: Option<String>,
-    },
     List {
         filters: ObjectFilters,
         cursor: Option<String>,
@@ -159,21 +145,6 @@ pub(crate) enum Command {
         id: String,
     },
     Messages(super::messages::Request),
-    Summary {
-        kind: Kind,
-        id: String,
-        item: Option<usize>,
-        item_id: Option<String>,
-        revision: Option<i64>,
-    },
-    SearchSummaries {
-        query: String,
-        kind: Option<String>,
-        project: Option<String>,
-        scope: String,
-        cursor: Option<String>,
-        limit: usize,
-    },
     TaskSpaceRead {
         name: String,
         args: Value,
@@ -196,10 +167,6 @@ impl Command {
         let id = match self {
             Self::MailboxRead(input) => &input.message_id,
             Self::MailboxReply(input) => &input.reply_to,
-            Self::SubmitExtraction {
-                delegation: Some(id),
-                ..
-            } => id,
             _ => return Ok(()),
         };
         require_letter_id(id)
@@ -224,13 +191,12 @@ impl Command {
                 | Search { .. }
                 | Show { .. }
                 | Messages(_)
-                | Summary { .. }
-                | SearchSummaries { .. }
+                | IdeaList(_)
+                | IdeaGet { .. }
+                | IdeaCreate(_)
+                | IdeaUpdate(_)
                 | TaskSpaceRead { .. }
                 | TaskSpaceWrite { .. }
-                | ExtractionContext { .. }
-                | ReadExtraction { .. }
-                | SubmitExtraction { .. }
         )
     }
 
@@ -246,8 +212,9 @@ impl Command {
             Self::MailboxReceive {}
                 | Self::MailboxSend(_)
                 | Self::MailboxReply(_)
+                | Self::IdeaCreate(_)
+                | Self::IdeaUpdate(_)
                 | Self::TaskSpaceWrite { .. }
-                | Self::SubmitExtraction { .. }
         )
     }
 }
@@ -488,7 +455,7 @@ impl Service {
                 Ok(serde_json::to_value(identity)?)
             }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"connector_revision":crate::external_session::CONNECTOR_PROTOCOL,"home":self.home.root,"capabilities":["search","session","task","project","summary","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"connector_revision":crate::external_session::CONNECTOR_PROTOCOL,"home":self.home.root,"capabilities":["search","session","task","project","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -508,7 +475,7 @@ impl Service {
                 )?;
                 Ok(
                     json!({"kind":view.kind,"id":view.id,"sessions":view.sessions,
-                    "session_check":view.session_check,"summary":view.summary}),
+                    "session_check":view.session_check}),
                 )
             }
             Command::RuntimeList => Ok(super::runtimes::list()),
@@ -533,56 +500,6 @@ impl Service {
                 value["native_id"] = json!(session.root_native_session_id);
                 Ok(value)
             }
-            Command::ExtractionContext { kind, id, mode } => {
-                self.require(kind, &id)?;
-                context::interactive::session_context(
-                    &self.db,
-                    &self.home,
-                    kind.name(),
-                    &id,
-                    mode,
-                    &self.access()?,
-                )
-            }
-            Command::ReadExtraction {
-                context_id,
-                input,
-                cursor,
-                limit,
-                query,
-            } => context::interactive::read(
-                &self.db,
-                &self.home,
-                &context_id,
-                &input,
-                cursor,
-                limit,
-                query.as_deref(),
-            ),
-            Command::SubmitExtraction {
-                context_id,
-                submission,
-                delegation,
-                from_session,
-            } => match (delegation, from_session) {
-                (None, None) => {
-                    context::interactive::submit(&self.db, &self.home, &context_id, submission)
-                }
-                (Some(mail), Some(claimed)) => {
-                    self.verify_delegated_sender(&mail, &claimed)?;
-                    context::interactive::submit_with_delegation(
-                        &self.db,
-                        &self.home,
-                        &context_id,
-                        submission,
-                        Some(&mail),
-                    )
-                }
-                _ => Err(CliError::new(
-                    "invalid_arguments",
-                    "委托编号和收件会话须一起提供",
-                )),
-            },
             Command::ResolveProject { path } => {
                 existing_directory(&path)?;
                 let projection = self.layer.projection();
@@ -668,63 +585,10 @@ impl Service {
                 }
             }
             Command::Messages(request) => super::messages::page(&self.db, request),
-            Command::Summary {
-                kind,
-                id,
-                item,
-                item_id,
-                revision,
-            } => {
-                let selected = item.is_some() || item_id.is_some();
-                if selected != revision.is_some() {
-                    return Err(CliError::new(
-                        "invalid_arguments",
-                        "按事项读取时需要 --item-id 或 --item，以及 --revision",
-                    ));
-                }
-                self.require(kind, &id)?;
-                if let Some(revision) = revision {
-                    let number = context::items::resolve_number(
-                        &self.db,
-                        &id,
-                        revision,
-                        item,
-                        item_id.as_deref(),
-                    )?;
-                    let item = context::items::read_item(&self.db, &id, revision, number)?;
-                    Ok(
-                        json!({"kind":kind,"id":id,"revision":revision,"item_number":number,"item_id":item.id,"item":item}),
-                    )
-                } else {
-                    self.summary(kind, &id)
-                }
-            }
-            Command::SearchSummaries {
-                query,
-                kind,
-                project,
-                scope,
-                cursor,
-                limit,
-            } => {
-                let access = self.access()?;
-                if let Some(id) = &project {
-                    access.require(access.project_read(id))?;
-                    self.require(Kind::Project, id)?;
-                }
-                super::summaries::page(
-                    &self.db,
-                    &self.home,
-                    &access.session,
-                    &query,
-                    context::items::SummaryFilter {
-                        kind,
-                        project,
-                        scope,
-                    },
-                    cursor.as_deref(),
-                    limit,
-                )
+            Command::IdeaList(q) => crate::workspace::ideas::list(&self.db, q),
+            Command::IdeaGet { id } => crate::workspace::ideas::detail(&self.db, &id),
+            Command::IdeaCreate(_) | Command::IdeaUpdate(_) => {
+                Err(CliError::new("invalid_arguments", "想法写入需要请求编号"))
             }
             Command::TaskSpaceRead { name, args } => {
                 let session = self.verified_session(None)?;
@@ -734,10 +598,6 @@ impl Service {
                 Err(CliError::new("invalid_arguments", "任务写入需要请求编号"))
             }
         }
-    }
-    fn verify_delegated_sender(&self, mail: &str, claimed: &str) -> CliResult<()> {
-        let actor = self.verified_session(Some(claimed))?;
-        context::delegation::verify_recipient(&self.db, mail, &actor)
     }
     fn execute_once(self: &Arc<Self>, id: &str, command: Command) -> CliResult<Value> {
         if !command.is_write() {
@@ -769,30 +629,23 @@ impl Service {
             return super::task_space::write(&self.home, &self.db, &session, id, &name, &args);
         }
         let payload = serde_json::to_vec(&command)?;
-        if matches!(command, Command::MailboxReceive {}) {
-            return super::receipts::execute_receive(
-                super::receipts::Request {
-                    db: &self.db,
-                    home: &self.home,
-                    session: &session,
-                    id,
-                },
-                &payload,
-            );
-        }
-        super::receipts::execute_for(&self.db, &self.home, id, Some(&session), &payload, || {
-            self.execute(command, None)
-        })
-    }
-    fn summary(&self, kind: Kind, id: &str) -> CliResult<Value> {
-        self.require(kind, id)?;
-        Ok(match kind {
-            Kind::Session => {
-                let view = context::session_context_view(&self.db, id)?;
-                json!({"kind":kind,"id":id,"summary":view.fields.map(|f|f.summary),"revision":view.revision,"updated_at":view.updated_at,"pending":view.pending,"freshness":view.freshness,"ingest_generation":view.ingest_generation,"processed_through_seq":view.processed_through_seq,"latest_message_seq":view.latest_message_seq})
+        use crate::workspace::ideas::Change;
+        let request = super::receipts::Request {
+            db: &self.db,
+            home: &self.home,
+            session: &session,
+            id,
+        };
+        match command {
+            Command::IdeaCreate(v) => {
+                super::receipts::execute_idea(request, &payload, Change::Create(v))
             }
-            _ => return Err(CliError::new("invalid_arguments", "摘要只支持会话")),
-        })
+            Command::IdeaUpdate(v) => {
+                super::receipts::execute_idea(request, &payload, Change::Update(v))
+            }
+            Command::MailboxReceive {} => super::receipts::execute_receive(request, &payload),
+            _ => Err(super::access::denied()),
+        }
     }
     fn object_query(
         &self,
@@ -824,7 +677,7 @@ impl Service {
             .path
             .map(|path| {
                 crate::workspace::identity::normalize_path(&path)
-                    .ok_or_else(|| CliError::new("invalid_arguments", "--path 需要绝对工作路径"))
+                    .ok_or_else(|| CliError::new("invalid_arguments", "path 需要绝对工作路径"))
             })
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;

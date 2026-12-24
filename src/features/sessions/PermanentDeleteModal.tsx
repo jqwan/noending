@@ -124,10 +124,7 @@ export default function PermanentDeleteModal({ sessionId, onClose, onDeleted }: 
             <span className="muted">（{agentDisplayLabel(preview.agent)}）</span> 的本地记录吗？
           </p>
 
-          <ul className="purge-list" style={{ margin: "0 0 12px" }}>
-            <li>{fmtCount(preview.message_count)} 条会话消息</li>
-            <li>{fmtCount(preview.session_context_count)} 条 Context 摘要记录</li>
-          </ul>
+          <p>{fmtCount(preview.message_count)} 条会话消息</p>
 
           <div style={{ margin: "10px 0 0", maxWidth: "72ch" }}>
             {note.warning && <div className="session-source-warning">{note.warning}</div>}
@@ -135,7 +132,7 @@ export default function PermanentDeleteModal({ sessionId, onClose, onDeleted }: 
           </div>
 
           <p className="muted small" style={{ margin: "10px 0 0", maxWidth: "72ch" }}>
-            关联的内嵌终端将关闭并移除；关联任务及其 Context 内容不受影响。
+            关联的内嵌终端将关闭并移除。
           </p>
 
           <DialogActions>

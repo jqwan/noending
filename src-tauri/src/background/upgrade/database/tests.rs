@@ -32,8 +32,20 @@ impl Fixture {
             previous: "old".into(),
         };
         let db = Db::open(&home.db_path).unwrap();
+        // Keep the original connection open and idle through backup, so the
+        // committed sentinel is still in the WAL when the helper copies it.
+        db.write()
+            .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
         db.set_setting("keep", "original").unwrap();
-        drop(db);
+        assert!(
+            home.db_path
+                .with_extension("db-wal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 32
+        );
         let lock = Exclusive::acquire(&home).unwrap();
         let point = RestorePoint::create(
             &home,
@@ -42,6 +54,7 @@ impl Fixture {
             &lock,
         )
         .unwrap();
+        drop(db);
         swap(&root, &stage, FILES).unwrap();
         drop(lock);
         Self {
@@ -86,18 +99,35 @@ fn committed_migration_and_crashed_process_restore_the_previous_pair() {
             UPDATE settings SET value='converted' WHERE key='keep';",
         )
         .unwrap();
-        c.pragma_update(None, "user_version", schema::DATABASE_FORMAT_VERSION + 1)
+        if fs::read_to_string(home.root.join("test-candidate")).unwrap() == "development" {
+            c.execute(
+                "UPDATE settings SET value='new-draft' WHERE key='database.definition'",
+                [],
+            )
             .unwrap();
+        } else {
+            c.pragma_update(None, "user_version", schema::DATABASE_FORMAT_VERSION + 1)
+                .unwrap();
+        }
         c.execute_batch("COMMIT").unwrap();
         // No destructors, no clean checkpoint, no background readiness.
         std::process::exit(42);
     }
+    for (kind, version) in [
+        ("development", schema::DATABASE_FORMAT_VERSION),
+        ("release", schema::DATABASE_FORMAT_VERSION + 1),
+    ] {
+        check_crash_rollback(CHILD, kind, version);
+    }
+}
+
+fn check_crash_rollback(child: &str, kind: &str, version: i64) {
     let f = Fixture::new();
-    fs::write(f.home.root.join("test-candidate"), "").unwrap();
+    fs::write(f.home.root.join("test-candidate"), kind).unwrap();
     assert!(Db::open(&f.home.db_path).is_err());
     let exit = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", std::thread::current().name().unwrap()])
-        .env(CHILD, &f.home.root)
+        .env(child, &f.home.root)
         .status()
         .unwrap();
     assert_eq!(exit.code(), Some(42));
@@ -112,7 +142,7 @@ fn committed_migration_and_crashed_process_restore_the_previous_pair() {
     );
     {
         let c = open(&f.home.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(identity(&c).unwrap().1, schema::DATABASE_FORMAT_VERSION + 1);
+        assert_eq!(identity(&c).unwrap().1, version);
     }
     f.rollback().unwrap();
     f.installed("old");
@@ -137,7 +167,7 @@ fn committed_migration_and_crashed_process_restore_the_previous_pair() {
         .unwrap()
         .path();
     let c = open(&failed, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    assert_eq!(identity(&c).unwrap().1, schema::DATABASE_FORMAT_VERSION + 1);
+    assert_eq!(identity(&c).unwrap().1, version);
     assert!(c
         .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration_test'")
         .unwrap()
