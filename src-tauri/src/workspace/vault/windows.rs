@@ -1,5 +1,5 @@
 //! Pin the physical vault and its children. Never authorize a reparse point.
-use super::{metadata, ordinary, DATA_DIR_NAME, NAME, REMOTE_DIR_NAME};
+use super::{ordinary, DATA_DIR_NAME, NAME, REMOTE_DIR_NAME};
 use crate::{error::Result, workspace::home::DB_FILE_NAME};
 use std::{
     fs, io,
@@ -20,26 +20,6 @@ fn points_to(link: &Path, dest: &Path) -> bool {
 pub(super) fn managed(link: &Path, dest: &Path) -> Result<bool> {
     let dest = dest.canonicalize()?;
     Ok(junction::exists(link)? && points_to(link, &dest) && link.canonicalize()? == dest)
-}
-
-pub(crate) fn legacy_teams_alias(root: &Path) -> io::Result<bool> {
-    let path = root.join("teams");
-    let Some(m) = metadata(&path)? else {
-        return Ok(false);
-    };
-    if !super::redirect(&m) {
-        return Ok(false);
-    }
-    let vault = root.join(NAME);
-    let dest = vault.join("teams");
-    if ordinary(&vault, true).ok() == Some(true)
-        && ordinary(&dest, true).ok() == Some(true)
-        && ordinary(&vault.join(".noending-v1"), false).ok() == Some(true)
-        && managed(&path, &dest).unwrap_or(false)
-    {
-        return Ok(true);
-    }
-    Err(io::ErrorKind::InvalidInput.into())
 }
 
 pub(crate) fn check_lock(root: &Path) -> Result<()> {

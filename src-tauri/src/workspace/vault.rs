@@ -133,6 +133,8 @@ pub(crate) fn retire_links(home: &NoEndingHome) -> Result<()> {
         ("data", DATA_DIR_NAME),
         ("runtime/remote", REMOTE_DIR_NAME),
         ("role-templates", "vault/role-templates"),
+        #[cfg(windows)]
+        ("teams", "vault/teams"),
     ] {
         let link = home.root.join(old);
         let dest = home.root.join(dest);
@@ -147,13 +149,6 @@ pub(crate) fn retire_links(home: &NoEndingHome) -> Result<()> {
             )));
         }
         links.push((link, dest))
-    }
-    #[cfg(windows)]
-    let keep_marker = windows::legacy_teams_alias(&home.root)?;
-    #[cfg(not(windows))]
-    let keep_marker = false;
-    if keep_marker && links.is_empty() {
-        return Ok(());
     }
     for (link, dest) in links {
         if !managed(&link, &dest)? {
@@ -185,9 +180,7 @@ pub(crate) fn retire_links(home: &NoEndingHome) -> Result<()> {
             fs::remove_dir(templates)?
         }
     }
-    if !keep_marker {
-        fs::remove_file(marker)?;
-    }
+    fs::remove_file(marker)?;
     Ok(())
 }
 
@@ -307,25 +300,24 @@ mod tests {
         assert!(!h.root.join("runtime/remote").exists());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn unrelated_teams_junction_and_files_are_unchanged() {
+    fn retirement_removes_the_last_marker_and_keeps_the_teams_archive() {
         let root = tempfile::tempdir().unwrap();
         let h = home(root.path());
         h.ensure_dirs().unwrap();
-        legacy(&h);
+        let marker = h.root.join("vault/.noending-v1");
+        fs::write(&marker, []).unwrap();
         let teams = h.root.join("vault/teams");
         fs::create_dir(&teams).unwrap();
         fs::write(teams.join("local.toml"), "keep").unwrap();
+        #[cfg(windows)]
         link(&h.root.join("teams"), &teams);
         for _ in 0..2 {
             h.ensure_dirs().unwrap();
             retire_links(&h).unwrap();
-            for old in ["data", "runtime/remote", "role-templates"] {
-                assert!(metadata(&h.root.join(old)).unwrap().is_none());
-            }
-            assert!(windows::legacy_teams_alias(&h.root).unwrap());
-            assert_eq!(fs::read(h.root.join("teams/local.toml")).unwrap(), b"keep");
+            assert!(metadata(&marker).unwrap().is_none());
+            assert!(metadata(&h.root.join("teams")).unwrap().is_none());
+            assert_eq!(fs::read(teams.join("local.toml")).unwrap(), b"keep");
         }
     }
 
@@ -335,19 +327,23 @@ mod tests {
         let h = home(root.path());
         h.ensure_dirs().unwrap();
         legacy(&h);
-        let link = h.root.join("role-templates");
         let foreign = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        {
-            fs::remove_file(&link).unwrap();
-            std::os::unix::fs::symlink(foreign.path(), &link).unwrap();
-        }
+        let link = {
+            let path = h.root.join("role-templates");
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(foreign.path(), &path).unwrap();
+            path
+        };
         #[cfg(windows)]
-        {
-            fs::remove_dir(&link).unwrap();
-            junction::create(foreign.path(), &link).unwrap();
-        }
+        let link = {
+            fs::create_dir(h.root.join("vault/teams")).unwrap();
+            let path = h.root.join("teams");
+            junction::create(foreign.path(), &path).unwrap();
+            path
+        };
         assert!(retire_links(&h).is_err());
+        assert!(h.root.join("vault/.noending-v1").is_file());
         assert_eq!(
             link.canonicalize().unwrap(),
             foreign.path().canonicalize().unwrap()

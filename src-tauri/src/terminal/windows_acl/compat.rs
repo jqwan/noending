@@ -2,7 +2,7 @@
 //! newly created descendants. Same-volume moves can preserve an external DACL,
 //! so rescan on every launch. Keep NoEnding's own staging directories covered.
 use super::*;
-use crate::terminal::isolation::windows::{CODEX_TREES, PROTECT_NAMES};
+use crate::terminal::isolation::windows::{physical_entry, CODEX_TREES, PROTECT_NAMES};
 use std::fs;
 use uuid::Uuid;
 
@@ -72,11 +72,14 @@ impl Scope {
             edit(&dir, marker, if remove { 0 } else { root_mask }, 0)?;
             pins.push((root.clone(), root_mask, dir));
             for name in CODEX_TREES {
-                if *name == "teams" && crate::workspace::vault::windows::legacy_teams_alias(root)? {
-                    continue;
-                }
                 let path = root.join(name);
-                if !path.try_exists()? {
+                // Rollback must still release the other trees if a path was redirected.
+                let present = if remove {
+                    path.try_exists()?
+                } else {
+                    physical_entry(&path)?
+                };
+                if !present {
                     continue;
                 }
                 if *name == "agents" && own.is_some() {
@@ -262,9 +265,18 @@ fn codex_acl_rejects_shared_files_and_protects_retired_archives() {
     assert!(scope().install(seed).is_err());
     assert!(read("outside"));
     fs::remove_file(alias).unwrap();
+    let teams = home.join("vault/teams");
+    fs::create_dir_all(&teams).unwrap();
+    fs::write(teams.join("notes"), "keep").unwrap();
+    fs::write(home.join("vault/.noending-v1"), []).unwrap();
+    junction::create(&teams, home.join("teams")).unwrap();
+    assert!(scope().install(seed).is_err());
+    fs::remove_dir(home.join("teams")).unwrap();
     let lease = scope().install(seed).unwrap();
+    assert!(!read(r"active\vault\teams\notes"));
     assert!(read(&format!(r"active\{path}")));
     assert!(!read(&format!(r"old\{path}")));
     drop(lease);
+    assert!(read(r"active\vault\teams\notes"));
     assert!(read(&format!(r"old\{path}")));
 }

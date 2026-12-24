@@ -60,6 +60,20 @@ pub(in crate::terminal) const PROTECT_NAMES: u32 = FILE_ADD_FILE
     | FILE_WRITE_ATTRIBUTES
     | FILE_WRITE_EA;
 
+// try_exists follows junctions, so it mistakes a dangling entry for an
+// absent tree. Reject redirects before granting a terminal its scope.
+pub(in crate::terminal) fn physical_entry(path: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    match path.symlink_metadata() {
+        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+            Err(io::ErrorKind::InvalidInput.into())
+        }
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(in crate::terminal) fn apply(
     lease: &mut Lease,
     root: &Path,
@@ -89,10 +103,7 @@ pub(in crate::terminal) fn apply(
     }
     for name in ["teams", "agents"] {
         let path = root.join(name);
-        if name == "teams" && crate::workspace::vault::windows::legacy_teams_alias(root)? {
-            continue;
-        }
-        if !path.try_exists()? {
+        if !physical_entry(&path)? {
             continue;
         }
         if name == "agents" && own.is_some() {
@@ -117,33 +128,27 @@ pub(in crate::terminal) fn apply(
 }
 
 #[test]
-fn fence_accepts_only_the_managed_legacy_teams_junction() {
-    for (dest, ready, allowed) in [
-        ("vault/teams", true, true),
-        ("vault/teams", false, false),
-        ("vault/other", true, false),
-        ("outside", true, false),
-    ] {
+fn fence_rejects_teams_junctions_even_with_a_migration_marker() {
+    for outside in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap().join("home");
-        let target = if dest == "outside" {
-            temp.path().join(dest)
+        fs::create_dir_all(root.join("vault")).unwrap();
+        fs::write(root.join("vault/.noending-v1"), []).unwrap();
+        let target = if outside {
+            temp.path().join("outside")
         } else {
-            root.join(dest)
+            root.join("vault/teams")
         };
-        fs::create_dir_all(root.join("vault/teams")).unwrap();
-        fs::create_dir_all(&target).unwrap();
-        if ready {
-            fs::write(root.join("vault/.noending-v1"), []).unwrap();
-        }
+        fs::create_dir(&target).unwrap();
         junction::create(&target, root.join("teams")).unwrap();
-        let mut lease = Lease::new().unwrap();
-        let result = apply(&mut lease, &root, None);
-        if allowed {
-            result.unwrap();
-        } else {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        }
+        let check = || {
+            let mut lease = Lease::new().unwrap();
+            let err = apply(&mut lease, &root, None).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        };
+        check();
+        fs::remove_dir(&target).unwrap();
+        check();
     }
 }
 
