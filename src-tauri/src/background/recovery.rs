@@ -258,6 +258,31 @@ pub(crate) fn pending_sessions(app: &AppHandle) -> Result<BTreeSet<String>> {
     Ok(restoring.iter().flat_map(|m| m.keys().cloned()).collect())
 }
 
+// An initial CLI argument is not an acknowledgement from the macOS Codex
+// worker. For a managed upgrade, the existing native mail queue owns the
+// single notice. Keep ordinary startup and silent waiting on their own paths.
+fn native_upgrade(e: &Entry) -> bool {
+    cfg!(target_os = "macos")
+        && e.managed
+        && e.tool == "codex"
+        && matches!(e.reason, Reason::Upgrade { .. })
+}
+
+fn current_notice(db: &Db, session: &str, e: &Entry) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(db
+        .read()
+        .query_row(
+            "SELECT m.id FROM session_recovery r JOIN mailbox_messages m
+           ON m.recipient_session_id=r.session_id AND m.event_key='recovery:' || r.operation_id
+         WHERE r.session_id=? AND r.operation_id=? AND r.attempt=?
+           AND m.sender_session_id='system' AND m.read_at IS NULL",
+            params![session, e.id, e.attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
     let db = &app.state::<AppState>().db;
     let current = db
@@ -274,25 +299,32 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
     }
     // Snapshot before starting the terminal. A racing arrival after this
     // snapshot must still be eligible for its own notification.
-    let notify = e.reason != Reason::Waiting;
-    let batch = if notify {
+    let prompt = e.reason != Reason::Waiting && !native_upgrade(e);
+    let batch = if prompt {
         db.mailbox_unread_ids(session)?
     } else {
         Vec::new()
     };
-    if notify && !db.read().query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_recovery WHERE session_id=? AND operation_id=? AND attempt=?)",
-        params![session, e.id, e.attempt], |row| row.get::<_,bool>(0),
-    )? {
-        // The original session consumed the notice while the launch was being prepared.
-        return Ok(());
-    }
-    let prompt = notify.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER);
-    let terminal = crate::commands::resume_in_background(app, session, prompt)?;
-    if !batch.is_empty() {
-        let registry = app.state::<TerminalRegistry>();
+    let notice = if e.reason == Reason::Waiting {
+        None
+    } else {
+        let Some(id) = current_notice(db, session, e)? else {
+            // Read or superseded while we were preparing the launch.
+            return Ok(());
+        };
+        Some(id)
+    };
+    let terminal = crate::commands::resume_in_background(
+        app,
+        session,
+        prompt.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
+    )?;
+    let registry = app.state::<TerminalRegistry>();
+    if prompt {
         registry.record_initial_reminder(&terminal, session, &batch);
         registry.finish_mail(db, session, &batch)?;
+    } else if let Some(id) = notice {
+        registry.queue_upgrade_notice(&terminal, session, id)?;
     }
     crate::workspace::dispatch::automatic::follow_recovery(
         db,
@@ -501,6 +533,37 @@ mod tests {
         assert!(!claim(&db, "x", &mut entries[0].1).unwrap());
         assert_eq!(db.mailbox_unread("x").unwrap(), 0);
         assert_eq!(failures(&db).unwrap()[0]["session"], "x");
+    }
+
+    #[test]
+    fn managed_upgrade_uses_only_the_current_unread_notice() {
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let mut entry = Entry {
+            id: crate::storage::new_id(),
+            native: "ns".into(),
+            previous_terminal: None,
+            tool: "codex".into(),
+            managed: true,
+            attempt: 0,
+            reason: Reason::Upgrade {
+                expected: "new".into(),
+                previous: "old".into(),
+            },
+        };
+        save_plan(&db, Plan::from([("s".into(), entry.clone())])).unwrap();
+        let stale = entry.clone();
+        assert!(claim(&db, "s", &mut entry).unwrap());
+        assert_eq!(native_upgrade(&entry), cfg!(target_os = "macos"));
+        assert!(current_notice(&db, "s", &stale).unwrap().is_none());
+        let id = current_notice(&db, "s", &entry).unwrap().unwrap();
+        assert_eq!(db.mailbox_unread_ids("s").unwrap(), [id]);
+        crate::mailbox::receive::batch(&db, "s", "resume").unwrap();
+        assert!(current_notice(&db, "s", &entry).unwrap().is_none());
+        entry.managed = false;
+        assert!(!native_upgrade(&entry));
+        entry.managed = true;
+        entry.reason = Reason::Waiting;
+        assert!(!native_upgrade(&entry));
     }
 
     #[test]

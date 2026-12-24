@@ -472,6 +472,42 @@ impl TerminalRegistry {
         deliver(&writer).map(Some)
     }
 
+    // Recovery mail is excluded from normal discovery until acknowledged.
+    // Attach its exact ID to this terminal only. The post-recovery mailbox
+    // pass checks worker readiness, unread state and the lease before submit.
+    pub(crate) fn queue_upgrade_notice(
+        &self,
+        id: &str,
+        session: &str,
+        notice: String,
+    ) -> Result<()> {
+        let records = self.records.lock().unwrap();
+        let mut r = records
+            .get(id)
+            .ok_or_else(|| other("接续终端不存在"))?
+            .lock()
+            .unwrap();
+        if !r.summary.live
+            || r.summary.session_id.as_deref() != Some(session)
+            || r.summary.agent != crate::domain::AgentTool::Codex
+            || r.summary.identity_revision != 0
+            || r.session_access.is_empty()
+            || !r.notification.managed
+            || r.notification.manual_input
+        {
+            return Err(other("接续会话身份或托管状态已变化"));
+        }
+        #[cfg(target_os = "macos")]
+        if !events::bound_worker(&r) {
+            return Err(other("接续终端缺少可信的 Codex 事件通道"));
+        }
+        if !r.notification.pending.contains(&notice) && !r.notification.submitted.contains(&notice)
+        {
+            r.notification.pending.push(notice);
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_initial_reminder(&self, id: &str, session: &str, ids: &[String]) {
         if let Some(record) = self.records.lock().unwrap().get(id) {
             let mut r = record.lock().unwrap();
