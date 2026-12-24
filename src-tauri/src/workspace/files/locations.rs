@@ -41,7 +41,6 @@ pub fn locate(
     // both an outer and an inner directory. Prefer the closest root.
     let from_absolute = |absolute: &Path| -> Result<(bool, Option<FileLocation>)> {
         let target = system_alias(absolute, false)?;
-        let target = crate::workspace::vault::logical(&system_alias(&home.root, false)?, &target);
         let mut matching = Vec::new();
         for root in &roots {
             let base = system_alias(Path::new(&root.canonical_path), false)?;

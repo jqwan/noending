@@ -45,13 +45,10 @@ fn managed(home: &NoEndingHome, command: &str) -> bool {
     let Ok(root) = home.root.canonicalize() else {
         return false;
     };
-    let relative = Path::new("data/desktop-connector");
-    [
-        root.join(relative),
-        crate::workspace::vault::physical(&root, relative),
-    ]
-    .iter()
-    .any(|base| crate::external_session::native_desktop::current_path(base, Path::new(command)))
+    crate::external_session::native_desktop::current_path(
+        &root.join("vault/data/desktop-connector"),
+        Path::new(command),
+    )
 }
 
 // A resumed CLI conversation can reference the native empty default project.

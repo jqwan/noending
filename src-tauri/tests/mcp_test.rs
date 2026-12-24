@@ -1525,7 +1525,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
     use sha2::Digest;
     let build = sha2::Sha256::digest(fs::read(bin.join("noending")).unwrap());
     let connector = home.join(format!(
-        "data/desktop-connector/api-v{revision}-{build:x}/ne"
+        "vault/data/desktop-connector/api-v{revision}-{build:x}/ne"
     ));
     let ready = home.join("runtime/codex-native-desktop.json");
     let end = Instant::now() + Duration::from_secs(15);

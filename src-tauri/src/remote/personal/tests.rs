@@ -31,8 +31,7 @@ fn with_original_host(online: Option<bool>) -> tailscale::Status {
 
 fn site(root: &std::path::Path) -> RemoteState {
     let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
-    #[cfg(windows)]
-    crate::workspace::vault::windows::prepare(&home).unwrap();
+    home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
     let remote = RemoteState::new(&home, &db);
     let mut inner = remote.lock().unwrap();

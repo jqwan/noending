@@ -1188,7 +1188,7 @@ bare
 
         assert!(resolver.observe("relative/path").is_none_sentinel());
         assert!(resolver
-            .observe("/Users/tester/.noending/data")
+            .observe("/Users/tester/.noending/vault/data")
             .is_none_sentinel());
         assert!(resolver
             .observe("/Users/tester/.noending")
@@ -1240,7 +1240,7 @@ bare
         });
         assert!(win.observe("relative/path").is_none_sentinel());
         assert!(win
-            .observe("C:\\Users\\tester\\.noending\\data")
+            .observe("C:\\Users\\tester\\.noending\\vault\\data")
             .is_none_sentinel());
         assert!(
             win.observe("C:\\USERS\\tester\\.NoEnding")

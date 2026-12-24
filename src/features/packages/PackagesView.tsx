@@ -1,5 +1,6 @@
+import { useBoard, byName } from "../../hooks/useBoard";
 import BoardLoading from "../../components/BoardLoading";
-import BoardToolbar from "../../components/BoardToolbar";
+import BoardToolbar, { boardCount } from "../../components/BoardToolbar";
 import EmptyState from "../../components/EmptyState";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
@@ -8,15 +9,13 @@ import { api } from "../../api";
 import type { Route } from "../../app/routes";
 import Icon from "../../components/Icon";
 import AgentToolIcon from "../../components/AgentToolIcon";
-import CustomSelect from "../../components/CustomSelect";
 import { Modal } from "../../components/common";
 import PageHeader from "../../layout/PageHeader";
 import { showToast } from "../../components/Toast";
-import { preferenceValues, useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
+import { useViewScroll, useViewState } from "../../hooks/useViewState";
 import { AGENT_TOOL_LABELS, type PackageEntry, type PackageInventory } from "../../types";
-import { desktopAuthorization } from "../agent-tools/agentToolsCache";
-import { isOfficial } from "./OfficialPlugin";
-import { entryState, originClassLabel, originLabel, packageDetailRoute, shortVersion } from "./packagePresentation";
+import PackageToggle, { toggleScope, usePackageToggle } from "./PackageToggle";
+import { isOfficial, entryState, originClassLabel, originLabel, packageDetailRoute, shortVersion } from "./packagePresentation";
 import PackageImportDialog from "./PackageImportDialog";
 import { packageCatalogCache, packageDetailCache, setPackageCatalogCache } from "./packageDetailCache";
 import "./packages.css";
@@ -31,14 +30,10 @@ type PackageTab = "managed" | "unmanaged";
 
 export default function PackagesView({ navigate }: { navigate: (route: Route) => void }) {
   const [tab, setTab] = useViewState<PackageTab>("packages.tab", "managed");
-  const [agentFilter, setAgentFilter] = useViewState("packages.agent", "");
-  const [query, setQuery] = useViewState("packages.query", "");
-  const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("packages.viewMode", "cards", preferenceValues("cards", "list"));
   const [inventory, setInventory] = useState<PackageInventory>(() => packageCatalogCache ?? EMPTY);
   const [loading, setLoading] = useState(() => !packageCatalogCache);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [uninstalling, setUninstalling] = useState<PackageEntry | null>(null);
   const [uninstallBusy, setUninstallBusy] = useState(false);
   const request = useRef(0);
@@ -68,17 +63,24 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
     return () => { ++request.current; };
   }, [refresh]);
 
+  const board = useBoard("packages", [byName, { value: "tool", label: "运行工具" }], tab);
+  const { query, viewMode, match } = board;
   const agents = [...new Set(inventory.packages.flatMap(entry => entry.agent ? [entry.agent] : []))];
   const isManaged = (entry: PackageEntry) =>
     entry.capabilities.toggle || entry.capabilities.uninstall;
   const categoryRows = inventory.packages.filter(entry => tab === "managed" ? isManaged(entry) : !isManaged(entry));
   const rows = categoryRows.filter(entry => {
-    if (agentFilter && entry.agent !== agentFilter) return false;
+    const status = entryState(entry);
+    if (!match("tool", entry.agent ?? "none") || !match("origin", entry.origin)
+      || !match("state", status === "unset" ? "disabled" : status)) return false;
     const term = query.trim().toLowerCase();
     return [entry.id, entry.agent && AGENT_TOOL_LABELS[entry.agent], entry.name, entry.description, entry.marketplace, entry.install_path]
       .some(field => field?.toLowerCase().includes(term));
   });
-  const visibleRows = [...rows].sort((a, b) => Number(isOfficial(b)) - Number(isOfficial(a)) || a.name.localeCompare(b.name, "zh-Hans"));
+  const origins = new Map(categoryRows.map(entry => [entry.origin, originClassLabel(entry)]));
+  const visibleRows = rows.sort((a, b) => (board.sort === "tool" && (a.agent ?? "").localeCompare(b.agent ?? ""))
+    || a.name.localeCompare(b.name, "zh-Hans"));
+  if (board.reverse) visibleRows.reverse();
   const scrollRef = useViewScroll("packages.scroll", !loading);
 
   const openDetail = (entry: PackageEntry) => navigate(packageDetailRoute(entry));
@@ -89,12 +91,6 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
       }).catch(() => {});
     }
   };
-
-  // Only entries with a user scope and a native toggle get the interactive
-  // power switch; the uninstall shortcut rides along whenever the agent tool
-  // provides an uninstall command.
-  const configurable = (entry: PackageEntry) =>
-    entry.capabilities.toggle && entry.scopes.some(scope => scope.scope === "user");
 
   const confirmUninstall = async () => {
     if (!uninstalling || uninstallBusy) return;
@@ -114,27 +110,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
     }
   };
 
-  const togglePackage = async (entry: PackageEntry) => {
-    if (togglingId) return;
-    // Anything the config has not explicitly enabled (disabled or never
-    // written) counts as off: gray button, click enables.
-    const enable = entryState(entry) !== "enabled";
-    setTogglingId(entry.id);
-    try {
-      const result = enable
-        ? await api.enablePackage(entry.id, entry.revision)
-        : await api.disablePackage(entry.id, entry.revision);
-      showToast(result.message);
-      setPackageCatalogCache(null);
-      packageDetailCache.delete(entry.id);
-      if (isOfficial(entry) && entry.agent) void desktopAuthorization.refresh(entry.agent);
-      await refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setTogglingId(null);
-    }
-  };
+  const { busy: toggling, toggle } = usePackageToggle(() => refresh(true), setError);
 
   // Enablement is its own filled badge: 启用 (accent, matching the power
   // switch) / 停用 (explicitly off or never written) / 未知 (the 运行工具
@@ -169,7 +145,7 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
     : <Icon name="puzzle" />;
 
   return <div className="main board-page packages-page">
-    <PageHeader title="插件包" icon={<Icon name="puzzle" />} navigation={<div className="settings-seg icon-seg" role="group" aria-label="插件包管理状态">
+    <PageHeader title="插件包" count={boardCount(loading ? undefined : visibleRows.length, categoryRows.length, board.active)} icon={<Icon name="puzzle" />} navigation={<div className="settings-seg icon-seg" role="group" aria-label="插件包管理状态">
         <button className={tab === "managed" ? "on" : ""} aria-pressed={tab === "managed"} aria-label="可管理" title="可管理（可启停或可卸载）" onClick={() => setTab("managed")}><Icon name="puzzle" /></button>
         <button className={tab === "unmanaged" ? "on" : ""} aria-pressed={tab === "unmanaged"} aria-label="不可管理" title="不可管理（仅查看）" onClick={() => setTab("unmanaged")}><Icon name="archive" /></button>
       </div>}
@@ -177,28 +153,14 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
       <button className="btn ghost icon-button" aria-label="导入插件包" title="导入本地插件包目录" disabled={loading} onClick={() => setImporting(true)}><Icon name="plus" /></button>
     </>} />
     <div className="board-scroll" ref={scrollRef}>
-      <BoardToolbar searchLabel="搜索插件包" placeholder="搜索插件包…（名称、说明、市场、路径或 ID）" query={query} onQueryChange={setQuery}>
-        <div className="toolbar ws-controls">
-          <div className="ws-controls-group">
-            <div className="ws-control"><span className="muted small">运行工具</span>
-              <CustomSelect value={agentFilter} onChange={setAgentFilter} ariaLabel="筛选运行工具" options={[
-                { value: "", label: "全部运行工具" },
-                ...agents.map(agent => ({ value: agent, label: AGENT_TOOL_LABELS[agent] })),
-              ]} />
-            </div>
-            {(query || agentFilter) && <button className="btn small ghost" onClick={() => { setQuery(""); setAgentFilter(""); }}>清除筛选</button>}
-          </div>
-          <div className="ws-controls-meta">
-            <span className="muted small">{query || agentFilter
-              ? `显示 ${rows.length} / 共 ${categoryRows.length} 项`
-              : `共 ${rows.length} 项`}</span>
-            <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
-              <button className={viewMode === "cards" ? "on" : ""} aria-pressed={viewMode === "cards"} aria-label="卡片视图" title="卡片视图" onClick={() => setViewMode("cards")}><Icon name="grid" /></button>
-              <button className={viewMode === "list" ? "on" : ""} aria-pressed={viewMode === "list"} aria-label="列表视图" title="列表视图" onClick={() => setViewMode("list")}><Icon name="list" /></button>
-            </div>
-          </div>
-        </div>
-      </BoardToolbar>
+      <BoardToolbar board={board} searchLabel="搜索插件包" placeholder="搜索名称、说明、市场、路径或 ID"
+        groups={[
+          { key: "tool", label: "运行工具", options: agents.map(value => ({ value, label: AGENT_TOOL_LABELS[value] })) },
+          { key: "origin", label: "来源", options: [...origins].map(([value, label]) => ({ value, label })) },
+          { key: "state", label: "启用状态", options: [
+            { value: "enabled", label: "已启用" }, { value: "disabled", label: "未启用" }, { value: "unknown", label: "未知" },
+          ] },
+        ]}/>
       {error && <Notice role="alert" >{error}</Notice>}
       <BoardLoading loading={loading && !error} viewMode={viewMode} />
       {inventory.warnings.length > 0 && <details className="package-warnings"><summary>部分来源无法读取（{inventory.warnings.length}）</summary>{inventory.warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details>}
@@ -228,16 +190,12 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
             </div>
             <footer className="ws-card-meta">
               {packageMeta(entry)}
-              {(configurable(entry) || entry.capabilities.uninstall) && <div className="ws-card-actions" onClick={e => e.stopPropagation()}>
+              {(toggleScope(entry) || entry.capabilities.uninstall) && <div className="ws-card-actions" onClick={e => e.stopPropagation()}>
                 {entry.capabilities.uninstall && <button type="button" className="btn small ghost icon-button danger"
                   aria-label="卸载插件包" title="卸载插件包"
                   disabled={uninstallBusy}
                   onClick={() => setUninstalling(entry)}><Icon name="trash" /></button>}
-                {configurable(entry) && <button type="button" className={"btn small ghost icon-button" + (entryState(entry) === "enabled" ? " is-on" : " is-off")}
-                  aria-label={entryState(entry) === "enabled" ? "停用" : "启用"}
-                  title={isOfficial(entry) ? "切换当前工作区的插件状态" : entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
-                  disabled={togglingId === entry.id}
-                  onClick={() => void togglePackage(entry)}><Icon name="power" /></button>}
+                <PackageToggle entry={entry} disabled={toggling} onToggle={() => void toggle(entry)} />
               </div>}
             </footer>
           </article>
@@ -254,16 +212,12 @@ export default function PackagesView({ navigate }: { navigate: (route: Route) =>
                 {entry.description && <span className="package-list-desc" title={entry.description}>{entry.description}</span>}
               </div>
             </button>
-            {(configurable(entry) || entry.capabilities.uninstall) && <div className="package-list-actions">
+            {(toggleScope(entry) || entry.capabilities.uninstall) && <div className="package-list-actions">
               {entry.capabilities.uninstall && <button type="button" className="btn small ghost icon-button danger"
                 aria-label="卸载插件包" title="卸载插件包"
                 disabled={uninstallBusy}
                 onClick={() => setUninstalling(entry)}><Icon name="trash" /></button>}
-              {configurable(entry) && <button type="button" className={"btn small ghost icon-button" + (entryState(entry) === "enabled" ? " is-on" : " is-off")}
-                aria-label={entryState(entry) === "enabled" ? "停用" : "启用"}
-                title={isOfficial(entry) ? "切换当前工作区的插件状态" : entryState(entry) === "enabled" ? "用户级停用" : "用户级启用"}
-                disabled={togglingId === entry.id}
-                onClick={() => void togglePackage(entry)}><Icon name="power" /></button>}
+              <PackageToggle entry={entry} disabled={toggling} onToggle={() => void toggle(entry)} />
             </div>}
           </article>
         ))}

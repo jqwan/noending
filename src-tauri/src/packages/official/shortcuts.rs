@@ -273,8 +273,8 @@ pub(crate) fn sync(db: &Db, home: &NoEndingHome, only: Option<AgentTool>) -> Res
         }
         let bundle = Bundle::new(home, tool, &exe);
         let active = enabled(db, tool)
-            && match bundle.check() {
-                Ok(state) => state.skill,
+            && match bundle.skills_current() {
+                Ok(current) => current,
                 Err(e) => {
                     errors.push(e.to_string());
                     false

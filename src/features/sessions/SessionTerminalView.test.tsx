@@ -667,7 +667,7 @@ it("updates the title, detail target and sidebar schedules when the native sessi
   vi.mocked(api.listSessionSchedules).mockImplementation(async sessionId => [{
     id: `schedule-${sessionId}`,
     definition: { name: `指令 ${sessionId}`, description: "检查进度", frequency: { kind: "interval", minutes: 30 } },
-    template_id: null, next_at: null, last_at: null, last_result: null, finished: false,
+    next_at: null, last_at: null, last_result: null, finished: false,
   }]);
   const navigate = vi.fn();
   renderView(navigate);

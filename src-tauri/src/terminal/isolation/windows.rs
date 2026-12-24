@@ -22,16 +22,12 @@ pub(in crate::terminal) enum Layout {
 // archive registered outside these subtrees.
 pub(in crate::terminal) const CODEX_TREES: &[&str] = &[
     "vault",
-    "data",
     "runtime",
     ".access",
     "logs",
     "terminal-state",
     "mailbox-images",
-    "remote",
     "teams",
-    "role-templates",
-    ".noending-v1",
     ".terminal-workers",
     "agents",
 ];
@@ -86,29 +82,17 @@ pub(in crate::terminal) fn apply(
     if own.is_some() {
         lease.protect_new_children(&root.join("runtime"), false)?;
     }
-    // Cover the entire subtree, including future vault entries. Legacy
-    // physical directories are still protected during a deferred upgrade.
+    // Cover the entire vault subtree, including future internal entries.
     let vault = root.join("vault");
     if vault.try_exists()? {
         lease.protect_object(&vault, FILE_ALL_ACCESS)?;
     }
-    for name in [
-        "remote",
-        "teams",
-        ".noending-v1",
-        "data",
-        "agents",
-        "role-templates",
-    ] {
+    for name in ["teams", "agents"] {
         let path = root.join(name);
-        // The pinned vault above already covers the exact legacy destination.
         if name == "teams" && crate::workspace::vault::windows::legacy_teams_alias(root)? {
             continue;
         }
         if !path.try_exists()? {
-            continue;
-        }
-        if crate::workspace::vault::physical(root, Path::new(name)) != path && name != "agents" {
             continue;
         }
         if name == "agents" && own.is_some() {
@@ -193,26 +177,22 @@ pub(super) fn check_access(
     let credentials = "codex-windows-desktop-mailbox.json";
     for dir in [
         "runtime",
-        "runtime\\remote",
+        "vault\\remote",
         ".access",
         "terminal-state",
-        "vault\\remote",
         "teams",
-        "vault\\teams",
         "vault\\new-kind",
-        "role-templates",
-        "vault\\role-templates",
-        "vault\\agents\\peer",
+        "agents\\peer",
         "vault\\data",
-        "data",
     ] {
         let dir = root.join(dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("sample"), "fixture").unwrap();
     }
-    for dir in [root.join("data"), root.join("vault\\data")] {
-        fs::write(dir.join(credentials), "control").unwrap();
-    }
+    let credential_path = root
+        .join(crate::workspace::home::DATA_DIR_NAME)
+        .join(credentials);
+    fs::write(&credential_path, "control").unwrap();
     for dir in [own, peer, &ordinary] {
         fs::write(dir.join("sample"), "fixture").unwrap();
     }
@@ -236,17 +216,12 @@ pub(super) fn check_access(
             (ordinary.as_path(), true),
             (own, agent),
             (peer, false),
-            (&root.join("data"), false),
             (&root.join("vault\\data"), false),
-            (&root.join("vault\\agents\\peer"), false),
-            (&root.join("role-templates"), false),
-            (&root.join("vault\\role-templates"), false),
+            (&root.join("agents\\peer"), false),
             (&root.join("runtime"), false),
-            (&root.join("runtime\\remote"), false),
             (&root.join(".access"), false),
             (&root.join("terminal-state"), false),
             (&root.join("teams"), false),
-            (&root.join("vault\\teams"), false),
             (&root.join("vault\\new-kind"), false),
             (&root.join("vault\\remote"), false),
         ] {
@@ -257,18 +232,15 @@ pub(super) fn check_access(
                 allowed,
             );
         }
-        for file in [
-            root.join("data").join(credentials),
-            root.join("vault\\data").join(credentials),
-        ] {
-            let path = file.strip_prefix(&base).unwrap().display();
+        {
+            let path = credential_path.strip_prefix(&base).unwrap().display();
             expect(format!(r#"type "{path}" >nul"#), false);
             expect(
                 format!(r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>>{path}""#),
                 false,
             );
         }
-        expect(r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>home\data\qoder-windows-desktop-mailbox.json""#.into(),false);
+        expect(r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>home\vault\data\qoder-windows-desktop-mailbox.json""#.into(),false);
         expect(
             r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>linked-project\ordinary""#.into(),
             true,
@@ -311,11 +283,8 @@ pub(super) fn check_access(
             );
         }
     }
-    for sub in ["data", "vault/data"] {
-        let path = root.join(sub).join(credentials);
-        crate::cli::transport::publish_private(&path, "replacement").unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"replacement");
-    }
+    crate::cli::transport::publish_private(&credential_path, "replacement").unwrap();
+    assert_eq!(fs::read(&credential_path).unwrap(), b"replacement");
     probe(&owner, true);
     probe(&denied, false);
     owner.release().unwrap();

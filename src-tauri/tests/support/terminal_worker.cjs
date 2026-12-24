@@ -20,7 +20,7 @@ function cli(...args) {
   return JSON.parse(result.stdout).data
 }
 
-async function verifyMcp() {
+async function verifyMcp(listen = false) {
   const child = spawn(ne, ["--home", home, "mcp", "serve"], { stdio: ["pipe", "pipe", "inherit"] })
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   async function rpc(id, method, params) {
@@ -38,6 +38,19 @@ async function verifyMcp() {
   const call = async (id, name, args) =>
     (await rpc(id, "tools/call", {name, arguments: args})).structuredContent
   assert.equal((await call(2, "session_identity", {})).data.session_id, "chief")
+  if (listen) {
+    process.stdout.write("MAIL_READY")
+    const wait = await call(3, "mailbox_wait", {timeout_seconds: 10})
+    assert.equal(wait.data.status, "messages")
+    const batch = await call(4, "mailbox_receive", {request_id: "conpty-read"})
+    assert.equal(batch.data.items.length, 1)
+    assert.equal(batch.data.items[0].id, wait.data.items[0].id)
+    assert.equal(batch.data.items[0].body, "reply")
+    const next = await call(5, "mailbox_receive", {request_id: "conpty-recheck"})
+    assert.deepEqual(next.data.items, [])
+    child.stdin.end()
+    return
+  }
   assert.equal((await call(3, "mailbox_list", {session:"target"})).error.code, "identity_mismatch")
   const { tools } = await rpc(4, "tools/list", {})
   assert.deepEqual(tools.map(tool => tool.name).filter(name => name.startsWith("service_")), ["service_status"])
@@ -56,23 +69,20 @@ for (const key of ["NO_COLOR", "NODE_DISABLE_COLORS", "FORCE_COLOR", "CLICOLOR",
   assert.equal(process.env[key], undefined, key)
 }
 assert.ok(process.stdout.hasColors(2 ** 24))
-const credential = "data/codex-windows-desktop-mailbox.json"
+const credential = "vault/data/codex-windows-desktop-mailbox.json"
 denied(credential)
 process.stdin.setRawMode(true)
 if (process.argv[4] === "listen") {
-  let received = ""
-  const expected = "\x1b[200~📩\x1b[201~\t"
-  process.stdin.setEncoding("utf8")
-  process.stdin.on("data", bytes => {
-    received += bytes
-    assert.ok(expected.startsWith(received), JSON.stringify(received))
-    if (received !== expected) return
+  process.stdin.on("data", () => assert.fail("unexpected simulated user input"))
+  verifyMcp(true).then(() => {
     assert.equal(cli("session", "identity").session_id, "chief")
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"])
     fs.writeFileSync("listener", String(child.pid))
     process.stdout.write("MAIL_RECEIVED")
+  }).catch(error => {
+    console.error(error)
+    process.exit(1)
   })
-  process.stdout.write("MAIL_READY")
   return
 }
 process.stdin.once("data", async bytes => {

@@ -96,7 +96,7 @@ describe("WorkspacePathField", () => {
 
   it("warns for a reserved path from the probe verdict", async () => {
     vi.mocked(api.probeWorkspacePath).mockResolvedValue({
-      raw: "/home/me/.noending/data",
+      raw: "/home/me/.noending/vault/data",
       status: "reserved",
       canonical_path: null,
       exists: false,
@@ -105,7 +105,7 @@ describe("WorkspacePathField", () => {
       project: null,
     });
     render(<Harness />);
-    await type("/home/me/.noending/data");
+    await type("/home/me/.noending/vault/data");
     await screen.findByText(/自留目录/);
   });
 

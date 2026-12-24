@@ -515,7 +515,7 @@ it("sorts by name by default and by enablement scope on request", async () => {
   expect(within(screen.getByRole("button", { name: /^alpha/ })).getByText("未启用")).toBeTruthy();
   expect(within(screen.getByRole("button", { name: /^zeta/ })).queryByText("未启用")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /^排序：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "启用范围" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "启用范围" }));
   expect(names()).toEqual(["beta", "zeta", "alpha"]);
 });
 
@@ -611,7 +611,7 @@ it("switches managed and unmanaged Skills and clears filters within the selected
   fireEvent.change(screen.getByRole("textbox", { name: "搜索技能" }), { target: { value: "missing" } });
   expect(screen.queryByRole("button", { name: /native/ })).toBeNull();
   expect(screen.getByText("显示 0 / 共 1 项")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+  fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
   expect(unmanaged.getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByRole("button", { name: /native/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /docs/ })).toBeNull();

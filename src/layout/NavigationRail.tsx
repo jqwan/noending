@@ -4,7 +4,7 @@ import { withoutAction, type Route } from "../app/routes";
 import { isRemovedRoute } from "../app/removedTargets";
 import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache";
 
-export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "agent-tools" | "skills" | "packages" | "settings";
+export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "agent-tools" | "skills" | "packages" | "templates" | "settings";
 
 export function isSessionRoute(route: Route): boolean {
   if (route.view === "linked") return route.target.kind === "session";
@@ -17,9 +17,7 @@ function getRouteSection(route: Route): RailSection | null {
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
   if (route.view === "projects") return route.agentOnly ? "agents" : "projects";
   if (route.view === "project") return route.fromAgents ? "agents" : "projects";
-  if (route.view === "templates") return route.tab === "agent-templates" ? "agents" : "sessions";
-  if (route.view === "schedule-template") return "sessions";
-  if (route.view === "agent-template") return "agents";
+  if (route.view === "templates" || route.view === "schedule-template" || route.view === "agent-template") return "templates";
   if (route.view === "agent-tools") return "agent-tools";
   if (route.view === "skills" || route.view === "skill") return "skills";
   if (route.view === "packages" || route.view === "package") return "packages";
@@ -37,6 +35,8 @@ function getSectionRootRoute(section: RailSection): Route {
       return { view: "projects" };
     case "agents":
       return { view: "projects", agentOnly: true };
+    case "templates":
+      return { view: "templates", tab: "schedule-templates" };
     case "agent-tools":
       return { view: "agent-tools" };
     case "skills":
@@ -73,7 +73,7 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
       // 点击当前界面的固定栏所属图标，跳转到所属看板界面
       if (route.view === "schedule-template") navigate({ view: "templates", tab: "schedule-templates" });
       else if (route.view === "agent-template") navigate({ view: "templates", tab: "agent-templates" });
-      else navigate(getSectionRootRoute(targetSection));
+      else if (route.view !== "templates") navigate(getSectionRootRoute(targetSection));
     } else {
       // 点击固定栏其他图标，跳转到上次离开该图标界面时的某个子界面（若无记录则跳看板）
       const remembered = lastRoutes.current[targetSection];
@@ -91,6 +91,7 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
     { section: "workstreams", label: "任务", icon: "tasks", active: currentSection === "workstreams" },
     { section: "projects", label: "项目", icon: "project", active: currentSection === "projects" },
     { section: "agents", label: "智能体", icon: "spark", active: currentSection === "agents" },
+    { section: "templates", label: "模板", icon: "templates", active: currentSection === "templates" },
     { section: "agent-tools", label: "运行工具", icon: "agent", active: route.view === "agent-tools" },
     { section: "skills", label: "技能", icon: "skill", active: currentSection === "skills" },
     { section: "packages", label: "插件包", icon: "puzzle", active: currentSection === "packages" },

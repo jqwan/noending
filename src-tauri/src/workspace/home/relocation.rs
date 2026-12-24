@@ -173,7 +173,7 @@ fn recover(journal: &Path, target: &Path) -> Result<()> {
         || pending
             .entries
             .keys()
-            .any(|name| name != vault::NAME && !MIGRATABLE_DIRS.contains(&name.as_str()))
+            .any(|name| !MIGRATABLE_DIRS.contains(&name.as_str()))
     {
         return Err(other("搬迁记录与目标不符，保留两处数据。"));
     }
@@ -358,10 +358,6 @@ pub(super) fn run(
             return Err(other("目标存储目录已有内容，请选择空目录。"));
         }
     }
-    #[cfg(target_os = "macos")]
-    let managed = vault::mac::managed_layout(from)?;
-    #[cfg(not(target_os = "macos"))]
-    let managed = false;
     let mut receipt = Journal {
         target: target.clone(),
         nonce: Uuid::new_v4(),
@@ -376,17 +372,8 @@ pub(super) fn run(
         )
         .ok_or_else(|| other("目标路径无效"))?;
         let mut snapshot = files::copy(from, &staged, report)?;
-        #[cfg(target_os = "macos")]
-        if managed || !cfg!(debug_assertions) {
-            vault::mac::migrate(&staged)?;
-            // This lock belongs to the unpublished private stage alone.
-            fs::remove_file(stage.join(".access/lock"))?;
-            fs::remove_dir(stage.join(".access"))?;
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = managed;
         records::rebind(from, &staged, to, &mut snapshot)?;
-        for name in MIGRATABLE_DIRS.into_iter().chain([vault::NAME]) {
+        for name in MIGRATABLE_DIRS {
             let file = stage.join(name);
             if exists(&file)? {
                 receipt

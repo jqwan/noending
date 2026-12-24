@@ -1,6 +1,7 @@
 import { createMemory } from "../../mobile/MobileApp";
 import { createMobileApi } from "../../mobile/api";
 import { LinkedProvider } from "../workspaces/linked";
+import { EVT_TERMINAL_ACTIVITY } from "../../app/routes";
 import { invalidateTargets, removedTargets } from "../../app/removedTargets";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
@@ -14,6 +15,7 @@ import type { ProjectCardData } from "../../types";
 
 vi.mock("../../api", () => ({
   api: { matchObjects: vi.fn().mockResolvedValue([]),
+    terminalList: vi.fn().mockResolvedValue([]), listSessions: vi.fn().mockResolvedValue([]),
     listProjectCards: vi.fn(), listAgentBoardProfiles: vi.fn(),
     getProjectDetail: vi.fn(),
     addProjectPath: vi.fn(),
@@ -71,6 +73,31 @@ function card(over: Partial<ProjectCardData> = {}): ProjectCardData {
 }
 
 describe("Projects Board", () => {
+  it("filters agents by live session bindings without reloading all sessions on every activity", async () => {
+    vi.mocked(api.listProjectCards).mockResolvedValue([
+      card({ id: "a", name: "开发", is_agent: true }), card({ id: "b", name: "复核", is_agent: true }),
+    ]);
+    const terminal = { terminal_id: "t", session_id: "s", live: true, identity_revision: 1,
+      session_title: null, agent: "codex" as const, cwd: null, created_at: "", exit_code: null };
+    vi.mocked(api.terminalList).mockReset().mockResolvedValueOnce([terminal]).mockResolvedValueOnce([{ ...terminal }])
+      .mockResolvedValue([]);
+    vi.mocked(api.listSessions).mockReset().mockResolvedValue([{ id: "s", project_id: "a", workspace_path_id: "w",
+      agent: "codex", title: null, cwd: null, root_native_session_id: "native", archived_at: null, started_at: null,
+      last_activity_at: null, last_conversation_at: null, source_kind: "test", latest_message_seq: 0 }]);
+    render(<ProjectsView navigate={navigate} agentOnly />);
+    await screen.findByText("复核");
+    expect(api.listSessions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "运行中" }));
+    await screen.findByText("开发");
+    await waitFor(() => expect(screen.queryByText("复核")).toBeNull());
+    act(() => { window.dispatchEvent(new Event(EVT_TERMINAL_ACTIVITY)); });
+    await waitFor(() => expect(api.terminalList).toHaveBeenCalledTimes(2));
+    expect(api.listSessions).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new Event(EVT_TERMINAL_ACTIVITY)); });
+    await screen.findByText("没有匹配的智能体");
+  });
+
   it("keeps agent projects exclusively on the agent board in both views", async () => {
     const role = card({ id: "role-project", name: "Ned", is_agent: true });
     vi.mocked(api.listProjectCards).mockResolvedValue([role, card()]);
@@ -119,7 +146,7 @@ describe("Projects Board", () => {
     expect(screen.queryByText("记录员")).toBeNull();
   });
 
-  it("creates agents from a selected template or the default empty template and opens their projects", async () => {
+  it("creates agents with an editable copy of a template or the default guide", async () => {
     vi.mocked(api.listProjectCards).mockResolvedValue([]);
     vi.mocked(api.listAgentTemplates).mockResolvedValue({
       templates: [{ id: "review", revision: "v1", name: "验收模板", documents: { agents: "先读验收清单" } }],
@@ -131,19 +158,24 @@ describe("Projects Board", () => {
     render(<ProjectsView navigate={navigate} agentOnly />);
     fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
     fireEvent.change(screen.getByRole("textbox", { name: /名称/ }), { target: { value: project.name } });
-    await waitFor(() => expect(screen.queryByText("正在读取智能体模板…")).toBeNull());
-    expect(within(screen.getByRole("dialog")).getAllByRole("textbox")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "智能体模板：空模板" }));
-    fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
-    expect(screen.getByText("写入 AGENTS.md")).toBeTruthy();
+    const guide = screen.getByRole("textbox", { name: /运行指南/ });
+    fireEvent.click(screen.getByRole("button", { name: "选择运行指南模板" }));
+    const picker = within(screen.getByRole("dialog", { name: "选择运行指南模板" }));
+    fireEvent.click(await picker.findByRole("radio", { name: "验收模板" }));
+    expect(picker.getByText("先读验收清单")).toBeTruthy();
+    expect(guide).toHaveProperty("value", "");
+    fireEvent.click(picker.getByRole("button", { name: "填入草稿" }));
+    expect(guide).toHaveProperty("value", "先读验收清单");
+    expect(api.createAgentProfile).not.toHaveBeenCalled();
+    fireEvent.change(guide, { target: { value: "先读本次验收清单" } });
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: project.id, initialTitle: project.name, fromAgents: true }));
-    expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, template: { id: "review", revision: "v1" } });
+    expect(api.createAgentProfile).toHaveBeenCalledWith({ name: project.name, agents: "先读本次验收清单" });
 
     const second = { ...project, id: "empty-project", name: "空档案" };
     vi.mocked(api.createAgentProfile).mockResolvedValue(second);
     fireEvent.click(screen.getByRole("button", { name: "新建智能体" }));
-    expect(screen.getByRole("button", { name: "智能体模板：空模板" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: /运行指南/ })).toHaveProperty("value", "");
     fireEvent.change(screen.getByRole("textbox", { name: "名称" }), { target: { value: second.name } });
     fireEvent.click(screen.getByRole("button", { name: "创建智能体" }));
     await waitFor(() => expect(navigate).toHaveBeenLastCalledWith({ view: "project", projectId: second.id, initialTitle: second.name, fromAgents: true }));
@@ -221,8 +253,8 @@ describe("Projects Board", () => {
       expect(project("Missing Single Directory").getByText("全部目录缺失")).toBeTruthy();
     }
 
-    fireEvent.click(screen.getByRole("button", { name: /^筛选：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "有目录缺失" }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "有目录缺失" }));
 
     expect(screen.getByText("Broken")).toBeTruthy();
     expect(screen.getByText("Unavailable")).toBeTruthy();
@@ -239,21 +271,21 @@ describe("Projects Board", () => {
     render(<ProjectsView navigate={navigate} />);
     await screen.findByText("Normal Directory");
 
-    fireEvent.click(screen.getByRole("button", { name: /^项目类型：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "Git 项目" }));
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Git 项目" }));
 
     expect(screen.getByText("Git Project")).toBeTruthy();
     expect(screen.queryByText("Normal Directory")).toBeNull();
     expect(screen.queryByText("Renamed Chats")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^项目类型：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "单目录项目" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Git 项目" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "单目录项目" }));
     expect(screen.getByText("Normal Directory")).toBeTruthy();
     expect(screen.queryByText("Git Project")).toBeNull();
     expect(screen.queryByText("Renamed Chats")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^项目类型：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "目录组项目" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "单目录项目" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "目录组项目" }));
     expect(screen.getByText("Renamed Chats")).toBeTruthy();
     expect(screen.queryByText("Git Project")).toBeNull();
     expect(screen.queryByText("Normal Directory")).toBeNull();
@@ -440,8 +472,8 @@ it("intersects complete lookup matches with project filters and preserves sortin
   vi.mocked(api.matchObjects).mockResolvedValue([...Array.from({length:30},(_,n)=>`outside-${n}`),"late","healthy","archived"]);
   render(<ProjectsView navigate={navigate} />);
   await screen.findByText("Healthy result");
-  fireEvent.click(screen.getByRole("button", { name: /^筛选：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "有目录缺失" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "有目录缺失" }));
   fireEvent.change(screen.getByRole("textbox", {name:"搜索项目"}), {target:{value:"result"}});
   await screen.findByText("Late result");
   expect(screen.queryByText("Healthy result")).toBeNull();

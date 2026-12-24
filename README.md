@@ -67,7 +67,9 @@ for target in "$app" "$app/Contents/MacOS/ne"; do
 done
 ```
 
-本机安装或升级时，先完全退出 NoEnding，再运行 `python3 scripts/install-macos.py`。它将已签名的应用安装到 `~/Applications/NoEnding.app`，在 `.tmp/` 保留旧包，并由新主程序刷新当前工作区已登记的同路径正式版。使用自定义工作区时请保持 `NOENDING_HOME` 一致。首次安装需打开一次应用。安装中断后，请打开安装位置的应用以刷新后台登记。可用 `python3 scripts/test_install_macos.py` 在临时目录验证已签名的构建，包括回执丢失、并发安装和回滚。
+需要转换已有开发库时，使用[受保护的内嵌升级](docs/guides/background.md#由内嵌会话发起升级)。[开发构建间的转换](docs/development/storage.md#开发构建间的转换)说明如何生成和验证本次转换方案。
+
+首次安装或数据库结构一致时，先完全退出 NoEnding，再运行 `python3 scripts/install-macos.py`。它将已签名的应用安装到 `~/Applications/NoEnding.app`，在 `.tmp/` 保留旧包，并由新主程序刷新当前工作区已登记的同路径正式版。使用自定义工作区时请保持 `NOENDING_HOME` 一致。首次安装需打开一次应用。安装中断后，请打开安装位置的应用以刷新后台登记。可用 `python3 scripts/test_install_macos.py` 在临时目录验证已签名的构建，包括回执丢失、并发安装和回滚。
 
 构建产物位于 `src-tauri/target/release/bundle/`。前端单独构建使用 `pnpm build`；桌面窗口与打包配置见 [tauri.conf.json](src-tauri/tauri.conf.json)，开发约定见 [AGENTS.md](AGENTS.md)。
 
@@ -126,7 +128,7 @@ done
 
 ## CLI、MCP 与内置技能
 
-在「运行工具」或「插件包」中打开 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件)，可以按工具检查和修复 Skill、MCP、Hook 和 CLI 接入，启停选择随工作区保留。
+在「运行工具」或「插件包」中打开 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件)，可以查看包内技能和 MCP 配置，按运行工具启停插件。工作区会保留启停选择，内置组件随应用自动更新。
 
 通过 MCP，已核验的普通项目会话可以查阅本项目关联的任务，按指令执行并回复原信。负责会话管理任务、调度和验收。`ne` 与 `noending` 使用同一套命令。NoEnding 会核验当前会话身份，无项目会话也可以发起协作。内嵌终端的启动与查信提醒由桌面端负责。支持的应用默认开启[桌面会话授权](docs/guides/mcp.md#桌面会话授权)，可在运行工具详情页查看接入状态。macOS 和 Windows 的[系统终端会话](docs/guides/mcp.md#macos-和-windows-系统终端中的会话)也可通过受管 MCP 核验身份。
 

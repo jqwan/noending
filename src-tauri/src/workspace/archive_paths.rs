@@ -28,14 +28,6 @@ pub(crate) fn observation(policy: &dyn WorkspacePolicy, raw: &str) -> Option<Wor
     if !policy.in_storage_home(&path) {
         return None;
     }
-    let path = policy
-        .storage_root()
-        .map(|root| {
-            super::vault::logical(std::path::Path::new(root), std::path::Path::new(&path))
-                .to_string_lossy()
-                .into_owned()
-        })
-        .unwrap_or(path);
     // A registered archive can host its own Git repository. Keep storage
     // internals on the path-only resolver, including vault and runtime files.
     if super::archive_git::probe_candidate(policy, &path) {
@@ -81,9 +73,7 @@ pub(crate) fn owner(
                     .strip_prefix(home)
                     .or_else(|_| root_path.strip_prefix(base))
                 {
-                    if relative.as_os_str().is_empty()
-                        || actual != super::vault::physical(base, relative)
-                    {
+                    if relative.as_os_str().is_empty() || actual != base.join(relative) {
                         continue;
                     }
                 } else if actual.starts_with(base) || base.starts_with(&actual) {

@@ -540,20 +540,15 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn direct_codex_call_keeps_original_agents_cwd_after_archive_restoration() {
-        use crate::workspace::vault;
+    fn direct_codex_call_requires_the_current_agent_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        vault::mac::migrate(&home).unwrap();
         let agents = root.join("agents");
-        let retired = root.join("vault/agents");
-        let cwd = agents.join(Uuid::new_v4().to_string());
-        fs::create_dir(&cwd).unwrap();
-        fs::rename(&agents, &retired).unwrap();
-        std::os::unix::fs::symlink("vault/agents", &agents).unwrap();
-        let previous = cwd.canonicalize().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let cwd = agents.join(&id);
+        fs::create_dir_all(&cwd).unwrap();
         let thread = Uuid::new_v4().to_string();
         let proof = CodexTurn {
             turn: Uuid::new_v4(),
@@ -577,11 +572,10 @@ mod tests {
             fs::write(&file, data).unwrap();
             live_turn(File::open(&file).unwrap(), &thread, &proof)
         };
-        assert_eq!(verify(&previous).unwrap(), cwd);
-        vault::mac::migrate(&home).unwrap();
-        assert_eq!(cwd.canonicalize().unwrap(), cwd);
         assert_eq!(verify(&cwd).unwrap(), cwd);
-        assert!(verify(&previous).is_err());
+        let unrelated = root.join("vault/agents").join(&id);
+        fs::create_dir_all(&unrelated).unwrap();
+        assert!(verify(&unrelated).is_err());
         let other = agents.join(Uuid::new_v4().to_string());
         fs::create_dir(&other).unwrap();
         assert!(verify(&other).is_err());

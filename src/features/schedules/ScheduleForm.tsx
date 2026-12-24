@@ -97,16 +97,14 @@ export function ConfirmAction({
 type ScheduleFormProps = {
   saveLabel?: string;
   activeSchedule?: boolean;
-  leadingFields?: ReactNode;
-  submitDisabled?: boolean;
+  onSaveAsTemplate?: (value: ScheduleDefinition) => void;
   busy: boolean;
   onCancel: () => void;
-  children?: ReactNode;
   initial?: ScheduleDefinition;
   onSave: (value: ScheduleDefinition) => void;
 };
 export function ScheduleForm(props: ScheduleFormProps) {
-  const { initial, activeSchedule, busy, onCancel, children, leadingFields, submitDisabled, saveLabel = "保存" } = props;
+  const { initial, activeSchedule, busy, onCancel, onSaveAsTemplate, saveLabel = "保存" } = props;
   const id = useId();
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -184,16 +182,16 @@ export function ScheduleForm(props: ScheduleFormProps) {
     (!("time" in frequency) || !!frequency.time) &&
     (kind !== "weekly" || weekdays.length > 0);
   const valid = (!scheduled || validTiming) && !!name.trim() && !!description.trim();
+  const definition = { name: name.trim(), description, frequency: scheduled ? frequency : null };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (!valid || busy || submitDisabled) return;
-        props.onSave({ name: name.trim(), description, frequency: scheduled ? frequency : null });
+        if (!valid || busy) return;
+        props.onSave(definition);
       }}
     >
       <div className="ui-form">
-        {leadingFields}
         <div className="dialog-field">
           <label className="label bold" htmlFor={id}>
             名称
@@ -325,13 +323,14 @@ export function ScheduleForm(props: ScheduleFormProps) {
             selected={repeatWeekdays.filter((_, index) => weekdays.includes(index + 1)).map(day => day.value)}
             onChange={selected => setWeekdays(repeatWeekdays.flatMap((day, index) => selected.includes(day.value) ? [index + 1] : []))} />}
         </fieldset>}
-        {children}
       </div>
       <DialogActions>
+        {onSaveAsTemplate && <button type="button" className="btn dialog-actions-leading"
+          disabled={busy || !valid} onClick={() => onSaveAsTemplate(definition)}>另存为模板</button>}
         <button type="button" className="btn" disabled={busy} onClick={onCancel}>
           取消
         </button>
-        <button type="submit" className="btn primary" disabled={busy || !valid || submitDisabled}>
+        <button type="submit" className="btn primary" disabled={busy || !valid}>
           {busy ? "保存中…" : saveLabel}
         </button>
       </DialogActions>

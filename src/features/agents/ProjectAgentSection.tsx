@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../../api";
-import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
-import CustomSelect from "../../components/CustomSelect";
+import TemplatePicker from "../TemplatePicker";
 import { DetailContent, DetailSection } from "../../components/DetailSection";
-import DialogActions from "../../components/DialogActions";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import { useResourceRead } from "../../hooks/useResourceRead";
@@ -34,12 +32,12 @@ export default function ProjectAgentSection({ projectId, agent, archived, onSave
   const [draft, setDraft] = useState<{ value: string; revision: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [restore, setRestore] = useState<{ revision: string | null } | null>(null);
+  const [picker, setPicker] = useState<{ revision: string | null } | null>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const conflicted = draft !== null && draft.revision !== revision;
   const editLabel = `编辑 ${filename}`;
-  const restoreLabel = `从模板恢复 ${filename}`;
+  const pickLabel = "选择运行指南模板";
   const canCreate = state === "missing";
   const canEdit = !archived && (revision !== null || canCreate);
 
@@ -79,8 +77,11 @@ export default function ProjectAgentSection({ projectId, agent, archived, onSave
       title={<><Icon name="file" /><span>{filename}</span></>}
       status={state !== "current" && <span className="badge warn">{status}</span>}
       actions={canEdit ? ({ expand }) => <>
-        <button type="button" className="btn ghost icon-button small" disabled={editing}
-          title={restoreLabel} aria-label={restoreLabel} onClick={() => { expand(); setRestore({ revision }); }}>
+        <button type="button" className="btn ghost icon-button small" disabled={saving}
+          title={pickLabel} aria-label={pickLabel} onClick={() => {
+            expand();
+            setPicker({ revision: draft ? draft.revision : revision });
+          }}>
           <Icon name="adopt" />
         </button>
         <button ref={editButton} type="button" className="btn ghost icon-button small"
@@ -110,48 +111,30 @@ export default function ProjectAgentSection({ projectId, agent, archived, onSave
       ) : content.trim() ? (
         <AgentMarkdown label={`${filename} 内容`} content={content} />
       ) : <p className="detail-empty">{state === "current" ? "尚未填写运行指南。" : status}</p>}
-      {restore && !archived && <RestoreAgentDocument title={restoreLabel}
-        onClose={() => setRestore(null)} onRestore={async content => {
-          try {
-            onSaved(await api.updateAgentProfile(projectId, restore.revision, { file: "agents", content }));
-          } catch (error) {
-            onRefresh();
-            throw error;
-          }
-        }} />}
+      {picker && canEdit && <GuideTemplatePicker onClose={() => setPicker(null)} onFill={value => {
+        setDraft({ value, revision: picker.revision });
+        setError("");
+        setPicker(null);
+        setEditing(true);
+      }} />}
     </DetailSection>
   );
 }
 
-function RestoreAgentDocument({ title, onClose, onRestore }: {
-  title: string;
+export function GuideTemplatePicker({ allowDefault, onClose, onFill }: {
+  allowDefault?: boolean;
   onClose: () => void;
-  onRestore: (content: string) => Promise<void>;
+  onFill: (content: string) => void;
 }) {
   const { value, error, retry } = useResourceRead(agentTemplateCatalog, "catalog");
-  const [selected, setSelected] = useState("");
-  const templates = value?.templates.filter(template => template.documents.agents != null) ?? [];
-  const content = templates.find(template => template.id === selected)?.documents.agents;
-
-  return <ActionDialog title={title} onClose={onClose}>
-    {({ busy, onCancel, run }) => <div className="ui-form">
-      {error && <ReadFailure message={error} retry={retry} />}
-      {!value && !error && <p className="muted small">正在读取智能体模板…</p>}
-      {value && !templates.length && <p className="muted">没有包含 {filename} 的智能体模板。</p>}
-      {!!templates.length && <div className="dialog-field">
-        <span className="label bold">智能体模板</span>
-        <CustomSelect ariaLabel="智能体模板" value={selected} placeholder="选择模板" onChange={setSelected}
-          options={templates.map(template => ({ value: template.id, label: template.name }))} disabled={busy} />
-      </div>}
-      {content != null && <div className="dialog-field">
-        <p className="dialog-confirm-copy">恢复后，以下内容会替换当前的 {filename}。</p>
-        <AgentMarkdown label="模板内容预览" content={content} />
-      </div>}
-      <DialogActions>
-        <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button>
-        <button type="button" className="btn primary" disabled={busy || content == null}
-          onClick={() => { if (content != null) run(() => onRestore(content)); }}>确认恢复</button>
-      </DialogActions>
-    </div>}
-  </ActionDialog>;
+  const rows = value?.templates.flatMap(({ id, name, documents }) => {
+    const content = documents.agents ?? "";
+    if (!allowDefault && !content.trim()) return [];
+    return [{ id, name, content, draft: content }];
+  });
+  return <TemplatePicker label="运行指南模板" icon="file" rows={rows} error={error} retry={retry}
+    preview={content => content.trim()
+      ? <AgentMarkdown label="运行指南预览" content={content} />
+      : <p className="detail-empty">使用默认运行指南</p>}
+    onClose={onClose} onFill={onFill} />;
 }

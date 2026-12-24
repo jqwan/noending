@@ -4,6 +4,8 @@
 //! NoEnding identity and a supported schema version, and satisfy the declared
 //! structure before any runtime defaults or persistent connection settings run.
 
+mod development;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{other, Result};
@@ -22,10 +24,18 @@ const DEFINITION_SETTING: &str = "database.definition";
 /// Initialize an empty database, or validate a matching persistence format.
 /// Identity and definition checks run before defaults or persistent PRAGMAs.
 pub fn open_or_create(conn: &Connection) -> Result<()> {
+    open(conn, false, None)
+}
+
+pub(super) fn open_trial(conn: &Connection) -> Result<()> {
+    open(conn, true, option_env!("NOENDING_DEV_CONVERSION"))
+}
+
+fn open(conn: &Connection, trial: bool, plan: Option<&str>) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     let application_id: i32 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if application_id == 0 && version == 0 && !has_user_objects(&tx)? {
+    if !trial && application_id == 0 && version == 0 && !has_user_objects(&tx)? {
         create(&tx)?;
         tx.execute(
             "INSERT INTO settings(key,value) VALUES(?1,?2),(?3,?4)",
@@ -48,7 +58,14 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
             )
             .optional()?;
         if definition.as_deref() != Some(definition_fingerprint()) {
-            return Err(other("数据库开发结构与当前代码不匹配。请保留数据并先备份，再执行经过验证的开发转换；不能仅修改版本号或结构标识。"));
+            let mismatch = || {
+                other(
+                    "数据库开发结构不匹配。请使用包含对应转换方案的受保护升级，或恢复匹配的应用。",
+                )
+            };
+            let source = definition.as_deref().ok_or_else(mismatch)?;
+            let plan = plan.filter(|_| trial).ok_or_else(mismatch)?;
+            development::convert(&tx, source, plan)?;
         }
         validate(&tx)?;
     } else {
@@ -394,7 +411,6 @@ fn validate(conn: &Connection) -> Result<()> {
             "session_schedules",
             &[
                 "session_id",
-                "template_id",
                 "definition",
                 "next_at",
                 "last_at",
@@ -629,7 +645,6 @@ const CURRENT_SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS session_schedules (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      template_id TEXT REFERENCES schedule_templates(id) ON DELETE SET NULL,
       definition TEXT NOT NULL,
       next_at INTEGER,
       last_at INTEGER,

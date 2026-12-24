@@ -53,7 +53,6 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
         terminal::native_history::{same_transcript, seed_pi},
         workspace::{
             home::{migrate_data_root, BootstrapPointer, PendingMigration},
-            vault,
             wiring::WorkspaceLayer,
         },
     };
@@ -63,14 +62,13 @@ fn relocation_before_first_identity_keeps_only_verified_external_resume_sources(
     let (old, new) = (home("original"), home("moved"));
     let roots = fixture_roots(&root);
     old.ensure_dirs().unwrap();
-    vault::mac::migrate(&old).unwrap();
     let db = Db::open(&old.db_path).unwrap();
     let (owner, project) = agent::create_user_profile(
         &db,
         &old,
         &WorkspaceLayer::new(&old),
         agent::AgentCreate {
-            template: None,
+            agents: None,
             name: "Resume".into(),
         },
     )
@@ -1309,9 +1307,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         "ne".to_string(),
         "v17/ne".into(),
         current.clone(),
-        format!("vault/{current}"),
         stamped.clone(),
-        format!("vault/{stamped}"),
         format!("api-v{rev}-abc/ne"),
         format!("api-v{rev}-{}/ne", "zz".repeat(32)),
         format!("api-v{}/ne", rev + 1),
@@ -1324,12 +1320,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         home.ensure_dirs().unwrap();
         let host = fixture_roots(&root);
         let cli = crate::cli::executable().unwrap();
-        let cmd = if let Some(path) = variant.strip_prefix("vault/") {
-            crate::workspace::vault::physical(&home.root, Path::new("data/desktop-connector"))
-                .join(path)
-        } else {
-            home.root.join("data/desktop-connector").join(variant)
-        };
+        let cmd = home.data_dir.join("desktop-connector").join(variant);
         let original = format!("[mcp_servers.noending]\nenabled=false\ncommand='{}'\nargs=['mcp','serve','--home','{}']\n[mcp_servers.noending.env]\nNOENDING_EXTERNAL_HOST='codex'\n",cmd.display(),home.root_str());
         let src = host.codex.join("config.toml");
         fs::write(&src, &original).unwrap();
@@ -1346,8 +1337,7 @@ fn managed_mcp_uses_private_terminal_transport_without_changing_external_config(
         let text = fs::read_to_string(state.tool_home.join("config.toml")).unwrap();
         let config = text.parse::<toml_edit::Document>().unwrap();
         let entry = &config["mcp_servers"]["noending"];
-        let managed = [current.as_str(), stamped.as_str()]
-            .contains(&variant.strip_prefix("vault/").unwrap_or(variant));
+        let managed = [current.as_str(), stamped.as_str()].contains(&variant);
         let flags = workspace_trust::codex_flags(Some(&home), &host, &root).unwrap();
         assert_eq!(
             flags

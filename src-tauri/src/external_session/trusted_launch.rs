@@ -91,9 +91,6 @@ pub(super) fn connector_directory(home: &NoEndingHome, host: ExternalHost) -> Pa
 
 impl LaunchAuthorization {
     pub(super) fn path(home: &NoEndingHome, host: ExternalHost) -> PathBuf {
-        #[cfg(windows)]
-        let data = crate::workspace::vault::physical(&home.root, std::path::Path::new("data"));
-        #[cfg(not(windows))]
         let data = &home.data_dir;
         #[cfg(windows)]
         if host.is_codex() {
@@ -729,6 +726,12 @@ mod tests {
             excluded_sessions: HashSet::from(["blocked".to_string()]),
             ..Default::default()
         };
+        assert_eq!(
+            LaunchAuthorization::path(&home, legacy.host)
+                .parent()
+                .unwrap(),
+            home.root.join("vault/data")
+        );
         legacy.new_ticket();
         let mut record = serde_json::to_value(&legacy).unwrap();
         record["active"] = serde_json::json!({"connector_id":Uuid::new_v4(),"public_key": [1,2]});
@@ -737,8 +740,6 @@ mod tests {
             serde_json::to_vec(&record).unwrap(),
         )
         .unwrap();
-        #[cfg(windows)]
-        crate::workspace::vault::windows::prepare(&home).unwrap();
 
         let current = LaunchAuthorization::load(&home, legacy.host).unwrap();
         assert!(current.enabled);
@@ -757,8 +758,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(tmp.path().to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        #[cfg(windows)]
-        crate::workspace::vault::windows::prepare(&home).unwrap();
         let host = ExternalHost::Codex;
         let current = Approval {
             revision: crate::external_session::CONNECTOR_PROTOCOL,
@@ -957,8 +956,7 @@ mod tests {
         let to = NoEndingHome::new(base.join("new").to_str().unwrap(), None).unwrap();
         from.ensure_dirs().unwrap();
         drop(crate::storage::Db::open(&from.db_path).unwrap());
-        crate::workspace::vault::mac::migrate(&from).unwrap();
-        let old = from.root.join("vault/data/desktop-connector/v4/ne");
+        let old = from.data_dir.join("desktop-connector/v4/ne");
         let next = native_desktop::connector_path(&to.data_dir.join("desktop-connector"));
         let mut previous = LaunchAuthorization {
             enabled: true,

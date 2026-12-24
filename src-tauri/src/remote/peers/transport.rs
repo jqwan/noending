@@ -186,7 +186,7 @@ pub(in crate::remote) async fn poll(remote: RemoteState, app: AppHandle, epoch: 
             if inner.epoch != epoch || inner.running.is_none() {
                 return Err(unavailable());
             }
-            if !state.home.runtime_dir.join("remote/peers.json").is_file() {
+            if !state.home.remote_dir.join("peers.json").is_file() {
                 return Ok(vec![]);
             }
             protocol::prepare(&local, &state.home, |id| !blocked.contains_key(id))

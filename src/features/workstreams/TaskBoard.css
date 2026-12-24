@@ -1,14 +1,3 @@
-.task-toolbar .ws-controls-meta { font-variant-numeric: tabular-nums; }
-
-@container board (width < 42rem) {
-  .board-toolbar.task-toolbar .ws-controls-group {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    width: 100%;
-  }
-  .task-toolbar .ws-control .custom-select-control { width: 100%; max-width: none; }
-}
-
 .task-board-card .board-list-meta { margin-block-start: auto; }
 .task-board-card .task-owner { margin-inline-end: auto; color: var(--text-secondary); }
 .task-board-card .ws-card-meta > .muted { flex: none; }

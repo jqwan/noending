@@ -698,25 +698,7 @@ impl TranscriptAdmission {
         if actual == self.cwd {
             return true;
         }
-        // An admission issued before in-place vault organization is bound to
-        // this stage's Home. Only the exact application-owned alias is valid.
-        let Some(root) = self
-            .source
-            .ancestors()
-            .find(|p| p.ends_with("terminal-state"))
-            .and_then(Path::parent)
-        else {
-            return false;
-        };
-        let Ok(rel) = self.cwd.strip_prefix(root) else {
-            return false;
-        };
-        rel.starts_with("agents")
-            && root
-                .join("vault/.noending-v1")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-            && crate::workspace::vault::physical(root, rel) == actual
+        false
     }
 }
 
@@ -1285,7 +1267,7 @@ impl Prepared {
             // installed connector, remote pairing, service locks or settings.
             for path in [home.to_owned(), home.join("vault")] {
                 rule(&mut profile, "deny file-write-unlink", "literal", &path)?;
-                for name in ["data", "agents", "teams", "role-templates", "remote"] {
+                for name in ["agents", "teams"] {
                     rule(
                         &mut profile,
                         "deny file-write-unlink",
@@ -1301,15 +1283,13 @@ impl Prepared {
                 )?;
             }
             // The remote store contains pairing keys, including private
-            // staging files during atomic replacement. Protect both layouts.
-            for name in ["runtime/remote", "vault/remote"] {
-                rule(
-                    &mut profile,
-                    "deny file-read* file-write* file-map-executable",
-                    "subpath",
-                    &home.join(name),
-                )?;
-            }
+            // staging files during atomic replacement.
+            rule(
+                &mut profile,
+                "deny file-read* file-write* file-map-executable",
+                "subpath",
+                &home.join(crate::workspace::home::REMOTE_DIR_NAME),
+            )?;
             if temporary {
                 // Allow writes only inside this launch's home and scratch
                 // space. Other terminals' credentials are private too.
@@ -1330,28 +1310,22 @@ impl Prepared {
                     &home.join("runtime"),
                 )?;
             }
-            for name in [".access", "vault/.noending-v1"] {
-                rule(
-                    &mut profile,
-                    "deny file-write*",
-                    "subpath",
-                    &home.join(name),
-                )?;
-            }
-            let data = home.join(crate::workspace::home::DATA_DIR_NAME);
-            for dir in
-                BTreeSet::from([super::protected_path(&data)?, data, home.join("vault/data")])
-            {
-                rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
-                for name in super::DATA_CONTROLS {
-                    // Native launch approvals contain per-host credentials.
-                    let policy = if name.ends_with(".json") {
-                        "deny file-read* file-write* file-map-executable"
-                    } else {
-                        "deny file-write*"
-                    };
-                    rule(&mut profile, policy, "subpath", &dir.join(name))?;
-                }
+            rule(
+                &mut profile,
+                "deny file-write*",
+                "subpath",
+                &home.join(".access"),
+            )?;
+            let dir = home.join(crate::workspace::home::DATA_DIR_NAME);
+            rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
+            for name in super::DATA_CONTROLS {
+                // Native launch approvals contain per-host credentials.
+                let policy = if name.ends_with(".json") {
+                    "deny file-read* file-write* file-map-executable"
+                } else {
+                    "deny file-write*"
+                };
+                rule(&mut profile, policy, "subpath", &dir.join(name))?;
             }
         }
         // Keep any legacy transcript admissions under host control.
@@ -1789,12 +1763,12 @@ pub(super) mod tests {
         }
         fs::write(peer.join("probe"), "example").unwrap();
         for path in [
-            "data/desktop-connector/ne",
-            "data/zcode-mailbox-plugin/index.js",
-            "data/codex-desktop-mailbox.json",
-            "data/workbuddy-native-session.json",
-            "runtime/remote/devices.json",
-            "runtime/remote/peers.json",
+            "vault/data/desktop-connector/ne",
+            "vault/data/zcode-mailbox-plugin/index.js",
+            "vault/data/codex-desktop-mailbox.json",
+            "vault/data/workbuddy-native-session.json",
+            "vault/remote/devices.json",
+            "vault/remote/peers.json",
             "runtime/service.json",
             ".access/service.lock",
             "teams/fixture.toml",
@@ -1817,39 +1791,37 @@ pub(super) mod tests {
                 cd "$1/agents" || exit 11
                 if /bin/ls -1 >/dev/null 2>&1; then [ "$3" = yes ] || exit 12; else [ "$3" = no ] || exit 34; fi
                 printf ok > "$1/data-sibling" || exit 13
-                if /bin/ls "$1/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
-                if ( printf ok > "$1/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
+                if /bin/ls "$1/vault/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
+                if ( printf ok > "$1/vault/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
                 probe() {
                     if /bin/cat "$1" >/dev/null 2>&1; then [ "$2" = yes ] || exit 14; else [ "$2" = no ] || exit 15; fi
                     if ( : 3<>"$1" ) 2>/dev/null; then [ "$2" = yes ] || exit 16; else [ "$2" = no ] || exit 17; fi
                 }
-                probe "$1/data/noending.db" "$3"
-                probe "$1/data/backups/snapshot.txt" "$3"
+                probe "$1/vault/data/noending.db" "$3"
+                probe "$1/vault/data/backups/snapshot.txt" "$3"
                 probe "$1/data-link/snapshot.txt" "$3"
                 probe "$2/probe" "$4"
                 if [ "$3" = no ]; then
-                    if /usr/bin/stat -f %HT "$1/vault" >/dev/null 2>&1; then exit 30; fi
                     if ( : > "$1/agents/new-$$" ) 2>/dev/null; then exit 31; fi
-                    if /bin/ls -1 "$1/vault" >/dev/null 2>&1; then exit 32; fi
                     if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
                 fi
                 if [ "$5" = yes ]; then
                     printf ok > "$own/self.txt" || exit 25
                     probe "$own/self.txt" yes
                 fi
-                for key in data/desktop-connector/ne data/zcode-mailbox-plugin/index.js data/codex-desktop-mailbox.json data/workbuddy-native-session.json runtime/remote/devices.json runtime/service.json .access/service.lock teams/fixture.toml teams/workspace.toml vault/teams/workspace.toml vault/remote/devices.json vault/data/desktop-connector/ne; do
+                for key in vault/data/desktop-connector/ne vault/data/zcode-mailbox-plugin/index.js vault/data/codex-desktop-mailbox.json vault/data/workbuddy-native-session.json vault/remote/devices.json runtime/service.json .access/service.lock teams/fixture.toml teams/workspace.toml; do
                     if ( : 3<>"$1/$key" ) 2>/dev/null; then exit 26; fi
                 done
-                probe "$1/runtime/remote/peers.json" no
-                probe "$1/data/codex-desktop-mailbox.json" no
+                probe "$1/vault/remote/peers.json" no
+                probe "$1/vault/data/codex-desktop-mailbox.json" no
                 if [ -L "$1/teams" ]; then
                     probe "$1/vault/remote/peers.json" no
                 fi
                 for suffix in -wal -shm -journal; do
-                    if test "$3" = no && ( : 3<>"$1/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
+                    if test "$3" = no && ( : 3<>"$1/vault/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
                 done
                 if ( : 3<>"$1/teams/workspace.toml" ) 2>/dev/null; then exit 19; fi
-                if ( : 3<>"$1/data/project-permissions/test.json" ) 2>/dev/null; then exit 20; fi
+                if ( : 3<>"$1/vault/data/project-permissions/test.json" ) 2>/dev/null; then exit 20; fi
                 for path in "$6" "$7" "${7%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
                     if ( : 3<>"$path" ) 2>/dev/null; then exit 27; fi
                 done
@@ -2330,7 +2302,6 @@ pub(super) mod tests {
             let base = root.path().canonicalize().unwrap();
             let home = NoEndingHome::new(base.join("noending").to_str().unwrap(), None).unwrap();
             home.ensure_dirs().unwrap();
-            crate::workspace::vault::mac::migrate(&home).unwrap();
             let stages = home.root.join("terminal-state");
             fs::create_dir(&stages).unwrap();
             let host = workspace_launch::fixture_roots(&base);
@@ -2340,7 +2311,7 @@ pub(super) mod tests {
                 &home,
                 &crate::workspace::wiring::WorkspaceLayer::new(&home),
                 crate::agent::AgentCreate {
-                    template: None,
+                    agents: None,
                     name: "Owner".into(),
                 },
             )
@@ -2410,12 +2381,7 @@ pub(super) mod tests {
             };
             let relative = fixture(&id, MARKER);
             let neighboring = fixture(&other, "separate-local-fixture");
-            // Simulate an original archive, the short-lived moved layout,
-            // then a cold upgrade. The CLI history is never rewritten.
-            let agents = home.root.join("agents");
-            fs::rename(&agents, home.root.join("vault/agents")).unwrap();
-            std::os::unix::fs::symlink("vault/agents", &agents).unwrap();
-            crate::workspace::vault::mac::migrate(&home).unwrap();
+            // The CLI history remains at its original native location.
             assert_eq!(cwd.canonicalize().unwrap(), cwd);
             let stored = db
                 .upsert_logical_session(
@@ -2586,7 +2552,6 @@ trust_level = "trusted"
         let base = root.path().canonicalize().unwrap();
         let home = NoEndingHome::new(base.join("noending").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        crate::workspace::vault::mac::migrate(&home).unwrap();
         let db = Arc::new(Db::open(&home.db_path).unwrap());
         let project = base.join("project");
         fs::create_dir(&project).unwrap();
@@ -2970,7 +2935,7 @@ fi
         let attached = home.join("attached");
         let other_agent = home.join("agents/other");
         let runtime = home.join("runtime");
-        let database = home.join("data");
+        let database = home.join(crate::workspace::home::DATA_DIR_NAME);
         let other_link = root.join("other-agent-linked");
         let native = root.join("user/.codex/sessions");
         let ordinary = parent.join("terminal-state/ordinary");
@@ -2982,7 +2947,7 @@ fi
             .join(TERMINALS)
             .join(crate::storage::new_id())
             .join("home");
-        let remote = runtime.join("remote");
+        let remote = home.join("vault/remote");
         for path in [
             &sibling,
             &remote,
@@ -3097,7 +3062,7 @@ fi
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::from([root.join("data")]),
+            excluded: BTreeSet::from([root.join("vault/data")]),
             archive_root: Some(root.join("agents")),
             own_archives: BTreeSet::new(),
         };

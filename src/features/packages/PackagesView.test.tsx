@@ -12,7 +12,7 @@ import type { PackageDetail, PackageEntry, PackageInventory } from "../../types"
 import { packageDetailCache, setPackageCatalogCache } from "./packageDetailCache";
 
 vi.mock("../../api", () => ({ api: {
-  listPackages: vi.fn(), getPackageDetail: vi.fn(), repairOfficialPackage: vi.fn(),
+  listPackages: vi.fn(), getPackageDetail: vi.fn(),
   previewImportPackage: vi.fn(), uninstallPackage: vi.fn(), enablePackage: vi.fn(), disablePackage: vi.fn(),
   installLocalPackage: vi.fn(), installLocalMarketplace: vi.fn(), openPath: vi.fn(),
 } }));
@@ -149,8 +149,8 @@ it("filters by agent and query on the board", async () => {
   expect(await screen.findByText("review")).toBeTruthy();
   expect(screen.getByText("team-tools")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: /^筛选运行工具：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "Pi" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Pi" }));
   expect(await screen.findByText("team-tools")).toBeTruthy();
   expect(screen.queryByText("review")).toBeNull();
 });
@@ -423,38 +423,35 @@ it("gives the AgentTool detail package block the same direct toggle", async () =
   expect(screen.queryByText("正在读取插件包…")).toBeNull();
 });
 
-it("manages the official plugin once per tool and checks the bundled version without granting access", async () => {
-  const pkg=entry({id:"noending.official/codex",origin:"noending_managed",name:"NoEnding 官方插件",marketplace:null,capabilities:{toggle:true,uninstall:false}});
-  inventory.packages=[pkg,entry()];
-  let current=false;
-  vi.mocked(api.getPackageDetail).mockImplementation(async id => id===pkg.id ? {
-    ...detailOf(pkg),contents:{skills:["ne-extract","ne-recall","ne-task"],mcp_files:["mcp.json"]},official:{current,skill:true,cli:true,enabled:pkg.scopes[0].state==="enabled",desktop:true,connected:false,
-      mcp:current,hook:"Codex 生命周期钩子",version:pkg.version,fingerprint:"rev"},
-  }:null);
-  vi.mocked(api.repairOfficialPackage).mockImplementation(async () => {current=true;return {message:"修复完成"};});
+it("uses the same package row and header switch for the built-in plugin", async () => {
+  const pkg = entry({ id: "noending.official/codex", origin: "noending_managed",
+    name: "NoEnding 官方插件", marketplace: null, capabilities: { toggle: true, uninstall: false } });
+  inventory.packages = [pkg, entry()];
+  vi.mocked(api.getPackageDetail).mockImplementation(async () => ({
+    ...detailOf(pkg), contents: { skills: ["ne-extract", "ne-recall", "ne-task"], mcp_files: ["mcp.json"] },
+  }));
   vi.mocked(api.disablePackage).mockImplementationOnce(async () => {
-    pkg.scopes[0].state="disabled";pkg.revision="r2";return {message:"已停用"};
+    pkg.scopes[0].state = "disabled";
+    pkg.revision = "r2";
+    return { message: "已停用" };
   });
-  const panel=render(<AgentToolPackagesSection agent="codex" navigate={navigation}/>);
-  await screen.findByText("需要修复");
+  const panel = render(<AgentToolPackagesSection agent="codex" navigate={navigation} />);
+  const list = within(await screen.findByRole("region", { name: "插件包列表" }));
   expect(screen.getAllByText(pkg.name)).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button",{name:"检查更新"}));
-  await waitFor(()=>expect(screen.getByRole("button",{name:"修复"})).toHaveProperty("disabled",false));
-  expect(api.repairOfficialPackage).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"修复"}));
-  await screen.findByText("等待宿主连接");
-  expect(api.repairOfficialPackage).toHaveBeenCalledWith(pkg.id,"r1");
-  expect(api.enablePackage).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button",{name:"插件详情"}));
-  expect(navigation).toHaveBeenCalledWith(expect.objectContaining({packageId:pkg.id}));
+  list.getByText("内置");
+  list.getByText("review");
+  expect(api.getPackageDetail).not.toHaveBeenCalled();
+  fireEvent.click(list.getByTitle("在当前工作区停用"));
+  await waitFor(() => expect(api.disablePackage).toHaveBeenCalledWith(pkg.id, "r1"));
+  await list.findByTitle("在当前工作区启用");
+  fireEvent.click(list.getByRole("button", { name: pkg.name }));
+  expect(navigation).toHaveBeenCalledWith(expect.objectContaining({ packageId: pkg.id }));
   panel.unmount();
+
   render(<PackageDetailView packageId={pkg.id} navigate={navigation} />);
-  fireEvent.click(await screen.findByRole("button",{name:"停用"}));
-  await screen.findByText("已暂停");
-  expect(screen.queryByText("Skill · noending")).toBeNull();
-  screen.getByText("Skill · ne-recall");
-  screen.getByText("Skill · ne-extract");
-  screen.getByText("Skill · ne-task");
-  expect(screen.queryByRole("button",{name:"卸载插件包"})).toBeNull();
-  expect(screen.getByRole("button",{name:"启用"})).toBeTruthy();
+  await screen.findByText("Skill · ne-task");
+  screen.getByText("MCP · mcp.json");
+  expect(screen.queryByRole("button", { name: /检查更新|修复|卸载插件包/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "启用" }));
+  await waitFor(() => expect(api.enablePackage).toHaveBeenCalledWith(pkg.id, "r2"));
 });

@@ -71,7 +71,7 @@ fn create_profile(f: &Fixture, name: &str) -> Profile {
         &f.layer,
         noending::agent::AgentCreate {
             name: name.into(),
-            template: None,
+            agents: None,
         },
     )
     .unwrap();
@@ -121,18 +121,18 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     let listed = &listed.templates[0];
     assert_eq!(listed.version.revision, template.version.revision);
     assert_eq!(listed.input.documents.agents, input.documents.agents);
-    let create = |version| {
+    let create = |agents| {
         agent::create_profile(
             f.db(),
             &f.home,
             &f.layer,
             agent::AgentCreate {
                 name: "验收员".into(),
-                template: Some(version),
+                agents,
             },
         )
     };
-    let project = create(listed.version.clone()).unwrap();
+    let project = create(listed.input.documents.agents.clone()).unwrap();
     let detail = f.project_detail(&project.id).unwrap();
     let profile = detail.agent.unwrap();
     assert_ne!(profile.id, template.version.id);
@@ -147,7 +147,6 @@ fn agent_template_copies_archive_documents_to_new_identity_and_preserves_indepen
     edited.documents.agents = Some("新版指南".into());
     let updated =
         agent::save_agent_template(&f.home, edited, Some(listed.version.clone())).unwrap();
-    assert!(create(listed.version.clone()).is_err());
     assert_eq!(f.db().list_projects().unwrap().len(), 1);
     let current = f.project_detail(&project.id).unwrap().agent.unwrap().files;
     assert_eq!(current.agents.content, guide);

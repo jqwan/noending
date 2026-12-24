@@ -23,8 +23,6 @@ impl Workspace {
         let root = tmp.path().canonicalize().unwrap();
         let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        #[cfg(target_os = "macos")]
-        crate::workspace::vault::mac::migrate(&home).unwrap();
         let db = Db::open(&home.db_path).unwrap();
         let layer = WorkspaceLayer::new(&home);
         let create = |name: &str| {
@@ -33,7 +31,7 @@ impl Workspace {
                 &home,
                 &layer,
                 agent::AgentCreate {
-                    template: None,
+                    agents: None,
                     name: name.into(),
                 },
             )

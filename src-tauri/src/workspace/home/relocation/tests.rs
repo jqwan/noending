@@ -46,35 +46,35 @@ fn only_authenticated_stages_can_be_recovered_and_retries_take_a_fresh_copy() {
         };
         let record = journal_path(&old.root.canonicalize().unwrap(), &journal.target);
         let stage = journal.stage();
-        fs::create_dir_all(stage.join("data")).unwrap();
-        fs::write(stage.join("data/old"), "outdated").unwrap();
+        fs::create_dir_all(stage.join("vault")).unwrap();
+        fs::write(stage.join("vault/old"), "outdated").unwrap();
         journal
             .entries
-            .insert("data".into(), files::digest(&stage.join("data")).unwrap());
+            .insert("vault".into(), files::digest(&stage.join("vault")).unwrap());
         if phase == "copying" {
             fs::write(record.with_extension("unfinished"), b"{").unwrap();
             assert!(migrate_data_root(&pending)
                 .unwrap_err()
                 .to_string()
                 .contains("空目录"));
-            assert!(stage.join("data/old").is_file());
+            assert!(stage.join("vault/old").is_file());
         } else if phase == "incomplete" {
             fs::write(&record, b"{").unwrap();
             assert!(migrate_data_root(&pending).is_err());
-            assert!(stage.join("data/old").is_file());
+            assert!(stage.join("vault/old").is_file());
         } else {
             journal.record(&record).unwrap();
-            publish(&stage.join("data"), &new.data_dir).unwrap();
+            publish(&stage.join("vault"), &new.root.join("vault")).unwrap();
             if phase == "modified" {
-                fs::write(new.data_dir.join("old"), "mine").unwrap();
+                fs::write(new.root.join("vault/old"), "mine").unwrap();
                 assert!(migrate_data_root(&pending).is_err());
-                assert_eq!(fs::read(new.data_dir.join("old")).unwrap(), b"mine");
+                assert_eq!(fs::read(new.root.join("vault/old")).unwrap(), b"mine");
                 assert!(protected_homes(&old).unwrap().contains(&journal.target));
             } else {
                 migrate_data_root(&pending).unwrap();
                 let db = Db::open(&new.db_path).unwrap();
                 assert_eq!(db.get_setting("stamp").unwrap().as_deref(), Some("latest"));
-                assert!(!new.data_dir.join("old").exists());
+                assert!(!new.root.join("vault/old").exists());
                 assert!(!stage.exists());
                 assert!(!record.exists());
                 continue;
@@ -87,10 +87,8 @@ fn only_authenticated_stages_can_be_recovered_and_retries_take_a_fresh_copy() {
 
 #[test]
 fn archive_move_preserves_profile_and_native_session_after_rescan() {
-    for vault in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        move_profile(root.path(), vault);
-    }
+    let root = tempfile::tempdir().unwrap();
+    move_profile(root.path());
 }
 
 #[cfg(target_os = "macos")]
@@ -103,9 +101,7 @@ fn cross_volume_archive_move_keeps_private_history_and_refuses_external_shared_h
         std::env::temp_dir().metadata().unwrap().dev(),
         volume.metadata().unwrap().dev()
     );
-    for managed in [false, true] {
-        move_profile(&volume, managed);
-    }
+    move_profile(&volume);
     let base = tempfile::tempdir().unwrap();
     let dest = tempfile::tempdir_in(volume).unwrap();
     let old = home(&base.path().join("old"));
@@ -157,7 +153,7 @@ fn storage_id() -> String {
     Uuid::new_v4().to_string()
 }
 
-fn move_profile(destination: &Path, managed: bool) {
+fn move_profile(destination: &Path) {
     let tmp = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir_in(destination).unwrap();
     let base = tmp.path().canonicalize().unwrap();
@@ -172,13 +168,13 @@ fn move_profile(destination: &Path, managed: bool) {
         &old,
         &layer,
         agent::AgentCreate {
-            template: None,
+            agents: None,
             name: "Owner".into(),
         },
     )
     .unwrap();
     // Existing user files survive a move even after their editor was retired.
-    let legacy = old.root.join("role-templates");
+    let legacy = old.root.join("vault/role-templates");
     std::fs::create_dir_all(&legacy).unwrap();
     std::fs::write(legacy.join("local.toml"), "local content").unwrap();
     let rel = PathBuf::from("agents").join(owner.to_string());
@@ -248,27 +244,16 @@ fn move_profile(destination: &Path, managed: bool) {
     fs::write(ordinary.join("file"), "user").unwrap();
     fs::write(old.runtime_dir.join("desktop-control.json"), "ephemeral").unwrap();
     fs::write(old.runtime_dir.join("stop-on-window-close"), "").unwrap();
-    fs::create_dir_all(old.runtime_dir.join("remote/requests")).unwrap();
-    fs::write(old.runtime_dir.join("remote/requests/receipt"), "receipt").unwrap();
+    fs::create_dir_all(old.remote_dir.join("requests")).unwrap();
+    fs::write(old.remote_dir.join("requests/receipt"), "receipt").unwrap();
     drop(db);
-    #[cfg(target_os = "macos")]
-    if managed {
-        vault::mac::migrate(&old).unwrap();
-        // The user may have requested a Home move before installing the
-        // build that returns the archives to an ordinary directory.
-        fs::rename(old.root.join("agents"), old.root.join("vault/agents")).unwrap();
-        std::os::unix::fs::symlink("vault/agents", old.root.join("agents")).unwrap();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = managed;
     let pending = plan(&old, &new);
     let lock = file_lock::exclusive(&state.join(".noending-terminal.lock")).unwrap();
     assert!(migrate_data_root(&pending).is_err());
     assert!(!new.db_path.exists());
     drop(lock);
     migrate_data_root(&pending).unwrap();
-    #[cfg(target_os = "macos")]
-    vault::mac::migrate(&new).unwrap();
+    new.ensure_dirs().unwrap();
     assert!(new.root.join("agents").symlink_metadata().unwrap().is_dir());
     assert!(new.root.join("vault/agents").symlink_metadata().is_err());
     assert_eq!(fs::read(ordinary.join("file")).unwrap(), b"user");
@@ -276,7 +261,7 @@ fn move_profile(destination: &Path, managed: bool) {
     assert!(!new.runtime_dir.join("desktop-control.json").exists());
     assert!(new.runtime_dir.join("stop-on-window-close").exists());
     assert_eq!(
-        fs::read(new.runtime_dir.join("remote/requests/receipt")).unwrap(),
+        fs::read(new.remote_dir.join("requests/receipt")).unwrap(),
         b"receipt"
     );
     assert!(!new
@@ -300,7 +285,7 @@ fn move_profile(destination: &Path, managed: bool) {
     let layer = WorkspaceLayer::new(&new);
     agent::prepare_preset_profiles(&db, &new, &layer).unwrap();
     assert_eq!(
-        std::fs::read_to_string(new.root.join("role-templates/local.toml")).unwrap(),
+        std::fs::read_to_string(new.root.join("vault/role-templates/local.toml")).unwrap(),
         "local content"
     );
     assert_eq!(db.mailbox_unread(&sid).unwrap(), 1);

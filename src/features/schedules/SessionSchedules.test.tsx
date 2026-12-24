@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionSchedules from "./SessionSchedules";
+import ScheduleTemplateDetailView from "./ScheduleTemplateDetailView";
+import { removedTargets } from "../../app/removedTargets";
+import { sessionSchedules } from "./resources";
 import TemplateBoard from "../agents/TemplateBoard";
 import Router, { prepareRouteModule } from "../../app/Router";
 import { viewState } from "../../hooks/useViewState";
@@ -18,6 +21,7 @@ vi.mock("../../api", () => ({
     listScheduleTemplates: vi.fn(),
     previewSchedule: vi.fn(),
     saveScheduleTemplate: vi.fn(),
+    deleteScheduleTemplate: vi.fn(),
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -31,22 +35,25 @@ beforeEach(() => {
   localStorage.clear();
   viewState.clear();
   vi.clearAllMocks();
+  vi.mocked(api.previewSchedule).mockReset();
   vi.mocked(api.getSessionTerminalStates).mockResolvedValue({ s: { available: true, reason: null } });
   vi.mocked(api.listScheduleTemplates).mockResolvedValue([{ id: "template", definition: draft }]);
   vi.mocked(api.listSessionSchedules).mockResolvedValue([]);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  removedTargets.scheduleTemplates.delete("template");
+});
 
 it("applies a template from a collapsed card and lets the user edit the prompt and set one occurrence", async () => {
   const rows: SessionSchedule[] = [];
   vi.mocked(api.listSessionSchedules).mockImplementation(async () => [...rows]);
   vi.mocked(api.saveSessionSchedule).mockImplementation(
-    async (_session, _id, definition, template_id) => {
+    async (_session, _id, definition) => {
       if ("kind" in definition) throw new Error("Expected a prompt instruction");
       rows.push({
         id: "instance",
         definition,
-        template_id,
         next_at: 2000000000,
         last_at: null,
         last_result: null,
@@ -59,12 +66,20 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
   fireEvent.click(card);
   expect(card.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(await screen.findByRole("button", { name: "从模板添加指令" }));
-  const next = screen.getByRole("button", { name: "继续" });
+  const next = screen.getByRole("button", { name: "填入草稿" });
   expect(next).toHaveProperty("disabled", true);
   fireEvent.click(await screen.findByRole("radio", { name: "每日检查" }));
-  expect(screen.getByText(draft.description)).toBeTruthy();
+  const preview = screen.getByRole("region", { name: "模板提示词内容" });
+  expect(within(preview).getByText(draft.description)).toBeTruthy();
+  const search = screen.getByRole("textbox", { name: "搜索指令模板" });
+  fireEvent.change(search, { target: { value: "没有这条" } });
+  expect(next).toHaveProperty("disabled", true);
+  fireEvent.change(search, { target: { value: "查收" } });
   fireEvent.click(next);
   const dialog = within(await screen.findByRole("dialog", { name: "添加指令" }));
+  expect(api.saveSessionSchedule).not.toHaveBeenCalled();
+  expect(dialog.getByLabelText("提示词")).toHaveProperty("value", draft.description);
+  expect(dialog.getByLabelText("间隔（分钟）")).toHaveProperty("value", "30");
   expect(dialog.queryByRole("checkbox", { name: "启用指令" })).toBeNull();
   fireEvent.change(dialog.getByLabelText("提示词"), { target: { value: "只复核已分配的事项" } });
   fireEvent.click(dialog.getByRole("button", { name: /重复频率/ }));
@@ -83,7 +98,6 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
       description: "只复核已分配的事项",
       frequency: { kind: "once", at: Date.parse("2099-07-28T10:30") / 1000 },
     },
-    "template",
   );
   expect(api.saveScheduleTemplate).not.toHaveBeenCalled();
 });
@@ -91,7 +105,7 @@ it("applies a template from a collapsed card and lets the user edit the prompt a
 it("keeps an overdue instruction pausable and clears its waiting message on pause", async () => {
   let next: number | null = 1700000000;
   vi.mocked(api.listSessionSchedules).mockImplementation(async () => [{
-    id: "waiting", template_id: null, definition: { ...draft, frequency: { kind: "once", at: 1700000000 } },
+    id: "waiting", definition: { ...draft, frequency: { kind: "once", at: 1700000000 } },
     next_at: next, last_at: 1700000001, last_result: "等待投递：该工具的 NoEnding 官方插件已停用", finished: false,
   }]);
   vi.mocked(api.setSessionScheduleEnabled).mockImplementation(async () => { next = null; });
@@ -105,7 +119,7 @@ it("keeps an overdue instruction pausable and clears its waiting message on paus
 
 it("toggles an instruction before its delete button without opening the editor", async () => {
   let row: SessionSchedule = {
-    id: "instance", template_id: "template", definition: draft, next_at: 2000000000,
+    id: "instance", definition: draft, next_at: 2000000000,
     last_at: null, last_result: null, finished: false,
   };
   const finished = { ...row, id: "finished", definition: { ...draft, name: "已结束的指令" },
@@ -187,7 +201,7 @@ it.each([
   vi.mocked(api.previewSchedule).mockResolvedValue(2_000_000_100);
   vi.mocked(api.saveSessionSchedule).mockResolvedValue(undefined);
   vi.mocked(api.listSessionSchedules).mockResolvedValue([{
-    id: "instance", template_id: null, definition: { ...draft, frequency },
+    id: "instance", definition: { ...draft, frequency },
     next_at: 2_000_000_100, last_at: null, last_result: null, finished: false,
   }]);
   render(<SessionSchedules sessionId="s" />);
@@ -204,7 +218,7 @@ it.each([
   await form.findByText(/下次触发/);
   fireEvent.click(form.getByRole("button", { name: "保存" }));
   expect(api.saveSessionSchedule).toHaveBeenCalledWith(
-    "s", "instance", { ...draft, description: "核对进度", frequency }, null,
+    "s", "instance", { ...draft, description: "核对进度", frequency },
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
@@ -235,7 +249,7 @@ it("shows why scheduling is unavailable and enables creation after the terminal 
   fireEvent.change(dialog.getByLabelText("提示词"), { target: { value: "检查当前进度" } });
   fireEvent.click(dialog.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(api.saveSessionSchedule).toHaveBeenCalledWith(
-    "s", null, { name: "复核进度", description: "检查当前进度", frequency: null }, null,
+    "s", null, { name: "复核进度", description: "检查当前进度", frequency: null },
   ));
 });
 
@@ -247,11 +261,12 @@ it("filters templates by frequency and supports name sorting in list view", asyn
   ]);
   render(<TemplateBoard tab="schedule-templates" navigate={vi.fn()} />);
   await screen.findByRole("button", { name: "Zulu" });
-  fireEvent.click(screen.getByRole("button", { name: /触发方式/ }));
-  fireEvent.click(screen.getByRole("option", { name: "固定间隔" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "固定间隔" }));
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("button", { name: "Alpha once" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /排序/ }));
-  fireEvent.click(screen.getByRole("option", { name: "名称" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称" }));
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
   const list = within(screen.getByRole("region", { name: "指令模板列表" }));
   expect(list.getAllByRole("button").map(row => row.getAttribute("aria-label"))).toEqual(["Alpha", "Zulu"]);
@@ -261,9 +276,9 @@ it("filters templates by frequency and supports name sorting in list view", asyn
   expect(list.getAllByRole("button").map(row => row.getAttribute("aria-label"))).toEqual(["Zulu"]);
 });
 
-it("keeps schedule edits when dismissing a template confirmation", async () => {
+it("copies the edited draft into an independent template without saving the session", async () => {
   vi.mocked(api.listSessionSchedules).mockResolvedValue([{
-    id: "instance", definition: draft, template_id: "template",
+    id: "instance", definition: draft,
     next_at: 2000000000, last_at: null, last_result: null, finished: false,
   }]);
   render(<SessionSchedules sessionId="s" />);
@@ -271,12 +286,47 @@ it("keeps schedule edits when dismissing a template confirmation", async () => {
   const editor = within(screen.getByRole("dialog", { name: "编辑指令" }));
   const prompt = editor.getByRole("textbox", { name: "提示词" });
   fireEvent.change(prompt, { target: { value: "暂未保存的提示词" } });
-  const publish = await editor.findByRole("button", { name: "更新来源模板" });
-  publish.focus();
-  fireEvent.click(publish);
-  expect(screen.getByRole("dialog", { name: "更新来源模板" })).toBeTruthy();
+  expect(api.listScheduleTemplates).not.toHaveBeenCalled();
+  const saveCopy = editor.getByRole("button", { name: "另存为模板" });
+  saveCopy.focus();
+  fireEvent.click(saveCopy);
+  const title = { name: "另存为模板" };
+  expect(screen.getByRole("dialog", title)).toBeTruthy();
   fireEvent.keyDown(document, { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "更新来源模板" })).toBeNull();
+  expect(screen.queryByRole("dialog", title)).toBeNull();
   expect(prompt).toHaveProperty("value", "暂未保存的提示词");
-  expect(document.activeElement).toBe(publish);
+  expect(document.activeElement).toBe(saveCopy);
+  expect(api.saveScheduleTemplate).not.toHaveBeenCalled();
+  fireEvent.click(saveCopy);
+  const copy = within(screen.getByRole("dialog", title));
+  expect(copy.getByLabelText("提示词")).toHaveProperty("value", "暂未保存的提示词");
+  fireEvent.change(copy.getByLabelText("名称"), { target: { value: "独立模板" } });
+  vi.mocked(api.saveScheduleTemplate).mockResolvedValue("new-template");
+  fireEvent.click(copy.getByRole("button", { name: "保存模板" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", title)).toBeNull());
+  expect(api.saveScheduleTemplate).toHaveBeenCalledWith(null, {
+    ...draft, name: "独立模板", description: "暂未保存的提示词",
+  });
+  expect(api.saveSessionSchedule).not.toHaveBeenCalled();
+  expect(editor.getByLabelText("名称")).toHaveProperty("value", draft.name);
+  expect(prompt).toHaveProperty("value", "暂未保存的提示词");
+});
+
+it("deletes only the template and leaves the copied session instruction available", async () => {
+  const instruction = {
+    id: "copy", definition: { ...draft, name: "会话专用" }, next_at: 2000000000,
+    last_at: null, last_result: null, finished: false,
+  };
+  sessionSchedules.set("s", [instruction]);
+  vi.mocked(api.deleteScheduleTemplate).mockImplementation(async () => {
+    vi.mocked(api.listScheduleTemplates).mockResolvedValue([]);
+  });
+  render(<ScheduleTemplateDetailView templateId="template" />);
+  fireEvent.click(await screen.findByRole("button", { name: "删除指令模板" }));
+  expect(screen.queryByRole("button", { name: "同步到所有应用" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "确认删除模板" }));
+  await screen.findByText("此指令模板已移除");
+  expect(api.deleteScheduleTemplate).toHaveBeenCalledWith("template");
+  expect(sessionSchedules.get("s")).toEqual([instruction]);
+  expect(api.saveSessionSchedule).not.toHaveBeenCalled();
 });

@@ -217,8 +217,8 @@ fn a_case_variant_of_a_reserved_windows_directory_is_still_reserved() {
     )
     .unwrap();
     for spelling in [
-        "C:\\Users\\me\\.noending\\data",
-        "c:\\users\\me\\.NOENDING\\Data",
+        "C:\\Users\\me\\.noending\\vault\\data",
+        "c:\\users\\me\\.NOENDING\\VaUlT\\Data",
         "C:/Users/me/.noending/RUNTIME",
         "\\\\?\\C:\\Users\\me\\.noending\\logs\\archive",
     ] {
@@ -237,11 +237,10 @@ fn a_case_variant_of_a_reserved_windows_directory_is_still_reserved() {
         "folding must not reserve the Home wholesale"
     );
     assert!(
-        !home.reserved().contains_with(
-            &win("C:\\Users\\me\\.noending\\database"),
-            PathStyle::Windows
-        ),
-        "containment stays segment-wise: `database` is a sibling of `data`"
+        !home
+            .reserved()
+            .contains_with(&win("C:\\Users\\me\\.noending\\vaults"), PathStyle::Windows),
+        "containment stays segment-wise: `vaults` is a sibling of `vault`"
     );
 }
 

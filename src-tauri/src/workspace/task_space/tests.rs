@@ -45,7 +45,7 @@ impl Space {
             &WorkspaceLayer::new(&f.home),
             agent::AgentCreate {
                 name: "负责".into(),
-                template: None,
+                agents: None,
             },
         )
         .unwrap();

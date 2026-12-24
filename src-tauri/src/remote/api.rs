@@ -51,8 +51,7 @@ fn request_path(home: &NoEndingHome, device: &str, request: &str) -> CliResult<P
         return Err(invalid());
     }
     Ok(home
-        .runtime_dir
-        .join("remote")
+        .remote_dir
         .join("requests")
         .join(device)
         .join(format!("{}.json", digest(request))))

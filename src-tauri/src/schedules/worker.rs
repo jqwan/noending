@@ -252,8 +252,8 @@ fn tick(app: &AppHandle, gate: &Mutex<()>, stop: &AtomicBool) -> Result<()> {
 mod tests {
     use super::*;
     use crate::schedules::{
-        apply_template, delete_prompt_schedule, session_schedules, set_schedule_enabled,
-        write_schedule, Frequency, PromptDefinition,
+        delete_prompt_schedule, session_schedules, set_schedule_enabled, write_schedule, Frequency,
+        PromptDefinition,
     };
     use chrono::{Local, TimeZone};
 
@@ -279,7 +279,6 @@ mod tests {
         write_schedule(
             &db.write(),
             "s",
-            None,
             None,
             &PromptDefinition {
                 name: "检查".into(),
@@ -348,7 +347,7 @@ mod tests {
             .unwrap()
             .definition;
         draft.description = "投信前更新".into();
-        write_schedule(&db.write(), "s", Some(&id), None, &draft, true, 160).unwrap();
+        write_schedule(&db.write(), "s", Some(&id), &draft, true, 160).unwrap();
         assert_eq!(deliver(&db, 160), 1);
         // A repeated attempt with the same deadline must not publish a second letter.
         db.write()
@@ -357,7 +356,7 @@ mod tests {
         assert_eq!(deliver(&db, 160), 0);
         assert_eq!(session_schedules(&db, "s").unwrap()[0].next_at, Some(220));
         draft.description = "第二次投信".into();
-        write_schedule(&db.write(), "s", Some(&id), None, &draft, true, 170).unwrap();
+        write_schedule(&db.write(), "s", Some(&id), &draft, true, 170).unwrap();
         assert_eq!(deliver(&db, 220), 1);
         delete_prompt_schedule(&db.write(), "s", &id).unwrap();
         assert_eq!(deliver(&db, 280), 0);
@@ -549,7 +548,7 @@ mod tests {
             )
             .unwrap();
         draft.frequency = Some(Frequency::Once { at: 180 });
-        write_schedule(&db.write(), "s", None, Some(template), &draft, true, 120).unwrap();
+        write_schedule(&db.write(), "s", None, &draft, true, 120).unwrap();
         let id: String = db
             .read()
             .query_row("SELECT id FROM session_schedules", [], |r| r.get(0))
@@ -570,28 +569,10 @@ mod tests {
             .unwrap();
         assert!(finished);
         assert!(set_schedule_enabled(&db.write(), "s", &id, true, 720).is_err());
-        assert!(write_schedule(
-            &db.write(),
-            "s",
-            Some(&id),
-            Some(template),
-            &draft,
-            true,
-            720
-        )
-        .is_err());
+        assert!(write_schedule(&db.write(), "s", Some(&id), &draft, true, 720).is_err());
         draft.frequency = Some(Frequency::Interval { minutes: 2 });
         draft.description = "核对昨日结果".into();
-        write_schedule(
-            &db.write(),
-            "s",
-            Some(&id),
-            Some(template),
-            &draft,
-            true,
-            720,
-        )
-        .unwrap();
+        write_schedule(&db.write(), "s", Some(&id), &draft, true, 720).unwrap();
         let saved: String = db
             .read()
             .query_row(
@@ -604,46 +585,35 @@ mod tests {
         assert_eq!(deliver(&db, 900), 0);
         set_schedule_enabled(&db.write(), "s", &id, true, 720).unwrap();
         set_schedule_enabled(&db.write(), "s", &id, true, 750).unwrap();
-        let (next, definition_after_toggle, source): (i64, String, String) = db
+        let (next, definition_after_toggle): (i64, String) = db
             .read()
             .query_row(
-                "SELECT next_at,definition,template_id FROM session_schedules WHERE id=?",
+                "SELECT next_at,definition FROM session_schedules WHERE id=?",
                 [&id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
         assert_eq!(next, 840);
         assert_eq!(definition_after_toggle, saved);
-        assert_eq!(source, template);
         assert_eq!(deliver(&db, 839), 0);
         assert_eq!(deliver(&db, 1200), 1);
         assert_eq!(deliver(&db, 1201), 0);
-        db.tx(|tx| apply_template(tx, &template, 1202)).unwrap();
-        let (definition, next): (String, i64) = db
-            .read()
-            .query_row(
-                "SELECT definition,next_at FROM session_schedules WHERE id=?",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(definition, raw);
+        db.write().execute("UPDATE schedule_templates SET definition=json_set(definition,'$.name','改名') WHERE id=?", [template]).unwrap();
         assert_eq!(letters(&db), ["自定义正文", "核对昨日结果"]);
-        assert_eq!(next, 3002);
+        let current = || {
+            db.read()
+                .query_row(
+                    "SELECT definition,next_at FROM session_schedules WHERE id=?",
+                    [&id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(current(), (saved.clone(), 1320));
         db.write()
-            .execute("DELETE FROM schedule_templates WHERE id=?", [&template])
+            .execute("DELETE FROM schedule_templates WHERE id=?", [template])
             .unwrap();
-        let (source, applied, applied_next): (Option<String>, String, i64) = db
-            .read()
-            .query_row(
-                "SELECT template_id,definition,next_at FROM session_schedules WHERE id=?",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
-        assert!(source.is_none());
-        assert_eq!(applied, raw);
-        assert_eq!(applied_next, next);
+        assert_eq!(current(), (saved, 1320));
         db.write()
             .execute("DELETE FROM sessions WHERE id='s'", [])
             .unwrap();
@@ -669,14 +639,7 @@ mod tests {
             description: "核对进度".into(),
             frequency: None,
         };
-        let template = "audit";
-        db.write()
-            .execute(
-                "INSERT INTO schedule_templates(id,definition) VALUES (?,?)",
-                params![template, serde_json::to_string(&draft).unwrap()],
-            )
-            .unwrap();
-        write_schedule(&db.write(), "s", None, Some(template), &draft, true, 100).unwrap();
+        write_schedule(&db.write(), "s", None, &draft, true, 100).unwrap();
         let id = session_schedules(&db, "s").unwrap()[0].id.clone();
         let state = || {
             let row = session_schedules(&db, "s").unwrap().pop().unwrap();
@@ -691,13 +654,7 @@ mod tests {
         );
         assert_eq!(state(), (None, false, Some(151)));
         draft.frequency = Some(Frequency::Once { at: 300 });
-        db.write()
-            .execute(
-                "UPDATE schedule_templates SET definition=? WHERE id=?",
-                params![serde_json::to_string(&draft).unwrap(), template],
-            )
-            .unwrap();
-        db.tx(|tx| apply_template(tx, template, 155)).unwrap();
+        write_schedule(&db.write(), "s", Some(&id), &draft, true, 155).unwrap();
         assert_eq!(
             reserve_manual(&db, "s", &id, 160).unwrap().description,
             "核对进度"
@@ -712,13 +669,7 @@ mod tests {
         assert_eq!(state(), (None, true, Some(310)));
         assert_eq!(letters(&db), ["核对进度"]);
         draft.frequency = None;
-        db.write()
-            .execute(
-                "UPDATE schedule_templates SET definition=? WHERE id=?",
-                params![serde_json::to_string(&draft).unwrap(), template],
-            )
-            .unwrap();
-        db.tx(|tx| apply_template(tx, template, 320)).unwrap();
+        write_schedule(&db.write(), "s", Some(&id), &draft, false, 320).unwrap();
         assert_eq!(state(), (None, false, Some(310)));
         db.write()
             .execute(

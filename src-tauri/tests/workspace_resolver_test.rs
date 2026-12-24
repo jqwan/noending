@@ -386,7 +386,7 @@ fn a_home_level_dotfiles_repository_is_not_evidence() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// 必须测试: reserved `~/.noending/data` exclusion and `~/.noending/workspace`
+/// 必须测试: reserved `~/.noending/vault/data` exclusion and `~/.noending/workspace`
 /// ALLOWED, on a real Home created by `ensure_dirs`.
 #[test]
 fn a_real_noending_home_reserves_app_paths_and_allows_workspace() {
@@ -401,8 +401,8 @@ fn a_real_noending_home_reserves_app_paths_and_allows_workspace() {
     let resolver = resolver_for(Some(&root), ReservedPaths::new(&home));
     let cases = [
         (".noending", false),
-        (".noending/data", false),
-        (".noending/data/noending.db", false),
+        (".noending/vault/data", false),
+        (".noending/vault/data/noending.db", false),
         (".noending/runtime", false),
         (".noending/runtime/context-bundles", false),
         (".noending/logs", false),

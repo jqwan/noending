@@ -139,11 +139,6 @@ pub fn run() {
                     },
                 )?;
                 app.manage(host);
-                #[cfg(any(windows, target_os="macos"))]
-                if cfg!(target_os="macos") || !matches!(startup.source, workspace::home::HomeSource::ExplicitEnv) {
-                    let handle=app.handle().clone();
-                    std::thread::spawn(move || handle.state::<session_control::DesktopHost>().refresh_desktop_configs());
-                }
             }
 
             let remote = remote::RemoteState::new(&home, &app.state::<commands::AppState>().db);
@@ -244,6 +239,16 @@ pub fn run() {
             }
             background::start(app.handle(), quiet)?;
 
+            #[cfg(any(windows, target_os = "macos"))]
+            if cfg!(target_os = "macos")
+                || !matches!(startup.source, workspace::home::HomeSource::ExplicitEnv)
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    handle.state::<session_control::DesktopHost>().refresh_desktop_configs()
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -274,7 +279,6 @@ pub fn run() {
             commands::packages::install_local_marketplace,
             commands::packages::uninstall_package,
             commands::packages::enable_package,
-            commands::packages::repair_official_package,
             commands::packages::disable_package,
             // Projects derive membership from paths; lifecycle is user managed.
             commands::project::list_projects,
@@ -352,8 +356,6 @@ pub fn run() {
             schedules::set_session_schedule_enabled,
             schedules::trigger_session_schedule,
             schedules::delete_session_schedule,
-            schedules::apply_schedule_template,
-            schedules::publish_session_schedule,
         commands::mailbox_list,
         commands::get_session_mailbox_message,
             commands::send_summary_delegation,

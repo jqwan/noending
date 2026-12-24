@@ -43,16 +43,18 @@ pub(super) fn ensure_endpoint(profile: &Path, executable: &Path, home: &str) -> 
         {
             let root = Path::new(home);
             let canonical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-            let relative = Path::new("data/desktop-connector");
             use super::native_desktop::{current_path, managed_path};
-            let dirs = [
-                canonical.join(relative),
-                root.join(relative),
-                crate::workspace::vault::physical(&canonical, relative),
-            ];
-            if dirs.iter().any(|base| current_path(base, executable))
+            let base = canonical
+                .join(crate::workspace::home::DATA_DIR_NAME)
+                .join("desktop-connector");
+            // Match old generated command strings only for a same-Home update.
+            // Never open the former path or use it as an installation target.
+            if current_path(&base, executable)
                 && entry["executable"].as_str().is_some_and(|old| {
-                    dirs.iter().any(|base| managed_path(base, Path::new(old)))
+                    let path = Path::new(old);
+                    (managed_path(&base, path)
+                        || managed_path(&canonical.join("data/desktop-connector"), path)
+                        || managed_path(&root.join("data/desktop-connector"), path))
                         && *entry == serde_json::json!({"home":home,"executable":old})
                 })
             {
@@ -243,7 +245,7 @@ mod tests {
         let initial = if cfg!(windows) {
             path.join("ne.exe")
         } else {
-            PathBuf::from("/qa/data/desktop-connector/ne")
+            PathBuf::from("/qa/vault/data/desktop-connector/ne")
         };
         let executable = initial.as_path();
         ensure_endpoint(path, executable, "/qa").unwrap();
@@ -260,7 +262,7 @@ mod tests {
             original
         );
         let path_name = format!(
-            "/qa/data/desktop-connector/api-v{}/ne",
+            "/qa/vault/data/desktop-connector/api-v{}/ne",
             crate::external_session::CONNECTOR_PROTOCOL
         );
         let next = if cfg!(windows) {
@@ -287,7 +289,6 @@ mod tests {
         let home = root.to_str().unwrap();
         let data = root.join("vault/data");
         fs::create_dir_all(&data).unwrap();
-        std::os::unix::fs::symlink("vault/data", root.join("data")).unwrap();
         let rev = crate::external_session::CONNECTOR_PROTOCOL;
         let new = data.join(format!("desktop-connector/api-v{rev}/ne"));
         let future = data.join(format!("desktop-connector/api-v{}/ne", rev + 1));
@@ -296,7 +297,14 @@ mod tests {
             let old = base.join("desktop-connector/v17/ne");
             ensure_endpoint(profile.path(), &old, home).unwrap();
             assert!(ensure_endpoint(profile.path(), &future, home).is_err());
+            let stale = root.join(format!("data/desktop-connector/api-v{rev}/ne"));
+            assert!(ensure_endpoint(profile.path(), &stale, home).is_err());
             ensure_endpoint(profile.path(), &new, home).unwrap();
+            let config = fs::read(profile.path().join("noending-connector.json")).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&config).unwrap(),
+                serde_json::json!({"home":home,"executable":new})
+            );
             let stamped = data.join(format!(
                 "desktop-connector/api-v{rev}-{}/ne",
                 "a".repeat(64)

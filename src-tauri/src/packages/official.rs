@@ -132,55 +132,26 @@ pub(crate) fn prepare(db: &Db, home: &NoEndingHome, exe: &Path) -> Result<()> {
     }
 }
 
-#[derive(Serialize, Debug, Clone)]
-pub struct Status {
-    pub enabled: bool,
-    pub current: bool,
-    pub skill: bool,
-    pub cli: bool,
-    pub mcp: bool,
-    pub hook: Option<String>,
-    pub desktop: bool,
-    pub connected: bool,
-    pub version: String,
-    pub fingerprint: String,
+pub(crate) fn detail(
+    db: &Db,
+    home: &NoEndingHome,
+    agent: AgentTool,
+    exe: &Path,
+) -> Result<super::PackageDetail> {
+    let mut entry = entry(db, home, agent, exe)?;
+    // Do not enumerate a redirected or untrusted package directory.
+    if let Err(error) = bundle::Bundle::new(home, agent, exe).validate() {
+        entry.error = Some(error.to_string());
+        return Ok(super::PackageDetail {
+            entry,
+            root: None,
+            contents: Default::default(),
+        });
+    }
+    Ok(super::detail_for_entry(&entry))
 }
 
-pub(crate) fn inspect(
-    db: &Db,
-    home: &NoEndingHome,
-    agent: AgentTool,
-    exe: &Path,
-) -> Result<Status> {
-    let bundle = bundle::Bundle::new(home, agent, exe);
-    let state = bundle.check()?;
-    Ok(Status {
-        enabled: enabled_conn(&db.read(), agent)?,
-        current: state.current,
-        skill: state.skill,
-        cli: state.cli,
-        mcp: state.mcp,
-        hook: hook(agent).map(|hook| {
-            match hook {
-                Hook::Claude => "Claude Code 会话插件",
-                Hook::Pi => "Pi 会话扩展",
-                Hook::Antigravity => "Antigravity 事件钩子",
-                Hook::Codex => "Codex 生命周期钩子",
-            }
-            .to_owned()
-        }),
-        desktop: false,
-        connected: false,
-        version: VERSION.to_owned(),
-        fingerprint: bundle.fingerprint(),
-    })
-}
-pub(crate) fn entry(
-    db: &Db,
-    home: &NoEndingHome,
-    agent: AgentTool,
-    exe: &Path,
-) -> Result<PackageEntry> {
+fn entry(db: &Db, home: &NoEndingHome, agent: AgentTool, exe: &Path) -> Result<PackageEntry> {
     let bundle = bundle::Bundle::new(home, agent, exe);
     let path = bundle.root();
     let active = enabled_conn(&db.read(), agent)?;
@@ -193,7 +164,7 @@ pub(crate) fn entry(
     let manifest = path.join("noending.json");
     let warning = match bundle.manifest_current() {
         Ok(true) => None,
-        Ok(false) => Some("内置插件需要更新或修复".into()),
+        Ok(false) => Some("内置插件清单缺失或版本不符，重启 NoEnding 后将自动重新安装。".into()),
         Err(e) => Some(e.to_string()),
     };
     Ok(PackageEntry {
@@ -243,29 +214,27 @@ pub(crate) fn append(db: &Db, home: &NoEndingHome, inventory: &mut PackageInvent
     Ok(())
 }
 
-pub(crate) fn change(
+pub(crate) fn set_enabled(
     db: &Db,
     home: &NoEndingHome,
     agent: AgentTool,
     expected: &str,
-    action: Option<bool>,
+    active: bool,
     exe: &Path,
 ) -> Result<PackageOperationResult> {
     let _guard = MUTATION.lock().map_err(|_| other("插件操作锁不可用"))?;
     let _access = home.acquire_access()?;
     let current = entry(db, home, agent, exe)?;
     super::files::check_revision(&current.revision, expected)?;
-    if action != Some(false) {
+    if active {
         bundle::Bundle::new(home, agent, exe).install()?;
     }
-    if let Some(active) = action {
-        db.set_setting(&key(agent), if active { "enabled" } else { "disabled" })?;
-    }
+    db.set_setting(&key(agent), if active { "enabled" } else { "disabled" })?;
     Ok(PackageOperationResult {
-        message: match action {
-            Some(true) => "已启用官方插件。重新加载运行工具可读取最新配置。",
-            Some(false) => "已停用该工具的协作接入，原授权和独立 CLI 已保留。",
-            None => "已校验并修复内置组件，原启停设置不变。",
+        message: if active {
+            "已启用官方插件。重新加载运行工具可读取最新配置。"
+        } else {
+            "已停用该工具的协作接入，原授权和独立 CLI 已保留。"
         }
         .into(),
     })

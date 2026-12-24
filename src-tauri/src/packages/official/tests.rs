@@ -12,7 +12,7 @@ fn fixture() -> (tempfile::TempDir, NoEndingHome, Db, std::path::PathBuf) {
 }
 
 #[test]
-fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
+fn startup_and_enable_restore_bundled_files_and_keep_custom_content() {
     let (_dir, home, db, exe) = fixture();
     prepare(&db, &home, &exe).unwrap();
     let mut inventory = PackageInventory::default();
@@ -20,16 +20,16 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
     append(&db, &home, &mut inventory).unwrap();
     assert_eq!(inventory.packages.len(), AgentTool::all().len());
     for &agent in AgentTool::all() {
-        let stats = inspect(&db, &home, agent, &exe).unwrap();
-        assert!(stats.current && stats.enabled && stats.skill && stats.cli && stats.mcp);
+        assert!(enabled(&db, agent));
         assert_eq!(
-            stats.hook.is_some(),
+            hook(agent).is_some(),
             crate::adapters::adapter_for(agent).has_terminal_cli()
         );
         let installed = entry(&db, &home, agent, &exe).unwrap();
         assert!(!installed.capabilities.uninstall && installed.capabilities.toggle);
         assert_eq!(tool(&installed.id), Some(agent));
-        let detail = crate::packages::detail_for_entry(&installed, Some(stats));
+        let detail = detail(&db, &home, agent, &exe).unwrap();
+        assert!(detail.entry.error.is_none());
         assert_eq!(
             detail.contents.skills,
             ["ne-extract", "ne-recall", "ne-task"]
@@ -69,22 +69,30 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
     let agent = AgentTool::Codex;
     let dir = bundle::Bundle::new(&home, agent, &exe).root();
     let first = entry(&db, &home, agent, &exe).unwrap();
-    change(&db, &home, agent, &first.revision, Some(false), &exe).unwrap();
-    assert!(change(&db, &home, agent, &first.revision, Some(true), &exe).is_err());
+    set_enabled(&db, &home, agent, &first.revision, false, &exe).unwrap();
+    assert!(set_enabled(&db, &home, agent, &first.revision, true, &exe).is_err());
     fs::write(dir.join("notes.md"), "personal").unwrap();
     fs::remove_file(dir.join("skills/ne-task/agents/openai.yaml")).unwrap();
-    assert!(!inspect(&db, &home, agent, &exe).unwrap().skill);
+    assert!(detail(&db, &home, agent, &exe)
+        .unwrap()
+        .entry
+        .error
+        .unwrap()
+        .contains("技能"));
     fs::write(dir.join("skills/ne-task/SKILL.md"), "outdated").unwrap();
     let old = dir.join("skills/noending");
     fs::create_dir_all(old.join("references")).unwrap();
     fs::write(old.join("SKILL.md"), "user copy").unwrap();
     fs::write(old.join("references/note.md"), "custom").unwrap();
     fs::remove_file(dir.join("mcp.json")).unwrap();
-    let stats = inspect(&db, &home, agent, &exe).unwrap();
-    assert!(!stats.current && !stats.skill && !stats.mcp);
+
     let disabled = entry(&db, &home, agent, &exe).unwrap();
-    change(&db, &home, agent, &disabled.revision, None, &exe).unwrap();
-    assert!(inspect(&db, &home, agent, &exe).unwrap().current);
+    prepare(&db, &home, &exe).unwrap();
+    assert!(detail(&db, &home, agent, &exe)
+        .unwrap()
+        .entry
+        .error
+        .is_none());
     assert_eq!(
         fs::read_to_string(old.join("SKILL.md")).unwrap(),
         "user copy"
@@ -98,25 +106,45 @@ fn official_install_repair_and_upgrade_keep_disabled_hosts_and_custom_files() {
     fs::write(&moved, "fixture").unwrap();
     drop(db);
     let db = Db::open(&home.db_path).unwrap();
-    assert!(!inspect(&db, &home, agent, &moved).unwrap().current);
+    assert!(detail(&db, &home, agent, &moved)
+        .unwrap()
+        .entry
+        .error
+        .is_some());
     prepare(&db, &home, &moved).unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("notes.md")).unwrap(),
         "personal"
     );
-    let updated = inspect(&db, &home, agent, &moved).unwrap();
-    assert!(updated.current && !updated.enabled);
-    assert!(change(&db, &home, agent, &disabled.revision, Some(true), &moved).is_err());
-    change(
+    assert!(detail(&db, &home, agent, &moved)
+        .unwrap()
+        .entry
+        .error
+        .is_none());
+    assert!(!enabled(&db, agent));
+    fs::remove_file(dir.join("mcp.json")).unwrap();
+    assert!(detail(&db, &home, agent, &moved)
+        .unwrap()
+        .entry
+        .error
+        .unwrap()
+        .contains("MCP"));
+    assert!(set_enabled(&db, &home, agent, &disabled.revision, true, &moved).is_err());
+    set_enabled(
         &db,
         &home,
         agent,
         &entry(&db, &home, agent, &moved).unwrap().revision,
-        Some(true),
+        true,
         &moved,
     )
     .unwrap();
     assert!(enabled(&db, agent));
+    assert!(detail(&db, &home, agent, &moved)
+        .unwrap()
+        .entry
+        .error
+        .is_none());
 }
 
 #[test]
@@ -131,7 +159,11 @@ fn official_rejects_unmanaged_directories_and_preserves_unrelated_tools() {
         "my package"
     );
     assert!(!dir.join("noending.json").exists());
-    assert!(inspect(&db, &home, AgentTool::Codex, &exe).unwrap().current);
+    assert!(detail(&db, &home, AgentTool::Codex, &exe)
+        .unwrap()
+        .entry
+        .error
+        .is_none());
     assert!(tool("noending.official/../../noending").is_none());
     assert!(tool("noending.official/claude").is_none());
     assert!(guide("../../secret").is_err() && guide("access").is_err());
@@ -242,7 +274,7 @@ fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
 }
 
 #[test]
-fn same_named_user_skill_is_untouched_by_plugin_install_and_repair() {
+fn same_named_user_skill_is_untouched_by_plugin_install_and_enable() {
     let (_dir, home, db, exe) = fixture();
     let dir = home.root.join("skills/ne-task");
     fs::create_dir_all(&dir).unwrap();
@@ -251,8 +283,12 @@ fn same_named_user_skill_is_untouched_by_plugin_install_and_repair() {
     prepare(&db, &home, &exe).unwrap();
     let host = AgentTool::Codex;
     let rev = entry(&db, &home, host, &exe).unwrap().revision;
-    change(&db, &home, host, &rev, None, &exe).unwrap();
+    set_enabled(&db, &home, host, &rev, true, &exe).unwrap();
     assert_eq!(fs::read_to_string(file).unwrap(), "custom skill");
     assert!(!home.root.join("skills/noending").exists());
-    assert!(inspect(&db, &home, AgentTool::Codex, &exe).unwrap().current);
+    assert!(detail(&db, &home, AgentTool::Codex, &exe)
+        .unwrap()
+        .entry
+        .error
+        .is_none());
 }

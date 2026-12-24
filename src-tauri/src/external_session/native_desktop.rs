@@ -5,7 +5,7 @@ pub(super) use super::mcp_config::managed_profile;
 pub(crate) mod external_cli;
 mod installation;
 pub(crate) use installation::{
-    refresh_installed_desktop, remember_service_desktop, service_desktop,
+    refresh_installed_desktop, refresh_managed_profiles, remember_service_desktop, service_desktop,
 };
 
 pub(super) fn connector_path(base: &Path) -> PathBuf {

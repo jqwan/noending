@@ -1,11 +1,13 @@
+import { useBoard, byName, byRecent } from "../../hooks/useBoard";
 import { DeviceMark } from "../workspaces/linked";
-import { matchesLinked, useLinkedItems } from "../workspaces/LinkedItems";
+import { matchesLinked, useBoardWorkspaces, useLinkedItems } from "../workspaces/LinkedItems";
+import { liveFilter, useSessionTerminals } from "./useSessionTerminals";
 import BoardLoading from "../../components/BoardLoading";
-import BoardToolbar from "../../components/BoardToolbar";
+import BoardToolbar, { boardCount } from "../../components/BoardToolbar";
 import DialogActions from "../../components/DialogActions";
 import { useObjectMatches, ObjectSearchFeedback } from "../search/useObjectMatches";
 import { EVT_REMOVED, removedTargets } from "../../app/removedTargets";
-import { useViewState, useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
+import { useViewScroll } from "../../hooks/useViewState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./sessions.css";
 import { api } from "../../api";
@@ -14,14 +16,13 @@ import { continueSessionDesktopWithToast } from "./continueDesktop";
 import PageHeader from "../../layout/PageHeader";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
-import CustomSelect from "../../components/CustomSelect";
 import { Modal, useRefreshSignal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import SessionCards, {
   sessionDisplayTitle,
 } from "./SessionTable";
 import PermanentDeleteModal from "./PermanentDeleteModal";
-import { AGENT_TOOL_LABELS, type AgentTool, type IngestSource, type Project, type SessionListItem } from "../../types";
+import { AGENT_TOOL_LABELS, type IngestSource, type Project, type SessionListItem } from "../../types";
 import type { Route, SessionScope } from "../../app/routes";
 
 /**
@@ -44,12 +45,6 @@ export default function SessionsView({ navigate, scope }: {
   const [sources, setSources] = useState<IngestSource[] | null>(sessionsCache.sources);
 
   const [loadFailed, setLoadFailed] = useState(false);
-  const [query, setQuery] = useViewState(`${statePrefix}.query`, "");
-  const [agent, setAgent] = useViewPreference<"all" | AgentTool>(
-    `${statePrefix}.agent`, "all", preferenceValues("all", ...Object.keys(AGENT_TOOL_LABELS) as AgentTool[]),
-  );
-  const [projectId, setProjectId] = useViewState(`${statePrefix}.projectId`, "all");
-  const [viewMode, setViewMode] = useViewPreference<"cards" | "list">(`${statePrefix}.viewMode`, "cards", preferenceValues("cards", "list"));
   const [archiveSessionId, setArchiveSessionId] = useState<string | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [unarchiveBusy, setUnarchiveBusy] = useState(false);
@@ -120,36 +115,29 @@ export default function SessionsView({ navigate, scope }: {
     [projects],
   );
 
-  const filtersActive =
-    query.trim() !== "" || agent !== "all" || projectId !== "all";
-
-  const candidates = useMemo(() => sessions?.filter((s) => (agent === "all" ? true : s.agent === agent))
-      // 和 Project 徽章同一个判据：只有存在物理锚点的行才算这个 Project 的成员。
-      // 徽章说"历史标签，已不决定任何事"的行不能一边显示成无归属、一边又被筛进来
-      .filter((s) =>
-        projectId === "all" ? true : projectId === "none"
-          ? !s.workspace_path_id || !s.project_id
-          : !!s.workspace_path_id && s.project_id === projectId
-      ) ?? null, [sessions, agent, projectId]);
+  const board = useBoard(statePrefix, [byRecent, byName], archivedMode ? "archive" : "");
+  const { query, viewMode, match } = board;
+  const workspaces = useBoardWorkspaces(archivedMode);
+  const { terminals, loading: loadingTerminals, failed: terminalError } = useSessionTerminals();
+  const running = useMemo(() => new Set(terminals.filter(t => t.live).map(t => t.session_id)), [terminals]);
+  // 与项目徽章一致，仅把存在物理锚点的会话算作项目成员。
+  const candidates = useMemo(() => sessions?.filter(s => match("workspace", "local") && match("tool", s.agent)
+    && match("project", (s.workspace_path_id && s.project_id) || "none")
+    && match("live", loadingTerminals || terminalError ? "unknown" : running.has(s.id) ? "yes" : "no"))
+    ?? null, [sessions, match, running, loadingTerminals, terminalError]);
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("session", query, sessions, candidateIds);
   const shown = useMemo(() => {
     if (!candidates || search.pending || search.error) return null;
     return candidates
-      .filter((s) => !search.ids || search.ids.has(s.id))
-      .sort((a, b) =>
-        (b.last_activity_at ?? b.started_at ?? "").localeCompare(
-          a.last_activity_at ?? a.started_at ?? "",
-        ),
-      );
+      .filter((s) => !search.ids || search.ids.has(s.id));
   }, [candidates, search]);
 
   const directory = useLinkedItems("session");
   const linkedProjects = useLinkedItems("project");
-  const selectedDevice = !archivedMode && linkedProjects.find(project => project.ref_id === projectId);
-  const linked = useMemo(() => archivedMode ? [] : directory.filter(item =>
-    (agent === "all" || item.agent === agent) && (projectId === "all" || item.projectKey === projectId)
-    && matchesLinked(item, query)), [archivedMode, directory, agent, projectId, query]);
+  const linked = useMemo(() => archivedMode ? [] : directory.filter(item => match("workspace", item.route.origin)
+    && match("tool", item.agent ?? "") && match("project", item.projectKey ?? "none")
+    && match("live", item.remoteSession?.live ? "yes" : "no") && matchesLinked(item, query)), [archivedMode, directory, match, query]);
   const total = (sessions?.length ?? 0) + (archivedMode ? 0 : directory.length);
 
   const archiveTarget = sessions?.find((s) => s.id === archiveSessionId) ?? null;
@@ -215,11 +203,6 @@ export default function SessionsView({ navigate, scope }: {
     } finally { setUnarchiveBusy(false); }
   };
 
-  const clearFilters = () => {
-    setQuery("");
-    setAgent("all");
-    setProjectId("all");
-  };
 
   /** 来源读不到时保持中性提示；来源不存在时给出可定位的目录。 */
   const noSources = sources !== null && sources.length === 0;
@@ -239,7 +222,7 @@ export default function SessionsView({ navigate, scope }: {
 
   return (
     <div className="main board-page">
-      <PageHeader
+      <PageHeader count={boardCount(shown ? shown.length + linked.length : undefined, total, board.active)}
         title="会话" icon={<Icon name="chat" />}
         navigation={<div className="settings-seg icon-seg archive-scope" role="group" aria-label="会话列表范围">
               <button
@@ -262,7 +245,6 @@ export default function SessionsView({ navigate, scope }: {
               </button>
             </div>}
         actions={<>
-          <button className="btn ghost small" onClick={() => navigate({view:"templates",tab:"schedule-templates"})}>指令模板</button>
             {archivedMode ? (
               <button
                 className="btn ghost icon-button danger"
@@ -288,83 +270,23 @@ export default function SessionsView({ navigate, scope }: {
       />
 
       <div className="board-scroll" ref={scrollRef}>
-          <BoardToolbar searchLabel="搜索会话" placeholder="搜索标题、目录、源文件或会话 ID…" query={query} onQueryChange={setQuery}>
-          <div className="toolbar ws-controls">
-            <div className="ws-controls-group">
-              <div className="ws-control">
-                <span className="muted small">运行工具</span>
-                <CustomSelect
-                  value={agent}
-                  onChange={(val) => setAgent(val as "all" | AgentTool)}
-                  ariaLabel="全部运行工具"
-                  options={[
-                    { value: "all", label: "全部运行工具" },
-                    ...Object.entries(AGENT_TOOL_LABELS).map(([k, v]) => ({
-                      value: k,
-                      label: v,
-                    })),
-                  ]}
-                />
-              </div>
-              <div className="ws-control">
-                <span className="muted small">项目</span>
-                <CustomSelect
-                  value={projectId}
-                  onChange={(val) => setProjectId(val)}
-                  prefix={selectedDevice && <DeviceMark name={selectedDevice.name} origin={selectedDevice.route.origin} />}
-                  ariaLabel="全部项目"
-                  title="按工作目录所属项目筛选"
-                  options={[
-                    { value: "all", label: "全部项目" },
-                    ...(!archivedMode ? linkedProjects.map(p => ({ value: p.ref_id, label: p.title, icon: <DeviceMark name={p.name} origin={p.route.origin} /> })) : []),
-                    ...projects.map((p) => ({
-                      value: p.id,
-                      label: p.name,
-                      icon: "project",
-                    })),
-                  ]}
-                />
-              </div>
-              {filtersActive && (
-                <button className="btn small ghost" onClick={clearFilters}>清除筛选</button>
-              )}
-            </div>
-
-            <div className="ws-controls-meta">
-              {shown && (
-                <span className="muted small">
-                  {filtersActive ? `显示 ${shown.length + linked.length} / 共 ${total} 项` : `共 ${shown.length + linked.length} 项`}
-                </span>
-              )}
-              <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
-                <button
-                  className={viewMode === "cards" ? "on" : ""}
-                  aria-pressed={viewMode === "cards"}
-                  aria-label="卡片视图"
-                  title="卡片视图"
-                  onClick={() => setViewMode("cards")}
-                >
-                  <Icon name="grid" />
-                </button>
-                <button
-                  className={viewMode === "list" ? "on" : ""}
-                  aria-pressed={viewMode === "list"}
-                  aria-label="列表视图"
-                  title="列表视图"
-                  onClick={() => setViewMode("list")}
-                >
-                  <Icon name="list" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          </BoardToolbar>
+          <BoardToolbar board={board} searchLabel="搜索会话" placeholder="搜索标题、目录、源文件或会话 ID"
+            workspaces={workspaces} groups={[
+              { key: "project", label: "项目", options: [
+                { value: "none", label: "无项目" },
+                ...match("workspace", "local") ? projects.map(p => ({ value: p.id, label: p.name })) : [],
+                ...archivedMode ? [] : linkedProjects.filter(p => match("workspace", p.route.origin)).map(p => ({
+                  value: p.ref_id, label: p.title, icon: <DeviceMark name={p.name} origin={p.route.origin}/> })),
+              ] },
+              { key: "tool", label: "运行工具", options: Object.entries(AGENT_TOOL_LABELS).map(([value, label]) => ({ value, label })) },
+              liveFilter,
+            ]}/>
 
           <ObjectSearchFeedback search={search} />
+          {board.filters.live && terminalError && match("workspace", "local") && <p role="alert">无法读取本机终端状态</p>}
           <BoardLoading loading={sessions === null && !loadFailed} viewMode={viewMode} />
           {loadFailed && loadFailedState}
-          {shown !== null && shown.length + linked.length === 0 && (sessions?.length ?? 0) === 0 && !loadFailed && (
+          {shown !== null && shown.length + linked.length === 0 && total === 0 && !loadFailed && (
             <EmptyState
               title={archivedMode ? "还没有已归档的会话" : emptyTitle}
               hint={archivedMode ? "归档的会话会显示在这里，可以取消归档或永久删除。" : emptyHint}
@@ -378,19 +300,18 @@ export default function SessionsView({ navigate, scope }: {
               ) : undefined}
             />
           )}
-          {shown !== null && shown.length + linked.length === 0 && (sessions?.length ?? 0) > 0 && (
+          {shown !== null && shown.length + linked.length === 0 && total > 0 && (
             <EmptyState
               title="没有符合当前筛选条件的会话"
               hint={query.trim()
                 ? `没有匹配「${query.trim()}」的会话。可以换个关键词，或直接清除筛选。`
                 : "调整或清除筛选条件即可看到全部会话。"}
-              actions={<button className="btn small" onClick={clearFilters}>清除筛选</button>}
             />
           )}
           {shown !== null && shown.length + linked.length > 0 && (
             <SessionCards
               sessions={shown}
-              linked={linked}
+              linked={linked} terminals={terminals} sort={board.sort} reverse={board.reverse}
               projectNameById={projectNameById}
               viewMode={viewMode}
               onOpen={(id) => { const s = shown.find(s => s.id === id); navigate({ view: "session", sessionId: id, initialTitle: sessionDisplayTitle(s?.title), initialTool: s?.agent }); }}

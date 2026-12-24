@@ -691,9 +691,9 @@ mod tests {
             pointer_path: Some(pointer.clone()),
             user_home: None,
         };
-        fs::create_dir_all(root.join("data")).unwrap();
-        drop(crate::storage::Db::open(&root.join("data/noending.db")).unwrap());
-        fs::write(root.join("data/payload"), b"original").unwrap();
+        fs::create_dir_all(root.join("vault/data")).unwrap();
+        drop(crate::storage::Db::open(&root.join("vault/data/noending.db")).unwrap());
+        fs::write(root.join("vault/data/payload"), b"original").unwrap();
         // A just-started process has its service lease but hasn't opened SQLite yet.
         let starting = claim(&target, true).unwrap();
         let (deferred, original) = prepare(&inputs, true).unwrap().unwrap();

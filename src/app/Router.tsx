@@ -165,7 +165,7 @@ function renderRoute(
     case "projects":
       return <ProjectsView key={route.agentOnly ? "agents" : "projects"} navigate={navigate} scope={route.scope} agentOnly={route.agentOnly} />;
     case "templates":
-      return <TemplateBoard tab={route.tab} navigate={navigate} />;
+      return <TemplateBoard key={route.tab} tab={route.tab} navigate={navigate} />;
     case "schedule-template": {
       const View = modules["schedule-template"].View;
       return <View key={route.templateId} templateId={route.templateId} initialTitle={route.initialTitle} />;

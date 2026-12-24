@@ -209,3 +209,30 @@ fn live_writer_blocks_rollback_and_a_retry_keeps_unchanged_format_data() {
         Some("later")
     );
 }
+
+#[test]
+fn same_format_definition_change_is_recovered_before_service_commit() {
+    let f = Fixture::new();
+    let c = open(&f.home.db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    c.execute_batch(
+        "PRAGMA wal_autocheckpoint=0;
+        BEGIN IMMEDIATE;
+        ALTER TABLE settings ADD COLUMN candidate;
+        UPDATE settings SET value='another draft' WHERE key='database.definition';
+        UPDATE settings SET value='trial' WHERE key='keep';
+        COMMIT;",
+    )
+    .unwrap();
+    drop(c);
+    f.rollback().unwrap();
+    f.installed("old");
+    let restored = Db::open(&f.home.db_path).unwrap();
+    assert_eq!(
+        restored.get_setting("keep").unwrap().as_deref(),
+        Some("original")
+    );
+    assert!(restored
+        .read()
+        .prepare("SELECT candidate FROM settings")
+        .is_err());
+}

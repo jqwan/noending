@@ -85,11 +85,11 @@ fn owned(path: &Path, folder: bool) -> bool {
     })
 }
 
-// Permit the standard Home data -> vault/data alias, not a redirected store.
+// Bind the store to the real Home and reject redirects under it.
 fn store(home: &NoEndingHome, create: bool) -> CliResult<PathBuf> {
     let root = home.root.canonicalize()?;
-    let data = crate::workspace::vault::physical(&root, Path::new("data"));
-    if home.data_dir.canonicalize()? != data {
+    let data = home.data_dir.canonicalize()?;
+    if data != root.join(crate::workspace::home::DATA_DIR_NAME) {
         return Err(config_conflict());
     }
     let dir = data.join("desktop-connector");
@@ -113,11 +113,7 @@ impl Connector {
     }
 
     pub(super) fn configure(&self, home: &NoEndingHome, host: ExternalHost) -> CliResult<()> {
-        // Keep the logical path across a vault move. Process checks always
-        // compare the physical executable.
-        let command =
-            crate::workspace::vault::logical(&home.root.canonicalize()?, self.executable());
-        crate::external_session::mcp_config::prepare_config(host, home, &command)
+        crate::external_session::mcp_config::prepare_config(host, home, self.executable())
     }
 
     pub fn matches(&self, identity: &ProcessIdentity) -> bool {
@@ -668,18 +664,25 @@ pub(crate) fn refresh_installed_desktop() -> CliResult<bool> {
     // The host may restart before the next desktop launch. Refresh existing
     // entries here too. A config conflict must not roll back a valid desktop
     // handoff or delete a binary still named by that configuration.
+    refresh_managed_profiles(&home)?;
+    Ok(true)
+}
+
+pub(crate) fn refresh_managed_profiles(home: &NoEndingHome) -> CliResult<bool> {
+    let mut complete = true;
     let hosts: Vec<_> = ExternalHost::native_endpoints()
-        .filter(|&h| managed_profile(&home, h))
+        .filter(|&h| managed_profile(home, h))
         .collect();
     if !hosts.is_empty() {
-        let connector = install(&home)?;
+        let connector = install(home)?;
         for host in hosts {
-            if let Err(error) = connector.configure(&home, host) {
+            if let Err(error) = connector.configure(home, host) {
+                complete = false;
                 eprintln!("[noending] {host:?} connector: {error}");
             }
         }
     }
-    Ok(true)
+    Ok(complete)
 }
 
 fn same_installation(old: &ServiceDesktop, current: &Path) -> bool {
@@ -796,6 +799,22 @@ mod tests {
         assert!(!v2.matches(&late.identity()));
         fs::write(v1.with_file_name("manifest.json"), b"{}").unwrap();
         assert!(!v2.matches(&prior.identity()));
+    }
+
+    #[test]
+    fn connector_store_uses_the_real_data_directory_and_rejects_redirects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let expected = root.join("vault/data/desktop-connector");
+        assert_eq!(store(&home, true).unwrap(), expected);
+        assert_eq!(directory(&home), expected);
+        let moved = root.join("other");
+        fs::rename(&home.data_dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &home.data_dir).unwrap();
+        assert!(store(&home, false).is_err());
+        assert!(store(&home, true).is_err());
     }
 
     #[test]

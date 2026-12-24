@@ -9,6 +9,10 @@ const terminalsResource = createLiveReadResource<TerminalSummary[]>(() =>
 const empty: TerminalSummary[] = [];
 
 export function useSessionTerminals(enabled = true) {
-  const { value, loading } = terminalsResource.useValue(enabled);
-  return { terminals: value ?? empty, loading };
+  const { value, loading, failed } = terminalsResource.useValue(enabled);
+  return { terminals: value ?? empty, loading, failed };
 }
+
+export const liveFilter = { key: "live", label: "运行状态", options: [
+  { value: "yes", label: "运行中" }, { value: "no", label: "未运行" },
+] };

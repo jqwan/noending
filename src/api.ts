@@ -53,8 +53,6 @@ export const api = {
     invoke<import("./types").PackageDetail | null>("get_package_detail", { id }),
   previewImportPackage: (path: string) =>
     invoke<import("./types").PackageImportPreview>("preview_import_package", { path }),
-  repairOfficialPackage: (id: string, revision: string) =>
-    invoke<import("./types").PackageOperationResult>("repair_official_package", { id, revision }),
   uninstallPackage: (id: string) =>
     invoke<import("./types").PackageOperationResult>("uninstall_package", { id }),
   enablePackage: (id: string, revision: string) =>
@@ -318,12 +316,9 @@ export const api = {
   saveScheduleTemplate: (id: string | null, definition: ScheduleDefinition) =>
     invoke<string>("save_schedule_template", { id, definition }),
   deleteScheduleTemplate: (id: string) => invoke<void>("delete_schedule_template", { id }),
-  applyScheduleTemplate: (id: string) => invoke<number>("apply_schedule_template", { id }),
-  publishSessionSchedule: (sessionId: string, id: string, newTemplate: boolean) =>
-    invoke<void>("publish_session_schedule", { sessionId, id, newTemplate }),
   listSessionSchedules: (sessionId: string) => invoke<SessionSchedule[]>("list_session_schedules", { sessionId }),
-  saveSessionSchedule: (sessionId: string, id: string | null, definition: ScheduleDefinition, templateId: string | null) =>
-    invoke<void>("save_session_schedule", { sessionId, id, definition, templateId }),
+  saveSessionSchedule: (sessionId: string, id: string | null, definition: ScheduleDefinition) =>
+    invoke<void>("save_session_schedule", { sessionId, id, definition }),
   triggerSessionSchedule: (sessionId: string, id: string) =>
     invoke<string>("trigger_session_schedule", { sessionId, id }),
   setSessionScheduleEnabled: (sessionId: string, id: string, enabled: boolean) =>

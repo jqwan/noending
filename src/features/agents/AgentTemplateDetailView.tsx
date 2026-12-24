@@ -25,17 +25,17 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
 
   return <DetailPanelProvider kind="agent-template">
     <div className="main detail-page">
-      <PageHeader title={template?.name ?? initialTitle ?? "智能体模板"} icon={<Icon name="spark" />}
+      <PageHeader title={template?.name ?? initialTitle ?? "运行指南模板"} icon={<Icon name="file" />}
         actions={template && <>
-          <button type="button" className="btn ghost icon-button" aria-label="编辑智能体模板" title="编辑智能体模板"
+          <button type="button" className="btn ghost icon-button" aria-label="编辑运行指南模板" title="编辑运行指南模板"
             onClick={() => setDialog({ mode: "edit", template })}><Icon name="edit" /></button>
-          <button type="button" className="btn ghost icon-button danger" aria-label="删除智能体模板" title="删除智能体模板"
+          <button type="button" className="btn ghost icon-button danger" aria-label="删除运行指南模板" title="删除运行指南模板"
             onClick={() => setDialog({ mode: "delete", template })}><Icon name="trash" /></button>
         </>}
       />
       {error && <ReadFailure message={error} retry={retry} />}
-      {!value && !error && <DetailLoading>正在读取智能体模板…</DetailLoading>}
-      {value && !template && <EmptyState title="无法找到此智能体模板" />}
+      {!value && !error && <DetailLoading>正在读取运行指南模板…</DetailLoading>}
+      {value && !template && <EmptyState title="无法找到此运行指南模板" />}
       {template && <DetailLayout panel={<>
         <DetailIdentifiers>
           <Field label="模板 ID" copyValue={template.id} copyTitle="复制模板 ID"><span className="mono">{template.id}</span></Field>
@@ -48,7 +48,7 @@ export default function AgentTemplateDetailView({ templateId, initialTitle }: {
         </DetailSection>
       </DetailLayout>}
       {dialog && <ActionDialog wide={dialog.mode === "edit"}
-        title={dialog.mode === "edit" ? "编辑智能体模板" : "删除智能体模板"} onClose={() => setDialog(null)}>
+        title={dialog.mode === "edit" ? "编辑运行指南模板" : "删除运行指南模板"} onClose={() => setDialog(null)}>
         {({ busy, onCancel, run }) => {
           const { id, revision, name } = dialog.template;
           const version = { id, revision };

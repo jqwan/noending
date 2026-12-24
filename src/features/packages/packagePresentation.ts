@@ -37,3 +37,7 @@ export function originLabel(entry: PackageEntry): string {
 export function entryState(entry: PackageEntry): PackageToggleState {
   return entry.scopes[0]?.state ?? "unknown";
 }
+
+export function isOfficial(entry: PackageEntry) {
+  return entry.origin === "noending_managed" && entry.id === "noending.official/" + entry.agent;
+}

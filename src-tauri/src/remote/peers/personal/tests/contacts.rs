@@ -123,7 +123,7 @@ fn downgraded_revoked_or_unverified_profiles_do_not_reuse_cached_identity() {
     assert_eq!(b.routes()["contacts"], json!([]));
     prune(&b.home, &[]).unwrap();
     assert!(
-        !std::fs::read_to_string(b.home.runtime_dir.join("remote/personal-mail.json"))
+        !std::fs::read_to_string(b.home.remote_dir.join("personal-mail.json"))
             .unwrap()
             .contains(&id)
     );

@@ -17,13 +17,6 @@ pub(super) struct Bundle<'a> {
     tool: AgentTool,
     exe: &'a Path,
 }
-pub(super) struct Check {
-    pub current: bool,
-    pub skill: bool,
-    pub mcp: bool,
-    pub cli: bool,
-}
-
 fn safe(path: &Path, dir: bool) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(m) => {
@@ -183,8 +176,7 @@ impl<'a> Bundle<'a> {
     // Only grant read access to verified guides and CLI launchers, never the data directory.
     #[cfg(target_os = "macos")]
     pub fn terminal_files(&self) -> Result<Vec<PathBuf>> {
-        let status = self.check()?;
-        if !status.cli || !status.skill {
+        if !self.skills_current()? || !self.cli_current()? {
             return Ok(Vec::new());
         }
         let root = self.root().canonicalize()?;
@@ -240,30 +232,43 @@ impl<'a> Bundle<'a> {
         Ok(self.owned(false)?
             && matches_file(&self.root().join("noending.json"), &self.manifest())?)
     }
-    pub fn check(&self) -> Result<Check> {
-        let mut state = Check {
-            current: false,
-            skill: false,
-            cli: false,
-            mcp: false,
-        };
+    pub fn skills_current(&self) -> Result<bool> {
         if !self.owned(false)? || !self.dirs(false)? {
-            return Ok(state);
+            return Ok(false);
         }
-        let root = self.root();
-        state.skill = self
-            .skill_files()
-            .all(|(f, text)| matches_file(&f, &text).unwrap_or(false));
-        state.mcp = matches_file(&root.join(self.mcp_file()), &self.transport())?;
-        state.cli = self.exe.is_file()
-            && cli::workspace_entry_current(&root.join("bin"), &self.home.root, self.exe)?;
-        let native = match self.native() {
-            Some((path, body)) => matches_file(&root.join(path), &body)?,
-            None => true,
+        for (path, body) in self.skill_files() {
+            if !matches_file(&path, &body)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn cli_current(&self) -> Result<bool> {
+        Ok(self.exe.is_file()
+            && cli::workspace_entry_current(&self.root().join("bin"), &self.home.root, self.exe)?)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let issue = if !self.manifest_current()? {
+            "插件清单"
+        } else if !self.skills_current()? {
+            "包内技能或组件目录"
+        } else if !matches_file(&self.root().join(self.mcp_file()), &self.transport())? {
+            "MCP 配置"
+        } else if !self.cli_current()? {
+            "CLI 入口"
+        } else if let Some((path, body)) = self.native() {
+            if matches_file(&self.root().join(path), &body)? {
+                return Ok(());
+            }
+            "运行工具插件清单"
+        } else {
+            return Ok(());
         };
-        state.current =
-            state.cli && state.skill && state.mcp && native && self.manifest_current()?;
-        Ok(state)
+        Err(other(format!(
+            "{issue}缺失或与当前应用版本不符。重启 NoEnding 或重新启用插件时将自动补齐。"
+        )))
     }
 }
 fn cli_path() -> &'static str {

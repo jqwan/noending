@@ -199,6 +199,26 @@ pub fn run_if_requested() -> Option<i32> {
     if !short && args == [crate::platform::login::ARG, crate::background::LAUNCHED] {
         return None;
     }
+    // The standalone macOS installer lacks a live rollback helper. Refuse
+    // before exchanging bundles if the staged binary cannot open this format.
+    #[cfg(target_os = "macos")]
+    if !short && args == ["--check-installed-database"] {
+        let Some(root) = std::env::var_os("NOENDING_HOME") else {
+            return Some(1);
+        };
+        let db = Path::new(&root)
+            .join(crate::workspace::home::DATA_DIR_NAME)
+            .join(crate::workspace::home::DB_FILE_NAME);
+        let check =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(crate::error::AppError::from)
+                .and_then(|c| crate::storage::schema::open_or_create(&c));
+        if let Err(error) = check {
+            eprintln!("{error}");
+            return Some(1);
+        }
+        return Some(0);
+    }
     #[cfg(target_os = "macos")]
     if !short && args == ["--refresh-installed-desktop"] {
         return Some(

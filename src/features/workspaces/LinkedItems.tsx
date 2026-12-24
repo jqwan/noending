@@ -22,9 +22,17 @@ export type LinkedItem = NavigationItem & {
   sessionCount?: number;
   taskCount?: number;
   isAgent?: boolean;
+  live?: boolean;
   created?: string;
   projects?: string[];
 };
+
+export function useBoardWorkspaces(archived: boolean) {
+  const sources = useLinked();
+  if (archived || !sources.length) return [];
+  return [{ value: "local", label: "本机", icon: <Icon name="desktop"/> },
+    ...sources.map(({ origin, name }) => ({ value: origin, label: name, icon: <DeviceMark name={name} origin={origin}/> }))];
+}
 
 export function useLinkedItems(kind?: NavigationItem["kind"]) {
   const sources = useLinked();
@@ -34,11 +42,13 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
       const names = new Map(projects.map(p => [p.id, p.name]));
       const byId = new Map(projects.map(p => [p.id, p]));
       const agentProjects = new Set(agents.map(a => a.project_id));
+      const running = new Set<string>();
       const counts = new Map<string, number>();
       const taskCounts = new Map<string, number>();
       for (const task of tasks) for (const id of task.project_ids ?? []) taskCounts.set(id, (taskCounts.get(id) ?? 0) + 1);
       const activity = new Map<string, string>();
       for (const s of sessions) {
+        if (s.live && s.project_id) running.add(s.project_id);
         if (s.project_id) counts.set(s.project_id, (counts.get(s.project_id) ?? 0) + 1);
         const time = s.last_conversation_at ?? s.last_activity_at ?? s.started_at;
         if (s.project_id && time && time > (activity.get(s.project_id) ?? "")) activity.set(s.project_id, time);
@@ -57,7 +67,7 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
           projectKey: s.project_id ? linkedKey(origin, s.project_id) : "none", date: s.last_activity_at ?? s.started_at });
       }
       if (!kind || kind === "agent") for (const a of agents) items.push({
-        ...entry("agent", a.id, a.name, ""), ...projectFields(byId.get(a.project_id ?? "")),
+        ...entry("agent", a.id, a.name, ""), live: running.has(a.project_id ?? ""), ...projectFields(byId.get(a.project_id ?? "")),
       });
       if (!kind || kind === "project") {
         for (const p of projects) items.push({

@@ -16,7 +16,7 @@ export default function DesktopAuthorizationStatus({ agent }: { agent: AgentTool
     : !status.enabled ? "插件已停用" : status.connected ? "已连接" : "已支持";
   const hint = !status ? "无法读取状态，切回窗口时将重试"
     : !status.supported ? "本机暂不支持此工具的桌面会话授权"
-    : !status.enabled ? "可在下方 NoEnding 官方插件中启用"
+    : !status.enabled ? "可在插件包列表中启用 NoEnding 官方插件"
     : status.connected ? "已核验桌面应用，每次调用仍需核验当前会话"
     : agent === "workbuddy" ? "首次使用需在 WorkBuddy 信任 noending"
     : "首次接入请在会话页选择「在桌面应用中继续」，调用工具时自动核验身份";

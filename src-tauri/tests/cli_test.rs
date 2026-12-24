@@ -520,8 +520,8 @@ fn desktop_observer_sees_mcp_commits_and_cli_preserves_an_unsupported_database()
     );
     watcher.shutdown();
     let other = f.root.join("unsupported-home");
-    std::fs::create_dir_all(other.join("data")).unwrap();
-    let path = other.join("data/noending.db");
+    std::fs::create_dir_all(other.join("vault/data")).unwrap();
+    let path = other.join("vault/data/noending.db");
     let unsupported = rusqlite::Connection::open(&path).unwrap();
     unsupported
         .pragma_update(

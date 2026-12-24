@@ -16,7 +16,7 @@ vi.mock("../../api", () => ({
     backgroundQuit: vi.fn().mockResolvedValue(undefined),
     getWorkspaceSettings: vi.fn().mockResolvedValue({
       noending_home: "/tmp/noending",
-      db_path: "/tmp/noending/data/noending.db",
+      db_path: "/tmp/noending/vault/data/noending.db",
       home_source: "default_home",
     }),
     openPath: vi.fn().mockResolvedValue(true),
@@ -35,7 +35,7 @@ afterEach(() => {
 
 it("applies and persists themes, then restores system appearance", async () => {
   render(<SettingsView />);
-  await screen.findByText("/tmp/noending/data/noending.db");
+  await screen.findByText("/tmp/noending/vault/data/noending.db");
   fireEvent.click(screen.getByRole("button", { name: "深色" }));
   expect(document.documentElement.dataset.theme).toBe("dark");
   expect(screen.getByRole("button", { name: "深色" }).getAttribute("aria-pressed")).toBe("true");
@@ -45,7 +45,7 @@ it("applies and persists themes, then restores system appearance", async () => {
 
 it("shows the active storage location without offering to move it", async () => {
   render(<SettingsView />);
-  await screen.findByText("/tmp/noending/data/noending.db");
+  await screen.findByText("/tmp/noending/vault/data/noending.db");
   expect(screen.getByRole("button", { name: "复制存储根目录路径" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /更改位置/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "/tmp/noending" }));

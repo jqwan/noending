@@ -983,27 +983,69 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
   text-underline-offset: 2px;
 }
 
-/* ---------- 看板搜索与筛选卡片 ---------- */
+/* 看板页头与筛选工具栏 */
+.board-page > .page-head { margin-bottom: 0; }
+.board-page > .page-head .page-title { flex: 0 1 auto; }
+.board-page > .page-head .actions { flex: 1 0 auto; }
+.board-page > .page-head .page-head-trailing { margin-inline-start: auto; border: 0; padding-inline-start: 0; }
+.board-count {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .board-toolbar {
-  --section-padding: var(--space-md);
-  flex-direction: row;
-  flex-wrap: wrap;
+  display: grid;
+  gap: var(--space-sm);
+  padding-block: var(--space-md);
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.board-tools, .board-chips, .board-conditions, .board-choices {
+  display: flex;
   align-items: center;
-  gap: var(--space-sm) var(--space-md);
+  gap: var(--space-xs);
+  min-width: 0;
 }
-.board-toolbar > .board-search { flex: 1 1 15rem; }
-.board-toolbar > .ws-controls { flex: 1 1 auto; min-width: 0; }
-.board-toolbar > :not(.board-search, .ws-controls) { flex-basis: 100%; min-width: 0; }
-.board-toolbar .custom-select-control { background: var(--bg-surface); }
-.board-toolbar .board-search:focus-within > .ui-icon { color: var(--accent); }
-.board-toolbar .ws-search:focus { background: var(--bg-surface); }
-@container board (width < 38rem) {
-  .board-toolbar { position: static; padding: var(--space-sm); }
-  .board-toolbar > .board-search { flex-basis: 100%; }
+.board-query { position: relative; flex: 1; min-width: 0; margin-inline-end: var(--space-xs); }
+.board-query .ws-search { width: 100%; height: var(--control-height); padding-inline-end: var(--control-height); }
+.board-query > button { position: absolute; top: 50%; inset-inline-end: 2px; transform: translateY(-50%); }
+.board-search:focus-within > .ui-icon { color: var(--accent); }
+.board-tools .board-tool { flex: none; padding-inline: var(--space-sm); white-space: nowrap; color: var(--text-secondary); }
+.board-tools .board-tool[aria-expanded="true"], .board-tool b { color: var(--accent); }
+.board-tool > span:not(.linked-mark) { max-width: 9rem; }
+.board-tools .settings-seg { margin-inline-start: var(--space-xs); flex: none; }
+.board-conditions { justify-content: space-between; gap: var(--space-sm); }
+.board-conditions > button { white-space: nowrap; flex: none; }
+.board-chips { overflow-x: auto; scrollbar-width: thin; }
+.board-choices { flex-wrap: wrap; padding: 0 var(--space-sm) var(--space-sm); max-height: 9rem; overflow-y: auto; padding-block-start: var(--space-xs); }
+.board-chip, .board-choices button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--font-size-sm);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  border: 0;
+  max-width: 100%;
+  cursor: pointer;
 }
-@media (max-height: 540px) {
-  .board-toolbar { position: static; }
+.board-chip { flex: none; max-width: min(100%, 16rem); }
+.board-chip .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); flex: none; }
+.board-chip, .board-choices button[aria-checked="true"] { color: var(--accent); background: var(--accent-wash); }
+.board-chip:hover, .board-choices button:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.board-filters { width: 20rem; }
+.board-filter-group + .board-filter-group { border-top: 1px solid var(--border-subtle); }
+.board-filter-group .ws-search { margin: 0 var(--space-sm) var(--space-sm); width: calc(100% - 2 * var(--space-sm)); }
+@container board (width < 40rem) {
+  .board-tools .board-tool > span:not(.linked-mark) { display: none; }
+  .board-tools .board-tool { padding-inline: var(--space-xs); }
 }
+@media (max-width: 680px) { .board-count { display: none; } }
+@media (max-height: 540px) { .board-toolbar { position: static; } }
 .board-search { position: relative; display: block; min-width: 0; }
 .board-search > .ui-icon {
   position: absolute;
@@ -1020,52 +1062,6 @@ button.detail-list-open:only-child { margin-inline-end: 0; }
   max-width: none;
   padding-inline-start: calc(var(--space-md) + var(--icon-size-sm) + var(--space-sm));
 }
-.board-toolbar .ws-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-sm) var(--space-md);
-  margin: 0;
-  min-height: var(--control-height-sm);
-}
-.board-toolbar .ws-controls-group,
-.board-toolbar .ws-controls-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-sm) var(--space-md);
-  min-width: 0;
-}
-.board-toolbar .ws-controls-group { max-width: 100%; }
-.board-toolbar .ws-controls-meta { margin-inline-start: auto; }
-.board-toolbar .ws-control {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-icon);
-  min-height: var(--control-height-sm);
-  min-width: 0;
-  max-width: 100%;
-}
-.board-toolbar .ws-control > span { flex-shrink: 0; white-space: nowrap; }
-.board-toolbar .ws-control .custom-select-control { flex-shrink: 1; min-width: 0; }
-.board-toolbar .ws-controls-meta > span { display: inline-flex; align-items: center; min-height: var(--control-height-sm); white-space: nowrap; }
-.board-toolbar .ws-controls .btn.small { min-height: var(--control-height-sm); white-space: nowrap; }
-@container board (width < 60rem) {
-  .board-toolbar .ws-controls { column-gap: var(--space-sm); justify-content: flex-start; }
-  .board-toolbar .ws-controls-group { display: contents; }
-}
-
-@container board (width < 25rem) {
-  .board-toolbar .ws-control {
-    flex: 1 1 calc(50% - var(--space-sm));
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-2xs);
-  }
-  .board-toolbar .ws-control .custom-select-control { width: 100%; max-width: none; }
-}
-
 /* The terminal draft and its controls share one focus boundary on both clients. */
 .terminal-message-composer {
   display: grid;

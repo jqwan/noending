@@ -43,7 +43,7 @@ pub(in crate::workspace::home) fn save(
         let base = old.canonicalize()?;
         origins.push(Origin {
             root: old_root.to_owned(),
-            connector: vault::physical(&base, Path::new("data")).join("desktop-connector/ne"),
+            connector: base.join("vault/data/desktop-connector/ne"),
         });
     }
     let record = Committed {
@@ -98,7 +98,7 @@ impl Origin {
             let _ = new_command;
             self.connector.to_str() == Some(command)
                 || Path::new(&self.root)
-                    .join("data/desktop-connector/ne")
+                    .join("vault/data/desktop-connector/ne")
                     .to_str()
                     == Some(command)
         }

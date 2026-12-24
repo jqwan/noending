@@ -79,9 +79,9 @@ it("shows and filters every related project in both board views", () => {
   const multiple = { ...card("跨项目任务"), projects: [{ id: "p-a", name: "项目甲" }, { id: "p-b", name: "项目乙" }] };
   state.cards = [multiple, card("无项目任务")];
   render(<WorkstreamsView navigate={() => {}} actionSeq={0} />);
-  const projectFilter = screen.getByRole("button", { name: /^全部项目：/ });
+  const projectFilter = screen.getByRole("button", { name: "筛选" });
   fireEvent.click(projectFilter);
-  fireEvent.click(screen.getByRole("option", { name: "项目乙" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "项目乙" }));
   screen.getByRole("button", { name: "跨项目任务" });
   expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
   expect(screen.queryByRole("button", { name: "无项目任务" })).toBeNull();
@@ -91,8 +91,8 @@ it("shows and filters every related project in both board views", () => {
   const listTask = screen.getByRole("button", { name: /跨项目任务.*项目甲.*项目乙/ });
   expect(within(listTask).getByText("项目甲")).toBeTruthy();
   expect(within(listTask).getByText("项目乙")).toBeTruthy();
-  fireEvent.click(projectFilter);
-  fireEvent.click(screen.getByRole("option", { name: "无项目" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "项目乙" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "无项目" }));
   screen.getByText("无项目任务");
   expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
   expect(screen.queryByText("跨项目任务")).toBeNull();
@@ -106,11 +106,10 @@ it("clears a combined empty filter without changing sort order, view or archive 
   const { rerender } = render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
   fireEvent.click(screen.getByRole("button", { name: /^排序：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "名称" }));
-  fireEvent.click(screen.getByRole("button", { name: /^筛选负责会话：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "未指定" }));
-  fireEvent.click(screen.getByRole("button", { name: /^筛选状态：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "待验收" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "名称" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "未指定" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "待验收" }));
   screen.getByText("没有匹配的任务");
   screen.getByText("显示 0 / 共 2 项");
   expect(screen.queryByRole("article")).toBeNull();
@@ -118,7 +117,11 @@ it("clears a combined empty filter without changing sort order, view or archive 
   expect(screen.getAllByRole("article").map(row => within(row).getByText(/Alpha|Beta/).textContent))
     .toEqual(["Alpha", "Beta"]);
   screen.getByRole("button", { name: "列表视图", pressed: true });
-  screen.getByRole("button", { name: "筛选负责会话：全部" });
+  fireEvent.click(screen.getByRole("button", { name: "排序：名称" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "降序" }));
+  expect(screen.getAllByRole("article").map(row => within(row).getByText(/Alpha|Beta/).textContent))
+    .toEqual(["Beta", "Alpha"]);
+  expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
   rerender(<WorkstreamsView navigate={vi.fn()} actionSeq={0} scope="archived" />);
   screen.getByText("还没有已归档的任务");
   expect(screen.queryByRole("button", { name: "新建任务" })).toBeNull();
@@ -154,8 +157,8 @@ it("shows attention badges in both views without hiding other tasks", () => {
   expect(screen.getByRole("button", { name: /查看反馈.*有回信/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /验收文档.*待验收/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /等待执行.*有回信/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /^筛选状态：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "待验收" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "待验收" }));
   expect(screen.getAllByRole("article")).toHaveLength(1);
   screen.getByText("验收文档");
   fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
@@ -170,13 +173,13 @@ it("filters sibling sessions and unassigned tasks independently", () => {
     card("待认领"),
   ];
   render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
-  fireEvent.click(screen.getByRole("button",{name:/筛选负责会话/}));
-  fireEvent.click(screen.getByRole("option",{name:lead}));
+  fireEvent.click(screen.getByRole("button",{name:"筛选"}));
+  fireEvent.click(screen.getByRole("menuitemcheckbox",{name:lead}));
   expect(screen.getByText("已认领")).toBeTruthy();
   expect(screen.queryByText("另一条会话")).toBeNull();
   expect(screen.queryByText("待认领")).toBeNull();
-  fireEvent.click(screen.getByRole("button",{name:/筛选负责会话/}));
-  fireEvent.click(screen.getByRole("option",{name:"未指定"}));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: lead }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox",{name:"未指定"}));
   expect(screen.getByText("待认领")).toBeTruthy();
   expect(screen.queryByText("已认领")).toBeNull();
 });
@@ -194,15 +197,14 @@ it("keeps linked owners distinct when the same session ID has blocked tasks on b
     <WorkstreamsView navigate={navigate} actionSeq={0} />
   </LinkedProvider>);
   await screen.findByText("互联任务");
-  fireEvent.click(screen.getByRole("button", { name: /^筛选状态：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "受阻" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "受阻" }));
   screen.getByText("显示 2 / 共 2 项");
-  fireEvent.click(screen.getByRole("button", { name: /^筛选负责会话：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "Mora · 工作站" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /来自 工作站.*Mora/ }));
   screen.getByText("显示 1 / 共 2 项");
   expect(screen.queryByText("本机任务")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
-  fireEvent.click(screen.getByRole("img", { name: "来自 工作站" }));
+  fireEvent.click(within(screen.getByRole("article")).getByRole("img", { name: "来自 工作站" }));
   expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "task", id: "t", title: "互联任务" } });
 });
 
@@ -213,8 +215,8 @@ it("filters same-name local and personal project associations independently", ()
   ];
   render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
   screen.getByTitle("应用 · 工作站");
-  fireEvent.click(screen.getByRole("button", { name: /^全部项目：/ }));
-  fireEvent.click(screen.getByRole("option", { name: /来自 工作站.*应用/ }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /来自 工作站.*应用/ }));
   expect(screen.queryByText("本机检查")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
   const row = within(screen.getByRole("button", { name: /^远端检查/ }));
@@ -224,14 +226,13 @@ it("filters same-name local and personal project associations independently", ()
 it("does not show all when a selected project and lead disappear after refresh", () => {
   state.cards = [{ ...card("发布"), projects: [{ id: "p", name: "客户端" }], lead_session_id: "s", owner_name: "Mora" }];
   const view = render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
-  fireEvent.click(screen.getByRole("button", { name: /^全部项目：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "客户端" }));
-  fireEvent.click(screen.getByRole("button", { name: /^筛选负责会话：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "Mora" }));
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "客户端" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Mora" }));
   state.cards = [card("发布")];
   view.rerender(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
-  screen.getByText("项目不可用");
-  screen.getByText("会话不可用");
+  screen.getByText("项目已不可用");
+  screen.getByText("负责会话已不可用");
   screen.getByText("没有匹配的任务");
   fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
   screen.getByRole("button", { name: "发布" });

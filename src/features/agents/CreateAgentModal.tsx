@@ -1,13 +1,10 @@
 import { useId, useState } from "react";
 import { api } from "../../api";
-import { ReadFailure } from "../../components/ActionDialog";
 import { Modal } from "../../components/common";
-import CustomSelect from "../../components/CustomSelect";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
-import { useResourceRead } from "../../hooks/useResourceRead";
 import type { CreateAgentInput } from "../../types";
-import { agentTemplateCatalog } from "./agentTemplates";
+import { GuideTemplatePicker } from "./ProjectAgentSection";
 
 export default function CreateAgentModal({
   open,
@@ -20,16 +17,13 @@ export default function CreateAgentModal({
 }) {
   const formId = useId();
   const [name, setName] = useState("");
-  const [templateId, setTemplateId] = useState("");
+  const [guide, setGuide] = useState("");
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const { value, error: templatesError, retry } = useResourceRead(agentTemplateCatalog, "catalog", open);
-  const templates = value?.templates ?? [];
-  const template = templates.find(item => item.id === templateId);
-
   if (!open) return null;
 
-  const canCreate = Boolean(name.trim()) && (templateId === "" || template != null);
+  const canCreate = Boolean(name.trim());
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy || !canCreate) return;
@@ -37,19 +31,18 @@ export default function CreateAgentModal({
     setError("");
     try {
       const input: CreateAgentInput = { name: name.trim() };
-      if (template) input.template = { id: template.id, revision: template.revision };
+      if (guide.trim()) input.agents = guide;
       const project = await api.createAgentProfile(input);
       onCreated(project.id, project.name);
     } catch (err) {
       setError(String(err));
-      if (template) retry();
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <Modal title="新建智能体" onClose={onClose} closeDisabled={busy}>
+  return <>
+    <Modal wide title="新建智能体" onClose={onClose} closeDisabled={busy}>
       <form onSubmit={handleSubmit} className="ui-form">
         {error && <Notice tone="error">{error}</Notice>}
         <div className="dialog-field">
@@ -68,17 +61,13 @@ export default function CreateAgentModal({
         </div>
 
         <div className="dialog-field">
-          <span className="label bold">智能体模板</span>
-          <CustomSelect ariaLabel="智能体模板" value={templateId}
-            onChange={setTemplateId} disabled={busy}
-            options={[{ value: "", label: "空模板" }, ...templates.map(item => ({ value: item.id, label: item.name }))]} />
-          {templatesError && <ReadFailure message={templatesError} retry={retry} />}
-          {!value && !templatesError && <span className="muted small">正在读取智能体模板…</span>}
-          {value && !templates.length && <span className="muted small">可在「智能体 → 智能体模板」中新建模板。</span>}
-          {template && <span className="muted small">
-            {template.documents.agents ? "写入 AGENTS.md" : "使用默认运行指南"}
-          </span>}
-          {templateId && !template && <span className="muted small">此模板已移除，请重新选择。</span>}
+          <div className="row between">
+            <label className="label bold" htmlFor={`${formId}-guide`}>运行指南（AGENTS.md）</label>
+            <button type="button" className="btn small" disabled={busy}
+              onClick={() => setPicking(true)}>选择运行指南模板</button>
+          </div>
+          <textarea id={`${formId}-guide`} className="input textarea" rows={6} disabled={busy}
+            placeholder="留空时使用默认运行指南" value={guide} onChange={event => setGuide(event.target.value)} />
         </div>
 
         <p className="small muted">智能体可查阅全部普通项目的会话、摘要和任务，并读写普通项目目录。其他智能体的私人档案不开放。</p>
@@ -101,5 +90,9 @@ export default function CreateAgentModal({
         </DialogActions>
       </form>
     </Modal>
-  );
+    {picking && <GuideTemplatePicker allowDefault onClose={() => setPicking(false)} onFill={content => {
+      setGuide(content);
+      setPicking(false);
+    }} />}
+  </>;
 }

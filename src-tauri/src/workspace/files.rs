@@ -117,13 +117,7 @@ impl FileScope {
     ) -> Result<Self> {
         let project_id = row.project_id.as_str();
         let root_path = system_alias(Path::new(&row.canonical_path), true)?.into_owned();
-        // Resolve only the fixed compatibility alias. open_registered_directory
-        // continues to reject links introduced inside the registered archive.
         let base = system_alias(&home.root, true)?;
-        let root_path = root_path
-            .strip_prefix(&base)
-            .map(|rel| super::vault::physical(&base, rel))
-            .unwrap_or(root_path);
         let root = open_registered_directory(&root_path)?;
         let home_path = home.root_str();
         let physical_home = home.root.canonicalize().ok();
@@ -148,15 +142,12 @@ impl FileScope {
             .map(|row| {
                 let other = Path::new(&row.canonical_path);
                 let other = system_alias(other, false).unwrap_or(Cow::Borrowed(other));
-                other
-                    .strip_prefix(&base)
-                    .map(|rel| super::vault::physical(&base, rel))
-                    .unwrap_or_else(|_| other.into_owned())
+                other.into_owned()
             })
             .filter(|other| within(other, &root_path.to_string_lossy()))
             .map(|other| other.to_string_lossy().into_owned())
             .collect();
-        let archives = super::vault::physical(&base, Path::new("agents"));
+        let archives = base.join("agents");
         let own = crate::storage::agent_profiles::path_for_project(&db.read(), project_id)?
             .and_then(|id| {
                 rows.iter()
@@ -179,7 +170,7 @@ impl FileScope {
             excluded_paths.push(base.join(part).to_string_lossy().into_owned());
         }
         if !own {
-            for part in ["vault", "agents", "data", "teams", "role-templates"] {
+            for part in ["vault", "agents", "teams"] {
                 excluded_paths.push(base.join(part).to_string_lossy().into_owned());
             }
         }
@@ -1073,7 +1064,7 @@ mod tests {
         let archive_id = fixture.register("other", &archive);
         #[cfg(target_os = "macos")]
         {
-            crate::workspace::vault::mac::migrate(&fixture.home).unwrap();
+            fixture.home.ensure_dirs().unwrap();
             assert!(list(
                 &fixture.db,
                 &fixture.home,

@@ -1,4 +1,4 @@
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { prepareNavigation } from "./navigation";
@@ -192,8 +192,12 @@ it("prepares the agent template board without reading inactive tabs", async () =
   await prepareNavigation({ view: "templates", tab: "agent-templates" });
   expect(api.listScheduleTemplates).not.toHaveBeenCalled();
   vi.mocked(api.listAgentTemplates).mockImplementation(pending);
-  render(<TemplateBoard tab="agent-templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "智能体模板" })).toBeTruthy();
+  const navigate = vi.fn();
+  render(<TemplateBoard tab="agent-templates" navigate={navigate} />);
+  expect(screen.getByRole("heading", { name: "模板" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "运行指南模板", pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "指令模板" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "templates", tab: "schedule-templates" });
   expect(screen.getByRole("button", { name: "通用审阅" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "正在读取列表" })).toBeNull();
 });
@@ -207,7 +211,8 @@ it("preloads instruction templates under the template board without reading task
   expect(api.listWorkstreamCards).not.toHaveBeenCalled();
   vi.mocked(api.listScheduleTemplates).mockImplementation(pending);
   render(<TemplateBoard tab="schedule-templates" navigate={vi.fn()} />);
-  expect(screen.getByRole("heading", { name: "指令模板" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "模板" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "指令模板", pressed: true })).toBeTruthy();
   expect(screen.getByRole("button", { name: "每日回顾" })).toBeTruthy();
 });
 

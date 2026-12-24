@@ -141,7 +141,6 @@ pub(crate) struct Template {
 #[derive(Serialize)]
 pub(crate) struct Schedule {
     id: String,
-    template_id: Option<String>,
     definition: PromptDefinition,
     next_at: Option<i64>,
     last_at: Option<i64>,
@@ -222,7 +221,7 @@ pub(crate) fn list_session_schedules(
 fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule>> {
     let conn = db.read();
     let mut st = conn.prepare(
-        "SELECT id,template_id,definition,next_at,last_at,last_result,finished
+        "SELECT id,definition,next_at,last_at,last_result,finished
          FROM session_schedules WHERE session_id=?
          ORDER BY rowid DESC",
     )?;
@@ -237,12 +236,11 @@ fn session_schedules(db: &Db, session_id: &str) -> Result<Vec<Schedule>> {
 fn read_schedule(row: &rusqlite::Row<'_>) -> Result<Schedule> {
     Ok(Schedule {
         id: row.get(0)?,
-        template_id: row.get(1)?,
-        definition: serde_json::from_str(&row.get::<_, String>(2)?)?,
-        next_at: row.get(3)?,
-        last_at: row.get(4)?,
-        last_result: row.get(5)?,
-        finished: row.get(6)?,
+        definition: serde_json::from_str(&row.get::<_, String>(1)?)?,
+        next_at: row.get(2)?,
+        last_at: row.get(3)?,
+        last_result: row.get(4)?,
+        finished: row.get(5)?,
     })
 }
 
@@ -277,7 +275,6 @@ fn write_schedule(
     conn: &Connection,
     session: &str,
     id: Option<&str>,
-    template: Option<&str>,
     definition: &PromptDefinition,
     enabled: bool,
     now: i64,
@@ -296,17 +293,17 @@ fn write_schedule(
                             AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency')
                             THEN next_at ELSE ?1 END,
                finished=finished AND ?1 IS NULL AND json_extract(definition,'$.frequency') IS json_extract(?2,'$.frequency'),
-               definition=?2, template_id=?3
-             WHERE id=?4 AND session_id=?5",
-            params![next, raw, template, id, session],
+               definition=?2
+             WHERE id=?3 AND session_id=?4",
+            params![next, raw, id, session],
         )?;
         require_row(changed)?;
         Ok(id.to_owned())
     } else {
         let id = Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO session_schedules(id,session_id,template_id,definition,next_at) VALUES (?,?,?,?,?)",
-            params![id, session, template, raw, next],
+            "INSERT INTO session_schedules(id,session_id,definition,next_at) VALUES (?,?,?,?)",
+            params![id, session, raw, next],
         )?;
         Ok(id)
     }
@@ -317,7 +314,6 @@ pub(crate) async fn save_session_schedule(
     app: AppHandle,
     session_id: String,
     id: Option<String>,
-    template_id: Option<String>,
     definition: PromptDefinition,
 ) -> Result<()> {
     run_on_blocking_worker(move || {
@@ -348,7 +344,6 @@ pub(crate) async fn save_session_schedule(
             &conn,
             &session_id,
             id.as_deref(),
-            template_id.as_deref(),
             &definition,
             enabled,
             Utc::now().timestamp(),
@@ -450,73 +445,4 @@ fn delete_prompt_schedule(conn: &Connection, session_id: &str, id: &str) -> Resu
         "DELETE FROM session_schedules WHERE session_id=? AND id=?",
         params![session_id, id],
     )?)
-}
-
-#[tauri::command]
-pub(crate) async fn apply_schedule_template(app: AppHandle, id: String) -> Result<usize> {
-    run_on_blocking_worker(move || {
-        let scheduler = app.state::<Scheduler>();
-        let _guard = scheduler.lock()?;
-        app.state::<AppState>()
-            .db
-            .tx(|tx| apply_template(tx, &id, Utc::now().timestamp()))
-    })
-    .await?
-}
-
-fn apply_template(conn: &Connection, id: &str, now: i64) -> Result<usize> {
-    let raw: String = conn
-        .query_row(
-            "SELECT definition FROM schedule_templates WHERE id=?",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| other("模板已删除"))?;
-    let definition = serde_json::from_str::<PromptDefinition>(&raw)?;
-    let next = definition.validate(now)?;
-    if next.is_none() && definition.frequency.is_some() {
-        return Err(other("请先将模板设为有将来触发时间的规则"));
-    }
-    Ok(conn.execute(
-        "UPDATE session_schedules SET
-           next_at=CASE WHEN json_extract(definition,'$.frequency') IS NULL THEN ?2
-                        WHEN next_at IS NULL OR json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency') THEN next_at ELSE ?2 END,
-           finished=finished AND json_extract(definition,'$.frequency') IS json_extract(?1,'$.frequency'),
-           definition=?1 WHERE template_id=?3",
-        params![raw,next,id],
-    )?)
-}
-
-#[tauri::command]
-pub(crate) fn publish_session_schedule(
-    state: State<AppState>,
-    session_id: String,
-    id: String,
-    new_template: bool,
-) -> Result<()> {
-    state.db.tx(|tx| {
-        let (raw, source): (String, Option<String>) = tx.query_row(
-            "SELECT definition,template_id FROM session_schedules WHERE session_id=? AND id=?",
-            params![session_id, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if new_template {
-            let template = Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO schedule_templates(id,definition) VALUES(?,?)",
-                params![template, raw],
-            )?;
-            tx.execute(
-                "UPDATE session_schedules SET template_id=? WHERE id=?",
-                params![template, id],
-            )?;
-        } else {
-            require_row(tx.execute(
-                "UPDATE schedule_templates SET definition=? WHERE id=?",
-                params![raw, source],
-            )?)?;
-        }
-        Ok(())
-    })
 }

@@ -101,14 +101,17 @@ fn persistent(rel: &Path) -> bool {
     if let Ok(tail) = rel.strip_prefix("runtime") {
         return tail.as_os_str().is_empty()
             || tail == Path::new("stop-on-window-close")
-            || tail.starts_with("cli-requests")
-            || tail.starts_with("remote/requests")
-            || tail == Path::new("remote")
-            || tail == Path::new("remote/clients.json")
-            || tail == Path::new("remote/devices.json")
-            || tail == Path::new("remote/peers.json");
+            || tail.starts_with("cli-requests");
     }
-    if let Ok(tail) = rel.strip_prefix("data") {
+    if let Ok(tail) = rel.strip_prefix(super::super::REMOTE_DIR_NAME) {
+        return tail.as_os_str().is_empty()
+            || tail.starts_with("requests")
+            || matches!(
+                tail.to_str(),
+                Some("clients.json" | "devices.json" | "peers.json" | "personal-mail.json")
+            );
+    }
+    if let Ok(tail) = rel.strip_prefix(super::super::DATA_DIR_NAME) {
         if tail.extension().is_some_and(|s| s == "tmp") && tail.parent() == Some(Path::new("")) {
             return false;
         }
@@ -181,9 +184,6 @@ impl Snapshot {
         if !persistent(rel) {
             return Ok(());
         }
-        #[cfg(target_os = "macos")]
-        let src = vault::physical(&home.root, rel);
-        #[cfg(not(target_os = "macos"))]
         let src = home.root.join(rel);
         let meta = src.symlink_metadata()?;
         let name = rel.file_name().unwrap();
@@ -269,7 +269,9 @@ impl Snapshot {
                 return Ok(());
             }
         }
-        if rel.parent() == Some(Path::new("data")) && rel.extension().is_some_and(|x| x == "json") {
+        if rel.parent() == Some(Path::new(super::super::DATA_DIR_NAME))
+            && rel.extension().is_some_and(|x| x == "json")
+        {
             if let Some(clean) = crate::external_session::trusted_launch::relocated_authorization(
                 home,
                 rel,
@@ -372,8 +374,6 @@ pub(super) fn copy(
         let rel = Path::new(name);
         let path = from.root.join(rel);
         let outcome = if exists(&path)? {
-            #[cfg(target_os = "macos")]
-            let path = vault::physical(&from.root, rel);
             real(&path, true)?;
             snapshot.copy_entry(from, rel, &staged.root.join(name))?;
             DirOutcome::Copied
@@ -381,7 +381,7 @@ pub(super) fn copy(
             DirOutcome::NothingToMove
         };
         report.dirs.push((name.to_owned(), outcome));
-        if name == "data" && exists(&staged.db_path)? {
+        if name == vault::NAME && exists(&staged.db_path)? {
             let conn = records::database(staged)?;
             for agent in crate::storage::agent_profiles::registered_agents(&conn, true)? {
                 let expected = from.root.join("agents").join(agent.id.to_string());

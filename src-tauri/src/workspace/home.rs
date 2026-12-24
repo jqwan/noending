@@ -26,7 +26,9 @@ use crate::workspace::identity::{self, NormalizeOpts, PathStyle};
 /// Default NoEnding Home directory name, under the user's home.
 pub const APP_DIR_NAME: &str = ".noending";
 /// Reserved: the database and everything app-owned that is not a runtime file.
-pub const DATA_DIR_NAME: &str = "data";
+pub const DATA_DIR_NAME: &str = "vault/data";
+/// Durable authorization and peer state, independent of runtime files.
+pub const REMOTE_DIR_NAME: &str = "vault/remote";
 /// Reserved: ephemeral per-run artifacts.
 pub const RUNTIME_DIR_NAME: &str = "runtime";
 /// Reserved: log output.
@@ -40,12 +42,11 @@ pub const BOOTSTRAP_FILE_NAME: &str = "home.json";
 /// What a Home relocation moves. `workspace/` is absent on purpose: it
 /// holds user files, and silently relocating them is data loss with extra steps.
 #[cfg(test)]
-pub const MIGRATABLE_DIRS: [&str; 7] = [
-    DATA_DIR_NAME,
+pub const MIGRATABLE_DIRS: [&str; 6] = [
+    super::vault::NAME,
     RUNTIME_DIR_NAME,
     LOGS_DIR_NAME,
     "agents",
-    "role-templates",
     "terminal-state",
     "mailbox-images",
 ];
@@ -102,6 +103,7 @@ pub struct HomeRequest<'a> {
 pub struct NoEndingHome {
     pub root: PathBuf,
     pub data_dir: PathBuf,
+    pub remote_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub db_path: PathBuf,
@@ -145,6 +147,7 @@ impl NoEndingHome {
         Some(Self {
             root: PathBuf::from(&canonical),
             data_dir: PathBuf::from(&data),
+            remote_dir: PathBuf::from(child(REMOTE_DIR_NAME)),
             runtime_dir: PathBuf::from(child(RUNTIME_DIR_NAME)),
             logs_dir: PathBuf::from(child(LOGS_DIR_NAME)),
             db_path: PathBuf::from(data).join(DB_FILE_NAME),
@@ -225,14 +228,8 @@ impl NoEndingHome {
     pub fn ensure_dirs(&self) -> Result<()> {
         #[cfg(windows)]
         let _access = self.acquire_access()?;
-        for dir in [
-            self.root.as_path(),
-            self.data_dir.as_path(),
-            self.runtime_dir.as_path(),
-            self.logs_dir.as_path(),
-        ] {
-            std::fs::create_dir_all(dir)?;
-        }
+        super::vault::ensure(self)?;
+        std::fs::create_dir_all(&self.logs_dir)?;
         Ok(())
     }
 
@@ -298,9 +295,9 @@ pub fn resolve_explicit_override() -> Option<PathBuf> {
 /// * the Home **root** is reserved by *equality* only — its non-reserved
 ///   children (`workspace/`) are ordinary paths, so treating the root as a
 ///   container would reserve the whole Home and contradict that;
-/// * `vault/`, `data/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
+/// * `vault/`, `runtime/`, `logs/`, `.access/` are reserved by *containment*, segment-wise via
 ///   [`identity::is_within`], so `~/.noending/datax` is an ordinary directory
-///   and `~/.noending/data/noending.db` is not.
+///   and `~/.noending/vault/data/noending.db` is not.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReservedPaths {
     home_root: Option<String>,
@@ -312,7 +309,6 @@ impl ReservedPaths {
         Self {
             home_root: Some(home.root.to_string_lossy().to_string()),
             app_dirs: vec![
-                home.data_dir.to_string_lossy().to_string(),
                 home.root
                     .join(super::vault::NAME)
                     .to_string_lossy()
@@ -340,7 +336,7 @@ impl ReservedPaths {
     /// Windows reservation can be proven from a macOS test.
     ///
     /// The comparison is [`identity::identity_key`], not [`identity::path_key`]:
-    /// on a Windows volume `C:\Users\me\.noending\DATA` IS the `data/` directory
+    /// on a Windows volume `C:\Users\me\.noending\VAULT` IS the `data/` directory
     /// this set exists to reserve. Reservation is a gate rather than a
     /// membership, so a case-variant miss does not converge later the way two
     /// spellings of a repository do — it lets the app's own database directory
@@ -685,26 +681,7 @@ pub fn prepare_home(inputs: &StartupInputs) -> Result<StartupOutcome> {
         notes.push("已忽略旧版待搬迁计划，继续使用原存储目录。".into());
     }
 
-    #[cfg(target_os = "macos")]
-    if let Some(note) = super::vault::mac::prepare(&home)? {
-        notes.push(note.to_owned());
-    }
-    #[cfg(windows)]
-    {
-        if !cfg!(debug_assertions) {
-            if let Some(note) = super::vault::windows::prepare(&home)? {
-                notes.push(note.into());
-            }
-        }
-        home.ensure_dirs()?;
-    }
-    #[cfg(not(windows))]
-    if let Err(e) = home.ensure_dirs() {
-        notes.push(format!(
-            "无法创建 NoEnding Home 目录 {root}: {e}",
-            root = home.root.display()
-        ));
-    }
+    home.ensure_dirs()?;
 
     Ok(StartupOutcome {
         home,
@@ -779,7 +756,7 @@ mod tests {
         assert_eq!(r.home.root, PathBuf::from("/Users/tester/.noending"));
         assert_eq!(
             identity::path_key(&r.home.db_path_str()),
-            "/Users/tester/.noending/data/noending.db"
+            "/Users/tester/.noending/vault/data/noending.db"
         );
         assert_eq!(r.source, HomeSource::DefaultHome);
 
@@ -797,7 +774,7 @@ mod tests {
         // as a key).
         assert_eq!(
             identity::path_key(&r.home.db_path_str()),
-            "C:/Users/me/.noending/data/noending.db"
+            "C:/Users/me/.noending/vault/data/noending.db"
         );
 
         // A garbage env value is reported, not obeyed, and not fatal.
@@ -813,17 +790,17 @@ mod tests {
         assert_eq!(r.notes.len(), 1, "the skipped candidate must be reported");
     }
 
-    /// Reserved `~/.noending/data` exclusion, and
+    /// Reserved `~/.noending/vault/data` exclusion, and
     /// `~/.noending/workspace` ALLOWED.
     #[test]
     fn reserved_paths_are_segment_wise() {
         let home = home_at("/Users/me/.noending");
         let reserved = home.reserved();
         assert!(reserved.contains("/Users/me/.noending"), "the Home itself");
-        assert!(reserved.contains("/Users/me/.noending/data"));
-        assert!(reserved.contains("/Users/me/.noending/vault/data/noending.db"));
+        assert!(reserved.contains("/Users/me/.noending/vault/data"));
+        assert!(reserved.contains("/Users/me/.noending/vault/remote/devices.json"));
         assert!(!reserved.contains("/Users/me/.noending/vault-backup"));
-        assert!(reserved.contains("/Users/me/.noending/data/noending.db"));
+        assert!(reserved.contains("/Users/me/.noending/vault/data/noending.db"));
         assert!(reserved.contains("/Users/me/.noending/runtime/context-bundles"));
         assert!(reserved.contains("/Users/me/.noending/logs"));
         assert!(reserved.contains("/Users/me/.noending/.access/lock"));
@@ -848,12 +825,12 @@ mod tests {
             home: Some("/Users/me"),
         };
         assert!(is_reserved_app_path_with(
-            "~/.noending/../.noending/data",
+            "~/.noending/../.noending/vault/data",
             &home,
             opts
         ));
         assert!(!is_reserved_app_path_with(
-            "~/.noending/data/../workspace",
+            "~/.noending/vault/data/../../workspace",
             &home,
             opts
         ));
@@ -874,23 +851,23 @@ mod tests {
         // Drive letter is uppercased by `identity`; the rest keeps its case.
         assert_eq!(home.root, PathBuf::from("C:\\Users\\me\\.noending"));
         let reserved = home.reserved();
-        assert!(reserved.contains("C:\\Users\\me\\.noending\\data"));
+        assert!(reserved.contains("C:\\Users\\me\\.noending\\vault\\data"));
         // A backslash and a slash must not become two different trees.
-        assert!(reserved.contains("C:/Users/me/.noending/data"));
-        assert!(reserved.contains("C:\\Users\\me\\.noending\\data\\noending.db"));
-        assert!(!reserved.contains("D:\\Users\\me\\.noending\\data"));
+        assert!(reserved.contains("C:/Users/me/.noending/vault/data"));
+        assert!(reserved.contains("C:\\Users\\me\\.noending\\vault\\data\\noending.db"));
+        assert!(!reserved.contains("D:\\Users\\me\\.noending\\vault\\data"));
         assert!(!reserved.contains("C:\\Users\\me\\.noending\\workspace"));
         assert!(!reserved.contains("C:\\Users\\me\\.noending\\datax"));
         // Case: on a Windows volume the spelling is not the location, so a
-        // case-variant of `data/` IS `data/` and reserves it. Compared with
+        // case-variant of `vault/` IS `vault/` and reserves it. Compared with
         // `path_key` this leaked — the app's own database directory could become
         // a WorkspacePath, and reservation cannot self-heal afterwards the
         // way two spellings of one repository do (Git convergence).
-        assert!(reserved.contains_with("c:\\Users\\me\\.noending\\data", PathStyle::Windows));
-        assert!(reserved.contains_with("C:\\Users\\ME\\.noending\\DATA", PathStyle::Windows));
+        assert!(reserved.contains_with("c:\\Users\\me\\.noending\\vault\\data", PathStyle::Windows));
+        assert!(reserved.contains_with("C:\\Users\\ME\\.noending\\VAULT\\DATA", PathStyle::Windows));
         assert!(reserved.contains_with("C:\\Users\\me\\.NOENDING", PathStyle::Windows));
-        // Segment-wise even when folded: `datax` is a different directory.
-        assert!(!reserved.contains_with("C:\\Users\\ME\\.noending\\DATAX", PathStyle::Windows));
+        // Segment-wise even when folded: `vaultx` is a different directory.
+        assert!(!reserved.contains_with("C:\\Users\\ME\\.noending\\VAULTX", PathStyle::Windows));
         assert!(!reserved.contains_with("C:\\Users\\ME\\.noending\\workspace", PathStyle::Windows));
         let opts = NormalizeOpts {
             style: Some(PathStyle::Windows),
@@ -919,7 +896,11 @@ mod tests {
             &home,
             opts
         ));
-        assert!(is_reserved_app_path_with("~\\.NOENDING\\data", &home, opts));
+        assert!(is_reserved_app_path_with(
+            "~\\.NOENDING\\vault\\data",
+            &home,
+            opts
+        ));
         // A case-variant input normalizes to the same canonical path the Home
         // was built from, so it *is* caught: identity folds the drive, not the
         // rest, and here the differing part is the drive.
@@ -946,11 +927,14 @@ mod tests {
             NoEndingHome::new_with_style("/Users/me/.noending", Some("/Users/me"), PathStyle::Unix)
                 .unwrap();
         let reserved = home.reserved();
-        assert!(reserved.contains_with("/Users/me/.noending/data", PathStyle::Unix));
+        assert!(reserved.contains_with("/Users/me/.noending/vault/data", PathStyle::Unix));
         assert!(reserved.contains_with("/Users/me/.noending", PathStyle::Unix));
-        assert!(reserved.contains_with("/Users/me/.noending/data/noending.db", PathStyle::Unix));
-        assert!(!reserved.contains_with("/Users/me/.noending/DATA", PathStyle::Unix));
-        assert!(!reserved.contains_with("/Users/ME/.noending/data", PathStyle::Unix));
+        assert!(reserved.contains_with(
+            "/Users/me/.noending/vault/data/noending.db",
+            PathStyle::Unix
+        ));
+        assert!(!reserved.contains_with("/Users/me/.noending/VAULT/DATA", PathStyle::Unix));
+        assert!(!reserved.contains_with("/Users/ME/.noending/vault/data", PathStyle::Unix));
         assert!(!reserved.contains_with("/Users/me/.noending/workspace", PathStyle::Unix));
         assert!(!reserved.contains_with("/Users/me/.noending/datax", PathStyle::Unix));
         let unix = NormalizeOpts {
@@ -1011,7 +995,7 @@ mod tests {
         let base = unique_temp_dir("migrate");
         let from = base.join("old-home");
         let to = base.join("new-home");
-        drop(crate::storage::Db::open(&from.join("data/noending.db")).unwrap());
+        drop(crate::storage::Db::open(&from.join("vault/data/noending.db")).unwrap());
         let fixture = |dir: &str| match dir {
             "runtime" => "stop-on-window-close",
             "agents" => "unregistered/f.txt",
@@ -1173,7 +1157,7 @@ mod tests {
         }
         .save(&pointer_path)
         .unwrap();
-        let data = base.join("env-home/data");
+        let data = base.join("env-home/vault/data");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("payload"), b"isolated").unwrap();
 

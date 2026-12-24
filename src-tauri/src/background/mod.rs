@@ -484,9 +484,30 @@ pub(crate) fn prepare_ui(app: &AppHandle, quiet: bool) -> Result<()> {
     Ok(())
 }
 
+fn retire_storage_links(home: &NoEndingHome) -> Result<()> {
+    // The app can be updated without the installer. Update existing commands
+    // (including disabled hosts) before their old executable path disappears.
+    #[cfg(target_os = "macos")]
+    if home.root.join("data").is_symlink()
+        && !crate::external_session::native_desktop::refresh_managed_profiles(home)
+            .map_err(|error| other(error.to_string()))?
+    {
+        return Err(other("连接器配置未能全部更新，暂时保留原目录链接。"));
+    }
+    crate::workspace::vault::retire_links(home)
+}
+
 pub(crate) fn start(app: &AppHandle, quiet: bool) -> Result<()> {
     if !upgrade::database::trial() {
         prepare_ui(app, quiet)?;
+    }
+    // Trial startup has committed at this point. Retire the previous
+    // release's links before restoring terminals or acquiring their ACLs.
+    if !cfg!(debug_assertions) {
+        let home = app.state::<NoEndingHome>();
+        if let Err(error) = retire_storage_links(&home) {
+            eprintln!("[noending] previous storage entries retained: {error}");
+        }
     }
     let runtime = app.state::<Runtime>();
     // Publish the restore set before the first dispatch monitor pass.

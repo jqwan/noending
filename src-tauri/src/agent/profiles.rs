@@ -40,10 +40,7 @@ pub(super) fn registered_path_conn(
 fn ensure_profile_parent(home: &NoEndingHome) -> Result<()> {
     fs::create_dir_all(directory(home))?;
     let actual = fs::canonicalize(directory(home))?;
-    let expected = crate::workspace::vault::physical(
-        &fs::canonicalize(&home.root)?,
-        Path::new(ARCHIVE_DIRECTORY_NAME),
-    );
+    let expected = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
     if crate::workspace::path_identity_of(&actual.to_string_lossy())
         != crate::workspace::path_identity_of(&expected.to_string_lossy())
     {
@@ -310,10 +307,7 @@ fn validated_archive_root(home: &NoEndingHome, expected: &Path) -> Result<PathBu
     }
     let canonical = fs::canonicalize(expected)?;
     let parent = fs::canonicalize(directory(home))?;
-    let home_parent = crate::workspace::vault::physical(
-        &fs::canonicalize(&home.root)?,
-        Path::new(ARCHIVE_DIRECTORY_NAME),
-    );
+    let home_parent = fs::canonicalize(&home.root)?.join(ARCHIVE_DIRECTORY_NAME);
     if crate::workspace::path_identity_of(&parent.to_string_lossy())
         != crate::workspace::path_identity_of(&home_parent.to_string_lossy())
         || canonical.parent() != Some(parent.as_path())
@@ -390,9 +384,8 @@ pub(crate) fn create_user_profile(
 ) -> Result<(uuid::Uuid, Project)> {
     let _access = home.acquire_access()?;
     let _lock = lock(home)?;
-    let documents = match input.template {
-        Some(version) => templates::load_current(home, &version)?.input.documents,
-        None => AgentTemplateDocuments::default(),
+    let documents = AgentTemplateDocuments {
+        agents: input.agents,
     };
     create_profile_locked(db, home, layer, &input.name, documents, None)
 }
@@ -637,8 +630,7 @@ pub(crate) fn resolve_archive(
     project_id: &str,
     path: &str,
 ) -> Result<Option<uuid::Uuid>> {
-    let logical = crate::workspace::vault::logical(&home.root, Path::new(path));
-    let Some(path_id) = crate::workspace::path_identity_of(&logical.to_string_lossy()) else {
+    let Some(path_id) = crate::workspace::path_identity_of(path) else {
         return Ok(None);
     };
     let conn = db.read();

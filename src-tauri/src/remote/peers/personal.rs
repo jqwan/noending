@@ -61,7 +61,7 @@ pub(super) fn channels_db<T>(
     leased(Some(db), home, "personal-mail", write, f)
 }
 fn exists(home: &NoEndingHome) -> bool {
-    home.runtime_dir.join("remote/personal-mail.json").is_file()
+    home.remote_dir.join("personal-mail.json").is_file()
 }
 
 pub(in crate::remote) fn prune(home: &NoEndingHome, devices: &[Device]) -> CliResult<()> {
@@ -835,7 +835,7 @@ mod tests {
         a.send(&address, true).unwrap();
         assert!(b.pull(&a));
         assert_eq!(b.read()["reply_required"], false);
-        assert!(!a.home.runtime_dir.join("remote/peers.json").is_file());
+        assert!(!a.home.remote_dir.join("peers.json").is_file());
     }
     #[test]
     fn personal_wake_requires_a_new_unread_local_receipt_and_current_grant() {

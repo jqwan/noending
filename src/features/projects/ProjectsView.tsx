@@ -1,11 +1,12 @@
-import { boardRows, matchesLinked, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
+import { useBoard, byName, byRecent } from "../../hooks/useBoard";
+import { boardRows, matchesLinked, useBoardWorkspaces, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
+import { useSessionTerminals, liveFilter } from "../sessions/useSessionTerminals";
 import BoardLoading from "../../components/BoardLoading";
-import BoardToolbar from "../../components/BoardToolbar";
+import BoardToolbar, { boardCount } from "../../components/BoardToolbar";
 import { useObjectMatches, ObjectSearchFeedback } from "../search/useObjectMatches";
 import { EVT_REMOVED, removedTargets } from "../../app/removedTargets";
 import Icon from "../../components/Icon";
-import CustomSelect from "../../components/CustomSelect";
-import { useViewState, useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
+import { useViewScroll } from "../../hooks/useViewState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import "../workstreams/workstreams.css";
@@ -24,7 +25,7 @@ import { timeAgo, useRefreshSignal } from "../../components/common";
 import { EVT_SYNCED, type Route } from "../../app/routes";
 import NewProjectSessionButton from "../sessions/NewProjectSessionButton";
 import ProjectLifecycleActions, { BulkProjectDeleteAction, invalidateProjectLifecycleCaches, ProjectDeleteModal, type LifecycleProject } from "./ProjectLifecycleActions";
-import type { ProjectCardData, ProjectKind } from "../../types";
+import type { ProjectCardData } from "../../types";
 import { projectKindLabels, offersNewSession, isProjectAllPathsMissing } from "./projectKind";
 
 /**
@@ -33,18 +34,6 @@ import { projectKindLabels, offersNewSession, isProjectAllPathsMissing } from ".
  * 卡片强调「地方」（路径、可用性、任务 / 会话数、最近活动）；诊断信息（uuid、
  * git_id、内部 identity）属于 Detail。归档状态由用户管理。
  */
-type FilterKey = "all" | "ok" | "missing";
-type ProjectKindFilter = "all" | ProjectKind;
-type SortKey = "recent" | "name" | "paths";
-
-const FILTERS: Record<FilterKey, (c: ProjectCardData) => boolean> = {
-  all: () => true,
-  // 正常 = 所有 WorkspacePath exists=true
-  ok: (c) => c.missing_path_count === 0,
-  // 有目录缺失 = 至少一个 WorkspacePath exists=false
-  missing: (c) => c.missing_path_count > 0,
-};
-
 import { agentBoardProfilesResource, projectCardsCache, clearProjectCardsCache } from "./projectCardsCache";
 export { clearProjectCardsCache };
 
@@ -82,12 +71,25 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [cards, setCards] = useState<ProjectCardData[] | null>(projectCardsCache.cards);
   const [listError, setListError] = useState("");
-  const [query, setQuery] = useViewState(`${board}.query`, "");
-  const [filter, setFilter] = useViewPreference<FilterKey>("projects.filter", "all", preferenceValues("all", "ok", "missing"));
-  const [kindFilter, setKindFilter] = useViewPreference<ProjectKindFilter>("projects.kindFilter", "all", preferenceValues("all", "git", "single_directory", "directory_group"));
-  const hasFilters = Boolean(query) || (!agentOnly && ( filter !== "all" || kindFilter !== "all"));
-  const [sort, setSort] = useViewPreference<SortKey>(`${board}.sort`, "recent", agentOnly ? preferenceValues("recent", "name") : preferenceValues("recent", "name", "paths"));
-  const [viewMode, setViewMode] = useViewPreference<"cards" | "list">(`${board}.viewMode`, "cards", preferenceValues("cards", "list"));
+  const tools = useBoard(board, [byRecent, byName,
+    ...(agentOnly ? [] : [{ value: "paths" as const, label: "目录数", desc: true }])], archivedMode ? "archive" : "");
+  const { query, viewMode, sort, match } = tools;
+  const workspaces = useBoardWorkspaces(archivedMode);
+  const filterRunning = agentOnly && !!tools.filters.live && match("workspace", "local");
+  const { terminals, loading, failed } = useSessionTerminals(filterRunning);
+  // 终端输出也会刷新列表。仅在绑定的会话集合变化时重新查项目归属。
+  const liveIds = terminals.flatMap(t => t.live && t.session_id ? [t.session_id] : []).sort().join("\n");
+  const [running, setRunning] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    if (!filterRunning || loading || failed) { setRunning(null); return; }
+    if (!liveIds) { setRunning(new Set()); return; }
+    let stale = false;
+    const ids = new Set(liveIds.split("\n"));
+    api.listSessions(undefined, undefined, "all").then(sessions => {
+      if (!stale) setRunning(new Set(sessions.flatMap(s => ids.has(s.id) && s.project_id ? [s.project_id] : [])));
+    }).catch(() => { if (!stale) { setRunning(null); showToast("无法读取智能体运行状态"); } });
+    return () => { stale = true; };
+  }, [filterRunning, liveIds, loading, failed, cards]);
 
   const refresh = useCallback(() => {
     api
@@ -140,21 +142,16 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
 
   const scopedCards = useMemo(() => cards?.filter(c => c.visibility === (archivedMode ? "archived" : "normal")
     && Boolean(c.is_agent) === agentOnly) ?? null, [cards, archivedMode, agentOnly]);
-  const candidates = useMemo(() => {
-    if (!scopedCards) return null;
-    if (agentOnly) return scopedCards;
-    return scopedCards.filter(card => FILTERS[filter](card) && (kindFilter === "all" || card.kind === kindFilter));
-  }, [scopedCards, agentOnly, filter, kindFilter]);
+  const matchesProject = useCallback((kind?: string, missing?: number) =>
+    match("kind", kind ?? "unknown") && match("health", missing == null ? "unknown" : missing ? "missing" : "ok"), [match]);
+  const candidates = useMemo(() => scopedCards?.filter(card => match("workspace", "local")
+    && (agentOnly ? match("live", running == null ? "unknown" : running.has(card.id) ? "yes" : "no")
+      : matchesProject(card.kind, card.missing_path_count))) ?? null, [scopedCards, agentOnly, match, running, matchesProject]);
   const remote = useLinkedItems(agentOnly ? "agent" : "project");
   const directory = archivedMode ? [] : remote.filter(item => agentOnly || !item.isAgent);
-  const linked = directory.filter(item => {
-    if (!agentOnly) {
-      if (kindFilter !== "all" && item.project?.kind !== kindFilter) return false;
-      const missing = item.project?.missing_path_count;
-      if (filter !== "all" && (missing === undefined || (filter === "ok") !== (missing === 0))) return false;
-    }
-    return matchesLinked(item, query);
-  });
+  const linked = directory.filter(item => match("workspace", item.route.origin) && matchesLinked(item, query)
+    && (agentOnly ? match("live", item.live ? "yes" : "no")
+      : matchesProject(item.project?.kind, item.project?.missing_path_count)));
   const candidateIds = useMemo(() => candidates?.map(item => item.id) ?? [], [candidates]);
   const search = useObjectMatches("project", query, cards, candidateIds);
   const list = useMemo(() => {
@@ -162,6 +159,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
     return candidates.filter(c => !search.ids || search.ids.has(c.id));
   }, [candidates, search]);
   const rows = boardRows(list, linked, sort);
+  if (tools.reverse) rows.reverse();
 
   const handleDeleteTarget = async (p: LifecycleProject) => {
     if (deleteBusy) return;
@@ -188,7 +186,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
   return (
     <div className="main board-page">
       <PageHeader
-        title={label} icon={<Icon name={icon} />}
+        title={label} count={boardCount(list ? rows.length : undefined, total, tools.active)} icon={<Icon name={icon} />}
         navigation={<div className="settings-seg icon-seg archive-scope" role="group" aria-label={`${label}列表范围`}>
               <button className={archivedMode ? "" : "on"} aria-pressed={!archivedMode} aria-label="未归档" title="未归档"
                 onClick={() => navigate(scopeRoute("unarchived"))}><Icon name={icon} /></button>
@@ -196,7 +194,6 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
                 onClick={() => navigate(scopeRoute("archived"))}><Icon name="archive" /></button>
             </div>}
         actions={<>
-            {agentOnly && <button className="btn ghost small" onClick={() => navigate({view:"templates",tab:"agent-templates"})}>智能体模板</button>}
             {archivedMode ? (
               <BulkProjectDeleteAction projects={scopedCards ?? []} label={agentOnly ? "智能体项目" : "项目"}
                 replacement={agentOnly ? scopeRoute("archived") : undefined} />
@@ -214,98 +211,13 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
       />
 
       <div className="board-scroll" ref={scrollRef}>
-        <BoardToolbar searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "档案目录" : "工作目录"}或 ID…`} query={query} onQueryChange={setQuery}>
-        <div className="toolbar ws-controls">
-          <div className="ws-controls-group">
-            {!agentOnly && <>
-              <div className="ws-control">
-                <span className="muted small">筛选</span>
-                <CustomSelect
-                  value={filter}
-                  onChange={(val) => setFilter(val as FilterKey)}
-                  ariaLabel="筛选"
-                  options={[
-                    { value: "all", label: "全部" },
-                    { value: "ok", label: "正常" },
-                    { value: "missing", label: "有目录缺失" },
-                  ]}
-                />
-              </div>
-              <div className="ws-control">
-                <span className="muted small">项目类型</span>
-                <CustomSelect
-                  value={kindFilter}
-                  onChange={(val) => setKindFilter(val as ProjectKindFilter)}
-                  ariaLabel="项目类型"
-                  options={[
-                    { value: "all", label: "全部类型" },
-                    ...Object.entries(projectKindLabels).map(([kind, label]) => ({
-                      value: kind,
-                      label,
-                    })),
-                  ]}
-                />
-              </div>
-            </>}
-            <div className="ws-control">
-              <span className="muted small">排序</span>
-              <CustomSelect
-                value={sort}
-                onChange={(val) => setSort(val as SortKey)}
-                ariaLabel="排序"
-                options={[
-                  { value: "recent", label: "最近活动" },
-                  { value: "name", label: "名称" },
-                  ...(!agentOnly ? [{ value: "paths", label: "目录数" }] : []),
-                ]}
-              />
-            </div>
-            {hasFilters && (
-              <button
-                className={agentOnly ? "btn small ghost icon-button" : "btn small ghost"} aria-label="清除筛选" title="清除筛选"
-                onClick={() => {
-                  setQuery("");
-                  { setFilter("all"); setKindFilter("all"); }
-                }}
-              >
-                {agentOnly ? <Icon name="close" /> : "清除筛选"}
-              </button>
-            )}
-          </div>
+        <BoardToolbar board={tools} searchLabel={`搜索${label}`} placeholder={`搜索名称、${agentOnly ? "档案目录" : "工作目录"}或 ID`}
+          workspaces={workspaces} groups={agentOnly ? [liveFilter] : [
+            { key: "kind", label: "项目类型", options: Object.entries(projectKindLabels).map(([value, label]) => ({ value, label })) },
+            { key: "health", label: "目录状态", options: [{ value: "ok", label: "正常" }, { value: "missing", label: "有目录缺失" }] },
+          ]}/>
 
-          <div className="ws-controls-meta">
-            {list !== null && (
-              <span className="muted small">
-                {hasFilters
-                  ? `显示 ${list.length + linked.length} / 共 ${total} 项`
-                  : `共 ${list.length + linked.length} 项`}
-              </span>
-            )}
-            <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
-              <button
-                className={viewMode === "cards" ? "on" : ""}
-                aria-pressed={viewMode === "cards"}
-                aria-label="卡片视图"
-                title="卡片视图"
-                onClick={() => setViewMode("cards")}
-              >
-                <Icon name="grid" />
-              </button>
-              <button
-                className={viewMode === "list" ? "on" : ""}
-                aria-pressed={viewMode === "list"}
-                aria-label="列表视图"
-                title="列表视图"
-                onClick={() => setViewMode("list")}
-              >
-                <Icon name="list" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        </BoardToolbar>
-
+        {filterRunning && failed && <p role="alert">无法读取本机终端状态</p>}
         {feedback}
         <ObjectSearchFeedback search={search} />
         <BoardLoading loading={cards === null && !listError} viewMode={viewMode} />
@@ -318,7 +230,7 @@ function ProjectsBoard({ navigate, scope, agentOnly = false, agentDetails, feedb
         {list !== null && list.length + linked.length === 0 && total > 0 && (
           <EmptyState
             title={`没有匹配的${label}`}
-            hint="换个关键词，或把筛选切回「全部」。"
+            hint="换个关键词，或清除筛选条件。"
           />
         )}
         {scopedCards !== null && total === 0 && (

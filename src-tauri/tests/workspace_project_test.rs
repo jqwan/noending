@@ -1134,7 +1134,7 @@ fn workspace_attaching_returns_none_for_unresolvable_and_reserved_paths() {
     let home = Home::new(
         "/Users/tester/.noending",
         &[
-            "/Users/tester/.noending/data",
+            "/Users/tester/.noending/vault/data",
             "/Users/tester/.noending/runtime",
             "/Users/tester/.noending/logs",
         ],
@@ -1153,8 +1153,8 @@ fn workspace_attaching_returns_none_for_unresolvable_and_reserved_paths() {
     // under the same Home does.
     for raw in [
         "/Users/tester/.noending",
-        "/Users/tester/.noending/data",
-        "/Users/tester/.noending/data/noending.db",
+        "/Users/tester/.noending/vault/data",
+        "/Users/tester/.noending/vault/data/noending.db",
         "/Users/tester/.noending/logs",
     ] {
         let attached = db

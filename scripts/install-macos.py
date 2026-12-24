@@ -94,7 +94,13 @@ def install_locked(candidate, destination, backups):
     if status["data"]["state"] != "stopped":
         raise RuntimeError("请先完全退出 NoEnding 后台，原安装保持不变")
     home = Path(status["data"]["home"])
-    registration = home / "data/desktop-connector/service-desktop.json"
+    database = home / "vault/data/noending.db"
+    if identity(database) is not None or identity(home / "data/noending.db") is not None:
+        check = subprocess.run([staged / BIN / "noending", "--check-installed-database"],
+                               env=dict(os.environ, NOENDING_HOME=str(home)))
+        if check.returncode:
+            raise RuntimeError("数据库无法由候选版本直接打开，请使用受保护的内嵌升级。未替换程序。")
+    registration = home / "vault/data/desktop-connector/service-desktop.json"
     before = identity(registration)
     if replacing:
         exchange(staged, destination)

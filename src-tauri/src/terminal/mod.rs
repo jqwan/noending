@@ -774,16 +774,6 @@ impl TerminalRegistry {
                     if previous == cwd {
                         return false;
                     }
-                    if let Some(root) = std::path::Path::new(previous)
-                        .parent()
-                        .and_then(std::path::Path::parent)
-                    {
-                        if crate::workspace::vault::logical(root, std::path::Path::new(cwd))
-                            == std::path::Path::new(previous)
-                        {
-                            return false;
-                        }
-                    }
                 }
                 true
             });

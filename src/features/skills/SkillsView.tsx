@@ -1,16 +1,18 @@
+import { useBoard, byName } from "../../hooks/useBoard";
 import BoardLoading from "../../components/BoardLoading";
-import BoardToolbar from "../../components/BoardToolbar";
+import BoardToolbar, { boardCount } from "../../components/BoardToolbar";
 import EmptyState from "../../components/EmptyState";
 import Notice from "../../components/Notice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { Route } from "../../app/routes";
 import Icon from "../../components/Icon";
-import CustomSelect from "../../components/CustomSelect";
 import PageHeader from "../../layout/PageHeader";
-import { preferenceValues, useViewPreference, useViewScroll, useViewState } from "../../hooks/useViewState";
+import { useViewScroll, useViewState } from "../../hooks/useViewState";
+import { AGENT_TOOL_LABELS } from "../../types";
+import { SKILL_AGENTS } from "./skillAgents";
 import type { SkillInventory, SkillLocation, SkillResource, Project, WorkspacePath } from "../../types";
-import { displayScanWarning, skillDetailRoute, resourceLocations, under } from "./skillPresentation";
+import { locationSupportsAgent, displayScanWarning, skillDetailRoute, resourceLocations, under } from "./skillPresentation";
 import SkillSourceDialog from "./SkillSourceDialog";
 import SkillConfigDialog from "./SkillConfigDialog";
 import SkillRegisterDialog from "./SkillRegisterDialog";
@@ -18,7 +20,6 @@ import { skillDetailCache, skillCatalogCache, setSkillCatalogCache, skillProject
 import "./skills.css";
 import { projectDetailCache } from "../projects/projectDetailCache";
 
-type SkillSort = "name" | "scope";
 type RegistrationFilter = "registered" | "unregistered";
 
 const EMPTY: SkillInventory = { resources: [], locations: [], warnings: [] };
@@ -27,13 +28,13 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
   initialProjectId?: string; navigate: (route: Route) => void;
 }) {
   const stateKey = `skills.${initialProjectId}`;
-  const [filter, setFilter] = useViewState(`${stateKey}.project`, initialProjectId);
   const [registration, setRegistration] = useViewState<RegistrationFilter>(`${stateKey}.registration`, "registered");
-  const [query, setQuery] = useViewState(`${stateKey}.query`, "");
-  const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("skills.viewMode", "cards", preferenceValues("cards", "list"));
-  const [sort, setSort] = useViewPreference<SkillSort>("skills.sort", "name", preferenceValues("name", "scope"));
   const [projects, setProjects] = useState<Project[]>(() => skillProjectsCache ?? []);
-  const [paths, setPaths] = useState<WorkspacePath[]>(() => projectDetailCache.get(filter)?.workspace_paths ?? []);
+  const board = useBoard(stateKey, [byName, { value: "scope", label: "启用范围" }], registration,
+    initialProjectId ? { scope: [initialProjectId] } : {});
+  const { query, viewMode, sort, match } = board;
+  const scopes = board.filters.scope;
+  const [paths, setPaths] = useState<WorkspacePath[]>([]);
   const [inventory, setInventory] = useState<SkillInventory>(() => skillCatalogCache ?? EMPTY);
   const [loading, setLoading] = useState(() => !skillCatalogCache);
   const [error, setError] = useState("");
@@ -41,20 +42,21 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
   const [configuring, setConfiguring] = useState<SkillResource | null>(null);
   const [registeringSkill, setRegisteringSkill] = useState<SkillResource | null>(null);
   const request = useRef(0);
-  const projectFilter = filter && filter !== "user" ? filter : "";
-  const projectEntriesOf = (locations: SkillLocation[]) => projectFilter
-    ? locations.filter(l => l.scope === "project" && paths.some(p => under(l.path, p.canonical_path)))
-    : locations.filter(l => l.scope === "project");
+  const enabledLocations = (locations: SkillLocation[]) => locations.filter(l => {
+    if (scopes && l.scope !== "user" && !paths.some(p => under(l.path, p.canonical_path))) return false;
+    return !board.filters.tool || SKILL_AGENTS.some(agent => match("tool", agent) && locationSupportsAgent(l, agent));
+  });
 
   useEffect(() => { let live = true; void api.listProjects().then(rows => { if (live) { setSkillProjectsCache(rows); setProjects(rows); } }).catch(e => { if (live) setError(String(e)); }); return () => { live = false; }; }, []);
   useEffect(() => {
     let live = true;
-    setPaths(projectDetailCache.get(projectFilter)?.workspace_paths ?? []);
-    if (projectFilter) void api.getProjectDetail(projectFilter).then(detail => {
-      if (live) setPaths(detail.workspace_paths);
+    const ids = scopes?.filter(id => id !== "user") ?? [];
+    setPaths(ids.flatMap(id => projectDetailCache.get(id)?.workspace_paths ?? []));
+    if (ids.length) void Promise.all(ids.map(id => api.getProjectDetail(id))).then(details => {
+      if (live) setPaths(details.flatMap(d => d.workspace_paths));
     }).catch(e => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, [projectFilter]);
+  }, [scopes]);
 
   const refresh = useCallback(async (silent = false) => {
     const seq = ++request.current;
@@ -86,10 +88,9 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
   const categoryRows = inventory.resources.filter(row => row.registered === (registration === "registered"));
   const rows = categoryRows.filter(row => {
     const locations = resourceLocations(inventory, row);
-    const userEntries = locations.filter(l => l.scope === "user");
-    const projectEntries = projectEntriesOf(locations);
-    if (filter === "user" && !userEntries.length) return false;
-    if (projectFilter && !userEntries.length && !projectEntries.length) return false;
+    const enabled = enabledLocations(locations).length > 0;
+    if ((scopes || board.filters.tool) && !enabled && !board.filters.state) return false;
+    if (!match("state", row.error ? "error" : enabled ? "enabled" : "disabled")) return false;
     const term = query.trim().toLowerCase();
     return [row.id, row.name, row.description, row.path].some(field => field.toLowerCase().includes(term));
   });
@@ -101,10 +102,11 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
   const visibleRows = [...rows].sort(sort === "scope"
     ? (a, b) => scopeRank(a) - scopeRank(b) || a.name.localeCompare(b.name, "zh-Hans")
     : (a, b) => a.name.localeCompare(b.name, "zh-Hans"));
+  if (board.reverse) visibleRows.reverse();
   const scrollRef = useViewScroll(`${stateKey}.scroll`, !loading);
 
   return <div className="main board-page skills-page">
-    <PageHeader title="技能" icon={<Icon name="skill" />} navigation={<div className="settings-seg icon-seg" role="group" aria-label="技能托管状态">
+    <PageHeader title="技能" count={boardCount(loading ? undefined : visibleRows.length, categoryRows.length, board.active)} icon={<Icon name="skill" />} navigation={<div className="settings-seg icon-seg" role="group" aria-label="技能托管状态">
         <button className={registration === "registered" ? "on" : ""} aria-pressed={registration === "registered"} aria-label="已托管" title="已托管" onClick={() => setRegistration("registered")}><Icon name="skill" /></button>
         <button className={registration === "unregistered" ? "on" : ""} aria-pressed={registration === "unregistered"} aria-label="未托管" title="未托管" onClick={() => setRegistration("unregistered")}><Icon name="archive" /></button>
       </div>}
@@ -112,32 +114,14 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
       <button className="btn ghost icon-button" aria-label="托管 Skill 源" title="托管 Skill 源" disabled={loading} onClick={() => setAdding(true)}><Icon name="plus" /></button>
     </>} />
     <div className="board-scroll" ref={scrollRef}>
-      <BoardToolbar searchLabel="搜索技能" placeholder="搜索技能…（名称、说明、路径或 ID）" query={query} onQueryChange={setQuery}>
-        <div className="toolbar ws-controls">
-          <div className="ws-controls-group">
-            <div className="ws-control"><span className="muted small">范围</span>
-              <CustomSelect value={filter} onChange={setFilter} ariaLabel="筛选范围" options={[
-                { value: "", label: "全部技能" },
-                { value: "user", label: "用户级技能" },
-                ...projects.map(p => ({ value: p.id, label: `${p.name}${p.visibility === "archived" ? "（已归档）" : ""}` })),
-              ]} />
-            </div>
-            <div className="ws-control"><span className="muted small">排序</span>
-              <CustomSelect value={sort} onChange={value => setSort(value as SkillSort)} ariaLabel="排序" options={[{ value: "name", label: "名称" }, { value: "scope", label: "启用范围" }]} />
-            </div>
-            {(query || filter) && <button className="btn small ghost" onClick={() => { setQuery(""); setFilter(""); }}>清除筛选</button>}
-          </div>
-          <div className="ws-controls-meta">
-            <span className="muted small">{query || filter
-              ? `显示 ${rows.length} / 共 ${categoryRows.length} 项`
-              : `共 ${rows.length} 项`}</span>
-            <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
-              <button className={viewMode === "cards" ? "on" : ""} aria-pressed={viewMode === "cards"} aria-label="卡片视图" title="卡片视图" onClick={() => setViewMode("cards")}><Icon name="grid" /></button>
-              <button className={viewMode === "list" ? "on" : ""} aria-pressed={viewMode === "list"} aria-label="列表视图" title="列表视图" onClick={() => setViewMode("list")}><Icon name="list" /></button>
-            </div>
-          </div>
-        </div>
-      </BoardToolbar>
+      <BoardToolbar board={board} searchLabel="搜索技能" placeholder="搜索名称、说明、路径或 ID" groups={[
+        { key: "tool", label: "运行工具", options: SKILL_AGENTS.map(value => ({ value, label: AGENT_TOOL_LABELS[value] })) },
+        { key: "scope", label: "启用范围", options: [{ value: "user", label: "用户级技能" },
+          ...projects.map(p => ({ value: p.id, label: p.name + (p.visibility === "archived" ? "（已归档）" : "") }))] },
+        { key: "state", label: "启用状态", options: [
+          { value: "enabled", label: "已启用" }, { value: "disabled", label: "未启用" }, { value: "error", label: "配置异常" },
+        ] },
+      ]}/>
       {error && <Notice role="alert" >{error}</Notice>}
       <BoardLoading loading={loading && !error} viewMode={viewMode} />
       {inventory.warnings.length > 0 && <details className="skill-warnings"><summary>部分来源无法读取（{inventory.warnings.length}）</summary>{inventory.warnings.map((warning, i) => <p key={i}>{displayScanWarning(warning)}</p>)}</details>}
@@ -145,8 +129,7 @@ export default function SkillsView({ initialProjectId = "", navigate }: {
         {!loading && !error && !visibleRows.length && <EmptyState title="没有匹配的技能。" />}
         {visibleRows.map(row => {
           const locations = resourceLocations(inventory, row);
-          const userEntries = locations.filter(l => l.scope === "user");
-          const enabled = userEntries.length > 0 || projectEntriesOf(locations).length > 0;
+          const enabled = enabledLocations(locations).length > 0;
           const canConfigure = row.registered;
           const status = row.error ? <span className="badge warn">配置异常</span>
             : !enabled && <span className="badge">未启用</span>;

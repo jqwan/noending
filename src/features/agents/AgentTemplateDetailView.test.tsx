@@ -19,8 +19,8 @@ it("edits only the guide and restores the default when the user clears it", asyn
   const guide = within(await screen.findByRole("region", { name: "AGENTS.md" }));
   expect(guide.getByText("核对需求")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "编辑智能体模板" }));
-  const dialog = within(screen.getByRole("dialog", { name: "编辑智能体模板" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑运行指南模板" }));
+  const dialog = within(screen.getByRole("dialog", { name: "编辑运行指南模板" }));
   expect(dialog.getAllByRole("textbox")).toHaveLength(2);
   expect(dialog.getByLabelText("模板名称")).toHaveProperty("value", template.name);
   const editor = dialog.getByLabelText("AGENTS.md");

@@ -144,7 +144,6 @@ struct Mapping<'a> {
 
 #[cfg(test)]
 impl Mapping<'_> {
-    // Fold only the managed aliases inspected by vault, and only in the old Home.
     fn relative(&self, path: &Path) -> Option<PathBuf> {
         let tail = path
             .strip_prefix(&self.from.root)
@@ -156,8 +155,7 @@ impl Mapping<'_> {
         {
             return None;
         }
-        let logical = vault::logical(&self.source, &self.source.join(tail));
-        Some(logical.strip_prefix(&self.source).ok()?.to_owned())
+        Some(tail.to_owned())
     }
     fn archive(&self, path: &Path) -> Option<(PathBuf, &str)> {
         let rel = self.relative(path)?;
@@ -167,7 +165,7 @@ impl Mapping<'_> {
             .map(|(_, project)| (rel, project.as_str()))
     }
     fn physical(&self, rel: &Path) -> Result<PathBuf> {
-        let staged = vault::physical(&self.staged.root, rel);
+        let staged = self.staged.root.join(rel);
         Ok(self
             .target
             .join(staged.strip_prefix(&self.staged.root).map_err(other)?))
@@ -180,7 +178,7 @@ impl Mapping<'_> {
             return Ok(None);
         }
         let next = self.staged.root.join(&rel);
-        if !next.try_exists()? || resolved(&next)? != vault::physical(&self.staged.root, &rel) {
+        if !next.try_exists()? || resolved(&next)? != self.staged.root.join(&rel) {
             return Err(other(format!(
                 "未能核验迁移后的会话来源：{}",
                 path.display()
@@ -240,11 +238,7 @@ impl Mapping<'_> {
                         .unwrap_or_default();
                     names.insert(old);
                     names.insert(row.canonical_path.clone());
-                    names.insert(
-                        vault::physical(&self.source, &rel)
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
+                    names.insert(self.source.join(&rel).to_string_lossy().into_owned());
                     let record = History {
                         path_id: id.clone(),
                         project: project.to_string(),
@@ -425,7 +419,6 @@ impl Mapping<'_> {
             || source.canonicalize()? != source
             || self.relative(source).is_some_and(|rel| {
                 rel.starts_with(".access")
-                    || rel.starts_with(vault::NAME)
                     || MIGRATABLE_DIRS.iter().any(|name| rel.starts_with(name))
             })
         {
@@ -521,8 +514,7 @@ impl Mapping<'_> {
                 }
                 let observed = issued.cwd.canonicalize()?;
                 if let Some((rel, project)) = self.archive(&issued.cwd) {
-                    if issued.project != project || observed != vault::physical(&self.source, &rel)
-                    {
+                    if issued.project != project || observed != self.source.join(&rel) {
                         return Err(other("转录与智能体档案项目不一致。"));
                     }
                     issued.cwd = self.physical(&rel)?;

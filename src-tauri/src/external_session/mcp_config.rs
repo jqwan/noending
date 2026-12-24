@@ -250,34 +250,34 @@ pub(super) fn configure_zcode(
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(config_conflict)?;
+    // An existing same-Home registration can still contain the old spelling.
+    // Verify the generated files at the real location, never via that string.
+    let plugin_dir = json!(plugin);
+    let legacy = json!(Path::new(home).join("data").join("zcode-mailbox-plugin"));
+    if let Some(index) = dirs.iter().position(|item| item == &legacy) {
+        let server = installed_plugin(plugin)?;
+        if !managed_server_matches(&server, &connector) {
+            return Err(config_conflict());
+        }
+        if !dirs.contains(&plugin_dir) {
+            dirs[index] = plugin_dir.clone();
+        }
+        dirs.retain(|item| item != &legacy);
+    }
     for origin in crate::workspace::home::relocation::connectors::origins(home) {
-        let old = Path::new(&origin.root).join("data/zcode-mailbox-plugin");
+        let Some(previous) = NoEndingHome::new(&origin.root, None) else {
+            continue;
+        };
+        let old = previous.data_dir.join("zcode-mailbox-plugin");
         if !dirs.contains(&json!(old)) {
             continue;
         }
-        // Only replace a complete, generated plugin. Never load two Homes.
-        let inspect = |rel: &str| -> CliResult<Value> {
-            let file = old.join(rel);
-            if old.is_symlink() || file.is_symlink() || old.join(".zcode-plugin").is_symlink() {
-                return Err(config_conflict());
-            }
-            serde_json::from_str(&read_config(&file)?.ok_or_else(config_conflict)?)
-                .map_err(|_| config_conflict())
-        };
-        let existing = inspect(".mcp.json")?;
-        let server = plugin_server(&existing).ok_or_else(config_conflict)?;
-        let metadata = inspect(".zcode-plugin/plugin.json")?;
-        if ![MCP_SERVER, OLD_PLUGIN_NAME]
-            .iter()
-            .any(|name| metadata == plugin_metadata(name))
-            || server["args"][1] != origin.root
-            || !relocated_server_matches(server, &connector)
-        {
+        let server = installed_plugin(&old)?;
+        if server["args"][1] != origin.root || !relocated_server_matches(&server, &connector) {
             return Err(config_conflict());
         }
         dirs.retain(|item| *item != json!(old));
     }
-    let plugin_dir = json!(plugin);
     if !dirs.contains(&plugin_dir) {
         dirs.push(plugin_dir);
     }
@@ -303,6 +303,28 @@ fn plugin_server(doc: &Value) -> Option<&Value> {
         return None;
     }
     servers.get(MCP_SERVER).or_else(|| servers.get("mailbox"))
+}
+
+// Only replace a complete, generated plugin. Never load two Homes.
+fn installed_plugin(plugin: &Path) -> CliResult<Value> {
+    let inspect = |rel: &str| -> CliResult<Value> {
+        let file = plugin.join(rel);
+        if plugin.is_symlink() || file.is_symlink() || plugin.join(".zcode-plugin").is_symlink() {
+            return Err(config_conflict());
+        }
+        serde_json::from_str(&read_config(&file)?.ok_or_else(config_conflict)?)
+            .map_err(|_| config_conflict())
+    };
+    let metadata = inspect(".zcode-plugin/plugin.json")?;
+    if ![MCP_SERVER, OLD_PLUGIN_NAME]
+        .iter()
+        .any(|name| metadata == plugin_metadata(name))
+    {
+        return Err(config_conflict());
+    }
+    plugin_server(&inspect(".mcp.json")?)
+        .cloned()
+        .ok_or_else(config_conflict)
 }
 
 // Check the entire plugin before changing either file. A retry after an
@@ -411,6 +433,41 @@ mod tests {
             migrated["mcpServers"]["user_tool"],
             previous["mcpServers"]["user_tool"]
         );
+    }
+
+    #[test]
+    fn zcode_replaces_only_a_verified_same_home_plugin_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let home = NoEndingHome::new(root.path().to_str().unwrap(), None).unwrap();
+        home.ensure_dirs().unwrap();
+        let config = root.path().join("config.json");
+        let plugin = home.data_dir.join("zcode-mailbox-plugin");
+        let command = format!("ne{}", std::env::consts::EXE_SUFFIX);
+        let exe = home.data_dir.join("desktop-connector").join(&command);
+        let old = home.root.join("data").join("zcode-mailbox-plugin");
+        let legacy = json!({"plugins":{"dirs":[old,"other"]}}).to_string();
+        let configure = || configure_zcode(&config, &plugin, &exe, &home.root_str());
+        let previous = home
+            .root
+            .join("data")
+            .join("desktop-connector")
+            .join(command);
+        configure_zcode(&config, &plugin, &previous, &home.root_str()).unwrap();
+        fs::write(&config, &legacy).unwrap();
+        let server = plugin.join(".mcp.json");
+        let original = fs::read(&server).unwrap();
+        let mut changed: Value = serde_json::from_slice(&original).unwrap();
+        changed["mcpServers"][MCP_SERVER]["args"][1] = json!("another-home");
+        fs::write(&server, changed.to_string()).unwrap();
+        assert!(configure().is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), legacy);
+        fs::write(&server, &original).unwrap();
+        configure().unwrap();
+        configure().unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+        assert_eq!(updated["plugins"]["dirs"], json!([plugin, "other"]));
+        let current: Value = serde_json::from_slice(&fs::read(server).unwrap()).unwrap();
+        assert_eq!(current["mcpServers"][MCP_SERVER]["command"], json!(exe));
     }
 
     #[test]

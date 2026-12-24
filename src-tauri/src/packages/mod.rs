@@ -147,8 +147,6 @@ pub struct PackageContents {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PackageDetail {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) official: Option<official::Status>,
     pub entry: PackageEntry,
     pub contents: PackageContents,
     /// Absolute package root used for the contents scan.
@@ -217,13 +215,10 @@ pub fn detail(inventory: &PackageInventory, id: &str) -> Result<Option<PackageDe
     let Some(entry) = inventory.packages.iter().find(|entry| entry.id == id) else {
         return Ok(None);
     };
-    Ok(Some(detail_for_entry(entry, None)))
+    Ok(Some(detail_for_entry(entry)))
 }
 
-pub(crate) fn detail_for_entry(
-    entry: &PackageEntry,
-    official: Option<official::Status>,
-) -> PackageDetail {
+fn detail_for_entry(entry: &PackageEntry) -> PackageDetail {
     let root = entry
         .install_path
         .as_deref()
@@ -237,7 +232,6 @@ pub(crate) fn detail_for_entry(
         })
         .unwrap_or_default();
     PackageDetail {
-        official,
         entry: entry.clone(),
         contents,
         root: root.map(str::to_string),

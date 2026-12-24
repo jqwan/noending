@@ -35,9 +35,7 @@ impl Scope {
         let mut lease = Lease::with_id(self.id(seed))?;
         // Materialize lazy internal roots before attaching inheritance. Never
         // put a recursive template on Home itself (it may contain user code).
-        // role-templates is legacy-only. Creating it without the managed
-        // vault junction would invalidate an otherwise complete Home.
-        for name in ["agents", "terminal-state", "mailbox-images", "teams"] {
+        for name in ["agents", "terminal-state", "mailbox-images"] {
             let path = self.roots[0].join(name);
             if !path.try_exists()? {
                 fs::create_dir_all(&path)?;
@@ -74,10 +72,11 @@ impl Scope {
             edit(&dir, marker, if remove { 0 } else { root_mask }, 0)?;
             pins.push((root.clone(), root_mask, dir));
             for name in CODEX_TREES {
+                if *name == "teams" && crate::workspace::vault::windows::legacy_teams_alias(root)? {
+                    continue;
+                }
                 let path = root.join(name);
-                if !path.try_exists()?
-                    || crate::workspace::vault::physical(root, Path::new(name)) != path
-                {
+                if !path.try_exists()? {
                     continue;
                 }
                 if *name == "agents" && own.is_some() {
@@ -139,12 +138,6 @@ fn tree(root: &Path, path: &Path, marker: &Marker, remove: bool) -> io::Result<O
     if directory {
         for child in path.read_dir()? {
             let child = child?.path();
-            if child.file_name().is_some_and(|name| name == "remote")
-                && child == root.join("runtime/remote")
-                && crate::workspace::vault::physical(root, Path::new("runtime/remote")) != child
-            {
-                continue;
-            }
             match tree(root, &child, marker, remove) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound && !child.try_exists()? => (),
                 result => {
@@ -164,13 +157,12 @@ fn codex_acl_follows_publication_and_recovers_after_the_last_worker() {
     let root = temp.path().canonicalize().unwrap();
     let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    crate::workspace::vault::windows::prepare(&home).unwrap();
     let _access = home.acquire_access().unwrap();
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
     let id = Uuid::new_v4();
     let own = format!(r"home\agents\{id}\notes");
     let peer = r"home\agents\peer\docs\notes";
-    let credential = r"home\data\control";
+    let credential = r"home\vault\data\control";
     for path in [own.as_str(), peer, credential] {
         let file = root.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -181,7 +173,6 @@ fn codex_acl_follows_publication_and_recovers_after_the_last_worker() {
     let policy = |layout| Marker::from_id(boundary.policy(layout, true).unwrap().0).unwrap();
     let ordinary = policy(Layout::Private);
     let owner = policy(Layout::Owner(id));
-    assert!(!home.root.join("role-templates").try_exists().unwrap());
     let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
     let run = |marker: &Marker, command: &str| {
         Job::probe(marker, &exe, &format!("/d /c {command}"), temp.path(), true)
@@ -210,9 +201,9 @@ fn codex_acl_follows_publication_and_recovers_after_the_last_worker() {
     fs::rename(&stage, home.root.join("agents/new")).unwrap();
     crate::cli::transport::publish_private(&root.join(credential), "after").unwrap();
     let new = r"home\agents\new\nested\new";
-    let remote = r"home\runtime\remote\new";
+    let remote = r"home\vault\remote\new";
     fs::write(root.join(remote), "secret").unwrap();
-    for path in [credential, r"home\vault\data\control", new, remote, peer] {
+    for path in [credential, new, remote, peer] {
         for marker in [&owner, &ordinary] {
             assert!(!read(marker, path), "{path}");
         }

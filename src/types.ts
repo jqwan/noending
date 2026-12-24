@@ -62,11 +62,7 @@ export interface PackageEntry {
   error: string | null;
 }
 interface PackageContents { skills: string[]; mcp_files: string[] }
-export interface OfficialPluginStatus {
-  enabled: boolean; current: boolean; skill: boolean; mcp: boolean; hook: string | null;
-  cli: boolean; desktop: boolean; connected: boolean; version: string; fingerprint: string;
-}
-export interface PackageDetail { official?: OfficialPluginStatus; entry: PackageEntry; contents: PackageContents; root: string | null }
+export interface PackageDetail { entry: PackageEntry; contents: PackageContents; root: string | null }
 export interface PackageInventory { packages: PackageEntry[]; warnings: string[] }
 export interface PackageOperationResult { message: string }
 interface PackageMarketplacePlugin { name: string; description: string }
@@ -833,7 +829,6 @@ export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
 export interface SessionSchedule {
   id: string;
   definition: ScheduleDefinition;
-  template_id: string | null;
   next_at: number | null;
   last_at: number | null;
   last_result: string | null;
@@ -842,5 +837,5 @@ export interface SessionSchedule {
 
 export interface CreateAgentInput {
   name: string;
-  template?: AgentTemplateVersion;
+  agents?: string;
 }

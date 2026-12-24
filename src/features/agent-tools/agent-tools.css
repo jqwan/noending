@@ -18,13 +18,6 @@
   margin-bottom: 14px;
 }
 
-.board-toolbar .agents-sync-status-strip {
-  padding: var(--space-sm) 0 0;
-  border-top: 1px solid var(--border-subtle);
-  border-bottom: none;
-  margin-top: 0;
-  margin-bottom: 0;
-}
 
 .agent-card-status-line {
   display: flex;

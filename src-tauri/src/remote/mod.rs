@@ -110,8 +110,7 @@ impl RemoteState {
                 (false, Some("无法读取远程联机的启动设置。".into()))
             }
         };
-        let remote =
-            crate::workspace::vault::physical(&home.root, std::path::Path::new("runtime/remote"));
+        let remote = home.remote_dir.clone();
         let (auth, error) = match Auth::load(&remote.join("devices.json")) {
             Ok(auth) => (Some(auth), None),
             Err(_) => (None, Some("设备授权记录无法读取；远程联机已禁用。".into())),

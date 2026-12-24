@@ -400,8 +400,9 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     assert!(owner.is_none());
     let recovered = HomeFence::new(&temp).unwrap();
 
-    // Reconnect to the same session with a fresh worker. Verify the actual
-    // ConPTY bytes of a managed reminder and revoke while the child is idle.
+    // The mock worker has no native Codex event channel. It must receive
+    // through its bound MCP client, never through simulated user input.
+    // The real Codex event path is covered by restricted_codex_resumes_and_sends_one_non_user_event.
     registry.close(&id);
     registry.initialize_mailboxes(&db).unwrap();
     let mut listening = cmd.clone();
@@ -661,23 +662,10 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     let external = physical_tempdir();
     fs::write(external.path().join("source.txt"), "original").unwrap();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
-    // A release Home exposes stable public names through local junctions.
-    // Exercise both names from the actual PTY, including after replacement.
-    let vault = home.root.join("vault");
-    fs::create_dir_all(&home.runtime_dir).unwrap();
-    fs::create_dir(&vault).unwrap();
-    fs::write(vault.join(".noending-v1"), []).unwrap();
-    junction::create(&vault, external.path().join("vault-link")).unwrap();
-    for (name, target) in [
-        ("data", "data"),
-        ("teams", "teams"),
-        ("runtime/remote", "remote"),
-    ] {
-        fs::create_dir(vault.join(target)).unwrap();
-        junction::create(vault.join(target), home.root.join(name)).unwrap();
-    }
-    fs::write(vault.join("private"), "internal").unwrap();
     home.ensure_dirs().unwrap();
+    // An unrelated junction in a project must not grant access to the vault.
+    junction::create(home.root.join("vault"), external.path().join("vault-link")).unwrap();
+    fs::write(home.root.join("vault/private"), "internal").unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
     let layer = WorkspaceLayer::new(&home);
     let create = |name: &str| {
@@ -687,7 +675,7 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
             &layer,
             agent::AgentCreate {
                 name: name.into(),
-                template: None,
+                agents: None,
             },
         )
         .unwrap();

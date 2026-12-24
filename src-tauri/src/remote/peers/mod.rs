@@ -403,7 +403,7 @@ fn leased<S: Default + Serialize + serde::de::DeserializeOwned + storage::QueueS
 ) -> CliResult<T> {
     let _access = home.acquire_access()?;
     let root = home.root.canonicalize()?;
-    let dir = crate::workspace::vault::physical(&root, Path::new("runtime/remote"));
+    let dir = root.join(crate::workspace::home::REMOTE_DIR_NAME);
     if !dir.try_exists()? && !write {
         return f(&mut S::default());
     }
@@ -502,7 +502,7 @@ fn leased<S: Default + Serialize + serde::de::DeserializeOwned + storage::QueueS
 // pairing cannot be completed after the user has stopped the listener.
 pub(super) fn pause(home: &NoEndingHome) {
     personal::pause(home);
-    if !home.runtime_dir.join("remote/peers.json").is_file() {
+    if !home.remote_dir.join("peers.json").is_file() {
         return;
     }
     let _ = store(home, true, |s| {

@@ -169,11 +169,11 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
     assert!(a.inbox().is_empty());
     let job = b.outbound();
     assert!(!String::from_utf8_lossy(&job.body).contains("hello"));
-    let prior = std::fs::read(a.home.runtime_dir.join("remote/peers.json")).unwrap();
+    let prior = std::fs::read(a.home.remote_dir.join("peers.json")).unwrap();
     let (_, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
     assert!(fresh);
     // Simulate a crash after the SQLite commit, before queue publication.
-    std::fs::write(a.home.runtime_dir.join("remote/peers.json"), prior).unwrap();
+    std::fs::write(a.home.remote_dir.join("peers.json"), prior).unwrap();
     let (_, fresh) = incoming(&a.db, &a.home, HOST, &job.body).unwrap();
     assert!(!fresh);
     b.exchange(&a);
@@ -243,7 +243,7 @@ fn queued_bidirectional_delivery_read_and_no_local_authority() {
 fn queue_reopens_from_main_database_without_copying_letters_into_authorization_files() {
     let (a, b, _) = paired();
     let sent = b.send("durable outgoing body", false);
-    let file = std::fs::read_to_string(b.home.runtime_dir.join("remote/peers.json")).unwrap();
+    let file = std::fs::read_to_string(b.home.remote_dir.join("peers.json")).unwrap();
     assert!(!file.contains("durable outgoing body"));
     let file: Value = serde_json::from_str(&file).unwrap();
     assert!(file["links"][0].get("sent").is_none());
@@ -486,14 +486,11 @@ fn concurrent_writers_queue_limits_and_local_withdrawal() {
 #[cfg(target_os = "macos")]
 #[test]
 fn queued_mail_survives_vault_move_and_reopening() {
-    use crate::workspace::{
-        home::{migrate_data_root, BootstrapPointer, PendingMigration},
-        vault::mac,
-    };
+    use crate::workspace::home::{migrate_data_root, BootstrapPointer, PendingMigration};
     let (a, mut b, _) = paired();
     b.send("迁移", false);
     drop(b.db);
-    mac::migrate(&b.home).unwrap();
+    b.home.ensure_dirs().unwrap();
     let base = b._tmp.path().canonicalize().unwrap();
     let pointer_path = base.join("pointer.json");
     let to = base.join("new");
@@ -510,7 +507,7 @@ fn queued_mail_survives_vault_move_and_reopening() {
     })
     .unwrap();
     b.home = NoEndingHome::new(to.to_str().unwrap(), None).unwrap();
-    mac::migrate(&b.home).unwrap();
+    b.home.ensure_dirs().unwrap();
     b.db = Db::open(&b.home.db_path).unwrap();
     assert!(to.join("vault/remote/peers.json").is_file());
     assert_eq!(b.status(), "queued");
@@ -753,7 +750,7 @@ fn blocked_link_does_not_consume_another_links_round_or_address() {
 fn unreadable_store_cannot_be_silently_replaced_by_an_invite() {
     let a = Site::new("alpha");
     a.issue();
-    let path = a.home.runtime_dir.join("remote/peers.json");
+    let path = a.home.remote_dir.join("peers.json");
     let invite = || {
         edit(
             &a.db,

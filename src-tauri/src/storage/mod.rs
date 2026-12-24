@@ -134,21 +134,11 @@ pub(crate) fn isolated_ingest_root(conn: &Connection) -> Option<std::path::PathB
 pub(crate) fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Path> {
     let data = path.parent()?;
     if path.file_name()? != crate::workspace::home::DB_FILE_NAME
-        || data.file_name()? != crate::workspace::home::DATA_DIR_NAME
+        || !data.ends_with(crate::workspace::home::DATA_DIR_NAME)
     {
         return None;
     }
-    // SQLite may report the resolved path through data -> vault/data.
-    // Admission records intentionally remain under the stable Home.
-    let parent = data.parent()?;
-    let root = parent
-        .parent()
-        .filter(|base| {
-            parent.ends_with(crate::workspace::vault::NAME)
-                && crate::workspace::vault::physical(base, std::path::Path::new("data")) == data
-        })
-        .unwrap_or(parent);
-    Some(root)
+    data.parent()?.parent()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,8 +267,13 @@ impl Db {
             &path.with_extension("open.lock"),
             std::time::Duration::from_secs(5),
         )?;
-        crate::background::upgrade::database::admit(path)?;
-        let writer = Connection::open(path)?;
+        let trial = crate::background::upgrade::database::admit(path)?;
+        let writer = if trial {
+            // Never initialize an absent or empty upgrade target.
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        } else {
+            Connection::open(path)?
+        };
         // Connection-local settings first, then the format gate: nothing that
         // outlives the connection may touch the file until we know it is ours.
         // `journal_mode = WAL` is a header change, so it comes after the gate —
@@ -287,7 +282,12 @@ impl Db {
         // A reported delivery must survive a host crash along with its dedup key.
         writer.pragma_update(None, "synchronous", "FULL")?;
         writer.busy_timeout(std::time::Duration::from_secs(5))?;
-        Self::initialize_schema(&writer)?;
+        if trial {
+            schema::open_trial(&writer)?;
+        } else {
+            schema::open_or_create(&writer)?;
+        }
+        schema::reconcile_runtime_defaults(&writer)?;
         writer.pragma_update(None, "journal_mode", "WAL")?;
 
         // Opened only once the file is known to be ours.
@@ -336,13 +336,6 @@ impl Db {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
-    }
-
-    /// Validate/create/upgrade before enabling persistent connection settings.
-    /// Runtime defaults only reconcile environment-dependent registered sources.
-    fn initialize_schema(conn: &Connection) -> Result<()> {
-        schema::open_or_create(conn)?;
-        schema::reconcile_runtime_defaults(conn)
     }
 
     // Projects

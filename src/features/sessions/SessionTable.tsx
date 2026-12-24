@@ -108,10 +108,12 @@ export default function SessionCards({
   busy = false,
   onTerminalResume,
   navigate,
-  terminals: externalTerminals,
+  terminals: externalTerminals, sort, reverse,
 }: {
   sessions: SessionListItem[];
   linked?: LinkedItem[];
+  sort?: "recent" | "name";
+  reverse?: boolean;
   projectNameById: Map<string, string>;
   viewMode?: "cards" | "list";
   onOpen: (sessionId: string) => void;
@@ -127,16 +129,20 @@ export default function SessionCards({
   const [visibleCount, setVisibleCount] = useViewState("sessions.visibleCount", 100);
   // 「继续」按钮的可用性需要桌面端在场事实：读一次 agent 状态。
   const toolStatus = useToolStatus();
-  const { terminals: polledTerminals } = useSessionTerminals();
+  const { terminals: polledTerminals } = useSessionTerminals(!externalTerminals);
   const terminals = externalTerminals ?? polledTerminals;
   const count = sessions.length + (linked?.length ?? 0);
   const rows = useMemo(() => {
-    const local = sessions.slice(0, visibleCount).map(session => ({
-      session, project: projectCellFor(session, projectNameById), date: session.last_activity_at ?? session.started_at,
-    }));
-    if (!linked?.length) return local;
-    return [...local, ...linked].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, visibleCount);
-  }, [sessions, linked, visibleCount, projectNameById]);
+    const combined = [...sessions, ...(linked ?? [])];
+    const name = (row: SessionListItem | LinkedItem) => "route" in row ? row.title : sessionDisplayTitle(row.title);
+    const date = (row: SessionListItem | LinkedItem) => ("route" in row ? row.date : row.last_activity_at ?? row.started_at) ?? "";
+    if (sort || linked?.length) combined.sort((a, b) => sort === "name"
+      ? name(a).localeCompare(name(b), "zh-Hans") : date(b).localeCompare(date(a)));
+    if (reverse) combined.reverse();
+    return combined.slice(0, visibleCount).map(row => "route" in row ? row : {
+      session: row, project: projectCellFor(row, projectNameById), date: date(row),
+    });
+  }, [sessions, linked, visibleCount, projectNameById, sort, reverse]);
   const resumeStates = useTerminalResumeStates(rows.flatMap(row => "session" in row
     && !row.session.archived_at && resolveSessionContinueMode(row.session) === "terminal" ? [row.session.id] : []));
 

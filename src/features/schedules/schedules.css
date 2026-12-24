@@ -18,15 +18,6 @@
   flex-wrap: wrap;
   gap: var(--space-xs);
 }
-.schedule-template-source {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.schedule-template-actions { flex-wrap: wrap; }
-
 .schedule-timing-toggle { display: flex; align-items: center; gap: var(--space-sm); }
 
 .schedule-card-frequency {

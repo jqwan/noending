@@ -320,7 +320,7 @@ describe("ProjectDetail", () => {
     expect(guide.getByRole("textbox", { name: "AGENTS.md" })).toHaveProperty("value", "一份草稿");
   });
 
-  it("saves a user edit to AGENTS.md and restores it from an archive template after preview", async () => {
+  it("previews a guide and writes an edited copy only after explicit save", async () => {
     const detail = agentProject();
     const guide = "### 按验收清单工作";
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
@@ -346,16 +346,25 @@ describe("ProjectDetail", () => {
     await card.findByText("本地运行指南");
     expect(api.updateAgentProfile).toHaveBeenCalledWith("p1", "agents-hash", { file: "agents", content: "本地运行指南" });
 
-    fireEvent.click(card.getByRole("button", { name: "从模板恢复 AGENTS.md" }));
-    const restore = within(screen.getByRole("dialog", { name: "从模板恢复 AGENTS.md" }));
-    fireEvent.click(await restore.findByRole("button", { name: "智能体模板：选择模板" }));
-    expect(screen.queryByRole("option", { name: "未填写模板" })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: "验收模板" }));
-    expect(restore.getByRole("heading", { name: "按验收清单工作" })).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: "选择运行指南模板" }));
+    const picker = within(screen.getByRole("dialog", { name: "选择运行指南模板" }));
+    fireEvent.click(await picker.findByRole("radio", { name: "验收模板" }));
+    expect(picker.queryByRole("radio", { name: "未填写模板" })).toBeNull();
+    expect(picker.getByRole("heading", { name: "按验收清单工作" })).toBeTruthy();
     expect(card.getByText("本地运行指南")).toBeTruthy();
-    fireEvent.click(restore.getByRole("button", { name: "确认恢复" }));
-    await card.findByRole("heading", { name: "按验收清单工作" });
-    expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "agents-hash-next", { file: "agents", content: guide });
+    fireEvent.click(picker.getByRole("button", { name: "填入草稿" }));
+    const editor = card.getByRole("textbox", { name: "AGENTS.md" });
+    expect(editor).toHaveProperty("value", guide);
+    expect(api.updateAgentProfile).toHaveBeenCalledTimes(1);
+    fireEvent.change(editor, { target: { value: "### 新的验收清单" } });
+    fireEvent.click(card.getByRole("button", { name: "选择运行指南模板" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "验收模板" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(editor).toHaveProperty("value", "### 新的验收清单");
+    fireEvent.click(card.getByRole("button", { name: "保存修改" }));
+    await card.findByRole("heading", { name: "新的验收清单" });
+    expect(api.updateAgentProfile).toHaveBeenLastCalledWith("p1", "agents-hash-next", { file: "agents", content: "### 新的验收清单" });
   });
 
   it("repairs a missing archive through its properties card", async () => {

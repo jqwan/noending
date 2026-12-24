@@ -226,7 +226,7 @@
   font-weight: var(--weight-semibold);
 }
 
-/* 看板筛选卡片钉在滚动区顶部：页头已在滚动区之外，滚动条不再经过标题栏。 */
+/* 看板工具栏钉在滚动区顶部：页头已在滚动区之外，滚动条不再经过标题栏。 */
 .board-toolbar {
   position: sticky;
   top: 0;

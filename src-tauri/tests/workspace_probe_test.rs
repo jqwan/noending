@@ -78,8 +78,13 @@ fn probe_names_why_a_string_is_not_a_workspace_path() {
     assert!(probe.canonical_path.is_none());
     assert!(probe.project.is_none());
 
-    let probe =
-        probe_workspace_path(&db, &resolver, &policy, "/Users/tester/.noending/data").unwrap();
+    let probe = probe_workspace_path(
+        &db,
+        &resolver,
+        &policy,
+        "/Users/tester/.noending/vault/data",
+    )
+    .unwrap();
     assert_eq!(probe.status, ProbeStatus::Ok);
     assert!(probe.project.unwrap().id.is_none());
 
@@ -249,7 +254,7 @@ fn recent_paths_union_the_registry_with_session_cwd_history() {
     session(
         &db,
         "res",
-        "/Users/tester/.noending/data",
+        "/Users/tester/.noending/vault/data",
         "2026-06-02T00:00:00+00:00",
     );
 
@@ -257,7 +262,7 @@ fn recent_paths_union_the_registry_with_session_cwd_history() {
 
     let paths: Vec<&str> = recent.iter().map(|r| r.path.as_str()).collect();
     assert!(!paths.iter().any(|p| p.contains("relative")), "{paths:?}");
-    let data = canonical("/Users/tester/.noending/data");
+    let data = canonical("/Users/tester/.noending/vault/data");
     assert_eq!(recent[0].path, data);
     assert!(!recent[0].known);
 

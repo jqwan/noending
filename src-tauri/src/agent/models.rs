@@ -44,7 +44,7 @@ pub struct ProjectAgentDetail {
 #[serde(deny_unknown_fields)]
 pub struct AgentCreate {
     pub name: String,
-    pub template: Option<super::AgentTemplateVersion>,
+    pub agents: Option<String>,
 }
 
 #[derive(Deserialize)]

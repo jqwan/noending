@@ -6,13 +6,6 @@ use crate::workspace::{
 };
 use std::path::Path;
 
-// Only the old managed layout has a real vault/agents and the exact
-// agents -> vault/agents link. A CLI may open it before the desktop can take
-// exclusive Home access. Do not detach its live sessions during this window.
-fn pending_restore(root: &Path) -> bool {
-    crate::workspace::vault::physical(root, Path::new("agents")) == root.join("vault/agents")
-}
-
 fn vault_suffix(root: &Path, raw: &str) -> Option<std::path::PathBuf> {
     if !raw.contains("/vault/") {
         return None;
@@ -31,17 +24,13 @@ fn vault_suffix(root: &Path, raw: &str) -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn retired_agent_cwd(root: &Path, raw: &str) -> bool {
-    vault_suffix(root, raw).is_some() && !pending_restore(root)
+    vault_suffix(root, raw).is_some()
 }
 
 pub(super) fn observe(root: &Path, path: &str) -> Option<WorkspaceObservation> {
-    let tail = vault_suffix(root, path)?;
-    let (canonical_path, exists) = if pending_restore(root) {
-        let logical = root.join("agents").join(tail);
-        (logical.to_str()?.to_owned(), logical.is_dir())
-    } else {
-        (path.to_owned(), false)
-    };
+    vault_suffix(root, path)?;
+    let canonical_path = path.to_owned();
+    let exists = false;
     Some(WorkspaceObservation {
         path_id: path_identity(&canonical_path),
         exists,
@@ -244,109 +233,6 @@ mod tests {
             Some(registered)
         );
         assert!(!retired.exists());
-    }
-
-    #[test]
-    fn cli_waits_for_physical_restore_then_repairs_folded_and_secondary_paths() {
-        use crate::{
-            cli::service::Service,
-            storage::agent_profiles,
-            workspace::{vault::mac, WorkspaceAttaching},
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
-        home.ensure_dirs().unwrap();
-        mac::migrate(&home).unwrap();
-        let db = Db::open(&home.db_path).unwrap();
-        let id = uuid::Uuid::new_v4();
-        let archive = root.join("agents").join(id.to_string());
-        let former = root.join("vault/agents").join(id.to_string());
-        std::fs::create_dir_all(archive.join("personal")).unwrap();
-        let layer = WorkspaceLayer::new(&home);
-        let row = layer
-            .projection()
-            .ensure_path_outcome(&db.write(), archive.to_str().unwrap())
-            .unwrap()
-            .unwrap()
-            .path;
-        agent_profiles::register(&db.write(), id, &row).unwrap();
-        let secondary = former.join("personal");
-        let extra = store::insert_workspace_path_conn(
-            &db.write(),
-            secondary.to_str().unwrap(),
-            &row.project_id,
-        )
-        .unwrap();
-        let seed = |name, cwd: &Path, path: &str| {
-            db.upsert_logical_session_unchecked(
-                AgentTool::Codex,
-                name,
-                None,
-                cwd.to_str(),
-                Some(path),
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-            .0
-        };
-        let moved = seed("transition", &former, &row.id);
-        let nested = seed("nested", &secondary, &extra);
-        let original = seed("normal", &archive, &row.id);
-        drop(db);
-
-        // Reproduce the old managed layout in this disposable Home only.
-        std::fs::rename(root.join("agents"), root.join("vault/agents")).unwrap();
-        std::os::unix::fs::symlink("vault/agents", root.join("agents")).unwrap();
-        let cli = Service::open(home.clone()).unwrap();
-        assert!(mac::migrate(&home).is_err());
-        assert_eq!(agent::session_agent_id(&cli.db, &moved).unwrap(), Some(id));
-        assert_eq!(
-            cli.layer
-                .ensure_path(&cli.db.write(), former.to_str().unwrap())
-                .unwrap()
-                .as_ref(),
-            Some(&row.id)
-        );
-        assert_eq!(
-            cli.db
-                .get_session(&nested)
-                .unwrap()
-                .unwrap()
-                .project_id
-                .as_ref(),
-            Some(&row.project_id)
-        );
-        drop(cli);
-
-        mac::migrate(&home).unwrap();
-        let cli = Service::open(home.clone()).unwrap();
-        let db = &cli.db;
-        assert_eq!(agent::session_agent_id(db, &original).unwrap(), Some(id));
-        for session in [&moved, &nested] {
-            assert_eq!(agent::session_agent_id(db, session).unwrap(), None);
-            let project = db
-                .get_session(session)
-                .unwrap()
-                .unwrap()
-                .project_id
-                .unwrap();
-            assert_ne!(project, row.project_id);
-            assert!(agent_profiles::path_for_project(&db.read(), &project)
-                .unwrap()
-                .is_none());
-        }
-        assert!(!root.join("vault/agents").exists());
-        assert!(!retired_agent_cwd(
-            &root,
-            root.join("vault/agents-2/name").to_str().unwrap()
-        ));
-        assert!(!retired_agent_cwd(
-            &root,
-            root.join("other/vault/agents/name").to_str().unwrap()
-        ));
     }
 
     #[test]

@@ -3,15 +3,11 @@ use super::*;
 #[test]
 #[ignore = "requires NE_TEST_NODE pointing to an installed Node executable"]
 fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
-    use crate::{
-        agent,
-        workspace::{vault, wiring::WorkspaceLayer},
-    };
+    use crate::{agent, workspace::wiring::WorkspaceLayer};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = NoEndingHome::new(root.join("work").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    vault::mac::migrate(&home).unwrap();
     let db = Db::open(&home.db_path).unwrap();
     let layer = WorkspaceLayer::new(&home);
     let create = |name: &str| {
@@ -20,7 +16,7 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
             &home,
             &layer,
             agent::AgentCreate {
-                template: None,
+                agents: None,
                 name: name.into(),
             },
         )
@@ -33,6 +29,7 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
         .join(create("Peer").to_string())
         .join("AGENTS.md");
     assert!(peer.is_file() && home.db_path.is_file());
+    fs::write(home.remote_dir.join("devices.json"), b"{}").unwrap();
     let scope = FileScope::resolve(&db, &home, &own, None, true).unwrap();
     assert_eq!(scope.agent, Some(id));
     assert_eq!(scope.cwd, own);
@@ -58,7 +55,7 @@ denied(() => fs.readdirSync(require("node:path").dirname(__dirname)));
 denied(() => fs.lstatSync(vault));
 denied(() => fs.readdirSync(vault));
 denied(() => fs.writeFileSync(vault + '/new', 'blocked'));
-for (const file of [vault + '/.noending-v1', db, peer]) {
+for (const file of [vault + '/remote/devices.json', db, peer]) {
   denied(() => fs.lstatSync(file));
   denied(() => fs.readFileSync(file));
   denied(() => fs.openSync(file, 'r+'));
@@ -113,7 +110,6 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let root = tmp.path().canonicalize().unwrap();
         let mut home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
-        crate::workspace::vault::mac::migrate(&home).unwrap();
         let mut db = Arc::new(Db::open(&home.db_path).unwrap());
         let mut project = root.join("work");
         fs::create_dir(&project).unwrap();
@@ -156,7 +152,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                     &home,
                     &crate::workspace::wiring::WorkspaceLayer::new(&home),
                     crate::agent::AgentCreate {
-                        template: None,
+                        agents: None,
                         name: "Pi".into(),
                     },
                 )
@@ -444,9 +440,9 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             fs::create_dir_all(&staging).unwrap();
             fs::write(staging.join("file"), "private").unwrap();
             format!("printf edited > local.txt || exit 1; for f in {} {} {} {}; do if cat \"$f\" 2>/dev/null; then exit 1; fi; done; printf contained",
-                quote(root.join("noending/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("AGENTS.md")),quote(staging.join("file")))
+                quote(root.join("noending/vault/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("AGENTS.md")),quote(staging.join("file")))
         } else {
-            "printf edited > local.txt && cat ../unrelated && if cat ../noending/data/ordinary 2>/dev/null || cat ../noending/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
+            "printf edited > local.txt && cat ../unrelated && if cat ../noending/vault/data/ordinary 2>/dev/null || cat ../noending/vault/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
         };
         let result = request(json!({"type":"bash","command":probe}));
         assert_eq!(result["exitCode"], 0, "{result}");

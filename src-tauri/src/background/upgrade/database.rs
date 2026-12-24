@@ -53,7 +53,9 @@ fn read(path: &Path) -> Result<Option<Attempt>> {
 
 // Called under the existing database open lock. Unrelated CLI/MCP processes
 // must not migrate, write, or observe the tentative schema.
-pub(crate) fn admit(path: &Path) -> Result<()> {
+/// Only the matching, still uncommitted desktop trial may consume a
+/// build-time conversion. A launch argument by itself is not admission.
+pub(crate) fn admit(path: &Path) -> Result<bool> {
     if let Some(attempt) = read(path)? {
         if !attempt.helper.is_live() {
             // A dead helper can no longer roll anything back. Keep its backup
@@ -62,15 +64,16 @@ pub(crate) fn admit(path: &Path) -> Result<()> {
                 return Err(other("升级助手已退出，取消试启动"));
             }
             fs::remove_file(marker(path))?;
-            return Ok(());
+            return Ok(false);
         }
         if !attempt.matches() {
             return Err(other("工作区正在升级，请待后台就绪后重试。"));
         }
+        return Ok(!accepting());
     } else if trial() && !accepting() {
         return Err(other("工作区与升级记录不匹配，未打开数据库"));
     }
-    Ok(())
+    Ok(false)
 }
 
 impl Attempt {

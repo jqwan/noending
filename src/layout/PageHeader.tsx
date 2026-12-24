@@ -5,6 +5,7 @@ type HeaderProps = {
   back?: string;
   onBack?: () => void;
   title: string;
+  count?: string;
   icon?: ReactNode;
   sub?: ReactNode;
   navigation?: ReactNode;
@@ -45,13 +46,13 @@ export function PageHeaderHost({ children }: { children: ReactNode }) {
  * 而两者之间的空白仍是可拖的标题栏。
  */
 export default function PageHeader(props: HeaderProps) {
-  const { back, onBack, title, icon, sub, navigation, actions, children } = props;
+  const { back, onBack, title, count, icon, sub, navigation, actions, children } = props;
   const panel = useDetailPanel();
   const host = useContext(HeaderHostContext);
   const owner = useRef({}).current;
   useLayoutEffect(() => {
-    host?.publish({ owner, props: { title, icon, navigation, actions }, panel });
-  }, [host, owner, title, icon, navigation, actions, panel]);
+    host?.publish({ owner, props: { title, count, icon, navigation, actions }, panel });
+  }, [host, owner, title, count, icon, navigation, actions, panel]);
   useLayoutEffect(() => () => host?.remove(owner), [host, owner]);
   return <>
     {!host && <HeaderBar {...props} panel={panel} />}
@@ -61,7 +62,7 @@ export default function PageHeader(props: HeaderProps) {
   </>;
 }
 
-function HeaderBar({ title, icon, navigation, actions, panel }: HeaderProps & { panel: ReturnType<typeof useDetailPanel> }) {
+function HeaderBar({ title, count, icon, navigation, actions, panel }: HeaderProps & { panel: ReturnType<typeof useDetailPanel> }) {
   return (
     <div className={`page-head${panel ? " page-head-detail" : ""}`} data-tauri-drag-region="deep">
       <h1
@@ -71,6 +72,7 @@ function HeaderBar({ title, icon, navigation, actions, panel }: HeaderProps & { 
       >
         {icon && <span className="page-title-icon" aria-hidden="true">{icon}</span>}
         <span className="page-title-text">{title}</span>
+        {count && <span className="board-count" aria-hidden="true">{count}</span>}
       </h1>
       <div className="actions">
         {navigation && <div className="page-head-group page-head-navigation">{navigation}</div>}

@@ -47,28 +47,12 @@ pub async fn get_package_detail(
             return packages::detail(&inventory()?, &id);
         };
         let (db, home) = context(&app)?;
-        let exe = crate::cli::executable()?;
-        let mut entry = official::entry(&db, &home, agent, &exe)?;
-        let mut status = match official::inspect(&db, &home, agent, &exe) {
-            Ok(info) => info,
-            Err(e) => {
-                entry.error = Some(e.to_string());
-                return Ok(Some(packages::PackageDetail {
-                    entry,
-                    contents: Default::default(),
-                    root: None,
-                    official: None,
-                }));
-            }
-        };
-        if let Ok(auth) = app.state::<DesktopHost>().desktop_launch_status(agent) {
-            status.desktop = auth.supported;
-            status.connected = status.enabled && auth.connected;
-        }
-        if !status.current && entry.error.is_none() {
-            entry.error = Some("组件缺失或与当前应用不一致，请修复。".into())
-        }
-        Ok(Some(packages::detail_for_entry(&entry, Some(status))))
+        Ok(Some(official::detail(
+            &db,
+            &home,
+            agent,
+            &crate::cli::executable()?,
+        )?))
     })
     .await?
 }
@@ -120,7 +104,7 @@ pub async fn enable_package(
     id: String,
     revision: String,
 ) -> Result<packages::PackageOperationResult> {
-    change_package(app, id, revision, Some(true)).await
+    change_package(app, id, revision, true).await
 }
 
 #[tauri::command]
@@ -129,28 +113,19 @@ pub async fn disable_package(
     id: String,
     revision: String,
 ) -> Result<packages::PackageOperationResult> {
-    change_package(app, id, revision, Some(false)).await
-}
-
-#[tauri::command]
-pub async fn repair_official_package(
-    app: AppHandle,
-    id: String,
-    revision: String,
-) -> Result<packages::PackageOperationResult> {
-    change_package(app, id, revision, None).await
+    change_package(app, id, revision, false).await
 }
 
 async fn change_package(
     app: AppHandle,
     id: String,
     revision: String,
-    enable: Option<bool>,
+    enable: bool,
 ) -> Result<packages::PackageOperationResult> {
     super::run_on_blocking_worker(move || {
         if let Some(agent) = official::tool(&id) {
             let (db, home) = context(&app)?;
-            let mut result = official::change(
+            let mut result = official::set_enabled(
                 &db,
                 &home,
                 agent,
@@ -158,7 +133,7 @@ async fn change_package(
                 enable,
                 &crate::cli::executable()?,
             )?;
-            if official::enabled(&db, agent) {
+            if enable {
                 if let Err(e) = app.state::<DesktopHost>().repair_plugin_transport(agent) {
                     result.message = format!("内置组件已更新，桌面连接器未改变。{}", e.message);
                 }
@@ -170,12 +145,7 @@ async fn change_package(
             }
             return Ok(result);
         }
-        packages::set_enabled(
-            &inventory()?,
-            &id,
-            &revision,
-            enable.ok_or_else(|| other("仅可修复官方插件"))?,
-        )
+        packages::set_enabled(&inventory()?, &id, &revision, enable)
     })
     .await?
 }

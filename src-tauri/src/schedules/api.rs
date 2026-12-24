@@ -68,7 +68,7 @@ pub(crate) fn require_active(conn: &Connection, session: &str) -> CliResult<()> 
 
 fn get(conn: &Connection, session: &str, id: &str) -> CliResult<Schedule> {
     let mut q = conn.prepare(
-        "SELECT id,template_id,definition,next_at,last_at,last_result,finished
+        "SELECT id,definition,next_at,last_at,last_result,finished
          FROM session_schedules WHERE session_id=? AND id=?",
     )?;
     let mut rows = q.query(params![session, id])?;
@@ -185,19 +185,11 @@ fn execute(
     require_active(&tx, session)?;
     let now = Utc::now().timestamp();
     let id = match op {
-        Create(definition) => write_schedule(&tx, session, None, None, &definition, true, now)?,
+        Create(definition) => write_schedule(&tx, session, None, &definition, true, now)?,
         Update(p) => {
             let row = checked(&tx, session, &p.id, &p.revision)?;
             let enabled = row.next_at.is_some() || row.definition.frequency.is_none();
-            write_schedule(
-                &tx,
-                session,
-                Some(&p.id),
-                row.template_id.as_deref(),
-                &p.definition,
-                enabled,
-                now,
-            )?
+            write_schedule(&tx, session, Some(&p.id), &p.definition, enabled, now)?
         }
         Control(c) => {
             let row = checked(&tx, session, &c.id, &c.revision)?;

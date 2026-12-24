@@ -1,4 +1,5 @@
-import BoardToolbar from "../../components/BoardToolbar";
+import { useBoard, byName, byRecent } from "../../hooks/useBoard";
+import BoardToolbar, { boardCount } from "../../components/BoardToolbar";
 import { DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailList, DetailListRow, DetailSection } from "../../components/DetailSection";
 import CompactPath from "../../components/CompactPath";
@@ -6,7 +7,7 @@ import DialogActions from "../../components/DialogActions";
 import { useOperationState } from "../../hooks/useOperationState";
 import { useObjectMatches, ObjectSearchFeedback } from "../search/useObjectMatches";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useViewPreference, preferenceValues, useViewScroll } from "../../hooks/useViewState";
+import { useViewScroll, useViewPreference, preferenceValues } from "../../hooks/useViewState";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
@@ -21,7 +22,6 @@ import AgentToolIcon from "../../components/AgentToolIcon";
 import Icon from "../../components/Icon";
 import PageHeader from "../../layout/PageHeader";
 import { copyToClipboard, Modal, openPath, timeAgo } from "../../components/common";
-import CustomSelect from "../../components/CustomSelect";
 import { showToast } from "../../components/Toast";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
@@ -39,7 +39,6 @@ const ALL_TOOLS = Object.keys(AGENT_TOOL_LABELS) as AgentTool[];
 type OpenMethod = "terminal" | "desktop";
 
 type SurfaceMode = "tui" | "desktop";
-type ReadinessFilter = "all" | "ready" | "unready";
 type ToolSortKey = "recent" | "name" | "sessions";
 
 interface SessionFormat {
@@ -147,14 +146,12 @@ export default function AgentToolsView({
   const running = requestRunning || sync.busy || sync.checking;
   const [error, setError] = useState("");
   const [reingestTarget, setReingestTarget] = useState<IngestSource | null>(null);
-  const [surface, setSurface] = useViewPreference<SurfaceMode>("agents.surface", "tui", preferenceValues("tui", "desktop"));
-  const [readinessFilter, setReadinessFilter] = useViewPreference<ReadinessFilter>("agents.readiness", "all", preferenceValues("all", "ready", "unready"));
-  const [searchQuery, setSearchQuery] = useState("");
-  const [viewMode, setViewMode] = useViewPreference<"cards" | "list">("agents.viewMode", "cards", preferenceValues("cards", "list"));
+  const [surface, setSurface] = useViewPreference<SurfaceMode>("agent-tools.surface", "tui", preferenceValues("tui", "desktop"));
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>(() => agentToolsCache.sessionCounts ?? {});
   const [latestActivities, setLatestActivities] = useState<Partial<Record<AgentTool, string>>>(() => agentToolsCache.latestActivities ?? {});
-  const [sort, setSort] = useViewPreference<ToolSortKey>("agents.sort", "recent", preferenceValues("recent", "name", "sessions"));
-  const scrollRef = useViewScroll("agents.scroll", toolStatus !== null);
+  const board = useBoard("agent-tools", [byRecent, byName, { value: "sessions", label: "会话数", desc: true }], surface);
+  const { sort, query: searchQuery, viewMode, match, reverse } = board;
+  const scrollRef = useViewScroll("agent-tools.scroll." + surface, toolStatus !== null);
   const showSkeleton = useLoadingDelay(toolStatus === null);
 
   const clearMessages = () => setError("");
@@ -341,16 +338,12 @@ export default function AgentToolsView({
   }), [toolStatus, initialTool, surface]);
 
 
-  const candidates = useMemo(() => {
-    if (readinessFilter === "all") return surfaceCandidates;
-    return surfaceCandidates.filter((agent) => {
-      const entry = toolStatus?.[agent];
-      const isReady = surface === "tui"
-        ? Boolean(entry?.detected)
-        : Boolean(entry?.desktop_app_present);
-      return readinessFilter === "ready" ? isReady : !isReady;
-    });
-  }, [surfaceCandidates, readinessFilter, toolStatus, surface]);
+  const candidates = useMemo(() => surfaceCandidates.filter(agent => {
+    const entry = toolStatus?.[agent];
+    const installed = surface === "tui" ? entry?.detected : entry?.desktop_app_present;
+    const ready = installed && (surface === "desktop" || entry?.launch_enabled);
+    return match("installed", installed ? "yes" : "no") && match("ready", ready ? "yes" : "no");
+  }), [surfaceCandidates, match, toolStatus, surface]);
 
   const sorters: Record<ToolSortKey, (a: AgentTool, b: AgentTool) => number> = useMemo(() => ({
     recent: (a, b) => {
@@ -390,8 +383,9 @@ export default function AgentToolsView({
   }), [latestActivities, toolStatus, sessionCounts, surface]);
 
   const sortedCandidates = useMemo(() => {
-    return [...candidates].sort(sorters[sort]);
-  }, [candidates, sorters, sort]);
+    const ordered = [...candidates].sort(sorters[sort]);
+    return reverse ? ordered.reverse() : ordered;
+  }, [candidates, sorters, sort, reverse]);
 
   const search = useObjectMatches("agent_tool", initialTool ? "" : searchQuery, sortedCandidates, sortedCandidates);
   const visibleAgents = search.pending || search.error ? [] : sortedCandidates.filter(agent => !search.ids || search.ids.has(agent));
@@ -538,7 +532,7 @@ export default function AgentToolsView({
   return (
     <div className="main board-page agents-page">
       <PageHeader
-        title="运行工具" icon={<Icon name="agent" />}
+        title="运行工具" count={boardCount(toolStatus && !search.pending ? visibleAgents.length : undefined, surfaceCandidates.length, board.active)} icon={<Icon name="agent" />}
         navigation={<div className="settings-seg icon-seg" role="group" aria-label="运行工具运行界面">
               <button
                 className={surface === "tui" ? "on" : ""}
@@ -575,79 +569,11 @@ export default function AgentToolsView({
 
       <div className="board-scroll" ref={scrollRef}>
         {/* 顶部工具栏与筛选，使用 board-toolbar 固定吸顶 */}
-        <BoardToolbar searchLabel="搜索运行工具" placeholder="搜索运行工具…" query={searchQuery} onQueryChange={setSearchQuery} className="agents-board-toolbar">
-          <div className="toolbar ws-controls">
-            <div className="ws-controls-group">
-              <div className="ws-control">
-                <span className="muted small">状态</span>
-                <CustomSelect
-                  value={readinessFilter}
-                  onChange={(val) => setReadinessFilter(val as ReadinessFilter)}
-                  ariaLabel="状态"
-                  options={[
-                    { value: "all", label: "全部" },
-                    { value: "ready", label: "已就绪" },
-                    { value: "unready", label: "未就绪" },
-                  ]}
-                />
-              </div>
-
-              <div className="ws-control">
-                <span className="muted small">排序</span>
-                <CustomSelect
-                  value={sort}
-                  onChange={(val) => setSort(val as ToolSortKey)}
-                  ariaLabel="排序"
-                  options={[
-                    { value: "recent", label: "最近活动" },
-                    { value: "name", label: "名称" },
-                    { value: "sessions", label: "会话数" },
-                  ]}
-                />
-              </div>
-
-              {(searchQuery.trim() || readinessFilter !== "all") && (
-                <button
-                  className="btn small ghost"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setReadinessFilter("all");
-                  }}
-                >
-                  清除筛选
-                </button>
-              )}
-            </div>
-
-            <div className="ws-controls-meta">
-              <span className="muted small">
-                {(searchQuery.trim() || readinessFilter !== "all")
-                  ? `显示 ${visibleAgents.length} / 共 ${surfaceCandidates.length} 项`
-                  : `共 ${surfaceCandidates.length} 项`}
-              </span>
-              <div className="settings-seg icon-seg" role="group" aria-label="展示方式">
-                <button
-                  className={viewMode === "cards" ? "on" : ""}
-                  aria-pressed={viewMode === "cards"}
-                  aria-label="卡片视图"
-                  title="卡片视图"
-                  onClick={() => setViewMode("cards")}
-                >
-                  <Icon name="grid" />
-                </button>
-                <button
-                  className={viewMode === "list" ? "on" : ""}
-                  aria-pressed={viewMode === "list"}
-                  aria-label="列表视图"
-                  title="列表视图"
-                  onClick={() => setViewMode("list")}
-                >
-                  <Icon name="list" />
-                </button>
-              </div>
-            </div>
-          </div>
-
+        <BoardToolbar board={board} searchLabel="搜索运行工具" placeholder="搜索运行工具"
+          groups={[
+            { key: "installed", label: "安装状态", options: [{ value: "yes", label: "已安装" }, { value: "no", label: "未安装" }] },
+            { key: "ready", label: "可用状态", options: [{ value: "yes", label: "已就绪" }, { value: "no", label: "未就绪" }] },
+          ]}/>
           {(status || running) && (
             <div className="muted small agents-sync-status-strip" style={{ overflowWrap: "anywhere" }}>
               {running || !status?.finished_at ? (
@@ -664,7 +590,6 @@ export default function AgentToolsView({
               )}
             </div>
           )}
-        </BoardToolbar>
 
         <div className="agents-content">
           {error && (

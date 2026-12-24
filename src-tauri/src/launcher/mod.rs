@@ -619,23 +619,10 @@ fn compute_state_fingerprint_with_runtime(
         return Err(other("该 运行工具 已关闭用于新建会话"));
     }
     let archive_project = if mode == "new" {
-        let logical = workspace
-            .home_root
-            .as_deref()
-            .zip(resolution.cwd.as_deref())
-            .map(|(root, cwd)| {
-                crate::workspace::vault::logical(
-                    std::path::Path::new(root),
-                    std::path::Path::new(cwd),
-                )
-            });
         archive_launch_identity(
             db,
             workspace.home_root.as_deref(),
-            logical
-                .as_deref()
-                .and_then(std::path::Path::to_str)
-                .or(resolution.cwd.as_deref()),
+            resolution.cwd.as_deref(),
         )?
     } else {
         None

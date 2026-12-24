@@ -112,7 +112,7 @@ mod tests {
             &WorkspaceLayer::new(&home),
             agent::AgentCreate {
                 name: "Test".into(),
-                template: None,
+                agents: None,
             },
         )
         .unwrap();

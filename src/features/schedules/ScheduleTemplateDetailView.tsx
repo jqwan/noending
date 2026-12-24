@@ -7,17 +7,15 @@ import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout
 import { DetailContent, DetailFields, DetailIdentifiers, DetailLoading, DetailSection } from "../../components/DetailSection";
 import EmptyState from "../../components/EmptyState";
 import Icon from "../../components/Icon";
-import { showToast } from "../../components/Toast";
 import { useResourceRead } from "../../hooks/useResourceRead";
 import PageHeader from "../../layout/PageHeader";
 import type { ScheduleTemplate } from "../../types";
 import { ConfirmAction, frequencyLabel, frequencyOptions, ScheduleForm } from "./ScheduleForm";
-import { scheduleTemplates, sessionSchedules } from "./resources";
+import { scheduleTemplates } from "./resources";
 
-type Dialog = { mode: "edit" | "apply" | "delete"; template: ScheduleTemplate };
+type Dialog = { mode: "edit" | "delete"; template: ScheduleTemplate };
 const titles = {
   edit: "编辑指令模板",
-  apply: "同步到所有应用",
   delete: "删除指令模板",
 };
 
@@ -41,8 +39,6 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
           actions={template && <>
             <button type="button" className="btn ghost icon-button" aria-label={titles.edit} title={titles.edit}
               onClick={() => setDialog({ mode: "edit", template })}><Icon name="edit" /></button>
-            <button type="button" className="btn ghost icon-button" aria-label={titles.apply} title={titles.apply}
-              onClick={() => setDialog({ mode: "apply", template })}><Icon name="adopt" /></button>
             <button type="button" className="btn ghost icon-button danger" aria-label={titles.delete} title={titles.delete}
               onClick={() => setDialog({ mode: "delete", template })}><Icon name="trash" /></button>
           </>}
@@ -77,23 +73,13 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
                 updateCatalog((scheduleTemplates.get("catalog") ?? []).map(row => row.id === id ? { id, definition: updated } : row));
               })} />;
             }
-            const deleting = dialog.mode === "delete";
-            return <ConfirmAction busy={busy} onCancel={onCancel} label={deleting ? "确认删除模板" : "同步"} danger={deleting}
+            return <ConfirmAction busy={busy} onCancel={onCancel} label="确认删除模板" danger
               onConfirm={() => run(async () => {
-                if (deleting) {
-                  await api.deleteScheduleTemplate(id);
-                  sessionSchedules.clear();
-                  updateCatalog((scheduleTemplates.get("catalog") ?? []).filter(row => row.id !== id));
-                  invalidateTargets({ scheduleTemplateIds: [id], replacement: { view: "templates", tab: "schedule-templates" } });
-                } else {
-                  const count = await api.applyScheduleTemplate(id);
-                  sessionSchedules.clear();
-                  showToast(`已同步 ${count} 条指令`);
-                }
+                await api.deleteScheduleTemplate(id);
+                updateCatalog((scheduleTemplates.get("catalog") ?? []).filter(row => row.id !== id));
+                invalidateTargets({ scheduleTemplateIds: [id], replacement: { view: "templates", tab: "schedule-templates" } });
               })}>
-              {deleting
-                ? `删除「${definition.name}」？已添加到会话的指令会保留。`
-                : `用「${definition.name}」覆盖关联指令的名称、提示词和频率。已暂停的指令保持暂停。`}
+              删除「{definition.name}」？已添加到会话的指令会保留。
             </ConfirmAction>;
           }}
         </ActionDialog>}

@@ -1,22 +1,20 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
-import type { ScheduleTemplate, SessionSchedule } from "../../types";
+import type { ScheduleDefinition, SessionSchedule } from "../../types";
 import { ActionDialog, ReadFailure } from "../../components/ActionDialog";
-import { DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
-import { SearchField } from "../../components/BoardToolbar";
-import DialogActions from "../../components/DialogActions";
-import DialogChoice from "../../components/DialogChoice";
+import { DetailContent, DetailList, DetailListRow, DetailLoading, DetailSection } from "../../components/DetailSection";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
 import { useResourceRead } from "../../hooks/useResourceRead";
+import TemplatePicker from "../TemplatePicker";
 import { useTerminalResumeStates } from "../sessions/useTerminalResumeStates";
 import { ConfirmAction, frequencyLabel, IconAction, ScheduleForm, ScheduleTiming } from "./ScheduleForm";
 import { scheduleTemplates, sessionSchedules } from "./resources";
 
 type Edit =
   | { mode: "pick" }
-  | { mode: "edit"; task?: SessionSchedule; source?: ScheduleTemplate }
+  | { mode: "edit"; task?: SessionSchedule; draft?: ScheduleDefinition }
   | { mode: "delete"; task: SessionSchedule };
 
 export default function SessionSchedules({ sessionId }: { sessionId: string }) {
@@ -114,14 +112,14 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
       )}
     </DetailSection>
     {edit?.mode === "pick" && (
-      <TemplatePicker onClose={() => setEdit(null)} onPick={(source) => setEdit({ mode: "edit", source })} />
+      <ScheduleTemplatePicker onClose={() => setEdit(null)} onFill={draft => setEdit({ mode: "edit", draft })} />
     )}
     {edit?.mode === "edit" && (
       <ScheduleEditor
-        key={edit.task?.id ?? edit.source?.id ?? "new"}
+        key={edit.task?.id ?? "new"}
         sessionId={sessionId}
         task={tasks.value?.find(task => task.id === edit.task?.id) ?? edit.task}
-        source={edit.source}
+        draft={edit.draft}
         onClose={() => setEdit(null)}
         onSaved={refresh}
       />
@@ -138,135 +136,57 @@ export default function SessionSchedules({ sessionId }: { sessionId: string }) {
   </>);
 }
 
-function TemplatePicker({ onClose, onPick }: { onClose: () => void; onPick: (source: ScheduleTemplate) => void }) {
+function ScheduleTemplatePicker({ onClose, onFill }: {
+  onClose: () => void;
+  onFill: (draft: ScheduleDefinition) => void;
+}) {
   const { value, error, retry } = useResourceRead(scheduleTemplates, "catalog");
-  const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState("");
-  const group = useId();
-  const term = query.trim().toLocaleLowerCase();
-  const rows = value?.filter(({ definition }) => [definition.name, definition.description]
-    .some(field => field.toLocaleLowerCase().includes(term)));
-  const selected = rows?.find(row => row.id === selectedId);
-  return (
-    <ActionDialog title="从模板添加指令" onClose={onClose}>
-      {({ onCancel }) => (
-        <>
-          <div className="dialog-picker">
-            <SearchField label="搜索指令模板" placeholder="搜索模板名称或提示词" value={query}
-              onChange={setQuery} dialogAutoFocus />
-            {error && <ReadFailure message={error} retry={retry} />}
-            {!value && !error && <DetailLoading>正在读取模板…</DetailLoading>}
-            {rows?.length === 0 && <p className="detail-empty">
-              {term ? "没有匹配的模板。" : "可在「会话 → 指令模板」新建模板。"}
-            </p>}
-            {!!rows?.length && <div className="dialog-picker-list" role="radiogroup" aria-label="可用指令模板" tabIndex={0}>
-              {rows.map(row => <DialogChoice key={row.id} name={row.definition.name} type="radio"
-                group={group} icon="clock" checked={selectedId === row.id} onChange={() => setSelectedId(row.id)}
-                status={<span className="badge">{frequencyLabel(row.definition.frequency)}</span>}
-                description={row.definition.description} />)}
-            </div>}
-          </div>
-          <DialogActions>
-            <button type="button" className="btn" onClick={onCancel}>取消</button>
-            <button type="button" className="btn primary" disabled={!selected}
-              onClick={() => { if (selected) onPick(selected); }}>继续</button>
-          </DialogActions>
-        </>
-      )}
-    </ActionDialog>
-  );
+  return <TemplatePicker label="指令模板" icon="clock" error={error} retry={retry}
+    rows={value?.map(({ id, definition }) => ({
+      id, name: definition.name, content: definition.description,
+      summary: frequencyLabel(definition.frequency), draft: definition,
+    }))}
+    preview={definition => <DetailContent label="模板提示词内容">
+      {definition.frequency?.kind === "custom" && <p className="detail-description muted small">
+        {new Date(definition.frequency.start * 1000).toLocaleString()} · {definition.frequency.rule}
+      </p>}
+      <p className="detail-description">{definition.description}</p>
+    </DetailContent>}
+    onClose={onClose} onFill={onFill} />;
 }
 
-function ScheduleEditor({
-  sessionId,
-  task,
-  source,
-  onClose,
-  onSaved,
-}: {
+function ScheduleEditor({ sessionId, task, draft, onClose, onSaved }: {
   sessionId: string;
   task?: SessionSchedule;
-  source?: ScheduleTemplate;
+  draft?: ScheduleDefinition;
   onClose: () => void;
-  onSaved: () => Promise<SessionSchedule[] | undefined>;
+  onSaved: () => void;
 }) {
-  const templates = useResourceRead(scheduleTemplates, "catalog");
-  const original = source ?? templates.value?.find((t) => t.id === task?.template_id);
-  const [restored, setRestored] = useState(0);
-  const [templateAction, setTemplateAction] = useState<"publish" | "copy" | null>(null);
-  const actionTitle = templateAction === "copy" ? "另存为模板" : "更新来源模板";
-  return (<>
-    <ActionDialog title={task ? "编辑指令" : source ? "添加指令" : "新建指令"} onClose={onClose}>
-      {({ busy, onCancel, run }) => (
-        <ScheduleForm
-          key={restored}
-          initial={restored ? original?.definition : (task?.definition ?? source?.definition)}
-          saveLabel={source ? "添加到会话" : "保存"}
-          activeSchedule={!task || task.next_at !== null || task.definition.frequency == null}
-          busy={busy}
-          onCancel={onCancel}
-          onSave={(definition) =>
-            run(async () => {
-              await api.saveSessionSchedule(
-                sessionId,
-                task?.id ?? null,
-                definition,
-                original?.id ?? task?.template_id ?? null,
-              );
-              void onSaved();
-            })
-          }
-        >
-          {original && <p className="schedule-template-source muted small"><Icon name="file" />
-            <span>来源模板 · {original.definition.name}</span>
-          </p>}
-          {task && (
-            <div className="toolbar schedule-template-actions">
-              {original && (
-                <>
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={busy}
-                    onClick={() => setRestored((n) => n + 1)}
-                  >
-                    从模板恢复
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={busy}
-                    onClick={() => setTemplateAction("publish")}
-                  >
-                    更新来源模板
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="btn small"
-                disabled={busy}
-                onClick={() => setTemplateAction("copy")}
-              >
-                另存为模板
-              </button>
-            </div>
-          )}
-        </ScheduleForm>
-      )}
+  const [copy, setCopy] = useState<ScheduleDefinition | null>(null);
+  return <>
+    <ActionDialog title={task ? "编辑指令" : draft ? "添加指令" : "新建指令"} onClose={onClose}>
+      {({ busy, onCancel, run }) => <ScheduleForm
+        initial={task?.definition ?? draft}
+        saveLabel={draft ? "添加到会话" : "保存"}
+        activeSchedule={!task || task.next_at !== null || task.definition.frequency == null}
+        busy={busy}
+        onCancel={onCancel}
+        onSaveAsTemplate={task ? setCopy : undefined}
+        onSave={definition => run(async () => {
+          await api.saveSessionSchedule(sessionId, task?.id ?? null, definition);
+          onSaved();
+        })}
+      />}
     </ActionDialog>
-    {task && templateAction && <ActionDialog title={actionTitle} onClose={() => setTemplateAction(null)}>
-      {({ busy, onCancel, run }) => <ConfirmAction busy={busy} onCancel={onCancel} label={actionTitle}
-        onConfirm={() => run(async () => {
-          await api.publishSessionSchedule(sessionId, task.id, templateAction === "copy");
-          void scheduleTemplates.refresh("catalog").catch(templates.retry);
-          const updated = await onSaved();
-          showToast(templateAction === "copy" ? "已另存为模板" : "已更新来源模板");
-          if (!updated && templateAction === "copy") onClose();
-        })}>
-        {templateAction === "copy" ? "使用此指令已保存的内容新建模板，并关联到此指令。"
-          : "用此指令已保存的内容更新来源模板。其他会话可自行应用更新。"}
-      </ConfirmAction>}
+    {copy && <ActionDialog title="另存为模板" onClose={() => setCopy(null)}>
+      {({ busy, onCancel, run }) => <ScheduleForm initial={copy} busy={busy} onCancel={onCancel}
+        saveLabel="保存模板" onSave={definition => run(async () => {
+          const id = await api.saveScheduleTemplate(null, definition);
+          const catalog = scheduleTemplates.get("catalog");
+          if (catalog) scheduleTemplates.set("catalog", [{ id, definition }, ...catalog]);
+          void scheduleTemplates.refresh("catalog").catch(() => {});
+          showToast("已另存为模板");
+        })} />}
     </ActionDialog>}
-  </>);
+  </>;
 }

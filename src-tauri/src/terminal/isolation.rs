@@ -99,7 +99,7 @@ impl FileScope {
                     .strip_prefix(&home.root)
                     .or_else(|_| raw.strip_prefix(&home_root))
                 {
-                    if path != crate::workspace::vault::physical(&home_root, relative) {
+                    if path != home_root.join(relative) {
                         return None;
                     }
                 } else if path.starts_with(&home_root)
@@ -154,9 +154,9 @@ impl FileScope {
             None => registration.map(|agent| agent.id),
         };
         if home_root.join("vault").is_symlink() {
-            return Err(other("NoEnding 档案目录已重定向，无法安全启动。"));
+            return Err(other("NoEnding 内部目录已重定向，无法安全启动。"));
         }
-        let archives = crate::workspace::vault::physical(&home_root, Path::new("agents"));
+        let archives = home_root.join("agents");
         if archives
             .symlink_metadata()
             .is_ok_and(|meta| meta.is_symlink())
@@ -189,11 +189,9 @@ impl FileScope {
         for root in crate::workspace::home::relocation::protected_homes(home)? {
             if root != home_root {
                 for sub in [
-                    "vault",
                     "agents",
                     "teams",
-                    "role-templates",
-                    "data",
+                    "vault",
                     "runtime",
                     "terminal-state",
                     "mailbox-images",
@@ -204,15 +202,12 @@ impl FileScope {
             }
         }
         {
-            // During an interrupted migration both legacy and vault paths
-            // may be live. Protect both until every exchange is complete.
-            for part in ["vault", "teams", "role-templates", "runtime/remote"] {
+            // Protect the current internal roots, including remote credentials.
+            for part in ["vault", "teams"] {
                 excluded.insert(home_root.join(part));
             }
-            // Include the whole active data tree and its registered location,
-            // even if the directory has been relocated via a symlink.
+            excluded.insert(home.remote_dir.canonicalize()?);
             let data = home.data_dir.canonicalize()?;
-            excluded.insert(home_root.join(crate::workspace::home::DATA_DIR_NAME));
             excluded.insert(data.clone());
             // Keep the previous SQLite protection for a separately linked DB.
             let db_file = home.db_path.canonicalize()?;
@@ -507,27 +502,7 @@ mod tests {
                 rusqlite::params![id.to_string(), project, path_id]).unwrap();
         }
         drop(conn);
-        // A long-running stdio MCP keeps the old layout in use. Exercise
-        // the exact same sandbox checks before the next cold start.
-        #[cfg(target_os = "macos")]
-        {
-            let _mcp = home.acquire_access().unwrap();
-            assert!(crate::workspace::vault::mac::migrate(&home)
-                .unwrap()
-                .is_some());
-            assert!(!home.root.join("vault").exists());
-            let check_legacy = |cwd: &Path, allowed: bool| {
-                let scope = FileScope::resolve(&db, &home, cwd, None, true).unwrap();
-                macos::tests::check_project_files(&scope, &home, &other_archive, allowed, allowed);
-            };
-            check_legacy(&linked, false);
-            check_legacy(&archive, false);
-        }
         drop(db);
-        #[cfg(target_os = "macos")]
-        assert!(crate::workspace::vault::mac::migrate(&home)
-            .unwrap()
-            .is_none());
         let db = Db::open(&home.db_path).unwrap();
         let resolve = |cwd: &Path| FileScope::resolve(&db, &home, cwd, None, true).unwrap();
         // Never write test bytes to a live SQLite file: an O_RDWR open

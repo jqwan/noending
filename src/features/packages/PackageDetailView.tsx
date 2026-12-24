@@ -1,4 +1,4 @@
-import OfficialPlugin, { isOfficial } from "./OfficialPlugin";
+import PackageToggle, { togglePackage } from "./PackageToggle";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { DetailContent, DetailFields, DetailSection } from "../../components/DetailSection";
 import DialogActions from "../../components/DialogActions";
@@ -11,7 +11,7 @@ import { Field, Modal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import PageHeader from "../../layout/PageHeader";
 import { AGENT_TOOL_LABELS, type AgentTool, type PackageDetail } from "../../types";
-import { originLabel, shortVersion } from "./packagePresentation";
+import { isOfficial, originLabel, shortVersion } from "./packagePresentation";
 import { packageDetailCache } from "./packageDetailCache";
 import "./packages.css";
 
@@ -87,19 +87,10 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
     void api.openPath(path).catch(e => setError(String(e)));
   };
 
-  const userScope = entry?.scopes.find(scope => scope.scope === "user") ?? null;
-  const configurable = !!userScope && !!entry?.capabilities.toggle && !isOfficial(entry);
-
-  const toggle = (enable: boolean) => entry && operate("toggle", () =>
-    enable ? api.enablePackage(entry.id, entry.revision) : api.disablePackage(entry.id, entry.revision));
   return <DetailPanelProvider kind="package"><div className="main package-detail-page detail-page">
     <PageHeader title={entry?.name ?? initialTitle ?? "插件包"} icon={<Icon name="puzzle" />} actions={<>
-      {configurable && userScope && <button className={"btn ghost icon-button" + (userScope.state === "enabled" ? " is-on" : " is-off")}
-        title={userScope.state === "enabled" ? "用户级停用" : "用户级启用"}
-        aria-label={userScope.state === "enabled" ? "停用" : "启用"}
-        disabled={busy || loading}
-        onClick={() => toggle(userScope.state !== "enabled")}
-      ><Icon name="power" /></button>}
+      {entry && <PackageToggle entry={entry} disabled={busy || loading} small={false}
+        onToggle={() => void operate("toggle", () => togglePackage(entry))} />}
       {entry && entry.capabilities.uninstall && <button className="btn ghost icon-button danger" aria-label="卸载插件包" title="卸载插件包" disabled={busy || loading} onClick={() => setUninstalling(true)}><Icon name="trash" /></button>}
     </>} />
     {error && <Notice role="alert" >{error}</Notice>}
@@ -147,7 +138,6 @@ export default function PackageDetailView({ packageId, initialTitle, navigate }:
             : <p className="small muted">暂无描述。</p>}
           {entry.error && <Notice>{entry.error}</Notice>}
         </DetailSection>
-        {isOfficial(entry) && <OfficialPlugin key={entry.id} entry={entry} detail={detail ?? undefined} onChange={() => refresh(true)} />}
         {detail && <DetailSection sectionId="contents" label="包内内容" title={<><Icon name="folder" />包内内容</>}>
           {!detail.contents.skills.length && !detail.contents.mcp_files.length
             ? <p className="small muted">未识别到包内 Skill 或 MCP 配置。</p>

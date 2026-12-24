@@ -321,12 +321,11 @@ impl Boundary {
                 "",
                 "vault",
                 "agents",
-                "data",
                 "runtime",
                 "vault/agents",
                 "vault/data",
             ] {
-                let path = crate::workspace::vault::physical(root, Path::new(sub));
+                let path = root.join(sub);
                 if !path.try_exists()? {
                     continue;
                 }
@@ -406,19 +405,30 @@ impl Boundary {
             {
                 return Err(other("存储目录不是可以安全隔离的本地物理路径。"));
             }
-            for part in [".access", ".access/lock", "data", "data/noending.db"] {
-                let meta =
-                    crate::workspace::vault::physical(&path, Path::new(part)).symlink_metadata()?;
+            for part in [
+                ".access",
+                ".access/lock",
+                "vault",
+                "vault/data",
+                "vault/data/noending.db",
+            ] {
+                let meta = path.join(part).symlink_metadata()?;
                 if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                    || meta.is_dir() != matches!(part, ".access" | "data")
+                    || meta.is_dir() != matches!(part, ".access" | "vault" | "vault/data")
                 {
                     return Err(other("存储目录缺少可信的数据库或访问锁。"));
                 }
             }
             Ok(path)
         };
-        let vault = crate::workspace::vault::windows::validate(&active.root)?;
         let home = physical(&active.root)?;
+        let mut vault = ["vault", "vault/data", "vault/remote"]
+            .iter()
+            .map(|part| Lease::open(&home.join(part)))
+            .collect::<io::Result<Vec<_>>>()?;
+        if home.join("agents").try_exists()? {
+            vault.push(Lease::open(&home.join("agents"))?);
+        }
         let mut previous = Vec::new();
         for old in crate::workspace::home::relocation::protected_homes(active)? {
             let old = physical(&old)?;
@@ -1248,7 +1258,6 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     // disposable Home from the same physical root as the sandbox guard.
     let home = NoEndingHome::new(root.join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    crate::workspace::vault::windows::prepare(&home).unwrap();
     let _access = home.acquire_access().unwrap();
     let _db = crate::storage::Db::open(&home.db_path).unwrap();
     let acquire = || Boundary::acquire(&home, Some(&root));
@@ -1266,7 +1275,7 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
         super::windows_token::Job::start(
             &marker,
             &executable,
-            r"/d /c type home\data\codex-windows-desktop-mailbox.json >nul",
+            r"/d /c type home\vault\data\codex-windows-desktop-mailbox.json >nul",
             temp.path(),
         )
         .unwrap()
@@ -1281,7 +1290,7 @@ fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
         r"home\vault\data\codex-windows-desktop-mailbox.json",
         r"home\vault\unknown\secret",
         r"home\teams\secret",
-        r"home\runtime\remote\secret",
+        r"home\vault\remote\secret",
     ] {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
