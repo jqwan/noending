@@ -211,10 +211,14 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
 
   ui.rerender(view({}));
   log.getByText(/已投递.*待接单.*自动派工/);
+  expect(log.queryByText(/改派前/)).toBeNull();
   fireEvent.click(log.getByRole("button", { name: "核实原会话" }));
   expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: "worker" });
 
   const accepted = { accepted_at: "2026-12-21T10:30:00Z", attempt: 2 as const, issue: "执行会话离线" };
+  ui.rerender(view({ accepted_at: accepted.accepted_at }));
+  log.getByRole("button", { name: /第 1 轮，已接单/, expanded: true });
+  expect(log.queryByText(/改派前/)).toBeNull();
   ui.rerender(view(accepted));
   log.getByText(/已接单.*第 2 次尝试/);
   log.getByText("异常 · 执行会话离线");
@@ -226,6 +230,7 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   ui.rerender(view({ ...accepted, feedback: "replied" }));
   log.getByRole("button", {name:/第 1 轮，待验收/, expanded:true});
   log.getByText(/已投递 · 已回复/);
+  expect(log.queryByText(/改派前/)).toBeNull();
   screen.getByText(/由负责会话验收/);
   fireEvent.click(screen.getByRole("button", {name:"前往负责会话"}));
   expect(navigate).toHaveBeenLastCalledWith({view:"session",sessionId:"lead"});
@@ -266,6 +271,7 @@ it("surfaces an invalidated delivered round until its stop is verified", () => {
   fireEvent.click(screen.getByRole("button", { name: /须核实原执行已停止 · 验证同步 · 第 3 轮/ }));
   const dialog = within(screen.getByRole("region", { name: "事项详情" }).parentElement!);
   expect(dialog.getByText("已投递 · 已失效 · 须核实原执行已停止")).toBeTruthy();
+  expect(dialog.getByText("改派前请核实原执行已停止。")).toBeTruthy();
   expect(dialog.queryByText("历史轮次")).toBeNull();
   ui.rerender(view(true));
   expect(dialog.getByText("已投递 · 已失效 · 已核实停止")).toBeTruthy();

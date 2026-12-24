@@ -45,8 +45,6 @@ export function RoundEntry({ round, item, executor, action, reveal, defaultOpen 
     {needsStopCheck(round) && <div className="round-warning">改派前请核实原执行已停止。</div>}
     <div id={id} className="round-content" hidden={!open}>
       {detail !== state && <div className="round-delivery">{detail}</div>}
-      {round.active && round.delivery === "delivered" && !stopVerified(round) &&
-        <div className="round-warning">改派前请由负责会话核实原执行已停止。</div>}
       {round.delivery === "failed" && <div className="round-warning">请由负责会话核实后重新调度。</div>}
       {open && children}
     </div>
