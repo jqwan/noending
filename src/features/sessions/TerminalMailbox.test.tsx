@@ -104,9 +104,9 @@ it("restores mailbox history on return while a fresh read is pending", async () 
   expect(screen.getByRole("heading", { name: "信箱（1）" })).toBeTruthy();
   expect(screen.queryByText("正在读取信箱…")).toBeNull();
 });
-function mountComposer() {
+function mountComposer(onSubmitted?: (text: string) => void) {
   return render(<TerminalMessageComposer live terminalId="t" sessionId={notification.session_id}
-    notification={{ ...notification, managed: true }} refresh={vi.fn().mockResolvedValue(undefined)} />);
+    notification={{ ...notification, managed: true }} refresh={vi.fn().mockResolvedValue(undefined)} onSubmitted={onSubmitted} />);
 }
 
 it("sends the direct message draft with Enter and leaves newlines and IME confirmation to the input", async () => {
@@ -147,7 +147,7 @@ it("keeps a pending send locked across history and terminal remounts", async () 
   let complete!: () => void;
   vi.mocked(api.terminalSendMessage).mockImplementationOnce(() => new Promise<void>(done => { complete = done; }));
   const history = render(<TerminalMessageComposer live history terminalId="t" sessionId="self"
-    notification={notification} refresh={vi.fn().mockResolvedValue(undefined)} />);
+    notification={{ ...notification, managed: true }} refresh={vi.fn().mockResolvedValue(undefined)} />);
   fireEvent.change(screen.getByLabelText("发送消息"), { target: { value: "发一次" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   history.unmount();
@@ -161,12 +161,30 @@ it("keeps a pending send locked across history and terminal remounts", async () 
 
 it("preserves a direct-message draft on submission failure", async () => {
   vi.mocked(api.terminalSendMessage).mockRejectedValueOnce("终端尚未就绪");
-  mountComposer();
+  const onSubmitted = vi.fn();
+  mountComposer(onSubmitted);
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "待发送" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await screen.findByText("终端尚未就绪");
   expect(input).toHaveProperty("value", "待发送");
+  expect(onSubmitted).not.toHaveBeenCalled();
+});
+
+it("reports a successful history send only after the terminal accepts it", async () => {
+  let accept!: () => void;
+  vi.mocked(api.terminalSendMessage).mockImplementationOnce(() => new Promise<void>(done => { accept = done; }));
+  const onSubmitted = vi.fn();
+  render(<TerminalMessageComposer live history terminalId="t" sessionId="self" notification={{ ...notification, managed: true }}
+    refresh={vi.fn().mockResolvedValue(undefined)} onSubmitted={onSubmitted} />);
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "即时回显" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(onSubmitted).not.toHaveBeenCalled();
+  await act(async () => accept());
+  expect(onSubmitted).toHaveBeenCalledTimes(1);
+  expect(onSubmitted).toHaveBeenCalledWith("即时回显");
+  expect(input).toHaveProperty("value", "");
 });
 it("allows editing received unread content and requires a second inline delete action", async () => {
   mount(); await screen.findByText(message.body); fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
@@ -296,4 +314,15 @@ it("labels typed local and remote feedback without interpreting ordinary text", 
   expect(await screen.findAllByText("送验")).toHaveLength(1);
   expect(screen.getByText("受阻")).toBeTruthy();
   expect(screen.getByText("【送验】只是引用")).toBeTruthy();
+});
+
+it("keeps the chat draft without submitting over a manually controlled terminal", () => {
+  render(<TerminalMessageComposer live history terminalId="t" sessionId="self"
+    notification={{ ...notification, managed: false }} refresh={vi.fn()} />);
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "未提交的内容" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText(/手动接管/)).toBeTruthy();
+  expect(input).toHaveProperty("value", "未提交的内容");
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
 });

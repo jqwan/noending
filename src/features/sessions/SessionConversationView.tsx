@@ -19,6 +19,14 @@ import { api } from "../../api";
 import "./sessions.css";
 import { showToast } from "../../components/Toast";
 
+import { terminalForContinue } from "./continueDesktop";
+import { terminalDestination } from "./sessionNavigation";
+import { useSessionTerminals } from "./useSessionTerminals";
+import { useTerminalResumeStates } from "./useTerminalResumeStates";
+import { useTerminalActivitySeen } from "./useTerminalActivitySeen";
+import { capsOf } from "./sessionFormats";
+import { ChatActivity, useChatSync } from "./ChatActivity";
+import { reconcileEchoes, useChatTurn, type Echo } from "./useChatTurn";
 import HistoryComposer from "./HistoryComposer";
 import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
@@ -222,19 +230,76 @@ export default function SessionConversationView({
    *  全部消息数，remaining/分页才是骨架口径）。 */
   const reachesTail = messages.length > 0 && messages[messages.length - 1].ordinal >= tailOrdinal;
 
+  const { terminals } = useSessionTerminals();
+  const resume = useTerminalResumeStates([sessionId])[sessionId];
+  const terminal = terminalForContinue(sessionId, terminals.filter(t => t.session_id === sessionId && t.live));
+  const chat = session?.id === sessionId && !session.archived_at &&
+    (!!terminal || !!resume?.available && capsOf(session.agent, session.source_kind).terminal);
+  const activity = chat && terminal ? terminal.activity?.state ?? "unknown" : undefined;
+  const [pending, setPending] = useState<Echo[]>([]);
+  const [animateAfter, setAnimateAfter] = useState<number>();
+  const tail = reachesTail ? messages[messages.length - 1] : undefined;
+  const inProgress = activity === "working" || activity === "waiting";
+  const liveRows = useChatTurn(sessionId, chat && !includeIntermediates ? tail : undefined,
+    inProgress || (activity === "unknown" && animateAfter !== undefined), atLatest, generationRef.current);
+  const visible = useMemo(() => liveRows.length ? mergeMessages(messages, liveRows) : messages, [messages, liveRows]);
+  const questionTime = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; --i) {
+      if (messages[i].role === "user") return messages[i].ts;
+    }
+    return null;
+  }, [messages]);
+  useChatSync(sessionId, activity);
+  useTerminalActivitySeen(activity === "completed" && atLatest && reachesTail && tail?.role === "assistant" ? terminal : undefined);
+
+  const followRef = useRef(true);
+  const followReveal = useCallback(() => {
+    const node = scrollRef.current;
+    if (node && followRef.current) node.scrollTop = node.scrollHeight;
+  }, []);
+  useLayoutEffect(() => {
+    if (atLatest && (chat || pending.length)) followReveal();
+  }, [pending, liveRows.length, activity, atLatest, followReveal, chat]);
+
+  const renderedMessages = useRef(messages);
+  useLayoutEffect(() => { renderedMessages.current = messages; }, [messages]);
+  const submitted = (text: string) => {
+    // A slow acknowledgement can arrive after the corresponding user record.
+    const echo = { text, after: tailOrdinal, time: Date.now() };
+    const records = renderedMessages.current;
+    if (reconcileEchoes([echo], records).length) setPending(current => [...current, echo]);
+    if (!reachesTail && messages.length) jumpToLatest();
+    else setTailToken(token => token + 1);
+  };
+  const oldest = pending[0]?.time;
+  useEffect(() => {
+    if (oldest === undefined) return;
+    const timer = window.setTimeout(() => {
+      setPending(current => current.filter(p => p.time > oldest));
+    }, Math.max(0, oldest + 120000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [oldest]);
+
   /** 序号 → 投影序号：导航条靠它把「正在读的那一行」对到用户消息刻度上。
    *  已展开的中间回复也进这张表：读者读到中间回复上时，高亮的仍是那一轮的提问。 */
   const ordinalBySeq = useMemo(() => {
-    const map = new Map(messages.map((m) => [m.sequence, m.ordinal] as const));
+    const map = new Map(visible.map((m) => [m.sequence, m.ordinal] as const));
     for (const expansion of expansions.values()) {
       if (expansion.status !== "loaded") continue;
       for (const m of expansion.messages) map.set(m.sequence, m.ordinal);
     }
     return map;
-  }, [messages, expansions]);
+  }, [visible, expansions]);
 
   /** 页面内容整体替换（不触发「滚到底」）。 */
   const applyPage = useCallback((page: SessionMessageWindow) => {
+    setAnimateAfter(undefined);
+    if (generationRef.current !== page.generation) {
+      setExpansions(new Map());
+      setPending([]);
+    } else {
+      setPending(current => reconcileEchoes(current, page.messages));
+    }
     generationRef.current = page.generation;
     cursorRef.current = page.next_before_ordinal;
     setMessages(page.messages);
@@ -352,6 +417,7 @@ export default function SessionConversationView({
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
+    followRef.current = true;
     node.scrollTop = node.scrollHeight;
     setAtLatest(true);
   }, [tailToken]);
@@ -535,13 +601,12 @@ export default function SessionConversationView({
 
   // Metadata-only sync must leave the reading window alone. On new turns, merge
   // the visible tail (the former final reply may now be an intermediate one).
-  const lastSync = useRef<{ id: string; seq: number | null }>();
+  const lastSync = useRef<string>();
   useEffect(() => {
     if (!loaded || working || session?.id !== sessionId) return;
-    const seq = session.latest_message_seq;
-    const previous = lastSync.current;
-    if (!previous || previous.id !== sessionId || previous.seq === seq) {
-      lastSync.current = { id: sessionId, seq };
+    const stamp = [sessionId, session.fact_generation, session.latest_message_seq, session.source_tail_hash].join(":");
+    if (!lastSync.current || lastSync.current === stamp) {
+      lastSync.current = stamp;
       return;
     }
     let active = true;
@@ -550,22 +615,28 @@ export default function SessionConversationView({
       api.getSessionUserMessageMarks(sessionId),
     ]).then(([page, nextMarks]) => {
       if (!active) return;
-      lastSync.current = { id: sessionId, seq };
+      lastSync.current = stamp;
       setMarks(nextMarks);
       const follow = !messages.length || atLatestNow();
+      const newest = page.messages[page.messages.length - 1];
+      const reveal = chat && follow && !document.hidden && generationRef.current === page.generation &&
+        newest?.role === "assistant" && newest.ordinal > tailOrdinal ? tailOrdinal : undefined;
       const first = page.messages[0]?.ordinal;
       const last = messages[messages.length - 1]?.ordinal;
       if (generationRef.current !== page.generation || !first || !last || first > last + 1) {
-        if (follow) applyTail(page);
+        if (follow) { applyTail(page); setAnimateAfter(reveal); }
         else { setTailOrdinal(page.tail_ordinal); setAtLatest(false); }
         return;
       }
+      setAnimateAfter(reveal);
       setTailOrdinal(page.tail_ordinal);
-      setMessages(current => mergeMessages(current.filter(m => m.ordinal < first), page.messages));
+      setPending(current => reconcileEchoes(current, page.messages));
+      const cutoff = page.messages[0].turn?.boundary_ordinal;
+      setMessages(current => mergeMessages(current.filter(m => cutoff === undefined ? m.ordinal < first : m.ordinal <= cutoff), page.messages));
       if (follow) setTailToken(token => token + 1);
     }).catch(error => { if (active) console.error(error); });
     return () => { active = false; };
-  }, [loaded, working, sessionId, session, messages, pagingOptions, atLatestNow, applyTail]);
+  }, [loaded, working, sessionId, session, messages, pagingOptions, atLatestNow, applyTail, chat, tailOrdinal]);
 
   /** 展开/收起会就地改变内容高度：跟一次「在最新处」的判定，否则展开最尾的
    *  一轮后，跳到最新按钮的出现与否要等下一次滚动才对。首屏数据未到时跳过
@@ -587,7 +658,8 @@ export default function SessionConversationView({
   const onScroll = () => {
     const node = scrollRef.current;
     if (!node) return;
-    setAtLatest(atLatestNow());
+    followRef.current = atLatestNow();
+    setAtLatest(followRef.current);
     // 向下续读是往下方追加，不会挪动读者正看的内容，立刻取没有风险。
     const toBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
     if (toBottom <= LOAD_MORE_AT && !reachesTail) void loadNewer();
@@ -665,7 +737,7 @@ export default function SessionConversationView({
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
       {missingAnchor && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
       <div className="conversation-body">
-        <div className="conversation-scroll" ref={scrollRef} onScroll={onScroll}>
+        <div className="conversation-scroll" ref={scrollRef} tabIndex={0} aria-label={chat ? "会话聊天" : "会话历史"} onScroll={onScroll}>
           {cursor !== null && remaining > 0 && (
             <div className="conversation-more">
               <button className="btn small ghost" disabled={working} onClick={() => void loadOlder()}>
@@ -679,6 +751,8 @@ export default function SessionConversationView({
                 正在读取消息…
               </div>
             ) : null
+          ) : !messages.length && chat ? (
+            !pending.length && <div className="chat-empty muted">发送消息，继续这段对话</div>
           ) : messages.length === 0 ? (
             <div className="empty">
               还没有同步消息。
@@ -687,9 +761,9 @@ export default function SessionConversationView({
               </div>
             </div>
           ) : (
-            messages.map((m) => (
-              <Fragment key={m.sequence}>
-                {m.turn && (
+            visible.map((m) => (
+              <Fragment key={m.id}>
+                {m.turn && (m !== tail || liveRows.length < m.turn.count) && (
                   <TurnBlock
                     turn={m.turn}
                     finalTs={m.ts}
@@ -698,10 +772,16 @@ export default function SessionConversationView({
                     onToggle={() => toggleTurn(m)}
                   />
                 )}
-                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} highlighted={m.id === messageAnchor?.id} />
+                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} highlighted={m.id === messageAnchor?.id}
+                  chat={chat} animate={chat && animateAfter !== undefined && m.ordinal > animateAfter} onReveal={followReveal} />
               </Fragment>
             ))
           )}
+          {chat && (!messages.length || reachesTail) && pending.map(p => (
+            <div className="event is-user chat-pending" key={p.time}>
+              <div className="head">已提交 · 等待同步</div><div className="body">{p.text}</div>
+            </div>
+          ))}
           {includeIntermediates && messages.length > 0 && !reachesTail && (
             <div className="conversation-more">
               <button type="button" className="btn small ghost" disabled={working} onClick={() => void loadNewer()}>
@@ -725,7 +805,9 @@ export default function SessionConversationView({
           </button>
         )}
       </div>
-      {session?.id === sessionId && <HistoryComposer key={sessionId} session={session} />}
+      {chat && terminal && <ChatActivity terminal={terminal} since={reachesTail && !pending.length ? questionTime : null}
+        open={() => navigate(terminalDestination(terminal))} />}
+      {chat && <HistoryComposer key={sessionId} session={session} onSubmitted={submitted} />}
       </DetailLayout>
     </div></DetailPanelProvider>
   );
@@ -736,6 +818,23 @@ function scrollToSeq(node: HTMLDivElement | null, seq: number, margin: number) {
   const row = node?.querySelector<HTMLElement>(`[data-seq="${seq}"]`);
   if (!node || !row) return;
   node.scrollTop += flowTop(row, node) - margin;
+}
+
+export function TurnToggle({ turn, finalTs, open, onToggle }: {
+  turn: SessionTurnSummary; finalTs: string | null; open: boolean; onToggle: () => void;
+}) {
+  return (
+      <button
+        type="button"
+        className={`turn-toggle${open ? " open" : ""}`}
+        aria-expanded={open}
+        title={open ? "收起回复" : "展开回复"}
+        onClick={onToggle}
+      >
+        <Icon name="chevronRight" />
+        <span>{turnLabel(turn, finalTs)}</span>
+      </button>
+  );
 }
 
 /**
@@ -754,16 +853,7 @@ function TurnBlock({ turn, finalTs, expansion, agent, onToggle }: {
   const open = expansion !== undefined;
   return (
     <div className="turn-block">
-      <button
-        type="button"
-        className={`turn-toggle${open ? " open" : ""}`}
-        aria-expanded={open}
-        title={open ? "收起回复" : "展开回复"}
-        onClick={onToggle}
-      >
-        <Icon name="chevronRight" />
-        <span>{turnLabel(turn, finalTs)}</span>
-      </button>
+      <TurnToggle turn={turn} finalTs={finalTs} open={open} onToggle={onToggle} />
       {expansion?.status === "loaded" && (
         <div className="turn-body">
           {expansion.messages.map((m) => (

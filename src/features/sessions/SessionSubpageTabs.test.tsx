@@ -81,7 +81,7 @@ it("changes detail tabs without launching until the user selects an available te
   fireEvent.click(screen.getByRole("button", { name: "历史消息" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "session", sessionId: "s1", entry: "conversation", initialTitle: "Session", initialTool: "codex" });
   view.rerender(<SessionSubpageTabs {...props} entry="conversation" />);
-  expect(screen.getByRole("button", { name: "历史消息" }).getAttribute("aria-pressed")).toBe("true");
+  expect((await screen.findByRole("button", { name: "聊天" })).getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "会话详情" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "session", sessionId: "s1", initialTitle: "Session", initialTool: "codex" });
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();

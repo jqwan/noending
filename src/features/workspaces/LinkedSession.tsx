@@ -16,6 +16,9 @@ import { useIntent } from "../../mobile/intent";
 import type { Session } from "../../mobile/contracts";
 import type { AgentTool } from "../../types";
 import { SessionProperties } from "../sessions/SessionDetailPanel";
+import TerminalActivityIndicator from "../sessions/TerminalActivityIndicator";
+import { terminalActivityLabel } from "../sessions/terminalActivity";
+import { reconcileEchoes, type Echo } from "../sessions/useChatTurn";
 import SessionSearchButton from "../sessions/SessionSearchButton";
 import { SessionPageButtons } from "../sessions/SessionSubpageTabs";
 import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
@@ -73,7 +76,11 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const [revision, setRevision] = useState(0);
   const update = () => { setRevision(n => n + 1); source.refresh?.(); };
   const intents = useIntent(api, epoch, online, onError, update);
-  const { data, error } = useRead(() => api.session(id), epoch + revision, onError);
+  const { data, error } = useRead(async () => {
+    const current = await api.session(id);
+    if (current.id !== id) throw new Error("远程会话身份不匹配");
+    return current;
+  }, epoch + revision, onError);
   const listed = source.sessions.find(s => s.id === id);
   const session = data ? { ...listed, ...data } : listed;
   const title = sessionDisplayTitle(session?.title ?? target.title);
@@ -81,11 +88,28 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const open = (next: Destination) => navigate({ view: "linked", origin, target: next });
   const select = (entry: Destination["entry"]) => open({ kind: "session", id, title, entry });
   const [initial] = useState(() => memory.pages.get(id) ?? "conversation");
-  const preferred = target.messageAnchor ? "conversation" : target.entry ?? initial;
+  const capability = data ?? listed;
+  const chat = !!capability && !capability.archived_at && (capability.live || capability.can_resume === true);
+  const preferred = target.messageAnchor ? "conversation" : target.entry ?? (chat ? "conversation" : initial);
   const detail = preferred === "detail" || preferred === "mailbox";
   const page = detail ? "detail" : "conversation";
-  const disabled = !online || !data || !!error || !!session?.archived_at;
-  const resume = !!session?.can_resume && !session.live && !session.archived_at;
+  const disabled = !online || !data || !!error || !!session?.archived_at || memory.grant !== status?.device_id;
+  const [echoes, setEchoes] = useState<Echo[]>([]);
+  const sentAt = useRef<number>();
+  const request = intents.record;
+  useLayoutEffect(() => {
+    if (request?.action === "message" && request.target === id) {
+      sentAt.current = memory.readings.get(id)?.page.tail_ordinal ?? 0;
+    }
+  }, [request, memory, id]);
+  const oldest = echoes[0]?.time;
+  useEffect(() => {
+    if (oldest === undefined) return;
+    const timer = window.setTimeout(() => {
+      setEchoes(current => current.filter(e => e.time > oldest));
+    }, Math.max(0, oldest + 120000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [oldest]);
   useLayoutEffect(() => {
     if (memory.grant === status?.device_id && data) memory.pages.set(id, page);
   }, [memory, id, page, data, status?.device_id]);
@@ -98,24 +122,34 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
       showToast("原会话接续请求已确认");
     } else {
       const key = "message:" + completed.target;
-      if (memory.drafts.get(key) === memory.sent.get(key)) memory.drafts.delete(key);
+      const text = memory.sent.get(key);
+      if (text && completed.target === id) {
+        const history = memory.readings.get(id)?.page;
+        const echo = { text, after: sentAt.current ?? history?.tail_ordinal ?? 0, time: Date.now() };
+        // History can arrive before a delayed acknowledgement.
+        if (reconcileEchoes([echo], history?.messages ?? []).length) {
+          setEchoes(current => [...current, echo]);
+        }
+      }
+      if (memory.drafts.get(key) === text) memory.drafts.delete(key);
       memory.sent.delete(key);
-      showToast(completed.action === "message" ? "消息已提交" : "已保存至信箱");
+      showToast("消息已提交");
     }
     intents.dismissNotice();
   }, [completed]);
 
   const props = { id, api, epoch: epoch + revision, online, onError, memory, agent };
   const mailbox = <LinkedMailbox {...props} source={source} intents={intents} disabled={disabled} open={open} />;
-  const showComposer = session && !session.archived_at && !detail && (session.live || resume);
-  function startResume() {
-    if (resume && !disabled) intents.start(id, "resume");
-  }
+  const sending = request?.target === id && intents.phase === "sending";
+  const waiting = session?.live && session.activity?.state === "waiting";
+  const activity = sending ? session?.live ? "正在发送…" : "正在接续并发送…"
+    : !session?.live ? "发送时自动接续原会话"
+    : waiting ? "需要在会话所在电脑确认" : terminalActivityLabel(session);
   return <DetailPanelProvider kind="session" temporaryDrawer>
     <div className="main fill detail-page">
       <PageHeader title={title} icon={agent ? <AgentToolIcon agent={agent} size={18} /> : <Icon name="chat" />}
         navigation={<div className="session-navigation">
-          <SessionPageButtons page={page} onConversation={() => select("conversation")} onDetail={() => select("detail")} />
+          <SessionPageButtons chat={chat} page={page} onConversation={() => select("conversation")} onDetail={() => select("detail")} />
         </div>}
         actions={<>
           <DeviceMark {...source} />
@@ -133,10 +167,17 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         {error && online && <Notice>{error} <button className="btn small ghost" onClick={update}>重试</button></Notice>}
         <OperationStatus intents={intents} online={online} />
         {detail ? mailbox
-          : <LinkedConversation {...props} anchor={target.messageAnchor} />}
-        {showComposer && <LinkedComposer source={source} id={id} intents={intents}
-          resume={resume ? { start: startResume, busy: disabled || !!intents.record } : undefined}
-          disabled={disabled || !session.live || session.activity?.state === "waiting"} />}
+          : <LinkedConversation {...props} anchor={target.messageAnchor} chat={chat} echoes={echoes}
+            settled={online && (!session?.live || ["completed", "idle"].includes(session.activity?.state ?? ""))}
+            onHistory={(messages, rewritten) => setEchoes(current => rewritten ? [] :
+              current.length ? reconcileEchoes(current, messages) : current)} />}
+        {!detail && chat && session && <>
+          {online && !error && <div className="chat-activity small muted">
+            {session.live && <span aria-hidden="true"><TerminalActivityIndicator terminal={session} /></span>}
+            <span role="status">{activity}</span>
+          </div>}
+          <LinkedComposer source={source} id={id} intents={intents} disabled={disabled || !!waiting} />
+        </>}
       </DetailLayout>
     </div>
   </DetailPanelProvider>;

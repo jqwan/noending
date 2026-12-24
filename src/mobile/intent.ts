@@ -84,11 +84,12 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
       }
     } finally { busy.current = false; }
   }
-  function start(target: string, action: IntentRecord["action"], text?: string, delivery: TerminalMessageDelivery = "queue") {
+  function start(target: string, action: IntentRecord["action"], text?: string, delivery: TerminalMessageDelivery = "queue", resumeIfNeeded = false) {
     if (latest.current || busy.current || !authorized.current) return false;
     if (!globalThis.crypto?.randomUUID) { setNotice("安全连接不可用，无法创建请求。请使用私有 HTTPS 地址。"); return false; }
     const base = { request_id: crypto.randomUUID(), kind: "session" as const, target };
     const current: IntentRecord = action === "message" ? { ...base, action, delivery } : { ...base, action };
+    if (current.action === "message" && resumeIfNeeded) current.resume_if_needed = true;
     body.current = text; setRetryable(action === "resume" || text !== undefined);
     latest.current = current; store(key, current); setRecord(current);
     void post(current);

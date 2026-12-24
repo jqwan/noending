@@ -112,7 +112,8 @@ export default function SessionSubpageTabs({ sessionId, entry, terminalId, termi
       : (current + (e.key === "ArrowDown" ? 1 : current < 0 ? 0 : -1) + items.length) % items.length;
     items[next].focus();
   }}>
-    <SessionPageButtons page={terminalId ? "terminal" : entry === "conversation" ? "conversation" : "detail"}
+    <SessionPageButtons chat={!!sessionId && !archived && (peers.some(t => t.live) || !!agent && capsOf(agent, sourceKind).terminal && !!resumeStates[sessionId]?.available)}
+      page={terminalId ? "terminal" : entry === "conversation" ? "conversation" : "detail"}
       disabled={!sessionId} onConversation={() => sessionId && navigate({ view: "session", sessionId, entry: "conversation", initialTitle: title, initialTool: agent })}
       onDetail={() => sessionId && navigate({ view: "session", sessionId, initialTitle: title, initialTool: agent })}
       terminal={canTerminal ? {
@@ -137,7 +138,8 @@ export default function SessionSubpageTabs({ sessionId, entry, terminalId, termi
 }
 
 /** A remote session supplies its own actions and never consults the local PTY registry. */
-export function SessionPageButtons({ page, disabled, onConversation, onDetail, terminal, children }: {
+export function SessionPageButtons({ page, chat, disabled, onConversation, onDetail, terminal, children }: {
+  chat?: boolean;
   page: "conversation" | "detail" | "terminal";
   disabled?: boolean;
   onConversation: () => void;
@@ -147,7 +149,7 @@ export function SessionPageButtons({ page, disabled, onConversation, onDetail, t
 }) {
   return <div className="settings-seg icon-seg" role="group" aria-label="会话子页">
     <button className={page === "conversation" ? "on" : ""} aria-pressed={page === "conversation"}
-      aria-label="历史消息" title="历史消息" disabled={disabled} onClick={onConversation}><Icon name="chatLines" /></button>
+      aria-label={chat ? "聊天" : "历史消息"} title={chat ? "聊天" : "历史消息"} disabled={disabled} onClick={onConversation}><Icon name="chatLines" /></button>
     <button className={page === "detail" ? "on" : ""} aria-pressed={page === "detail"}
       aria-label="会话详情" title="会话详情" disabled={disabled} onClick={onDetail}><Icon name="info" /></button>
     {terminal && <button className={`${page === "terminal" ? "on " : ""}${terminal.connecting ? "terminal-connecting" : terminal.live === true ? "terminal-running" : terminal.live === false ? "terminal-exited" : ""}`}

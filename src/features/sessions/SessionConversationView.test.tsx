@@ -1,5 +1,6 @@
+import { reconcileEchoes } from "./useChatTurn";
 import { detail, session as makeSession } from "./sessionFixtures";
-import { notifyDataChanged } from "../../app/routes";
+import { EVT_TERMINAL_ACTIVITY, notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     terminalNotifications: vi.fn(),
-    terminalSendMessage: vi.fn(),
+    terminalSendMessage: vi.fn(), historySendMessage: vi.fn(), refreshSession: vi.fn(), terminalActivitySeen: vi.fn(),
     launchEmbeddedResume: vi.fn(),
     terminalList: vi.fn().mockResolvedValue([]),
     getToolStatus: vi.fn().mockResolvedValue({}),
@@ -145,36 +146,88 @@ async function renderConversation(marks: SessionMessageMark[] = []) {
   return view.container;
 }
 
-it("resumes in history with the same draft and sends only to the verified live session", async () => {
+it("resumes and sends once, then reconciles the echo and reuses the verified terminal", async () => {
   vi.mocked(api.getSessionMessages).mockResolvedValue(page());
   const row = { terminal_id: "pty", session_id: "me", identity_revision: 9, live: true, agent: "codex" as const,
     cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "当前会话" };
-  vi.mocked(api.launchEmbeddedResume).mockImplementation(async () => {
+  vi.mocked(api.historySendMessage).mockImplementation(async () => {
     vi.mocked(api.terminalList).mockResolvedValue([row]);
-    return { terminal_id: "pty" } as Awaited<ReturnType<typeof api.launchEmbeddedResume>>;
+    return "pty";
   });
   vi.mocked(api.terminalNotifications).mockResolvedValue({
-    ...row, writing: false, managed: false, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
+    ...row, writing: false, managed: true, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
   });
   await renderConversation();
   const draft = await screen.findByRole("textbox", { name: "发送消息" });
   fireEvent.change(draft, { target: { value: "请继续" } });
-  fireEvent.click(screen.getByRole("button", { name: "接续会话" }));
-  const send = await screen.findByRole("button", { name: "发送" });
-  await waitFor(() => expect(send).toHaveProperty("disabled", false));
+  fireEvent.keyDown(draft, { key: "Enter", isComposing: true });
+  expect(api.historySendMessage).not.toHaveBeenCalled();
+  fireEvent.keyDown(draft, { key: "Enter" });
+  await screen.findByText("请继续");
+  expect(api.historySendMessage).toHaveBeenCalledWith("me", "请继续");
+  expect(api.historySendMessage).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(api.terminalNotifications).toHaveBeenCalled());
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
   const input = screen.getByRole("textbox", { name: "发送消息" });
-  expect(input).toHaveProperty("value", "请继续");
+  expect(input).toHaveProperty("value", "");
+  fireEvent.change(input, { target: { value: "补充" } });
   fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() => expect(input).toHaveProperty("value", ""));
-  expect(api.terminalSendMessage).toHaveBeenCalledWith("pty", 9, "请继续", "steer");
+  expect(api.terminalSendMessage).toHaveBeenCalledWith("pty", 9, "补充", "steer");
   expect(api.terminalSendMessage).toHaveBeenCalledTimes(1);
   vi.mocked(api.getSessionDetail).mockResolvedValue(detail({ ...session("me"), latest_message_seq: 4 }));
   vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(1, "user", "请继续"), message(2, "assistant", "新回复")], total: 2, tail_ordinal: 2 }));
   act(() => notifyDataChanged([]));
-  await screen.findByText("新回复");
+  await screen.findByRole("button", { name: "新回复" });
+  expect(screen.getAllByText("请继续")).toHaveLength(1);
+  expect(screen.getAllByText("补充")).toHaveLength(1);
   expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(input);
+});
+
+it("streams only fresh replies and keeps the current turn expanded until completion", async () => {
+  const term = { terminal_id: "chat", session_id: "me", identity_revision: 1, live: true, agent: "codex" as const,
+    cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "当前会话",
+    activity: { state: "working" as const, revision: 1, unread: false } };
+  vi.mocked(api.terminalList).mockResolvedValue([term]);
+  vi.mocked(api.terminalNotifications).mockResolvedValue({
+    ...term, writing: false, managed: true, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
+  });
+  const user = message(1, "user", "请处理");
+  const first = message(2, "assistant", "进度一");
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [user, first], total: 2, tail_ordinal: 2 }));
+  const container = await renderConversation();
+  await screen.findByText("正在处理");
+  expect(screen.queryByRole("button", { name: "立即显示完整消息" })).toBeNull();
+  const text = "新的进度".repeat(100);
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail({ ...session("me"), latest_message_seq: 3 }));
+  const next = message(3, "assistant", text, { turn: { boundary_ordinal: 1, boundary_ts: null, count: 1 } });
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [user, next], tail_ordinal: 3, total: 3 }));
+  act(() => notifyDataChanged([]));
+  const skip = await screen.findByRole("button", { name: "立即显示完整消息" });
+  expect(screen.getByText("进度一")).toBeTruthy();
+  expect(screen.queryByText("1 条中间回复")).toBeNull();
+  fireEvent.click(skip);
+  expect(skip.textContent).toBe(text);
+  vi.mocked(api.terminalList).mockResolvedValue([{ ...term, activity: { state: "completed", revision: 2, unread: false } }]);
+  act(() => { window.dispatchEvent(new CustomEvent(EVT_TERMINAL_ACTIVITY)); });
+  await screen.findByText("1 条中间回复");
+  expect(screen.queryByText("进度一")).toBeNull();
+  expect(container.querySelector('[data-seq="3"] .body')).toBe(skip);
+});
+
+it.each(["archived", "desktop", "unavailable"])("keeps %s sessions read-only", async kind => {
+  const row = session("me");
+  if (kind === "archived") row.archived_at = "2026-12-24";
+  if (kind === "desktop") row.agent = "dsh";
+  if (kind === "unavailable") vi.mocked(api.getSessionTerminalStates).mockResolvedValue({ me: { available: false, reason: "不可用" } });
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail(row));
+  vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(1, "user", "可阅读")], tail_ordinal: 1, total: 1 }));
+  render(<SessionConversationView sessionId="me" navigate={vi.fn()} />);
+  await screen.findByText("可阅读");
+  expect(screen.getByRole("button", { name: "历史消息" })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
 });
 
 it("shares sidebar visibility and width with the session detail page while retaining the reader's messages", async () => {
@@ -659,6 +712,31 @@ it("does not flash empty state while messages are still loading, and shows empty
   });
 
   // Now that it has genuinely loaded with 0 messages, empty state appears
-  await screen.findByText(/还没有同步消息/);
+  await screen.findByText(/发送消息，继续这段对话/);
 });
 
+
+it("does not replay a burst or follow it while the reader is reviewing earlier messages", async () => {
+  const text = "阅读中的消息";
+  const question = message(1, "user", text);
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [question], total: 1, tail_ordinal: 1 }));
+  const container = await renderConversation();
+  const scroll = sizeScroller(container, 3000, 400, 1000);
+  fireEvent.scroll(scroll);
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail({ ...session("me"), latest_message_seq: 4 }));
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [question, message(2, "assistant", "批量回复".repeat(200))], total: 2, tail_ordinal: 2 }));
+  act(() => notifyDataChanged([]));
+  await waitFor(() => expect(container.querySelector('[data-seq="2"] .body')?.textContent).toContain("批量回复"));
+  expect(screen.queryByRole("button", { name: "立即显示完整消息" })).toBeNull();
+  expect(scroll.scrollTop).toBe(1000);
+  expect(screen.getByRole("button", { name: "跳到最新" })).toBeTruthy();
+});
+
+it("reconciles identical queued messages once per new native record, even with overlapping updates", () => {
+  const first = { text: "继续", time: 1, after: 4 };
+  const second = { ...first, time: 2 };
+  const page = [message(4, "user", first.text), message(5, "assistant", first.text), message(6, "user", first.text)];
+  const pending = reconcileEchoes([first, second], page);
+  expect(reconcileEchoes(pending, page)).toEqual([{ ...second, after: 6 }]);
+  expect(reconcileEchoes(pending, [...page, message(7, "user", first.text)])).toEqual([]);
+});

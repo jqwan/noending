@@ -69,6 +69,15 @@ impl TerminalRegistry {
     }
 }
 
+/// Keep a pasted image with the session draft. No PTY or launch is needed.
+pub(crate) fn cache_for_chat(
+    home: &crate::workspace::home::NoEndingHome,
+    session: &str,
+    image: ClipboardImage,
+) -> Result<String, DeliveryError> {
+    persist(home, session, cache_image_file(image)?)
+}
+
 fn persist(
     home: &crate::workspace::home::NoEndingHome,
     session: &str,

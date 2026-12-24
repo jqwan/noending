@@ -333,17 +333,22 @@ it("removes the directory and session panel when detail verification detects rev
   expect(screen.queryByText("历史 " + alpha)).toBeNull();
 });
 
-it("keeps the desktop history and mailbox separate, and resumes old peers without requiring raw control", async () => {
+it("sends to a resumable peer once and keeps the mailbox separate without remote terminal control", async () => {
   const { a, b } = setup("local", true);
   a.session.live = false;
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "接续后发送" } });
-  fireEvent.click(button("接续会话"));
-  await screen.findByRole("button", { name: "发送" });
+  expect(button("聊天").getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("button", { name: "接续会话" })).toBeNull();
+  expect(a.call.mock.calls.some(([, body]) => !!body)).toBe(false);
+  fireEvent.click(button("发送"));
+  await screen.findByText(/回执丢失/);
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "接续后发送");
-  expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
-  expect(a.call).toHaveBeenCalledWith("/sessions/same/resume", expect.anything(), "device1");
+  expect(a.call.mock.calls.filter(([, body]) => !!body)).toEqual([
+    ["/sessions/same/terminal-message", { request_id: expect.any(String), body: "接续后发送",
+      delivery: "queue", resume_if_needed: true }, "device1"],
+  ]);
   expect(screen.queryByRole("button", { name: /终端/ })).toBeNull();
   fireEvent.click(button("会话详情"));
   fireEvent.click(await screen.findByRole("button", { name: "查看来信：信件预览" }));
@@ -354,7 +359,7 @@ it("keeps the desktop history and mailbox separate, and resumes old peers withou
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭弹窗" }));
   expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
   expect(b.call.mock.calls.every(([,body]) => !body)).toBe(true);
-  fireEvent.click(button("历史消息"));
+  fireEvent.click(button("聊天"));
   await screen.findByText("历史 " + alpha);
 });
 
@@ -368,12 +373,12 @@ it("ignores legacy control grants and keeps draft and delivery mode across histo
   fireEvent.click(button("发送模式：排队发送"));
   expect(screen.queryByRole("button", { name: /终端/ })).toBeNull();
   fireEvent.click(button("会话详情"));
-  fireEvent.click(button("历史消息"));
+  fireEvent.click(button("聊天"));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "从历史继续");
   expect(button("发送模式：立即插队")).toBeTruthy();
   fireEvent.click(button("发送"));
   await waitFor(() => expect(a.call.mock.calls.filter(([, body]) => !!body)).toEqual([
-    ["/sessions/same/terminal-message", expect.objectContaining({ body: "从历史继续", delivery: "steer" }), "device1"],
+    ["/sessions/same/terminal-message", expect.objectContaining({ body: "从历史继续", delivery: "steer", resume_if_needed: true }), "device1"],
   ]));
 });
 
@@ -419,4 +424,25 @@ it.each([401, 403])("clears the grant on explicit %i even when the next status c
   act(() => window.dispatchEvent(new Event("online")));
   await screen.findByText("历史 " + alpha);
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
+});
+
+it("keeps the remote turn visible until the tool confirms completion", async () => {
+  const { a } = setup("local", true, [alpha]);
+  Object.assign(a.session, { activity: { state: "working", revision: 1, unread: false } });
+  const original = a.call.getMockImplementation()!;
+  a.call.mockImplementation(async (path, body, device) => path.includes("/messages?") ? {
+    generation: 1, total: 3, tail_ordinal: 3, remaining: 0, messages: [
+    { ordinal: 1, id: "q", role: "user", content: "开始", ts: null },
+    { ordinal: 2, id: "p", role: "assistant", content: "处理中间步骤", ts: null },
+    { ordinal: 3, id: "a", role: "assistant", content: "结果", ts: null },
+  ] } : original(path, body, device));
+  fireEvent.click(await screen.findByLabelText("来自 alpha"));
+  await screen.findByText("处理中间步骤");
+  expect(screen.queryByText("1 条中间回复")).toBeNull();
+  Object.assign(a.session, { activity: { state: "completed", revision: 2, unread: true } });
+  act(() => window.dispatchEvent(new Event("online")));
+  await screen.findByText("1 条中间回复");
+  expect(screen.queryByText("处理中间步骤")).toBeNull();
+  fireEvent.click(screen.getByText("1 条中间回复"));
+  expect(screen.getByText("处理中间步骤")).toBeTruthy();
 });

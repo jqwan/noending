@@ -575,6 +575,43 @@ pub(crate) fn resume_in_background(
     resume_if_eligible(app, session, prompt, None, None)?.ok_or_else(|| other("未获得会话终端"))
 }
 
+/// History chat's stopped-session send: the launch carries the message once.
+/// A live terminal must use terminal_send_message with its identity revision.
+#[tauri::command]
+pub async fn history_send_message(
+    app: AppHandle,
+    session_id: String,
+    body: String,
+) -> Result<String> {
+    run_on_blocking_worker(move || {
+        if body.trim().is_empty() || body.len() > 16 * 1024 {
+            return Err(other("消息不能为空且不得超过 16 KiB"));
+        }
+        if app
+            .state::<crate::terminal::TerminalRegistry>()
+            .has_live(&session_id)
+        {
+            return Err(other("会话已有运行中的终端，请刷新后重试"));
+        }
+        let state = app.state::<AppState>();
+        let prepared = crate::launcher::SessionLauncher.prepare_resume_in(
+            &state.db,
+            &session_id,
+            &launch_workspace(&app),
+        )?;
+        if prepared.desktop_open.is_some()
+            || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
+        {
+            return Err(other("此会话不支持在内嵌终端继续"));
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
+        resume_prepared_in_background(&app, &session_id, Some(&body), prepared, true, None, None)?
+            .ok_or_else(|| other("未获得会话终端"))
+    })
+    .await?
+}
+
 pub(crate) fn resume_work(
     app: &AppHandle,
     work: &crate::workspace::dispatch::Delivery,
@@ -601,10 +638,30 @@ fn resume_if_eligible(
     work: Option<crate::workspace::dispatch::ResumeWork<'_>>,
 ) -> Result<Option<String>> {
     let state = app.state::<AppState>();
+    let launcher = crate::launcher::SessionLauncher;
+    let workspace = launch_workspace(app);
+    let prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
+    resume_prepared_in_background(app, session, prompt, prepared, false, arrivals, work)
+}
+
+fn resume_prepared_in_background(
+    app: &AppHandle,
+    session: &str,
+    prompt: Option<&str>,
+    mut prepared: crate::launcher::PreparedLaunch,
+    user_initiated: bool,
+    arrivals: Option<&[String]>,
+    work: Option<crate::workspace::dispatch::ResumeWork<'_>>,
+) -> Result<Option<String>> {
+    let state = app.state::<AppState>();
     let terminal = app.state::<crate::terminal::TerminalRegistry>();
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(app);
-    let mut prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
+    if prepared.desktop_open.is_some()
+        || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
+    {
+        return Err(other("此会话不支持在内嵌终端继续"));
+    }
     prepared.desktop_open = None;
     prepared.work = work.map(|w| w.delivery.clone());
     // agy 1.6.1 can consume --prompt-interactive before its first lifecycle
@@ -613,7 +670,7 @@ fn resume_if_eligible(
     let deferred = prompt.filter(|_| prepared.agent == AgentTool::Antigravity);
     prepared.initial_message = prompt.filter(|_| deferred.is_none()).map(str::to_owned);
     let embedded = crate::launcher::EmbeddedSpawn {
-        user_initiated: false,
+        user_initiated,
         registry: &terminal,
         reconnect: None,
         spawn: &|cmd, target| {
@@ -732,6 +789,35 @@ pub fn terminal_input(
     input_revision: u64,
 ) -> Result<()> {
     state.write_guarded(&terminal_id, &data, binary.unwrap_or(false), input_revision)
+}
+
+#[tauri::command]
+pub async fn chat_cache_image(
+    app: AppHandle,
+    session_id: String,
+    image: crate::terminal::images::ClipboardImage,
+) -> Result<String> {
+    run_on_blocking_worker(move || {
+        let state = app.state::<AppState>();
+        let session = state
+            .db
+            .get_session(&session_id)?
+            .ok_or_else(|| other("会话不存在"))?;
+        let adapter = crate::adapters::adapter_for(session.agent);
+        if session.is_archived()
+            || !adapter.has_terminal_cli()
+            || !matches!(
+                adapter.continue_route(&session),
+                crate::adapters::ResumeRoute::Terminal
+            )
+        {
+            return Err(other("此会话无法继续"));
+        }
+        let home = noending_home(&app).ok_or_else(|| other("无法定位工作区"))?;
+        crate::terminal::images::cache_for_chat(&home, &session.id, image)
+            .map_err(|e| other(e.message))
+    })
+    .await?
 }
 
 #[tauri::command]

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { api } from "../../api";
 import type { TerminalSummary } from "../../types";
 
-/** Viewing history/details, a different terminal, or a background window is not a read. */
+/** Only the focused terminal or its chat at the newest reply may mark the turn read. */
 export function useTerminalActivitySeen(terminal: TerminalSummary | undefined) {
   const id = terminal?.terminal_id;
   const revision = terminal?.activity?.revision;

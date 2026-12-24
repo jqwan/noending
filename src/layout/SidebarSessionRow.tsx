@@ -87,14 +87,16 @@ export default function SidebarSessionRow({
     }
   };
 
+  const chat = !s.archived_at && (s.linked ? s.linked.live || s.linked.canResume
+    : hasLiveTerminal || caps.terminal && !!resumeState?.available);
   const onSelectSession = () => {
     if (s.linked) {
-      navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title } });
+      navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: chat ? "conversation" : undefined } });
       return;
     }
     navigate(
       s.sessionId
-        ? sessionDestination(s.sessionId, s.terminals, { title, agent: s.agent })
+        ? sessionDestination(s.sessionId, s.terminals, { title, agent: s.agent, chat })
         : terminalDestination(s.terminals[0]),
     );
   };
@@ -261,7 +263,7 @@ export default function SidebarSessionRow({
         )}
       </span>
       {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}>
-        <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />历史消息</PopupMenuItem>
+        <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />{chat ? "聊天" : "历史消息"}</PopupMenuItem>
         <PopupMenuItem role="menuitem" onClick={() => openPage("detail")}><Icon name="info" />会话详情</PopupMenuItem>
         {onTogglePin && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); onTogglePin(); }}>
           <Icon name="pin" />{isPinned ? "取消置顶" : "置顶会话"}

@@ -657,3 +657,20 @@ button.btn.ghost.terminal-exited,
 .mailbox-history-error { overflow-wrap: anywhere; }
 .mailbox-history-footer { display: flex; justify-content: flex-end; }
 .terminal-activity-marker.is-unknown { width:11px; height:11px; color:var(--text-muted); background:transparent; font-size:var(--font-size-xs); line-height:1; font-weight:var(--weight-semibold); }
+
+.chat-activity {
+  display: flex;
+  flex: none;
+  gap: var(--space-sm);
+  align-items: center;
+  padding-inline: var(--main-gutter, var(--space-lg));
+  width: 100%;
+  max-width: calc(var(--document-max-width) + 2 * var(--main-gutter, var(--space-lg)));
+  margin-inline: auto;
+  min-height: var(--control-height);
+}
+.chat-activity .btn { margin-inline-start: auto; }
+.chat-elapsed { font-variant-numeric: tabular-nums; }
+.chat-pending .body { opacity: .78; }
+.chat-pending .head { font-size: var(--font-size-sm); color: var(--text-muted); }
+.chat-empty { display: grid; place-content: center; height: 100%; }

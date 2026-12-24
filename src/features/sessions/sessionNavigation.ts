@@ -21,11 +21,12 @@ export function preferredTerminal(sessionId: string, terminals: TerminalSummary[
   return remembered ?? terminals.find(t => t.live) ?? terminals[0];
 }
 
-export function sessionDestination(sessionId: string, terminals: TerminalSummary[], seed?: { title: string; agent: AgentTool }): Route {
+export function sessionDestination(sessionId: string, terminals: TerminalSummary[], seed?: { title: string; agent: AgentTool; chat?: boolean }): Route {
   const bound = terminals.filter(t => t.session_id === sessionId);
   const remembered = sessionPages.get(sessionId);
   if (remembered?.view === "session") return { ...remembered, initialTitle: seed?.title ?? remembered.initialTitle, initialTool: seed?.agent ?? remembered.initialTool };
   if (remembered?.view === "terminal" && bound.some(t => t.terminal_id === remembered.terminalId)) return { ...remembered, initialTitle: seed?.title ?? remembered.initialTitle, initialTool: seed?.agent ?? remembered.initialTool, initialSessionId: sessionId };
+  if (seed?.chat) return { view: "session", sessionId, entry: "conversation", initialTitle: seed.title, initialTool: seed.agent };
   const terminal = preferredTerminal(sessionId, bound.filter(t => t.live));
   return terminal ? { ...terminalDestination(terminal), initialTitle: seed?.title ?? terminal.session_title ?? undefined }
     : { view: "session", sessionId, initialTitle: seed?.title, initialTool: seed?.agent };

@@ -11,6 +11,7 @@ import { useViewScroll } from "../../hooks/useViewState";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./sessions.css";
 import { api } from "../../api";
+import { capsOf } from "./sessionFormats";
 import { continueSessionDesktopWithToast } from "./continueDesktop";
 
 import PageHeader from "../../layout/PageHeader";
@@ -314,7 +315,12 @@ export default function SessionsView({ navigate, scope }: {
               linked={linked} terminals={terminals} sort={board.sort} reverse={board.reverse}
               projectNameById={projectNameById}
               viewMode={viewMode}
-              onOpen={(id) => { const s = shown.find(s => s.id === id); navigate({ view: "session", sessionId: id, initialTitle: sessionDisplayTitle(s?.title), initialTool: s?.agent }); }}
+              onOpen={id => {
+                const s = shown.find(row => row.id === id);
+                navigate({ view: "session", sessionId: id,
+                  entry: s && !s.archived_at && capsOf(s.agent, s.source_kind).terminal ? "conversation" : undefined,
+                  initialTitle: sessionDisplayTitle(s?.title), initialTool: s?.agent });
+              }}
               onResume={continueSessionDesktopWithToast}
               onArchive={setArchiveSessionId}
               onRestore={(id) => { const target = sessions?.find((s) => s.id === id); if (target) void unarchive(target); }}

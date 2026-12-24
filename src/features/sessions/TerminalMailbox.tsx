@@ -3,7 +3,7 @@ import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
-import MessageBar, { type ResumeAction } from "./MessageBar";
+import MessageBar from "./MessageBar";
 import Icon from "../../components/Icon";
 import { useViewState, viewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, useMailboxMessages } from "./MailboxMessages";
@@ -111,10 +111,13 @@ function useMessageDraft(id: string, refresh: TerminalProps["refresh"]) {
   return { ...state, run, setDraft: (text: string) => update({ text, error: "" }) };
 }
 
-export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, resume }: TerminalProps & {
+export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, sendStopped, cacheImage, stoppedReady = true, onSubmitted }: TerminalProps & {
   live: boolean;
   history?: boolean;
-  resume?: ResumeAction;
+  sendStopped?: (body: string) => Promise<void>;
+  cacheImage?: (image: { mime: string; data_base64: string }) => Promise<string>;
+  stoppedReady?: boolean;
+  onSubmitted?: (text: string) => void;
   inputRef?: RefObject<HTMLTextAreaElement>;
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
@@ -123,8 +126,10 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
   // Keep the draft and delivery mode mounted while manual input owns the terminal.
   if (!history && (!live || !notification?.managed)) return null;
 
-  const canEdit = (!!confirmedSession || !!resume) && !busy;
-  const canSend = canEdit && live && notification && !notification.writing && !notification.waiting && notification.draft_revision == null;
+  const canEdit = (!!confirmedSession || (history && !!sendStopped)) && !busy;
+  const canSend = canEdit && (live
+    ? !!notification?.managed && !notification.writing && !notification.waiting && notification.draft_revision == null
+    : !!history && !!sendStopped && stoppedReady);
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
     if (!files.length) return;
@@ -138,21 +143,25 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
         const data = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error("读取图片失败")); reader.readAsDataURL(file);
         });
-        paths.push(await api.terminalCacheImage(terminalId, { mime: file.type, data_base64: data }));
+        paths.push(await (cacheImage ?? ((image) => api.terminalCacheImage(terminalId, image)))({ mime: file.type, data_base64: data }));
       }
       setDraft(`${draft.slice(0, start)}${paths.join("\n")}${draft.slice(end)}`);
     });
   };
   return <MessageBar label="发送消息" text={draft} change={setDraft} delivery={delivery} setDelivery={setDelivery}
-    disabled={!canEdit} disableMode={!canEdit} disableSend={!canSend} inputRef={inputRef}
-    onPaste={live ? pasteImage : undefined} resume={resume} error={error || (history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
+    disabled={!canEdit} disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
+    onPaste={live || cacheImage ? pasteImage : undefined} error={error || (history && live && notification && !notification.managed ? "终端处于手动接管，请先开启自动托管。"
+      : history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
       : history && notification?.waiting ? "请先在原终端处理确认请求。" : "")}
     send={() => {
       if (!canSend) return;
       const submitted = draft;
       void run(async () => {
-        await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
+        if (live && notification) await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
+        else if (sendStopped) await sendStopped(submitted);
+        else return;
         setDraft("");
+        onSubmitted?.(submitted);
       });
     }} />;
 }

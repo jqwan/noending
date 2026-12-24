@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import MessageBar, { type ResumeAction } from "../sessions/MessageBar";
+import MessageBar from "../sessions/MessageBar";
 import { useRead } from "../../mobile/hooks";
 import type { useIntent } from "../../mobile/intent";
 import type { MobileApi } from "../../mobile/contracts";
@@ -25,14 +25,14 @@ function useDraft({ source, id, intents, disabled }: Props) {
     update(value);
   }
   function send(delivery?: TerminalMessageDelivery) {
-    if (locked || !intents.start(id, "message", text, delivery)) return false;
+    if (locked || !intents.start(id, "message", text, delivery, true)) return false;
     sent.set(key, text);
     return true;
   }
   return { text, change, send, oversize, locked };
 }
 
-export function LinkedComposer(props: Props & { resume?: ResumeAction }) {
+export function LinkedComposer(props: Props) {
   const { text, change, send, locked } = useDraft(props);
   const modes = props.source.memory.drafts;
   const key = "delivery:" + props.id;
@@ -40,7 +40,7 @@ export function LinkedComposer(props: Props & { resume?: ResumeAction }) {
   return <MessageBar label="消息内容" text={text} change={change} delivery={delivery}
     setDelivery={value => { modes.set(key, value); setDelivery(value); }}
     send={() => send(delivery)} disableMode={props.disabled} disableSend={locked}
-    resume={props.resume} manualInput />;
+    manualInput />;
 }
 
 export function LinkedMailbox(props: Props & {

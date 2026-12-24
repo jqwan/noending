@@ -192,10 +192,6 @@ export const api = {
   /** 导航条的用户消息位置：当前会话里所有 user 消息，按顺序。 */
   getSessionUserMessageMarks: (sessionId: string) =>
     invoke<SessionMessageMark[]>("get_session_user_message_marks", { sessionId }),
-  /** 摄入诊断：Settings 页面专用，默认只看 observation_count >= 2 的。 */  /** 添加或取消任务跟踪，不改变项目及目录。 */
-
-  // Ingestion: 两个显式更新按钮 + 纯读取。后台摄入只由三个显式入口排队
-  // （高级维护页）与两个自动触发（启动 / 回到前台的 freshness 回落）；普通页面打开从不触发。
   /** 增量同步全部已登记来源，与启动/前台自动同步共用范围。 */
   reconcileAll: () => invoke<{ queued: boolean }>("reconcile_all"),
   /** 高级维护：增量同步单个来源。 */
@@ -203,8 +199,8 @@ export const api = {
   /** 高级维护：全量同步单个来源。 */
   reingestSource: (sourceId: string) => invoke<{ queued: boolean }>("reingest_source", { sourceId }),
   /** 单会话定向增量同步：重新读取该会话的成员文件并同步。 */
-  refreshSession: (sessionId: string) =>
-    invoke<{ queued: boolean }>("refresh_session", { sessionId }),
+  refreshSession: (sessionId: string, chat = false) =>
+    invoke<{ queued: boolean }>("refresh_session", { sessionId, chat }),
   /** 前台回落：只在距上次成功超过 freshness 阈值时才排队。 */
   appForeground: () => invoke<{ queued: boolean }>("app_foreground"),
   /** 最近一次后台摄入任务的结果（高级维护页展示）。 */
@@ -264,7 +260,10 @@ export const api = {
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
+  historySendMessage: (sessionId: string, body: string) => invoke<string>("history_send_message", { sessionId, body }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
+  chatCacheImage: (sessionId: string, image: { mime: string; data_base64: string }) =>
+    invoke<string>("chat_cache_image", { sessionId, image }),
   terminalCacheImage: (terminalId: string, image: { mime: string; data_base64: string }) =>
     invoke<string>("terminal_cache_image", { terminalId, image }),
   terminalAcknowledgeOutput: (terminalId: string, offset: number, consumerId: string) =>

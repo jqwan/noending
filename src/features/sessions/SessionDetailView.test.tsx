@@ -94,7 +94,7 @@ it("shows message statistics and access to history and mail", async () => {
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
   expect(screen.getByText("助手回复 8")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "历史消息" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "聊天" })).toBeTruthy();
 });
 
 it("shows tasks and progress independently of the collapsed permissions and hides ended tasks by default", async () => {

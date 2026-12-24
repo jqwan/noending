@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DetailLoading } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
@@ -6,34 +6,36 @@ import type { ConversationMessage, MobileApi } from "../../mobile/contracts";
 import { mergeHistory } from "../../mobile/History";
 import type { WorkspaceMemory } from "../../mobile/MobileApp";
 import type { AgentTool } from "../../types";
-import { ConversationNav } from "../sessions/SessionConversationView";
+import { ConversationNav, TurnToggle } from "../sessions/SessionConversationView";
 import SessionMessage from "../sessions/SessionMessage";
+import type { Echo } from "../sessions/useChatTurn";
 import { agentDisplayLabel } from "../sessions/sessionDisplay";
 import type { Destination } from "./clients";
 
 type Props = {
   api: MobileApi; id: string; epoch: number; memory: WorkspaceMemory; online: boolean;
   onError: (error: unknown) => void; agent?: AgentTool;
+  chat?: boolean;
+  settled?: boolean;
+  echoes?: Echo[];
+  onHistory?: (messages: ConversationMessage[], rewritten: boolean) => void;
 };
 type Anchor = Destination["messageAnchor"];
 const slack = 24;
 
-function message(m: ConversationMessage, agent?: AgentTool, anchor?: Anchor) {
-  return <SessionMessage key={m.id} ordinal={m.ordinal} highlighted={anchor?.id === m.id} msg={{
-    sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
-    role: m.role === "user" ? "user" : "assistant",
-    who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
-  }} />;
-}
-
 type Move = { kind: "position"; top?: number; height?: number } | { kind: "anchor"; seq: number };
-export default function LinkedConversation({ api, id, epoch, memory, online, onError, agent, anchor }: Props & { anchor?: Anchor }) {
+export default function LinkedConversation({
+  api, id, epoch, memory, online, onError, agent, anchor, chat = false, settled, echoes, onHistory,
+}: Props & { anchor?: Anchor }) {
   const [saved] = useState(() => memory.readings.get(id));
   const [page, setPage] = useState(saved?.page);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
   const [working, setWorking] = useState(false);
-  const [latest, setLatest] = useState(true);
+  const [latest, setLatest] = useState(saved?.top === undefined);
+  const [revealing, setRevealing] = useState<Set<string>>(() => new Set());
+  const following = useRef(latest);
+  const synced = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
   const move = useRef<Move | undefined>({ kind: "position", top: saved?.top });
@@ -49,7 +51,12 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
     const reading = memory.readings.get(id);
     const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= slack;
     if (reading) reading.top = atBottom ? undefined : node.scrollTop;
+    following.current = atBottom;
     setLatest(atBottom);
+  }
+  function followReveal() {
+    const node = scroll.current;
+    if (node && following.current && grant === memory.grant) node.scrollTop = node.scrollHeight;
   }
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -71,6 +78,9 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
     }
     record();
   }, [page]);
+  useLayoutEffect(() => {
+    if (chat && echoes?.length) followReveal();
+  }, [chat, echoes]);
 
   async function read(action: "refresh" | "older" | "newer" | "tail") {
     if (!online || memory.grant !== grant) return;
@@ -90,10 +100,12 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
         : reset ? undefined : older != null ? { before_ordinal: older } : { after_ordinal: checkOnly ? page.tail_ordinal : last };
       let next = await api.history(id, query);
       if (!valid()) return;
-      const rewritten = !reset && (next.generation !== page.generation || next.tail_ordinal < last);
+      const rewritten = !!page && (next.generation !== page.generation || next.tail_ordinal < last);
+      const refresh = synced.current && action === "refresh" && !seek && !rewritten;
+      synced.current = true;
       if (checkOnly && !rewritten) { setError(""); return; }
       const found = seek && next.messages.find(m => m.id === anchor.id);
-      if (rewritten || (seek && !found)) {
+      if ((!reset && rewritten) || (seek && !found)) {
         next = await api.history(id);
         if (!valid()) return;
       }
@@ -104,6 +116,15 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
         setMissing(!found);
       }
       const node = scroll.current;
+      const append = refresh && chat && page && next.tail_ordinal > page.tail_ordinal;
+      if (append && following.current && !document.hidden) {
+        setRevealing(new Set(next.messages
+          .filter(m => m.role === "assistant" && m.ordinal > page.tail_ordinal)
+          .map(m => m.id)));
+      } else if (reset || rewritten) {
+        setRevealing(new Set());
+      }
+      if (rewritten || next.messages.length) onHistory?.(next.messages, rewritten);
       if (reset || rewritten) {
         move.current = found ? { kind: "anchor", seq: found.ordinal } : { kind: "position" };
       } else {
@@ -124,13 +145,39 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
     .map(m => ({ ordinal: m.ordinal, preview: m.content.slice(0, 100) })) ?? [], [page]);
   const ordinals = useMemo(() => new Map(page?.messages.map(m => [m.ordinal, m.ordinal])), [page]);
   const newer = !!page && (page.messages[page.messages.length - 1]?.ordinal ?? 0) < page.tail_ordinal;
+  const [openTurn, setOpenTurn] = useState<string>();
+  // Remote pages already include intermediate prose. Only fold a contiguous
+  // run with a following user message or a confirmed end of the active turn.
+  const groups = useMemo(() => {
+    const rows: { message: ConversationMessage; earlier?: ConversationMessage[]; start?: ConversationMessage }[] = [];
+    const all = page?.messages ?? [];
+    for (let i = 0; i < all.length; i++) {
+      const first = i;
+      if (chat && !anchor && all[i].role === "assistant") {
+        while (all[i+1]?.role === "assistant" && all[i+1].ordinal === all[i].ordinal + 1) i++;
+      }
+      const finished = all[i+1]?.role === "user" || (i === all.length - 1 && !newer && settled);
+      if (i > first && finished) {
+        rows.push({ message: all[i], earlier: all.slice(first, i), start: all[first - 1] });
+      } else {
+        for (let k = first; k <= i; k++) rows.push({ message: all[k] });
+      }
+    }
+    return rows;
+  }, [page, chat, anchor, newer, settled]);
+  const renderMessage = (m: ConversationMessage, animate = false) => <SessionMessage key={m.id}
+    ordinal={m.ordinal} highlighted={anchor?.id === m.id} chat={chat} animate={animate} onReveal={followReveal}
+    msg={{ sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
+      role: m.role === "user" ? "user" : "assistant",
+      who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
+    }} />;
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), [online, page, anchor?.requestId]);
   return <>
     {online && error && <Notice>{error} <button className="btn small" onClick={() => void read("refresh")}>重试</button></Notice>}
     {missing && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
     <div className="conversation-body">
-      <div ref={scroll} className="conversation-scroll" tabIndex={0} aria-label="会话历史" onScroll={() => {
+      <div ref={scroll} className="conversation-scroll" tabIndex={0} aria-label={chat ? "会话聊天" : "会话历史"} onScroll={() => {
         record();
         window.clearTimeout(timer.current);
         timer.current = window.setTimeout(() => {
@@ -143,8 +190,21 @@ export default function LinkedConversation({ api, id, epoch, memory, online, onE
         {page?.next_before_ordinal != null && <div className="conversation-more"><button className="btn small ghost"
           disabled={!online || working} onClick={() => void read("older")}>加载更早的消息</button></div>}
         {!page && !error && <DetailLoading>正在读取消息…</DetailLoading>}
-        {page && !page.messages.length && <div className="empty">还没有同步消息。</div>}
-        {page?.messages.map(m => message(m, agent, anchor))}
+        {page && !page.messages.length && (chat
+          ? !echoes?.length && <div className="chat-empty muted">发送消息，继续这段对话</div>
+          : <div className="empty">还没有同步消息。</div>)}
+        {groups.map(({ message, earlier, start }) => <Fragment key={message.id}>
+          {earlier && <div className="turn-block">
+            <TurnToggle turn={{ boundary_ordinal: start?.ordinal ?? 0, boundary_ts: start?.ts ?? null, count: earlier.length }}
+              finalTs={message.ts} open={openTurn === message.id}
+              onToggle={() => setOpenTurn(openTurn === message.id ? undefined : message.id)} />
+            {openTurn === message.id && <div className="turn-body">{earlier.map(m => renderMessage(m))}</div>}
+          </div>}
+          {renderMessage(message, chat && revealing.has(message.id))}
+        </Fragment>)}
+        {chat && !newer && echoes?.map(e => <div className="event is-user chat-pending" key={e.time}>
+          <div className="head">已提交 · 等待同步</div><div className="body">{e.text}</div>
+        </div>)}
         {newer && <div className="conversation-more"><button className="btn small ghost" disabled={!online || working}
           onClick={() => void read("newer")}>加载更新的消息</button></div>}
       </div>

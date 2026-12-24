@@ -1,0 +1,20 @@
+.event.message-chat .body.md-body,
+.event.message-reveal .body.md-body {
+  max-height: none;
+  overflow: visible;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.message-reveal-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-inline-start: 3px;
+  vertical-align: -0.12em;
+  background: var(--accent);
+  animation: message-cursor-pulse 0.8s ease-in-out infinite alternate;
+}
+@keyframes message-cursor-pulse { to { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .message-reveal-cursor { animation: none; }
+}

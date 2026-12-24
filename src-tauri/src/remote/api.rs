@@ -33,6 +33,8 @@ struct TerminalMessage {
     request_id: String,
     body: String,
     delivery: MessageDelivery,
+    #[serde(default)]
+    resume_if_needed: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,12 +143,6 @@ fn session_exists(db: &Db, id: &str) -> CliResult<crate::domain::Session> {
     db.get_session(id)
         .map_err(|_| rejected())?
         .ok_or_else(missing)
-}
-fn active_session(db: &Db, id: &str) -> CliResult<()> {
-    if session_exists(db, id)?.is_archived() {
-        return Err(rejected());
-    }
-    Ok(())
 }
 fn visible_project(db: &Db, id: &str) -> CliResult<crate::domain::Project> {
     db.get_project(id)
@@ -265,17 +261,41 @@ fn send_terminal_message(
     device: &str,
     id: &str,
     message: &TerminalMessage,
+    resume: impl FnOnce() -> CliResult<()>,
 ) -> CliResult<Value> {
+    let action = if message.resume_if_needed {
+        "chat_message"
+    } else {
+        "terminal_message"
+    };
     write_once(
         home,
         device,
         &message.request_id,
-        &json!(["terminal_message", id, message.body, message.delivery]),
+        &json!([action, id, message.body, message.delivery]),
         || {
-            active_session(db, id)?;
-            let terminal = registry
-                .for_session(id)
-                .ok_or_else(|| err("operation_rejected", "终端未运行，请先接续原会话。"))?;
+            let session = session_exists(db, id)?;
+            if session.is_archived() {
+                return Err(rejected());
+            }
+            let Some(terminal) = registry.for_session(id) else {
+                if !message.resume_if_needed {
+                    return Err(err("operation_rejected", "终端未运行，请先接续原会话。"));
+                }
+                let adapter = crate::adapters::adapter_for(session.agent);
+                if !adapter.has_terminal_cli()
+                    || !matches!(
+                        adapter.continue_route(&session),
+                        crate::adapters::ResumeRoute::Terminal
+                    )
+                {
+                    return Err(rejected());
+                }
+                // The launch itself carries the prompt. Never fall through to
+                // another write, including when the launch result is uncertain.
+                resume()?;
+                return Ok(json!({"session_id":id}));
+            };
             registry
                 .send_terminal_message(
                     db,
@@ -426,13 +446,21 @@ pub(super) fn dispatch(
         }
         ("GET", ["sessions", id, "messages"]) => {
             query_allowed(q, &["before_ordinal", "after_ordinal", "limit"])?;
-            session_exists(db, id)?;
+            let session = session_exists(db, id)?;
             let before = query_number(q, "before_ordinal", 1, i64::MAX)?;
             let after = query_number(q, "after_ordinal", 0, i64::MAX)?;
             if before.is_some() && after.is_some() {
                 return Err(invalid());
             }
-            read_history(db, id, before, after, limit(q, 60, 200)? as i64)
+            let size = limit(q, 60, 200)? as i64;
+            if after.is_some()
+                && registry.for_session(id).is_some_and(|t| {
+                    t.activity.state == crate::terminal::activity::ActivityState::Working
+                })
+            {
+                commands::ingestion::refresh_chat(app, &session);
+            }
+            read_history(db, id, before, after, size)
         }
         ("GET", ["sessions", id, "mailbox"]) => {
             query_allowed(q, &["cursor", "limit"])?;
@@ -453,7 +481,24 @@ pub(super) fn dispatch(
             query_allowed(q, &[])?;
             let message: TerminalMessage = decode(body)?;
             validate_message(&message.body)?;
-            send_terminal_message(db, &registry, home, device, id, &message)
+            send_terminal_message(db, &registry, home, device, id, &message, || {
+                commands::resume_in_background(app, id, Some(&message.body)).map_err(|error| {
+                    if matches!(
+                        error,
+                        crate::error::AppError::AgentLaunchUncertain(_)
+                            | crate::error::AppError::Io(_)
+                    ) {
+                        err("delivery_uncertain", "消息可能已提交，请先核对原会话。")
+                    } else {
+                        rejected()
+                    }
+                })?;
+                crate::commands::ingestion::enqueue(
+                    app,
+                    crate::commands::ingestion::IngestScope::RefreshSession(id.to_string()),
+                );
+                Ok(())
+            })
         }
         ("POST", ["sessions", id, "resume"]) => {
             query_allowed(q, &[])?;
@@ -967,8 +1012,10 @@ mod tests {
             request_id: uuid::Uuid::new_v4().to_string(),
             body: "直接消息".into(),
             delivery: MessageDelivery::Queue,
+            resume_if_needed: false,
         };
-        let result = send_terminal_message(&db, &registry, &home, &device, &id, &message);
+        let result =
+            send_terminal_message(&db, &registry, &home, &device, &id, &message, || panic!());
         assert_eq!(result.unwrap_err().code, "operation_rejected");
         assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
         let receipt = safe_receipt(&home, &device, &message.request_id).unwrap();
@@ -979,11 +1026,29 @@ mod tests {
             ..message
         };
         assert_eq!(
-            send_terminal_message(&db, &registry, &home, &device, &id, &changed)
+            send_terminal_message(&db, &registry, &home, &device, &id, &changed, || panic!())
                 .unwrap_err()
                 .code,
             "request_conflict"
         );
+        let mut chat = TerminalMessage {
+            resume_if_needed: true,
+            ..changed
+        };
+        let send = |msg: &TerminalMessage, start: fn() -> CliResult<()>| {
+            send_terminal_message(&db, &registry, &home, &device, &id, msg, start)
+        };
+        assert_eq!(
+            send(&chat, || panic!()).unwrap_err().code,
+            "request_conflict"
+        );
+        chat.request_id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(send(&chat, || Ok(())).unwrap()["session_id"], id);
+        assert_eq!(
+            send(&chat, || panic!("same request must not launch twice")).unwrap()["session_id"],
+            id
+        );
+        assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
         drop(db);
         let _ = std::fs::remove_dir_all(root);
     }

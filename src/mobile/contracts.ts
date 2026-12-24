@@ -50,7 +50,7 @@ export type Status = {
   device_id?: string | null;
 };
 export type IntentRecord = { request_id: string; kind: "session"; target: string } & (
-  { action: "resume" } | { action: "message"; delivery: TerminalMessageDelivery }
+  { action: "resume" } | { action: "message"; delivery: TerminalMessageDelivery; resume_if_needed?: true }
 );
 export type Receipt = {
   status: "running" | "completed" | "interrupted";

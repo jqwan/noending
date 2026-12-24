@@ -11,11 +11,12 @@
 //! * New native user input → incremental refresh of the bound Session
 //! * Lifecycle/identity and turn completion notifications → exact native root
 //!   (independent of global discovery)
+//! * Visible working chat → refresh changed native history for that session only
 //! * Resume launch success → `RefreshSession`
 //! * Advanced maintenance page → `ReconcileAll` / `ReconcileSource` /
 //!   `ReingestSource`
 //!
-//! Ordinary page opens never trigger ingestion: reads only touch the database.
+//! Opening a static history page never triggers ingestion.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -519,9 +520,43 @@ pub fn reingest_source(app: AppHandle, source_id: String) -> Result<serde_json::
     Ok(serde_json::json!({ "queued": true }))
 }
 
+/// While a chat is open, hooks remain the primary signal. Check for writes
+/// between hooks without repeatedly indexing an unchanged transcript. Native
+/// databases can also change via their WAL without a change to the main file.
+pub(crate) fn refresh_chat(app: &AppHandle, session: &crate::domain::Session) -> bool {
+    use crate::domain::AgentTool;
+    if session.is_archived() {
+        return false;
+    }
+    if matches!(
+        session.agent,
+        AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Pi
+    ) && std::fs::metadata(&session.source_path).is_ok_and(|file| {
+        file.is_file()
+            && file.len() == session.source_last_seen_size
+            && file.len() == session.source_byte_offset
+    }) {
+        return false;
+    }
+    enqueue(app, IngestScope::RefreshSession(session.id.clone()));
+    true
+}
+
 /// Single Session incremental sync: re-reads the session's member files.
 #[tauri::command]
-pub fn refresh_session(app: AppHandle, session_id: String) -> Result<serde_json::Value> {
+pub fn refresh_session(
+    app: AppHandle,
+    session_id: String,
+    chat: Option<bool>,
+) -> Result<serde_json::Value> {
+    if chat == Some(true) {
+        let state = app.state::<AppState>();
+        let queued = state
+            .db
+            .get_session(&session_id)?
+            .is_some_and(|row| refresh_chat(&app, &row));
+        return Ok(serde_json::json!({ "queued": queued }));
+    }
     enqueue(&app, IngestScope::RefreshSession(session_id));
     Ok(serde_json::json!({ "queued": true }))
 }

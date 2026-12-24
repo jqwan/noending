@@ -136,7 +136,7 @@ describe("Sidebar unified sessions", () => {
     expect(screen.getAllByText("共享会话")).toHaveLength(1);
     expect(screen.getByText("共享会话").closest(".sidebar-recent-item")?.className).toContain("active");
     fireEvent.click(screen.getByText("共享会话"));
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "terminal", terminalId: "t1" }));
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s1", entry: "conversation" }));
   });
 
   it("keeps old and archived sessions visible while any retained terminal belongs to them", async () => {
@@ -1081,13 +1081,13 @@ it("separates local and linked pins and routes identical project and session IDs
   expect(screen.getAllByText("项目A")).toHaveLength(2);
   expect(screen.getByLabelText("来自 jqw")).toBeTruthy();
   fireEvent.click(remote);
-  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "互联工作" } });
+  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "互联工作", entry: "conversation" } });
   fireEvent.contextMenu(remote);
   fireEvent.click(screen.getByRole("menuitem", { name: "会话详情" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin,
     target: { kind: "session", id: local.id, title: "互联工作", entry: "detail" } });
   fireEvent.keyDown(screen.getByRole("button", { name: "本机工作" }), { shiftKey: true, key: "F10" });
-  fireEvent.click(screen.getByRole("menuitem", { name: "历史消息" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "聊天" }));
   expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ view: "session", entry: "conversation", sessionId: local.id }));
   fireEvent.click(screen.getByRole("button", { name: "置顶会话：互联工作" }));
   expect(screen.getByRole("button", { name: "置顶会话：本机工作" })).toBeTruthy();
@@ -1145,5 +1145,5 @@ it("keeps a shared repository separate across devices and requests stopped resum
   expect(screen.queryByText("远程最早")).toBeNull();
   expect(screen.getByText("另一个库")).toBeTruthy();
   fireEvent.click(remote);
-  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "远程最新" } });
+  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "远程最新", entry: "conversation" } });
 });
