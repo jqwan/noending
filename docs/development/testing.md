@@ -17,33 +17,52 @@
 
 验证范围应与改动匹配，不要每轮对话或每次提交都运行全量测试。
 
-* 文档：只运行 `git diff --check`。
-* 文案／样式／布局：检查受影响界面；TS/TSX 改动需要类型检查。
-* 前端行为：运行 `pnpm exec tsc --noEmit` 和 `pnpm test <path>`。
-  禁止使用 `pnpm test -- --run <path>`，该写法会无提示地运行整个测试套件。
-* Rust：在 `src-tauri` 中运行 `cargo fmt --check`、`cargo check`，
-  以及 `cargo test <name>` 或 `cargo test --test <suite>`。
-* 数据库结构／存储／摄入：补充回归测试，并检查受影响的调用方。API 契约变更需要验证两端。
-* 构建／导入／资源／配置：运行受影响部分的构建。依赖变更需要重新安装依赖，
-  并运行受影响一侧的全量测试和构建。
+| 改动范围 | 验证要求 |
+| --- | --- |
+| 仅文档 | 运行 `git diff --check` |
+| 文案、样式、布局 | 检查受影响的界面。涉及 TS/TSX 时运行 `pnpm exec tsc --noEmit` |
+| 前端行为 | 运行 `pnpm exec tsc --noEmit` 和 `pnpm test <path>` |
+| Rust | 在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check` 和 `cargo test <name>` 或 `cargo test --test <suite>` |
+| 数据库结构、存储、摄入 | 补充或扩展回归测试，检查调用方。涉及格式或转换时按[数据库升级验收](#数据库升级验收)执行 |
+| 构建、导入、资源、配置 | 构建受影响的部分。依赖变更时重新安装依赖，并对受影响的一侧执行全量测试和构建 |
 
-以实际输出为准，不能只看命令写法。定向测试必须显示筛选确实生效，例如 Vitest 显示
-`Test Files 1`，Rust 测试数量大于零；过滤条件未匹配任何测试时，仍可能以退出码 0 结束。
-全量测试只有退出状态成功才算通过；通过管道传给 `head`／`tail`／`grep` 会丢失原命令的退出状态，
-因此应先将输出重定向到文件，再读取日志。`cargo test` 会在第一个失败目标处停止，
-修复后只重跑该目标通过，不代表整个套件已经通过。
+定向测试需核对实际执行的文件、用例数和退出状态。禁止使用 `pnpm test -- --run <path>`，它可能运行整个套件。Rust 匹配零项也可能返回成功。需要截取日志时先重定向到文件，保留原命令的退出状态。
 
-重大重构、广泛改动、阶段验收、发布准备或用户明确要求时，在最终代码状态上执行一次完整验证：
+重大重构、广泛改动、阶段验收、正式发布准备或用户明确要求时，在最终代码上完整验证。
 
-* 后端（`src-tauri`）：`cargo fmt --check`、`cargo check --all-targets`、`cargo test --all-targets`。
-* 前端：`pnpm test`、`pnpm build`。
+* 后端在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check --all-targets`、`cargo test --all-targets`。
+* 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。仅在依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
-仅在依赖／锁文件变更或依赖缺失时运行 `pnpm install --frozen-lockfile`。
-已覆盖的代码没有变化时，复用此前通过的检查；影响范围不确定时再扩大验证。
-全量验证通过后的小幅调整，只重跑受影响部分及 tsc。报告实际结果和未覆盖项。
+可复用未受影响部分已通过的检查。小幅调整后复测受影响部分，涉及前端类型时重跑类型检查。全量测试中断后，仅重跑失败目标不能证明后续目标已通过。报告实际通过、失败、跳过及未覆盖的范围。
 
-涉及平台差异的改动需要检查 macOS 和 Windows；仅在获得授权时使用远程 CI，
-并明确说明尚未验证的平台。
+API 契约变更要验证调用双方，平台差异要检查 macOS 和 Windows。远程 CI 需获得授权。
+
+## 数据库升级验收
+
+按[格式与发布](storage.md#格式与发布)选择验证范围。使用隔离的 `NOENDING_HOME` 和合成数据，禁止用真实工作区试验。人工演练放在 `.tmp/`，自动化用例可使用自行清理的临时目录。只清理确认可丢弃的样本。
+
+| 验收场景 | 通过条件 |
+| --- | --- |
+| 开发库转换 | 按[开发构建间的转换](storage.md#开发构建间的转换)生成方案。空库演练后，确认候选包包含本次方案，用非空合成旧库验证。格式号不变，指纹匹配目标，重开不重复转换 |
+| 普通打开与拒绝路径 | 桌面、CLI 和 MCP 均能打开匹配的库。需转换但缺少方案、指纹或实际结构不符、基线不同、版本过新时，拒绝打开并保留原库。试启动缺库不得建空库 |
+| 数据与结构 | 比对[需保留的数据](storage.md#数据归属)，核对原文、身份、指令配置和触发状态。表、索引、视图、触发器应与全新目标库一致。完整性、外键和 FTS 一致性检查通过 |
+| 交接与回滚 | 验证快照包含 WAL 中已提交但尚未写回主库的数据。覆盖并发打开、转换中断和事务提交后试启动失败。验证旧程序与旧库能成对恢复并重开。已确认交接、备份损坏或仍有写入者时不得强制回滚 |
+| 正式格式升级 | 从每个受支持的历史格式逐版升级到目标，验证所有步骤、重开、故障恢复及较新版本拒绝。开发样本不能替代正式样本 |
+
+在 `src-tauri` 下按改动选择定向回归。下列命令覆盖开库、内嵌环境下的内存演练、非空数据转换和升级恢复点。
+
+```sh
+cargo test --locked --test schema_test
+cargo test --locked --test cli_test schema_rehearsal
+cargo test --locked --lib storage::schema::development::tests
+cargo test --locked --lib background::upgrade::database::tests
+```
+
+内嵌会话通过 `upgrade_install` 实测交接。保留终端环境，禁止移除凭证、改用其他 Home 或直接运行升级助手。以下握手测试仅供应用外回归。
+
+验证升级助手握手时，从应用外将 `NOENDING_TEST_UPGRADE_EXE` 指向候选桌面主程序，在 `src-tauri` 下运行 `cargo test --locked --lib staged_program_replies_ready_and_cancels_before_replacement -- --ignored`。该用例在换包前取消交接，不能代替带数据的升级演练。
+
+双端覆盖安装前核对源码、两端实际源库和候选包，确认[恢复点](storage.md#备份与回滚)可用。安装后分别核对运行构建号、数据库格式和目标指纹、原文、授权及跨端投递。涉及连接器路径变更时，分别验证升级前已运行的连接器和新启动的连接器能核验原会话身份并查信。
 
 ## 连接协议跨版本回归
 

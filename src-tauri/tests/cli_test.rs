@@ -85,6 +85,41 @@ fn installed_command(directory: &Path, name: &str) -> Command {
     Command::new(path)
 }
 #[test]
+fn schema_rehearsal_neither_opens_a_home_nor_uses_terminal_rpc() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("unused");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ne"))
+            .arg("dev-schema")
+            .args(args)
+            .env("NOENDING_HOME", &home)
+            .env("NOENDING_TERMINAL_RPC_SOCKET", dir.path().join("absent"))
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(response["ok"], out.status.success());
+        assert!(!home.exists());
+        response
+    };
+    let first = run(&[]);
+    assert_eq!(first["ok"], true);
+    let data = &first["data"];
+    assert_eq!(data["result"], data["catalog"]);
+    let changed = run(&["settings ADD COLUMN rehearsal TEXT"]);
+    assert_eq!(changed["ok"], true);
+    assert_eq!(changed["data"]["catalog"], data["catalog"]);
+    assert_ne!(changed["data"]["result"], data["catalog"]);
+    assert_eq!(run(&[]), first);
+    for args in [
+        &["--home", "unused"][..],
+        &["settings DROP COLUMN absent"],
+        &["settings ADD COLUMN bad; COMMIT"],
+    ] {
+        assert_eq!(run(args)["ok"], false);
+    }
+}
+
+#[test]
 fn console_and_desktop_entries_share_json_contract_without_starting_another_app() {
     let f = Fixture::managed();
     for exe in [env!("CARGO_BIN_EXE_ne"), env!("CARGO_BIN_EXE_noending")] {

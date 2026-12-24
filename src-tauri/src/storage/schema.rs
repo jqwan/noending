@@ -5,6 +5,7 @@
 //! structure before any runtime defaults or persistent connection settings run.
 
 mod development;
+pub(crate) use development::preview;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -27,8 +28,10 @@ pub fn open_or_create(conn: &Connection) -> Result<()> {
     open(conn, false, None)
 }
 
+const BUILD_PLAN: Option<&str> = option_env!("NOENDING_DEV_CONVERSION");
+
 pub(super) fn open_trial(conn: &Connection) -> Result<()> {
-    open(conn, true, option_env!("NOENDING_DEV_CONVERSION"))
+    open(conn, true, BUILD_PLAN)
 }
 
 fn open(conn: &Connection, trial: bool, plan: Option<&str>) -> Result<()> {

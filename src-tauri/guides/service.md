@@ -24,4 +24,6 @@
 
 ## 升级与接续
 
+开发库变更先按仓库存储规范用 `ne dev-schema` 在内存演练，编译后用 `prepare-dev-conversion.py --verify` 核对方案。保留终端环境，不访问正式库。
+
 本机内嵌会话可通过 `workspace_write {name:"upgrade_install",arguments:{package:"绝对路径"},request_id}` 请求安装 NoEndingReleases 下的本机构建。收到 `staged` 后结束本轮，不能把交接当成安装成功。重启后用 `mailbox_receive {request_id}` 查收 `from=system` 的通知。恢复工作前先检查上轮执行结果。收到升级结果时，将正文中的预期构建和实际构建与 `service_status` 返回的 `build_id` 对照，核实原会话和互联，再向原委托方回复结果。失败或状态不明时勿重复安装。

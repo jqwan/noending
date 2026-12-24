@@ -158,6 +158,9 @@ pub(crate) fn execute(args: &[String]) -> CliResult<Value> {
 fn execute_invocation(invocation: arguments::Invocation) -> CliResult<Value> {
     match invocation {
         arguments::Invocation::Help(value) => Ok(value),
+        arguments::Invocation::DevSchema(clauses) => {
+            crate::storage::schema::preview(&clauses).map_err(Into::into)
+        }
         arguments::Invocation::Mcp { .. } => Err(CliError::new(
             "invalid_arguments",
             "MCP 必须通过独立进程运行",

@@ -4,6 +4,7 @@
 
 | 命令 | 用途 |
 | --- | --- |
+| `ne dev-schema [变更子句…]` | 在内存中预演[开发库转换](../development/storage.md#开发构建间的转换)，返回构建自带的定义指纹、变更前后对象摘要和内嵌方案。不能查询或修改已有库 |
 | `ne status` | 查看工作区、版本和接入信息 |
 | `ne service status [--watch]` | 查询或持续观察后台 |
 | `ne service start`、`stop`、`restart` | 管理本机后台 |

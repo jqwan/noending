@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 pub(super) enum Invocation {
     Help(Value),
+    DevSchema(Vec<String>),
     Service {
         home: Option<PathBuf>,
         operation: crate::session_control::ServiceOperation,
@@ -97,6 +98,13 @@ pub(super) fn parse(args: &[String]) -> CliResult<Invocation> {
         .map(String::as_str)
         .ok_or_else(|| invalid("缺少命令"))?;
     let action = words.get(1).map(String::as_str).unwrap_or("");
+    if resource == "dev-schema" {
+        if home.is_some() {
+            return Err(invalid("dev-schema 只在内存中演练，不接受 --home"));
+        }
+        options.finish()?;
+        return Ok(Invocation::DevSchema(words[1..].to_vec()));
+    }
     if resource == "guide" {
         options.finish()?;
         if words.len() > 2 {
@@ -172,6 +180,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
     let mut usage = match words.first().map(String::as_str) {
         None => vec![
             "ne status",
+            "ne dev-schema [ALTER_CLAUSE ...]",
             "ne service --help",
             "ne runtime list",
             "ne session --help",
@@ -187,6 +196,7 @@ fn help_for(words: &[String]) -> CliResult<Value> {
         ],
         Some("runtime") => vec!["ne runtime list"],
         Some("status") => vec!["ne status"],
+        Some("dev-schema") => vec!["ne dev-schema [ALTER_CLAUSE ...]"],
         Some("service") => vec![
             "ne service status [--watch] [--json]",
             "ne service start",

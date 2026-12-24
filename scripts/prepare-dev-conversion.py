@@ -1,73 +1,49 @@
-"""Rehearse an in-place development delta using two disposable, empty Homes."""
+"""Prepare or verify a conversion from trusted ne builds, without opening a Home."""
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
-import sqlite3
 import subprocess
-import tempfile
-from contextlib import closing
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
-def fresh(binary, home):
-    response = subprocess.check_output(
-        [binary.resolve(strict=True), "status", "--home", home],
-        env=dict(os.environ, NOENDING_HOME=str(home)), text=True)
-    if Path(json.loads(response)["data"]["home"]).resolve() != home.resolve():
-        raise RuntimeError("构建未使用指定的隔离工作区")
-    for relative in ("vault/data/noending.db", "data/noending.db"):
-        path = home / relative
-        if path.is_file() and home.resolve() in path.resolve().parents:
-            return closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True))
-    raise RuntimeError("未找到隔离工作区的数据库")
+def preview(binary, clauses=()):
+    result = subprocess.run([binary.resolve(strict=True), "dev-schema", *clauses],
+                            capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(f"{binary} 无法演练。请确认版本支持 dev-schema 并检查变更子句。"
+                         f" {result.stdout.strip() or result.stderr.strip()}")
+    return json.loads(result.stdout)["data"]
 
 
-def catalog(conn):
-    digest = hashlib.sha256()
-    for row in conn.execute("""SELECT type,name,tbl_name,sql FROM sqlite_schema
-                               WHERE name NOT GLOB 'sqlite_*' ORDER BY name,type"""):
-        for value in row:
-            digest.update(value.replace("\r\n", "\n").encode() + b"\0")
-    return digest.hexdigest()
-
-
-def identity(conn):
-    return conn.execute("""SELECT application_id,user_version,
-        (SELECT value FROM settings WHERE key='database.baseline'),
-        (SELECT value FROM settings WHERE key='database.definition')
-        FROM pragma_application_id,pragma_user_version""").fetchone()
-
-
-def prepare(previous, candidate, alter):
-    scratch = ROOT / ".tmp"
-    scratch.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=scratch) as directory:
-        root = Path(directory)
-        with fresh(previous, root / "old") as old, fresh(candidate, root / "new") as new:
-            src, dst = identity(old), identity(new)
-            if src[:3] != dst[:3] or not all(src) or not dst[3] or src[3] == dst[3]:
-                raise ValueError("需要同一基线、同一格式号下的两个不同开发结构")
-            before = catalog(old)
-            old.execute("PRAGMA foreign_keys=ON")
-            old.execute("BEGIN IMMEDIATE")
-            for clause in alter:
-                if ";" in clause:
-                    raise ValueError("每个参数只能包含一个 ALTER TABLE 子句")
-                old.execute("ALTER TABLE " + clause)
-            if catalog(old) != catalog(new) or before == catalog(new):
-                raise ValueError("转换结果与目标构建不一致或没有实际结构变化")
-            if old.execute("PRAGMA foreign_key_check").fetchone() or old.execute(
-                    "PRAGMA integrity_check").fetchone() != ("ok",):
-                raise ValueError("开发转换完整性检查失败")
-            return dict(source=src[3], target=dst[3], catalog=before, alter=alter)
+def prepare(previous, candidate, alter, verify=False):
+    old = preview(previous, alter)
+    new = preview(candidate)
+    if any(old[key] != new[key] for key in ("application_id", "format", "baseline")):
+        raise ValueError("开发转换要求应用、基线和格式号一致")
+    if old["result"] != new["catalog"]:
+        raise ValueError("演练结果与目标构建不一致")
+    if old["definition"] == new["definition"]:
+        if not verify or alter or old["catalog"] != new["catalog"]:
+            raise ValueError("结构未改变，无需生成开发转换方案")
+        plan = None
+    else:
+        if not alter or old["catalog"] == new["catalog"]:
+            raise ValueError("无法用原位表变更覆盖此次定义变化")
+        plan = dict(source=old["definition"], target=new["definition"],
+                    catalog=old["catalog"], alter=alter)
+    if verify:
+        if new["embedded"] != plan:
+            raise ValueError("候选构建内嵌方案与演练结果不符")
+        return dict(verified=True, definition=new["definition"], conversion=plan is not None)
+    return plan
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", action="store_true", help="比对最终候选构建内嵌方案")
     parser.add_argument("previous", type=Path, help="原版本 ne 可执行文件")
     parser.add_argument("candidate", type=Path, help="目标版本 ne 可执行文件")
-    parser.add_argument("alter", nargs="+", help="经审查的 ALTER TABLE 子句，省略 ALTER TABLE 前缀")
-    print(json.dumps(prepare(**vars(parser.parse_args())), separators=(",", ":")))
+    parser.add_argument("alter", nargs="*", help="经审查的 ALTER TABLE 子句，省略 ALTER TABLE 前缀")
+    try:
+        print(json.dumps(prepare(**vars(parser.parse_args())), separators=(",", ":")))
+    except (OSError, KeyError, ValueError) as error:
+        parser.error(str(error))

@@ -4,7 +4,7 @@ use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     source: String,
@@ -29,6 +29,41 @@ fn catalog(conn: &Connection) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+// The same SQLite library and statement restrictions apply to rehearsal and launch.
+fn alter(tx: &rusqlite::Transaction<'_>, clauses: &[String]) -> Result<()> {
+    for clause in clauses {
+        if clause.contains([';', '\0']) {
+            return Err(other("开发转换只接受独立的 ALTER TABLE 子句"));
+        }
+        tx.execute(&format!("ALTER TABLE {clause}"), [])?;
+    }
+    Ok(())
+}
+
+/// Only the schema compiled into this executable is visible. Never resolve a
+/// Home or accept a database path, even when called from an embedded terminal.
+pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
+    let conn = Connection::open_in_memory()?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    open_or_create(&conn)?;
+    let before = catalog(&conn)?;
+    let tx = conn.unchecked_transaction()?;
+    alter(&tx, clauses)?;
+    let after = catalog(&tx)?;
+    tx.rollback()?;
+    let embedded: Option<Plan> = BUILD_PLAN.map(serde_json::from_str).transpose()?;
+    Ok(serde_json::json!({
+        "application_id": DATABASE_APPLICATION_ID,
+        "format": DATABASE_FORMAT_VERSION,
+        "baseline": DATABASE_BASELINE,
+        "definition": definition_fingerprint(),
+        "catalog": before,
+        "result": after,
+        "embedded": embedded,
+    }))
+}
+
 pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) -> Result<()> {
     let plan: Plan = serde_json::from_str(plan)?;
     if plan.source != source
@@ -39,14 +74,7 @@ pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) 
         return Err(other("开发转换方案与源库、实际结构或目标构建不匹配"));
     }
 
-    // Restrict this path to in-place SQLite ALTER operations. In particular
-    // no batch, transaction control, DML or writable_schema escape hatch.
-    for clause in plan.alter {
-        if clause.contains([';', '\0']) {
-            return Err(other("开发转换只接受独立的 ALTER TABLE 子句"));
-        }
-        tx.execute(&format!("ALTER TABLE {clause}"), [])?;
-    }
+    alter(tx, &plan.alter)?;
     let expected = Connection::open_in_memory()?;
     create(&expected)?;
     if catalog(tx)? != catalog(&expected)? {
@@ -87,8 +115,10 @@ mod tests {
              UPDATE settings SET value='draft' WHERE key='database.definition';",
         )
         .unwrap();
+        let snapshot = preview(&["settings ADD COLUMN retired TEXT".into()]).unwrap();
+        assert_eq!(snapshot["result"], catalog(&conn).unwrap());
         let mut plan = serde_json::json!({
-            "source": "draft", "target": definition_fingerprint(), "catalog": catalog(&conn).unwrap(),
+            "source": "draft", "target": snapshot["definition"], "catalog": snapshot["result"],
             "alter": ["settings DROP COLUMN retired"]
         });
         let run = |plan: &serde_json::Value| open(&conn, true, Some(&plan.to_string()));

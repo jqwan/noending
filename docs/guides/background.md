@@ -25,7 +25,7 @@
 1. 在 Mac 上，将签名的 `NoEnding.app` 放到安装位置旁的 `NoEndingReleases/构建名/` 下，例如 `~/Applications/NoEndingReleases/构建名/`。在 Windows 上将 `noending.exe`、`ne.exe` 和 `conpty-bundle` 放到安装目录旁的 `NoEndingReleases\构建名\` 下，例如 `%LOCALAPPDATA%\NoEndingReleases\构建名\`。发行目录仅存放可信构建。安装位置需允许当前用户写入。
 2. 本机内嵌会话通过 MCP 调用 `workspace_write`，指定 `name="upgrade_install"`、`arguments={"package":"构建目录的绝对路径"}` 和外层 `request_id`。无需在桌面确认。返回 `staged` 表示已准备交接。结束当前轮次，等待恢复后查收结果。收到 `service_busy` 时等终端启动或消息写入完成后再发新请求。没有独立的升级 CLI 命令。
 
-如果新构建包含与当前工作区精确匹配的开发库转换方案，内嵌升级会在备份后自动执行并检查结果。没有适用方案时会拒绝打开不匹配的数据库。手动替换文件和普通启动无法执行转换。
+开发构建可在内嵌会话中[演练和核对转换方案](../development/storage.md#开发构建间的转换)。如果新构建包含与当前工作区精确匹配的开发库转换方案，内嵌升级会在备份后自动执行并检查结果。没有适用方案时会拒绝打开不匹配的数据库。手动替换文件和普通启动无法执行转换。
 
 独立升级进程等待旧后台释放工作区，在工作区的 `runtime` 目录备份并校验数据库，在安装目录旁暂存旧程序。新版通过启动检查后才开放工作区，期间请稍后再执行写入。
 
