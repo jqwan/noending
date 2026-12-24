@@ -426,23 +426,42 @@ it.each([401, 403])("clears the grant on explicit %i even when the next status c
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
 });
 
-it("keeps the remote turn visible until the tool confirms completion", async () => {
+it("shows overlapping remote updates once and folds them together only after completion", async () => {
   const { a } = setup("local", true, [alpha]);
   Object.assign(a.session, { activity: { state: "working", revision: 1, unread: false } });
-  const original = a.call.getMockImplementation()!;
-  a.call.mockImplementation(async (path, body, device) => path.includes("/messages?") ? {
-    generation: 1, total: 3, tail_ordinal: 3, remaining: 0, messages: [
+  const steps = ["读取资料", "核对数据", "整理结论"];
+  const replies = [...steps, "最终结果"];
+  const messages = [
     { ordinal: 1, id: "q", role: "user", content: "开始", ts: null },
-    { ordinal: 2, id: "p", role: "assistant", content: "处理中间步骤", ts: null },
-    { ordinal: 3, id: "a", role: "assistant", content: "结果", ts: null },
-  ] } : original(path, body, device));
+    ...replies.map((content, i) => ({ ordinal: i + 2, id: "a" + i, role: "assistant", content, ts: null })),
+  ];
+  let tail = 2;
+  const original = a.call.getMockImplementation()!;
+  a.call.mockImplementation(async (path, body, device) => {
+    if (!path.includes("/messages?")) return original(path, body, device);
+    // Replay the previous tail alongside the new message on each poll.
+    return { generation: 1, total: tail, tail_ordinal: tail, remaining: 0, messages: messages.slice(tail - 2, tail) };
+  });
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("处理中间步骤");
-  expect(screen.queryByText("1 条中间回复")).toBeNull();
+  const chat = within(await screen.findByLabelText("会话聊天"));
+  const refresh = () => act(() => window.dispatchEvent(new Event("online")));
+  // Count message bodies separately from screen reader announcements.
+  const expectOnce = (name: string) => expect(chat.getAllByRole("button", { name })).toHaveLength(1);
+  for (const [i, reply] of replies.entries()) {
+    if (i > 0) {
+      tail++;
+      refresh();
+    }
+    await chat.findByRole("button", { name: reply });
+    replies.slice(0, i + 1).forEach(expectOnce);
+    expect(chat.queryByRole("button", { name: /中间回复/ })).toBeNull();
+  }
   Object.assign(a.session, { activity: { state: "completed", revision: 2, unread: true } });
-  act(() => window.dispatchEvent(new Event("online")));
-  await screen.findByText("1 条中间回复");
-  expect(screen.queryByText("处理中间步骤")).toBeNull();
-  fireEvent.click(screen.getByText("1 条中间回复"));
-  expect(screen.getByText("处理中间步骤")).toBeTruthy();
+  refresh();
+  const toggle = await chat.findByRole("button", { name: "3 条中间回复", expanded: false });
+  expect(chat.getAllByRole("button", { name: /中间回复/ })).toHaveLength(1);
+  for (const name of steps) expect(chat.queryByRole("button", { name })).toBeNull();
+  expectOnce("最终结果");
+  fireEvent.click(toggle);
+  replies.forEach(expectOnce);
 });

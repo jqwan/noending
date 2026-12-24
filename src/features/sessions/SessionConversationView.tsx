@@ -763,7 +763,7 @@ export default function SessionConversationView({
           ) : (
             visible.map((m) => (
               <Fragment key={m.id}>
-                {m.turn && (m !== tail || liveRows.length < m.turn.count) && (
+                {m.turn && (m !== tail || liveRows.length === 0) && (
                   <TurnBlock
                     turn={m.turn}
                     finalTs={m.ts}

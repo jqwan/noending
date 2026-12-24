@@ -216,6 +216,72 @@ it("streams only fresh replies and keeps the current turn expanded until complet
   expect(container.querySelector('[data-seq="3"] .body')).toBe(skip);
 });
 
+it.each(["codex", "claude_code", "pi", "antigravity"] as const)(
+  "shows each live %s reply once across sequential and batched updates", async agent => {
+    const term = { terminal_id: "t", session_id: "me", identity_revision: 1, live: true, agent,
+      cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "测试",
+      activity: { state: "working" as const, revision: 1, unread: false } };
+    vi.mocked(api.terminalList).mockResolvedValue([term]);
+    vi.mocked(api.terminalNotifications).mockResolvedValue({
+      ...term, writing: false, managed: true, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
+    });
+    const all = [message(1, "user", "执行"), ...[2, 3, 4, 5, 6].map(i => message(i, "assistant", "进度" + i))];
+    let end = 2;
+    vi.mocked(api.getSessionDetail).mockImplementation(async () => detail({ ...session("me"), agent,
+      source_kind: agent === "antigravity" ? "antigravity_cli" : agent, latest_message_seq: end }));
+    vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
+    vi.mocked(api.getSessionMessages).mockImplementation(async (_, options) => {
+      const last = { ...all[end - 1], turn: end > 2 ? { boundary_ordinal: 1, boundary_ts: null, count: end - 2 } : undefined };
+      // SQLite's before_ordinal upper bound is inclusive.
+      const messages = options?.includeIntermediates
+        ? all.slice(0, options.beforeOrdinal ?? end).slice(-(options.limit ?? 60))
+        : [all[0], last];
+      return page({ messages, total: end, tail_ordinal: end });
+    });
+    const { container } = render(<SessionConversationView sessionId="me" navigate={vi.fn()} />);
+    await screen.findByText("正在处理");
+    const first = await screen.findByText("进度2");
+    for (end of [3, 4, 6]) {
+      act(() => notifyDataChanged([]));
+      await waitFor(() => expect(container.querySelector('[data-seq="' + end + '"] .body')?.textContent).toBe("进度" + end));
+      await waitFor(() => expect(Array.from(container.querySelectorAll(".event .body"), el => el.textContent))
+        .toEqual(all.slice(0, end).map(m => m.content)));
+      expect(container.querySelectorAll(".turn-block")).toHaveLength(0);
+      expect(screen.getByText("进度2")).toBe(first);
+    }
+    vi.mocked(api.terminalList).mockResolvedValue([{ ...term, activity: { state: "completed", revision: 2, unread: false } }]);
+    act(() => { window.dispatchEvent(new CustomEvent(EVT_TERMINAL_ACTIVITY)); });
+    await screen.findByText("4 条中间回复");
+    expect(container.querySelectorAll(".turn-block")).toHaveLength(1);
+    vi.mocked(api.getSessionTurnIntermediates).mockResolvedValue({ messages: all.slice(1, -1), truncated: false });
+    fireEvent.click(screen.getByText("4 条中间回复"));
+    await screen.findByText("进度2");
+    expect(Array.from(container.querySelectorAll(".event .body"), el => el.textContent)).toEqual(all.map(m => m.content));
+  });
+
+it("keeps the overflow fold disjoint from the visible replies of a long running turn", async () => {
+  const term = { terminal_id: "long", session_id: "me", identity_revision: 1, live: true, agent: "codex" as const,
+    cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "测试",
+    activity: { state: "working" as const, revision: 1, unread: false } };
+  vi.mocked(api.terminalList).mockResolvedValue([term]);
+  vi.mocked(api.terminalNotifications).mockResolvedValue({
+    ...term, writing: false, managed: true, revision: 1, input_revision: 1, draft_revision: null, waiting: false, error: null,
+  });
+  const question = message(1, "user", "长任务");
+  const replies = Array.from({ length: 62 }, (_, i) => message(i + 2, "assistant", "回复" + (i + 2)));
+  const tail = { ...replies[61], turn: { boundary_ordinal: 1, boundary_ts: null, count: 61 } };
+  vi.mocked(api.getSessionMessages).mockImplementation(async (_, options) => page({
+    messages: options?.includeIntermediates ? replies.slice(2, -1) : [question, tail], total: 63, tail_ordinal: 63,
+  }));
+  vi.mocked(api.getSessionTurnIntermediates).mockResolvedValue({ messages: replies.slice(0, 2), truncated: false });
+  const container = await renderConversation();
+  fireEvent.click(await screen.findByText("2 条中间回复"));
+  await screen.findByText("回复2");
+  expect(api.getSessionTurnIntermediates).toHaveBeenCalledWith("me", 1, 4);
+  expect(Array.from(container.querySelectorAll(".event .body"), el => el.textContent))
+    .toEqual([question, ...replies].map(m => m.content));
+});
+
 it.each(["archived", "desktop", "unavailable"])("keeps %s sessions read-only", async kind => {
   const row = session("me");
   if (kind === "archived") row.archived_at = "2026-12-24";
