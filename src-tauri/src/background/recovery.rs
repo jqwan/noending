@@ -5,7 +5,7 @@ use crate::storage::{
     mailbox::{insert_notice_with_fields, LetterFields, UpgradeResult},
     Db,
 };
-use crate::terminal::{activity::ActivityState, TerminalRegistry};
+use crate::terminal::{activity::ActivityState, TerminalRegistry, TerminalSummary};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Mutex};
@@ -129,6 +129,39 @@ fn load_plan(db: &Db, retry: Option<&str>) -> Result<Vec<(String, Entry)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+// The quit dialog and the saved recovery plan must use the same eligibility
+// checks. A live PTY alone is not evidence of a resumable turn.
+fn candidate(
+    db: &Db,
+    terminal: &TerminalSummary,
+    upgrade: Option<Reason>,
+) -> Result<Option<(crate::domain::Session, Reason)>> {
+    if !terminal.live {
+        return Ok(None);
+    }
+    let Some(id) = &terminal.session_id else {
+        return Ok(None);
+    };
+    let Some(reason) = select(terminal.activity.state, upgrade) else {
+        return Ok(None);
+    };
+    Ok(db
+        .get_session(id)?
+        .filter(|s| !s.is_archived() && s.agent == terminal.agent)
+        .map(|s| (s, reason)))
+}
+
+pub(super) fn quit_candidates(app: &AppHandle) -> Result<BTreeSet<String>> {
+    let state = app.state::<AppState>();
+    let mut sessions = BTreeSet::new();
+    for terminal in app.state::<TerminalRegistry>().list() {
+        if let Some((row, _)) = candidate(&state.db, &terminal, None)? {
+            sessions.insert(row.id);
+        }
+    }
+    Ok(sessions)
+}
+
 pub(super) fn save(
     app: &AppHandle,
     restore: bool,
@@ -138,25 +171,18 @@ pub(super) fn save(
     let state = app.state::<AppState>();
     let mut next = Plan::new();
     if restore {
-        for t in registry.list().into_iter().filter(|t| t.live) {
-            let Some(session) = t.session_id else {
-                continue;
-            };
+        for t in registry.list() {
             let special = upgrade
                 .as_ref()
                 .filter(|(s, terminal, _)| {
-                    s.id == session && *terminal == Some(t.terminal_id.as_str())
+                    t.session_id.as_ref() == Some(&s.id)
+                        && *terminal == Some(t.terminal_id.as_str())
                 })
                 .map(|(_, _, r)| r.clone());
-            let Some(reason) = select(t.activity.state, special) else {
+            let Some((row, reason)) = candidate(&state.db, &t, special)? else {
                 continue;
             };
-            let Some(row) = state.db.get_session(&session)? else {
-                continue;
-            };
-            if row.is_archived() || row.agent != t.agent {
-                continue;
-            }
+            let session = row.id;
             let n = registry.notification_state(&t.terminal_id)?;
             if n.session_id.as_ref() != Some(&session) || n.identity_revision != t.identity_revision
             {
@@ -696,6 +722,49 @@ mod tests {
         entry.managed = true;
         entry.reason = Reason::Waiting;
         assert!(!native_upgrade(&entry));
+    }
+
+    #[test]
+    fn quit_candidates_require_a_live_binding_to_the_current_unarchived_session() {
+        let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
+        let mut t = TerminalSummary {
+            terminal_id: "pty".into(),
+            session_id: Some("s".into()),
+            identity_revision: 1,
+            activity: Default::default(),
+            agent: crate::domain::AgentTool::Codex,
+            cwd: None,
+            created_at: String::new(),
+            live: true,
+            exit_code: None,
+            session_title: None,
+        };
+        let eligible = |t: &TerminalSummary| candidate(&db, t, None).unwrap().is_some();
+        assert!(!eligible(&t));
+        t.activity.state = ActivityState::Completed;
+        assert!(!eligible(&t));
+        t.activity.state = ActivityState::Working;
+        assert!(eligible(&t));
+        t.live = false;
+        assert!(!eligible(&t));
+        t.live = true;
+        t.activity.state = ActivityState::Waiting;
+        for id in [None, Some("missing")] {
+            t.session_id = id.map(str::to_owned);
+            assert!(!eligible(&t));
+        }
+        t.session_id = Some("s".into());
+        t.agent = crate::domain::AgentTool::Pi;
+        assert!(!eligible(&t));
+        t.agent = crate::domain::AgentTool::Codex;
+        assert!(eligible(&t));
+        db.write()
+            .execute(
+                "UPDATE sessions SET archived_at = '2026-01-01' WHERE id = 's'",
+                [],
+            )
+            .unwrap();
+        assert!(!eligible(&t));
     }
 
     #[test]

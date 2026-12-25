@@ -28,7 +28,9 @@ use std::{
     time::Instant,
 };
 use tauri::{AppHandle, Manager, RunEvent, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 const STOP_ON_CLOSE: &str = "stop-on-window-close";
 
@@ -138,13 +140,8 @@ fn open_settings(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) fn background_quit(
-    app: AppHandle,
-    restore: bool,
-    confirmed_terminals: BTreeSet<String>,
-) -> Result<()> {
-    let _reply = hold_reply();
-    schedule_exit(&app, ExitRequest::Quit(confirmed_terminals, restore))
+pub(crate) fn background_quit(app: AppHandle) {
+    confirm_exit(&app, false);
 }
 
 pub(crate) fn ready(app: &AppHandle) -> bool {
@@ -280,83 +277,120 @@ pub(crate) async fn background_restart(
     .map_err(other)?
 }
 
+const QUIT: &str = "确认退出";
+const RESTART: &str = "确认重启";
+const RESTORE: &str = "退出并在下次恢复";
+const NO_RESTORE: &str = "退出且不恢复";
+
+fn exit_dialog(
+    restart: bool,
+    terminals: usize,
+    sessions: usize,
+) -> (&'static str, String, MessageDialogButtons) {
+    let mut message = if terminals == 0 {
+        String::new()
+    } else {
+        format!("将结束 {terminals} 个内嵌终端。正在执行的操作会中断，未发送的草稿可能丢失。\n\n")
+    };
+    if restart {
+        message.push_str("会话记录会保留。重启后自动恢复工作中和等待输入的会话。");
+        return (
+            "重启后台？",
+            message,
+            MessageDialogButtons::OkCancelCustom(RESTART.into(), "取消".into()),
+        );
+    }
+    message.push_str("会话记录会保留。定时指令和远程联机会暂停。");
+    let buttons = if sessions > 0 {
+        message.push_str(&format!(
+            "\n\n有 {sessions} 个会话正在工作或等待输入，下次启动时恢复吗？"
+        ));
+        MessageDialogButtons::YesNoCancelCustom(RESTORE.into(), NO_RESTORE.into(), "取消".into())
+    } else {
+        MessageDialogButtons::OkCancelCustom(QUIT.into(), "取消".into())
+    };
+    ("完全退出 NoEnding？", message, buttons)
+}
+
+// Some native dialogs return the button label, others return its standard ID.
+// Dismissal and unknown results must never trigger shutdown.
+fn confirmed_exit(
+    restart: bool,
+    live: BTreeSet<String>,
+    has_candidates: bool,
+    result: MessageDialogResult,
+) -> Option<ExitRequest> {
+    use MessageDialogResult::*;
+    if restart {
+        return (matches!(result, Ok) || matches!(&result, Custom(s) if s == RESTART))
+            .then_some(ExitRequest::ConfirmedRestart(live));
+    }
+    let restore = match result {
+        Yes if has_candidates => true,
+        No if has_candidates => false,
+        Ok if !has_candidates => false,
+        Custom(s) if has_candidates && s == RESTORE => true,
+        Custom(s) if has_candidates && s == NO_RESTORE => false,
+        Custom(s) if !has_candidates && s == QUIT => false,
+        _ => return None,
+    };
+    Some(ExitRequest::Quit(live, restore))
+}
+
 fn confirm_exit(app: &AppHandle, restart: bool) {
     let runtime = app.state::<Runtime>();
     if !runtime.lifecycle.ready() || runtime.confirming.swap(true, Ordering::AcqRel) {
         return;
     }
-    let handle = app.clone();
-    let app_for_dialog = app.clone();
-    let (title, action, message, confirmed) = {
-        let live = match terminal_snapshot(app) {
-            Ok((live, _)) => live,
-            Err(err) => {
-                runtime.confirming.store(false, Ordering::Release);
-                alert(app, err);
-                return;
-            }
-        };
-        let mut message = String::new();
-        if !live.is_empty() {
-            message = format!(
-                "重启将结束 {} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后恢复工作中和等待输入的会话。\n\n",
-                live.len()
-            );
-        }
-        message.push_str("会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。");
-        if restart {
-            ("重启后台？", "确认重启", message, live)
+    let snapshot = terminal_snapshot(app).and_then(|(live, _)| {
+        let sessions = if restart {
+            BTreeSet::new()
         } else {
-            (
-                "完全退出 NoEnding？",
-                "确认退出",
-                "正在运行的内嵌终端将结束。退出后可选择下次是否恢复工作中和等待输入的会话。".into(),
-                live,
-            )
+            recovery::quit_candidates(app)?
+        };
+        Ok((live, sessions))
+    });
+    let (live, sessions) = match snapshot {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            runtime.confirming.store(false, Ordering::Release);
+            alert(app, e);
+            return;
         }
     };
+    let (title, message, buttons) = exit_dialog(restart, live.len(), sessions.len());
+    let handle = app.clone();
     app.dialog()
         .message(message)
         .title(title)
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            action.into(),
-            "取消".into(),
-        ))
-        .show(move |accepted| {
-            handle
-                .state::<Runtime>()
-                .confirming
-                .store(false, Ordering::Release);
-            if !accepted {
+        .buttons(buttons)
+        .show_with_result(move |result| {
+            let request = confirmed_exit(restart, live, !sessions.is_empty(), result);
+            let Some(request) = request else {
+                handle
+                    .state::<Runtime>()
+                    .confirming
+                    .store(false, Ordering::Release);
                 return;
-            }
-            if restart {
-                let ids = confirmed;
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(err) = schedule_exit(&handle, ExitRequest::ConfirmedRestart(ids)) {
-                        alert(&handle, err);
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                let schedule = || {
+                    // An already open, idle terminal can start work during confirmation.
+                    if !restart && !recovery::quit_candidates(&handle)?.is_subset(&sessions) {
+                        return Err(other("有新的会话正在工作或等待输入，请重新确认退出。"));
                     }
-                });
-            } else {
-                let quit = move |restore| {
-                    if let Err(e) = background_quit(handle.clone(), restore, confirmed) {
-                        alert(&handle, e);
-                    }
+                    schedule_exit(&handle, request)
                 };
-                if live_terminals(&app_for_dialog) > 0 {
-                    app_for_dialog
-                        .dialog()
-                        .message("下次启动时恢复工作中和等待输入的会话？")
-                        .buttons(MessageDialogButtons::OkCancelCustom(
-                            "恢复".into(),
-                            "不恢复".into(),
-                        ))
-                        .show(quit);
-                } else {
-                    quit(false)
+                let result = schedule();
+                handle
+                    .state::<Runtime>()
+                    .confirming
+                    .store(false, Ordering::Release);
+                if let Err(e) = result {
+                    alert(&handle, e);
                 }
-            }
+            });
         });
 }
 
@@ -583,6 +617,46 @@ pub(crate) fn on_event(app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quit_offers_recovery_only_for_candidates_and_never_exits_on_dismissal() {
+        use MessageDialogResult::{Cancel, Custom, No, Yes};
+        let live = BTreeSet::from(["pty".to_string()]);
+        let choose = |eligible, button| confirmed_exit(false, live.clone(), eligible, button);
+        for count in [0, 2] {
+            let (_, message, buttons) = exit_dialog(false, count, 0);
+            assert!(!message.contains("恢复"));
+            assert!(matches!(
+                buttons,
+                MessageDialogButtons::OkCancelCustom(_, _)
+            ));
+        }
+        assert!(
+            matches!(choose(false,Custom(QUIT.into())),Some(ExitRequest::Quit(ids,false)) if ids==live)
+        );
+        let (_, message, buttons) = exit_dialog(false, 3, 1);
+        assert!(message.contains("1 个会话"));
+        let MessageDialogButtons::YesNoCancelCustom(yes, no, cancel) = buttons else {
+            panic!("missing recovery choices")
+        };
+        for button in [Yes, Custom(yes)] {
+            assert!(matches!(choose(true,button),Some(ExitRequest::Quit(ids,true)) if ids==live));
+        }
+        for button in [No, Custom(no)] {
+            assert!(matches!(
+                choose(true, button),
+                Some(ExitRequest::Quit(_, false))
+            ));
+        }
+        for button in [Cancel, Custom(cancel), Custom("other".into())] {
+            assert!(choose(true, button).is_none());
+        }
+        assert!(choose(false, Cancel).is_none());
+        assert!(matches!(
+            confirmed_exit(true, live, false, Custom(RESTART.into())),
+            Some(ExitRequest::ConfirmedRestart(_))
+        ));
+    }
+
     #[test]
     fn desktop_confirmation_pins_the_reviewed_terminal_set() {
         let life = std::sync::Arc::<lifecycle::Lifecycle>::default();

@@ -23,9 +23,7 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Keep the reviewed set fixed while terminal activity refreshes the page.
-  const [restore, setRestore] = useState(true);
-  const [quitIds, setQuitIds] = useState<string[]>([]);
-  const [confirming, setConfirming] = useState<BackgroundStatus | "quit" | null>(null);
+  const [restart, setRestart] = useState<BackgroundStatus | null>(null);
 
   function load() {
     setError("");
@@ -53,15 +51,14 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
     }
   }
 
-  const restart = confirming === "quit" ? null : confirming;
   const restartHint = status && !status.ready ? "后台正在切换，请稍后再试。" : null;
   const blocked = !status?.ready;
   function confirm() {
-    if (busy || !confirming || (restart && blocked)) return;
+    if (busy || !restart || blocked) return;
     setBusy(true);
     setError("");
-    void (restart ? api.backgroundRestart(restart.terminal_ids) : api.backgroundQuit(restore, quitIds)).catch(reason => {
-      setConfirming(null);
+    void api.backgroundRestart(restart.terminal_ids).catch(reason => {
+      setRestart(null);
       setError(String(reason));
       setBusy(false);
       void resource.revalidate("settings").catch(() => {});
@@ -81,8 +78,9 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
       <div className="background-actions">
         <button type="button" className="btn small" disabled={busy || blocked}
           aria-describedby={restartHint ? "background-busy" : undefined}
-          onClick={() => status && setConfirming(status)}>重启后台</button>
-        <button type="button" className="btn ghost danger small" disabled={busy} onClick={() => { setQuitIds(status?.terminal_ids ?? []); setRestore(true); setConfirming("quit"); }}>
+          onClick={() => status && setRestart(status)}>重启后台</button>
+        <button type="button" className="btn ghost danger small" disabled={busy || blocked}
+          onClick={() => void api.backgroundQuit().catch(reason => setError(String(reason)))}>
           <Icon name="power" />完全退出
         </button>
       </div>
@@ -128,18 +126,15 @@ export default function BackgroundSettings({ focusRequest }: { focusRequest?: nu
           onChange={event => void update("start_on_login", event.currentTarget.checked)} />
       </label>
     </div>}
-    {confirming && <Modal title={restart ? "重启后台？" : "完全退出 NoEnding？"} onClose={() => !busy && setConfirming(null)}>
-      {restart ? <>
-        {restart.terminals > 0 && <p>重启将结束 {restart.terminals} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后恢复工作中和等待输入的会话。</p>}
-        <p>会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。</p>
-        {restartHint && <Notice tone="warning">{restartHint}</Notice>}
-      </> : <p>正在运行的内嵌终端将结束，定时指令和远程联机会暂停。外部会话下次查信或核验身份时可重新唤醒后台。</p>}
-      {!restart && quitIds.length > 0 && <label className="check"><input type="checkbox" checked={restore} onChange={e => setRestore(e.target.checked)} />下次启动时恢复工作中和等待输入的会话</label>}
+    {restart && <Modal title="重启后台？" onClose={() => !busy && setRestart(null)}>
+      {restart.terminals > 0 && <p>重启将结束 {restart.terminals} 个内嵌终端，中断正在执行的操作，未发送的草稿可能丢失。重启后恢复工作中和等待输入的会话。</p>}
+      <p>会话记录会保留。来信唤醒、定时指令和远程联机会短暂停顿。</p>
+      {restartHint && <Notice tone="warning">{restartHint}</Notice>}
       <DialogActions>
-        <button className="btn" disabled={busy} onClick={() => setConfirming(null)}>取消</button>
-        <button className={restart?.terminals === 0 ? "btn primary" : "btn danger"}
-          disabled={busy || (!!restart && blocked)} onClick={confirm}>
-          {restart ? (busy ? "正在重启…" : "确认重启") : (busy ? "正在退出…" : "确认退出")}
+        <button className="btn" disabled={busy} onClick={() => setRestart(null)}>取消</button>
+        <button className={restart.terminals === 0 ? "btn primary" : "btn danger"}
+          disabled={busy || blocked} onClick={confirm}>
+          {busy ? "正在重启…" : "确认重启"}
         </button>
       </DialogActions>
     </Modal>}

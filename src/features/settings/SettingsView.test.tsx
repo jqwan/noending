@@ -66,7 +66,7 @@ beforeEach(() => {
   viewState.clear(); localStorage.clear();
 });
 
-it("controls window close and OS login separately, and confirms the full shutdown", async () => {
+it("controls window close and OS login separately and delegates quit to the native dialog", async () => {
   render(<SettingsView />);
   await screen.findByText("正式版 0.1.0");
   const keep = screen.getByRole("checkbox", { name: "关闭窗口后继续运行" }) as HTMLInputElement;
@@ -81,12 +81,9 @@ it("controls window close and OS login separately, and confirms the full shutdow
   expect(api.backgroundSetKeepRunning).toHaveBeenCalledWith(false);
   expect(login.checked).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(api.backgroundQuit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
-  fireEvent.click(screen.getByRole("button", { name: "确认退出" }));
   expect(api.backgroundQuit).toHaveBeenCalledTimes(1);
-  expect(api.backgroundQuit).toHaveBeenCalledWith(true, []);
+  expect(api.backgroundQuit).toHaveBeenCalledWith();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("confirms interruption of the reviewed terminals and keeps full quit separate", async () => {
@@ -103,13 +100,6 @@ it("confirms interruption of the reviewed terminals and keeps full quit separate
   expect(screen.getByText("运行中")).toBeTruthy();
   expect(screen.getByText("PID 123")).toBeTruthy();
   expect(screen.getByTitle("abcdef123456").textContent).toContain("abcdef12");
-  fireEvent.click(screen.getByRole("button", { name: "完全退出" }));
-  expect(screen.getByText(/正在运行的内嵌终端将结束/)).toBeTruthy();
-  const restore = screen.getByRole("checkbox", { name: /下次启动时恢复/ }) as HTMLInputElement;
-  expect(restore.checked).toBe(true);
-  fireEvent.click(restore);
-  expect(restore.checked).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
   fireEvent.click(restart);
   expect(screen.getByRole("dialog", { name: "重启后台？" }).textContent).toContain("重启将结束 1 个内嵌终端");
   expect(screen.getByText(/未发送的草稿可能丢失/)).toBeTruthy();
@@ -132,6 +122,7 @@ it("blocks restart during a backend transition and re-enables it when ready", as
   await screen.findByText("后台正在切换，请稍后再试。");
   const restart = screen.getByRole("button", { name: "重启后台" }) as HTMLButtonElement;
   expect(restart.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "完全退出" })).toHaveProperty("disabled", true);
   fireEvent(window, new Event(EVT_TERMINALS));
   await waitFor(() => expect(restart.disabled).toBe(false));
   expect(restart.hasAttribute("aria-describedby")).toBe(false);
