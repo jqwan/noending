@@ -148,6 +148,8 @@ struct Sent {
     reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<crate::mailbox::Feedback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_through: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     #[serde(skip)]
@@ -649,7 +651,14 @@ fn queue(
         Outgoing::Instruction { reply_required } => (reply_required, None),
         Outgoing::Reply(_, feedback, required) => (required, feedback),
     };
+    let review_through = match outgoing {
+        Outgoing::Reply(id, feedback, _) => {
+            crate::storage::mailbox::reply_checkpoint(&db.read(), session, id, feedback)?
+        }
+        _ => None,
+    };
     link.sent.push(Sent {
+        review_through,
         event_key: event_key.map(str::to_owned),
         reply_required,
         reply_to,

@@ -275,6 +275,12 @@ fn check_resume(
     }
     let busy = match s.agent {
         AgentTool::Codex => {
+            if std::path::Path::new(&s.source_path)
+                .components()
+                .any(|part| part.as_os_str() == "archived_sessions")
+            {
+                return Err("codex_native_archived");
+            }
             if !crate::terminal::codex_work_source(
                 std::path::Path::new(&s.source_path),
                 &s.root_native_session_id,
@@ -528,6 +534,32 @@ pub(crate) fn unsubmitted(db: &Db, id: &str) -> Result<()> {
     db.tx(|c| reject(c, id, "无法向候选会话安全投递", false))
 }
 
+/// Only the scheduler may call this after observing that the exact reserved
+/// terminal exited. The order has no attempted write, so its original letter
+/// can move once without ever becoming actionable for the old recipient.
+pub(crate) fn stopped_unsubmitted(db: &Db, id: &str, session: &str) -> Result<bool> {
+    db.tx(|c| {
+        let pending: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+             WHERE d.id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.delivery='queued'
+               AND d.attempted_at IS NULL AND d.resumed=1 AND k.selection IS NOT NULL
+               AND k.accepted_at IS NULL)",
+            params![id, session],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(false);
+        }
+        c.execute(
+            "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject,expires)
+            VALUES('','session',?1,unixepoch()+86400)",
+            [session],
+        )?;
+        reject(c, id, "无提示续接已退出，确认未写入", false)?;
+        Ok(true)
+    })
+}
+
 pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
     let registry = app.state::<TerminalRegistry>();
     let terminals = registry.list();
@@ -652,6 +684,11 @@ pub(crate) fn acknowledge_in(c: &Connection, session: &str, mid: &str) -> Result
     let changed = c.execute("UPDATE dispatch_control SET accepted_at=?2,last_progress=?2,issue='' WHERE dispatch_id=?1 AND accepted_at IS NULL",params![id,at])?;
     if changed != 0 {
         c.execute("UPDATE dispatches SET delivery='delivered',updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信' WHERE id=?1",params![id,at])?;
+        c.execute(
+            "DELETE FROM dispatch_exclusions WHERE scope='' AND kind='session' AND subject=?1
+            AND EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=?2 AND selection IS NULL)",
+            params![session, id],
+        )?;
         record(c, &id, "dispatch_accepted")?;
     }
     Ok(true)
@@ -870,27 +907,45 @@ mod tests {
             ("sessions/2026/09/26", stem.clone()),
             ("archived_sessions", format!("{stem}_{}", new_id())),
         ] {
+            let archived = subdir == "archived_sessions";
+            let unavailable = if archived {
+                "codex_native_archived"
+            } else {
+                "codex_source_unavailable"
+            };
             let path = dir.path().join(subdir).join(format!("{name}.jsonl"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let zst = path.with_extension("jsonl.zst");
             std::fs::write(&zst, b"compressed").unwrap();
             s.source_path = zst.to_string_lossy().into_owned();
-            assert_eq!(
-                check_resume(&registry, &s, &mut None),
-                Err("codex_source_unavailable")
-            );
+            assert_eq!(check_resume(&registry, &s, &mut None), Err(unavailable));
             for thread in [new_id(), id.clone()] {
                 let meta = json!({"type":"session_meta","payload":{"id":thread}}).to_string();
                 std::fs::write(&zst, zstd::encode_all(meta.as_bytes(), 1).unwrap()).unwrap();
                 assert_eq!(crate::terminal::codex_work_source(&zst, &id), thread == id);
+                assert_eq!(
+                    check_resume(&registry, &s, &mut None),
+                    if archived {
+                        Err("codex_native_archived")
+                    } else if thread == id {
+                        Ok(())
+                    } else {
+                        Err("codex_source_unavailable")
+                    }
+                );
             }
             s.source_path = path.to_string_lossy().into_owned();
-            assert_eq!(
-                check_resume(&registry, &s, &mut None),
-                Err("codex_source_unavailable")
-            );
+            assert_eq!(check_resume(&registry, &s, &mut None), Err(unavailable));
             std::fs::write(&path, b"head").unwrap();
             assert!(crate::terminal::codex_work_source(&path, &id));
+            assert_eq!(
+                check_resume(&registry, &s, &mut None),
+                if archived {
+                    Err("codex_native_archived")
+                } else {
+                    Ok(())
+                }
+            );
             assert!(!crate::terminal::codex_work_source(&path, &new_id()));
         }
     }
@@ -1151,6 +1206,23 @@ mod tests {
         assert_eq!(d["attempt"], 2);
         assert_eq!(d["active"], false);
         assert_eq!(t["dispatches"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn stopped_prompt_free_resume_retries_only_before_any_attempt_and_bans_old_worker() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let order = send(&db, "i");
+        test_bind(&db, mid(&order), "x").unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::reserve_native_resume(&db, &d).unwrap();
+        assert!(!stopped_unsubmitted(&db, &d.id, "y").unwrap());
+        assert!(stopped_unsubmitted(&db, &d.id, "x").unwrap());
+        assert!(!stopped_unsubmitted(&db, &d.id, "x").unwrap());
+        let (target, attempt): (String, i64) = db.read().query_row(
+            "SELECT d.target_session_id,k.attempt FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.id=?",
+            [&d.id], |r| Ok((r.get(0)?,r.get(1)?)),
+        ).unwrap();
+        assert_eq!((target, attempt), (String::new(), 2));
+        assert!(blocked(&db.read(), "session", "x").unwrap());
     }
     #[test]
     fn only_verified_original_read_acknowledges_and_uncertainty_never_retries() {

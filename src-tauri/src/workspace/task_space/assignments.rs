@@ -84,6 +84,45 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
     )
 }
 
+pub(super) fn append(c: &Connection, task: &str, lead: &str, a: &Value) -> Result<Value> {
+    let id = field(a, "dispatch_id")?;
+    let body = field(a, "instruction")?;
+    if !dispatch::valid_body(body) {
+        return Err(other(
+            "invalid_arguments: 追加工作信限 64 KiB，不能含控制字符",
+        ));
+    }
+    let (original, to): (String, String) = c
+        .query_row(
+            "SELECT d.message_id,d.target_session_id FROM dispatches d
+         JOIN dispatch_control k ON k.dispatch_id=d.id
+         JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id
+         WHERE d.id=?1 AND d.task_id=?2 AND d.sender_session_id=?3 AND d.active=1
+           AND d.delivery='delivered' AND k.accepted_at IS NOT NULL AND i.status='active'
+           AND NOT EXISTS(SELECT 1 FROM mailbox_messages WHERE reply_to=d.message_id
+                          AND dispatch_late=0 AND feedback='review')",
+            params![id, task, lead],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| other("invalid_state: 仅可向已接单且尚未送验的当前轮次追加工作信"))?;
+    let mid = new_id();
+    let remote = to.starts_with("peer:");
+    if remote {
+        crate::workspace::linked_tasks::append(c, &original, &to, &mid, body)?;
+    } else {
+        if !dispatch::can_report(c, &to, &original)? {
+            return Err(stale());
+        }
+        crate::storage::mailbox::insert_supplement(c, &mid, &to, lead, body, None, &original)?;
+    }
+    task_flow::touch(c, task)?;
+    Ok(
+        json!({"dispatch_id":id,"message_id":mid,"supplement_to":original,"reply_required":false,
+              "delivery":if remote {"queued"} else {"delivered"}}),
+    )
+}
+
 // A verdict belongs to the exact round and its latest verified reply.
 pub(super) fn review(
     c: &Connection,
@@ -107,6 +146,21 @@ pub(super) fn review(
         )
         .optional()?
         .ok_or_else(stale)?;
+    // A progress report from before an append cannot stand in for a new review.
+    if approved
+        && c.query_row(
+            "SELECT m.feedback IS NOT 'review' AND (
+            coalesce(json_array_length(o.headers,'$.supplements'),0)>0 OR EXISTS(
+            SELECT 1 FROM mailbox_messages s WHERE s.recipient_session_id=d.target_session_id
+             AND json_extract(s.headers,'$.supplement_to')=o.id))
+         FROM dispatches d JOIN mailbox_messages o ON o.id=d.message_id
+         JOIN mailbox_messages m ON m.id=?2 WHERE d.id=?1",
+            params![dispatch, reply],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(other("invalid_state: 追加工作信后请等待执行会话查收并送验"));
+    }
     c.execute(
         "UPDATE dispatches SET active=0,closure='ended',updated_at=?2,
          review_reply_id=?3,accepted_revision=CASE WHEN ?4 THEN ?5+1 END WHERE id=?1",

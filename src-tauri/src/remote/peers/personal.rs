@@ -84,6 +84,21 @@ pub(super) fn can_wake(db: &Db, home: &NoEndingHome, session: &str, id: &str) ->
         && channels_db(db, home, false, |all| {
             for (grant, channel) in all.iter() {
                 let l = &channel.link;
+                // Work mail is delivered by the order snapshot, not the normal
+                // peer queue. Require this grant, epoch and live accepted round.
+                if l.online() && l.linked {
+                    let c=db.read();
+                    let original=c.query_row(
+                        "SELECT d.message_id FROM mailbox_messages m
+                         JOIN dispatches d ON d.message_id=json_extract(m.headers,'$.supplement_to')
+                         JOIN task_peer_cache p ON p.link=d.workspace_id AND p.grant_id=?1
+                         WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.peer_id=?4 AND m.remote_epoch=?5
+                         AND m.read_at IS NULL AND d.workspace_id=m.peer_id AND d.sender_session_id=m.sender_session_id",
+                        rusqlite::params![grant,id,session,l.id,l.remote_mail_epoch],|r|r.get::<_,String>(0)).optional()?;
+                    if let Some(mid) = original {
+                        return Ok(crate::workspace::dispatch::can_report(&c,session,&mid)?);
+                    }
+                }
                 if l.last_seen > 0
                     && l.shared
                         .get(session)
@@ -561,7 +576,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .unwrap_or_default();
             let revision:String=db.read().query_row("SELECT revision FROM task_peer_cache WHERE grant_id=? AND unixepoch()-seen BETWEEN 0 AND 15",[&grant],|r|r.get(0)).optional()?.unwrap_or_default();
             let checks = linked_tasks::stop_checks(&db, &grant)?;
-            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.subject.{revision}:{details}"), checks))
+            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.subject.append.{revision}:{details}"), checks))
         })
     })
     .await

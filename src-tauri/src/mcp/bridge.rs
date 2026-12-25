@@ -457,6 +457,7 @@ mod tests {
                 ("task_get", scope.tasks),
                 ("task_create", scope.can_lead),
                 ("task_assign", scope.manages),
+                ("task_append", scope.manages),
                 ("task_transfer", scope.manages),
                 ("session_start", scope.agent || scope.manages),
                 ("agent_list", true),

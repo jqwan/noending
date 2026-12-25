@@ -109,6 +109,8 @@ pub(super) struct Letter {
     reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     feedback: Option<crate::mailbox::Feedback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_through: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
     id: String,
@@ -187,6 +189,7 @@ impl Link {
                 reply_required: m.reply_required,
                 reply_to: m.reply_to.clone(),
                 feedback: m.feedback,
+                review_through: m.review_through.clone(),
                 id: m.id.clone(),
                 seq: m.seq,
                 from: m.from.clone(),
@@ -462,6 +465,7 @@ impl Link {
                                 m.reply_required,
                                 m.reply_to.as_deref(),
                                 m.feedback,
+                                m.review_through.as_deref(),
                                 &epoch,
                                 |tx, id| storage::accept(tx, self, &receipt, id, wake),
                             )? {

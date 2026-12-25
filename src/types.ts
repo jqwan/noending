@@ -727,6 +727,7 @@ export interface MailboxMessage {
   feedback?: import("./features/sessions/mailboxOrigin").MailFeedback | null;
   subject?: string | null;
   dispatch_id?: string | null;
+  supplement_to?: string | null;
   reply_to?: string | null;
   remote_contact?: WorkspaceContact;
   id: string;

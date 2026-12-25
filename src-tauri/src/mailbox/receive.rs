@@ -216,6 +216,11 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
         if item.dispatch_id.is_some() && !dispatch::actionable(c, session, id)? {
             continue;
         }
+        if let Some(original) = &item.fields.supplement_to {
+            if !dispatch::can_report(c, session, original)? {
+                continue;
+            }
+        }
         bytes += serde_json::to_vec(&item)?.len();
         if items.len() == PAGE || !items.is_empty() && bytes > MAX_BYTES {
             more = true;

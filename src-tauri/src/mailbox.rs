@@ -117,13 +117,18 @@ fn action_hint<'a>(
     if reply {
         hints.push(reply_hint(dispatch));
     }
+    let mut supplement = false;
     let mut handoff = false;
     let mut alerts = false;
     let mut upgrade = false;
     for f in fields {
+        supplement |= f.supplement_to.is_some();
         handoff |= f.task_id.is_some();
         alerts |= !f.dispatch_refs.is_empty();
         upgrade |= f.upgrade.is_some();
+    }
+    if supplement {
+        hints.push("追加工作信并入本轮执行，只回复 supplement_to 指向的原工作信。");
     }
     if handoff {
         hints

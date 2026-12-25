@@ -92,6 +92,9 @@ operations! {
     "task_assign","Provide item_id, instruction and either project_id (linked project, own siblings for internal tasks) or session_id (explicit). External assignees of internal tasks receive only instruction. Check each result.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
+    "task_append","Add instructions to an accepted round before review. The worker replies only to the original letter.",true,true,TaskAppend {
+        task_id:String,dispatch_id:String,instruction:String
+    };
     "task_review","Review the latest reply to a finished assignment. Approve without text, or return it with text as the next letter body to the same session.",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>
     };

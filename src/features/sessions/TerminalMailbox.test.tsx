@@ -257,6 +257,14 @@ it("distinguishes a reply awaiting a follow-up from a read-only notification", a
   expect(screen.queryByRole("button",{name:"回复远程来信"})).toBeNull();
 });
 
+it("keeps a supplementary work letter read-only before collection",async()=>{
+  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"追加工作信",supplement_to:"original",reply_required:false}],unread:1,total:1,next_cursor:null});
+  mount();
+  await screen.findByText("追加工作信");
+  expect(screen.queryByRole("button",{name:"编辑消息"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
+});
+
 it("opens only a verified local work letter's exact item and protects the original letter",async()=>{
   vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"远程联机 · 保留草稿",dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
   vi.mocked(api.taskRead).mockResolvedValueOnce({items:[{id:"task"}]}).mockResolvedValueOnce({id:"dispatch",item_id:"item"});

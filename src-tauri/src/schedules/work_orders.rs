@@ -106,12 +106,26 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Ok(())
     });
     let claimed = claimed.get();
+    let reserved: bool = d.resume_without_prompt()
+        && db.read().query_row(
+            "SELECT resumed=1 FROM dispatches WHERE id=?",
+            [&d.id],
+            |row| row.get(0),
+        )?;
     match result {
         Ok(Some(WorkReceipt::Queued(proof))) if claimed => {
             dispatch::finish(db, &d.id, "queued", proof)?
         }
         Ok(Some(WorkReceipt::Confirmed(proof))) if claimed => {
             dispatch::finish(db, &d.id, "delivered", &proof)?
+        }
+        Ok(None) if reserved => {
+            // The process started without work input. Keep the order queued
+            // until its native event channel proves the original session.
+            if stopped_unwritten(app, db, d)? {
+                return Ok(true);
+            }
+            return dispatch::await_readiness(db, &d.id);
         }
         Ok(None) if claimed => {
             // Transport explicitly refused before touching input. This is different
@@ -123,6 +137,12 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         }
         Err(_) if claimed => {
             dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
+        }
+        Err(_) if reserved => {
+            if stopped_unwritten(app, db, d)? {
+                return Ok(true);
+            }
+            return dispatch::await_readiness(db, &d.id);
         }
         Ok(None) | Err(_) if d.automatic => {
             dispatch::automatic::unsubmitted(db, &d.id)?;
@@ -146,6 +166,37 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
     Ok(true)
 }
 
+fn stopped_unwritten(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
+    if !d.automatic {
+        return Ok(false);
+    }
+    let terminal: Option<String> = db.read().query_row(
+        "SELECT terminal_id FROM dispatch_control WHERE dispatch_id=?",
+        [&d.id],
+        |r| r.get(0),
+    )?;
+    let Some(terminal) = terminal else {
+        return Ok(false);
+    };
+    let registry = app.state::<TerminalRegistry>();
+    let Some(current) = registry
+        .list()
+        .into_iter()
+        .find(|row| row.terminal_id == terminal)
+    else {
+        return Ok(false);
+    };
+    if current.live
+        || current
+            .session_id
+            .as_deref()
+            .is_some_and(|id| id != d.target_session_id)
+    {
+        return Ok(false);
+    }
+    dispatch::automatic::stopped_unsubmitted(db, &d.id, &d.target_session_id)
+}
+
 fn deliver(
     app: &AppHandle,
     db: &Db,
@@ -155,7 +206,10 @@ fn deliver(
     let session = &d.target_session_id;
     let registry = app.state::<TerminalRegistry>();
     if let Some(terminal) = registry.for_session(session) {
-        if d.automatic && !registry.automatic_idle(session) {
+        if d.automatic
+            && !(d.resumed && d.resume_without_prompt())
+            && !registry.automatic_idle(session)
+        {
             return Ok(None);
         }
         db.write().execute(

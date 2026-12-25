@@ -92,7 +92,7 @@ pub(super) fn still_ready(
     input_revision: u64,
 ) -> bool {
     #[cfg(windows)]
-    if !authorized(record) {
+    if !authorized(record) && !reserved_codex_work_ready(record, kind) {
         return false;
     }
     record.lock().is_ok_and(|r| {
@@ -101,6 +101,31 @@ pub(super) fn still_ready(
             && r.summary.activity.revision == summary.activity.revision
             && kind.matches_work(&r)
     })
+}
+
+#[cfg(windows)]
+fn reserved_codex_work_ready(record: &Mutex<TerminalRecord>, kind: ReminderKind<'_>) -> bool {
+    let ReminderKind::Work(_, delivery) = kind else {
+        return false;
+    };
+    if delivery.tool != "codex" || !delivery.resumed || !delivery.resume_without_prompt() {
+        return false;
+    }
+    let binding = record
+        .lock()
+        .ok()
+        .and_then(|r| r.windows_binding.as_ref()?.upgrade());
+    let Some(binding) = binding else {
+        return false;
+    };
+    // may_remind accepts only the native admission's pinned resume proof.
+    // Pi has no such exception: its may_remind still requires confirmation.
+    if !binding.may_remind() {
+        return false;
+    }
+    record
+        .lock()
+        .is_ok_and(|r| binding.matches(&r) && bound_worker(&r) && kind.matches_work(&r))
 }
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool) -> bool {

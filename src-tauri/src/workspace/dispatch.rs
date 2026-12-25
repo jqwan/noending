@@ -419,6 +419,7 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
         if changed == 0 {
             return Err(other("invalid_state: 当前轮次已失效"));
         }
+        exclude_unaccepted_stop(tx, id)?;
         let (item, state): (String, String) = tx.query_row(
             "SELECT item_id,delivery FROM dispatches WHERE id=?",
             [id],
@@ -521,6 +522,23 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     )
 }
 
+/// A verified stop of a suspicious, unaccepted delivery excludes this worker
+/// from automatic selection on this device for one day. Explicit acceptance
+/// clears it; a normal reviewed completion never enters this path.
+pub(super) fn exclude_unaccepted_stop(c: &Connection, id: &str) -> Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject,expires)
+         SELECT '','session',d.target_session_id,unixepoch()+86400
+         FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+         WHERE d.id=?1 AND d.active=0 AND d.stop_verified=1 AND k.accepted_at IS NULL
+           AND d.target_session_id!='' AND d.target_session_id NOT LIKE 'peer:%'
+           AND (d.delivery IN ('sending','uncertain','failed') OR k.issue!='')
+           AND NOT EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.reply_to=d.message_id AND m.dispatch_late=0)",
+        [id],
+    )?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Delivery {
     pub id: String,
@@ -534,12 +552,10 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
-    /// An addressed Codex or Pi terminal can be resumed without entering
-    /// a user turn. Wait for its verified event channel before claiming mail.
+    /// Codex and Pi can resume without entering a user turn. Both automatic
+    /// and addressed work wait for a verified event channel before claiming.
     pub(crate) fn resume_without_prompt(&self) -> bool {
-        cfg!(any(target_os = "macos", windows))
-            && !self.automatic
-            && matches!(self.tool.as_str(), "codex" | "pi")
+        cfg!(any(target_os = "macos", windows)) && matches!(self.tool.as_str(), "codex" | "pi")
     }
 }
 
@@ -1465,6 +1481,41 @@ pub(crate) mod tests {
                 .unwrap(),
             2
         );
+    }
+    #[test]
+    fn verified_unaccepted_failure_blocks_auto_selection_across_tasks_until_explicit_acceptance() {
+        let (_dir, db, args) = fixture();
+        create(&db, &args).unwrap();
+        let first = next(&db).unwrap().unwrap();
+        claim(&db, &first, false).unwrap();
+        finish(&db, &first.id, "uncertain", "写入结果不明").unwrap();
+        db.tx(|c| {
+            change(
+                c,
+                "s",
+                "dispatch_cancel",
+                &json!({
+                    "task_id":"t","dispatch_id":first.id,"verified_stop":"已核实原终端停止"
+                }),
+            )
+        })
+        .unwrap();
+        let expiry: i64 = db.read().query_row(
+            "SELECT expires-unixepoch() FROM dispatch_exclusions WHERE scope='' AND kind='session' AND subject='x'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert!(expiry > 0 && expiry <= 86400);
+        let mut second_args = args;
+        second_args["item_id"] = json!("j");
+        create(&db, &second_args).unwrap();
+        let second = next(&db).unwrap().unwrap();
+        claim(&db, &second, false).unwrap();
+        finish(&db, &second.id, "delivered", "原生投递").unwrap();
+        assert!(automatic::acknowledge(&db, "x", &second.message_id).unwrap());
+        assert_eq!(db.read().query_row(
+            "SELECT count(*) FROM dispatch_exclusions WHERE scope='' AND kind='session' AND subject='x'",
+            [], |r| r.get::<_,i64>(0),
+        ).unwrap(), 0);
     }
     #[test]
     fn dispatch_deleting_task_cannot_expose_pending_instruction() {

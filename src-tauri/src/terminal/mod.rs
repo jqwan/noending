@@ -4151,6 +4151,7 @@ mod tests {
     }
     #[test]
     fn managed_hook_mail_uses_active_identity_and_only_unhandled_arrivals_fall_back() {
+        use crate::storage::mailbox::{insert_handoff, LetterFields};
         use activity::{ActivitySignal, ActivityState::*};
         for (agent, source) in [
             (AgentTool::Codex, "PostToolUse"),
@@ -4161,6 +4162,15 @@ mod tests {
             let (registry, db, id, session, bytes) = mailbox_terminal(agent);
             let revision = registry.attach(&id).unwrap().summary.identity_revision;
             registry.set_managed(&db, &id, revision, true).unwrap();
+            let sender = ingested_native(&db, AgentTool::Codex, "lead").id;
+            // A session-originated letter can need attention without requiring a reply.
+            let send_notice = |body: &str| {
+                let id = new_id();
+                let fields = LetterFields::titled("工作提示");
+                db.tx(|tx| insert_handoff(tx, &id, &session, Some(&sender), body, &fields))
+                    .unwrap();
+                id
+            };
             let hook = |source: &str, state, starts_turn| {
                 let mut event = native_event("mailbox-native");
                 event.source = Some(source.into());
@@ -4173,12 +4183,29 @@ mod tests {
                 registry.native_hook(&db, &id, &event, &mut hint);
                 hint
             };
+            let receive = |request| crate::mailbox::receive::batch(&db, &session, request).unwrap();
+            let idle = send_notice("idle notice");
+            registry.check_mailboxes(&db).unwrap();
+            registry.check_mailboxes(&db).unwrap();
+            let wake = std::mem::take(&mut *bytes.lock().unwrap());
+            assert_eq!(
+                String::from_utf8_lossy(&wake)
+                    .matches(EXPECTED_INCOMING_MAIL_REMINDER)
+                    .count(),
+                1,
+                "{agent:?}"
+            );
+            assert_eq!(receive("idle")["items"][0]["id"], idle);
+
             assert!(!hook(source, Working, true));
-            let first = db
-                .mailbox_send(&session, None, "must stay private")
-                .unwrap();
+            let first = send_notice("must stay private");
             registry.check_mailboxes(&db).unwrap();
             assert!(!hook("PermissionRequest", Waiting, false));
+            for other in ["PostToolUse", "mailbox_context", "PreInvocation"] {
+                if other != source {
+                    assert!(!hook(other, Working, false), "{agent:?} {other}");
+                }
+            }
             assert!(hook(source, Working, false), "{agent:?}");
             assert!(!hook(source, Working, false));
             if agent == AgentTool::Pi {
@@ -4187,10 +4214,13 @@ mod tests {
             assert_eq!(db.mailbox_unread(&session).unwrap(), 1);
             registry.check_mailboxes(&db).unwrap();
             assert!(bytes.lock().unwrap().is_empty());
-            let receive = |request| crate::mailbox::receive::batch(&db, &session, request).unwrap();
             let mail = receive("hook");
-            assert_eq!(mail["items"][0]["id"], first.id);
-            assert_eq!(mail["items"][0]["body"], "must stay private");
+            let item = &mail["items"][0];
+            assert_eq!(item["id"], first);
+            assert_eq!(item["from"], sender);
+            assert_eq!(item["reply_required"], false);
+            assert!(item.get("dispatch_id").is_none());
+            assert_eq!(item["body"], "must stay private");
             assert_eq!(mail, receive("hook"));
             assert_eq!(db.mailbox_unread(&session).unwrap(), 0);
             assert!(!hook("Stop", Completed, false));
@@ -4201,21 +4231,18 @@ mod tests {
                 assert!(!hook("mailbox_context_continue", Working, false));
             }
             // A new message replaces the old one without changing the count.
-            let second = db.mailbox_send(&session, None, "remaining").unwrap();
+            let second = send_notice("remaining");
             assert!(hook(source, Working, false));
             assert!(!hook(source, Working, false));
             assert!(!hook("Stop", Completed, false));
             registry.check_mailboxes(&db).unwrap();
             let once = bytes.lock().unwrap().clone();
-            assert_eq!(
-                String::from_utf8_lossy(&once)
-                    .matches(EXPECTED_INCOMING_MAIL_REMINDER)
-                    .count(),
-                1
-            );
+            assert_eq!(once, wake, "{agent:?}");
             assert!(!String::from_utf8_lossy(&once).contains("remaining"));
+            registry.check_mailboxes(&db).unwrap();
+            assert_eq!(*bytes.lock().unwrap(), once, "{agent:?}");
             assert!(db
-                .mailbox_read(&session, &second.id)
+                .mailbox_read(&session, &second)
                 .unwrap()
                 .read_at
                 .is_none());

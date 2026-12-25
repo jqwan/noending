@@ -57,6 +57,8 @@ struct Directory {
     automatic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     session_exclusions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    supplements: bool,
     projects: BTreeMap<String, Project>,
     sessions: BTreeMap<String, Candidate>,
 }
@@ -133,6 +135,7 @@ fn directory(c: &Connection) -> Result<Directory> {
         sessions,
         automatic: false,
         session_exclusions: false,
+        supplements: false,
     })
 }
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
@@ -220,6 +223,48 @@ pub(crate) fn target(c: &Connection, to: &str) -> Result<(String, String, String
     // Keep the link prefix for transport, even if there is no public project.
     let address = format!("peer:{link}:{}", s.project);
     Ok((address, s.tool.clone(), s.binding.clone(), String::new()))
+}
+
+// Only a remote original has no local recipient. Its private outbox travels
+// with that exact order, including after reconnect, never as ordinary mail.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Supplement {
+    id: String,
+    to: String,
+    body: String,
+}
+
+pub(crate) fn append(
+    c: &Connection,
+    original: &str,
+    target: &str,
+    id: &str,
+    body: &str,
+) -> Result<()> {
+    let (link, to) = parts(target)?;
+    let (_, dir) = online(c, link)?;
+    if !dir.supplements {
+        return Err(other("invalid_state: 对端暂不支持追加工作信，请先升级两端"));
+    }
+    if !dir.sessions.contains_key(to) || !current_round(c, link, original)? {
+        return Err(denied());
+    }
+    let letter = Supplement {
+        id: id.into(),
+        to: to.into(),
+        body: body.into(),
+    };
+    let changed = c.execute(
+        "UPDATE mailbox_messages SET headers=json_insert(
+      json_insert(coalesce(headers,'{}'),'$.supplements',json('[]')),
+      '$.supplements[#]',json(?2)) WHERE id=?1 AND recipient_session_id IS NULL",
+        params![original, serde_json::to_string(&letter)?],
+    )?;
+    if changed != 1 {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 pub(crate) fn reply_route(

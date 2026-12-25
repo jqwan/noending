@@ -37,6 +37,8 @@ struct Order {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
     body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    supplements: Vec<Supplement>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,10 +125,13 @@ fn export_conn(
     let (subjects, known) = known
         .strip_prefix("subject.")
         .map_or((false, known), |s| (true, s));
+    let (supplements, known) = known
+        .strip_prefix("append.")
+        .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection,json_extract(m.headers,'$.subject') FROM dispatches d
+    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection,json_extract(m.headers,'$.subject'),json_extract(m.headers,'$.supplements') FROM dispatches d
  JOIN mailbox_messages m ON m.id=d.message_id AND m.reply_to IS NULL
  JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
@@ -190,6 +195,14 @@ fn export_conn(
             binding: r.get(4)?,
             round: r.get(5)?,
             body: r.get(6)?,
+            supplements: if supplements {
+                r.get::<_, Option<String>>(11)?
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()?
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            },
             subject: if subjects { r.get(10)? } else { None },
         });
     }
@@ -204,6 +217,7 @@ fn export_conn(
     let mut directory = directory(c)?;
     directory.automatic = modern;
     directory.session_exclusions = exclusions;
+    directory.supplements = supplements;
     let data = Snapshot {
         directory,
         progress: if modern {
@@ -233,6 +247,7 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         round,
         subject,
         body,
+        ..
     } = order;
     if ![message, from].iter().all(|id| uuid(id))
         || ((auto.is_some() || !project.is_empty()) && !uuid(project))
@@ -316,6 +331,52 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     Ok(true)
 }
 
+fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool> {
+    if order.supplements.is_empty() {
+        return Ok(false);
+    }
+    let sender = format!("peer:{link}:{}", order.from);
+    let Some(to)=c.query_row("SELECT d.target_session_id FROM dispatches d
+        JOIN dispatch_control k ON k.dispatch_id=d.id JOIN mailbox_messages m ON m.id=d.message_id
+        JOIN remote_mail_links l ON l.peer_id=m.peer_id AND l.namespace='personal-mail' AND l.remote_epoch=m.remote_epoch
+        WHERE d.message_id=? AND d.workspace_id=? AND d.sender_session_id=? AND d.round=?
+        AND d.task_id IS NULL AND k.accepted_at IS NOT NULL AND d.active=1 AND m.body=?",
+        params![order.message,link,sender,order.round,order.body],|r|r.get::<_,String>(0)).optional()? else { return Ok(false) };
+    if !dispatch::can_report(c, &to, &order.message)? {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for s in &order.supplements {
+        if s.to != to || !uuid(&s.id) || !dispatch::valid_body(&s.body) {
+            return Err(denied());
+        }
+        let replay = c
+            .query_row(
+                "SELECT recipient_session_id IS ?2 AND sender_session_id=?3
+                AND json_extract(headers,'$.supplement_to') IS ?4 AND body=?5
+                FROM mailbox_messages WHERE id=?1",
+                params![s.id, to, sender, order.message, s.body],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?;
+        match replay {
+            Some(true) => continue,
+            Some(false) => return Err(denied()),
+            None => crate::storage::mailbox::insert_supplement(
+                c,
+                &s.id,
+                &to,
+                &sender,
+                &s.body,
+                Some(link),
+                &order.message,
+            )?,
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
 pub(crate) fn accept(db: &Db, grant: &str, link: &str, name: &str, update: Update) -> Result<bool> {
     let Update { revision, snapshot } = update;
     db.tx(|c| accept_conn(c, grant, link, name, revision, snapshot))
@@ -376,14 +437,25 @@ fn accept_conn(
         {
             return Err(denied());
         }
-        changed |= c.execute("UPDATE dispatches SET verified_stop='peer_confirmed',updated_at=?3
+        let mut confirm=c.prepare("UPDATE dispatches SET verified_stop='peer_confirmed',updated_at=?3
  WHERE task_id IS NULL AND workspace_id=?1 AND active=0 AND stop_verified=0 AND delivery IN ('delivered','uncertain')
- AND message_id IN (SELECT value FROM json_each(?2))",params![link,serde_json::to_string(&data.verified_stops)?,now()])?>0;
+ AND message_id IN (SELECT value FROM json_each(?2)) RETURNING id")?;
+        let confirmed = confirm
+            .query_map(
+                params![link, serde_json::to_string(&data.verified_stops)?, now()],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in confirmed {
+            dispatch::exclude_unaccepted_stop(c, &id)?;
+            changed = true;
+        }
     }
     if !data.orders.is_empty() {
         let local = directory(c)?;
         for order in &data.orders {
-            changed |= receive(c, link, order, &local)?
+            changed |= receive(c, link, order, &local)?;
+            changed |= receive_supplements(c, link, order)?;
         }
     }
     for (mid, p) in data.progress {

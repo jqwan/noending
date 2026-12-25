@@ -2,6 +2,8 @@
 
 `mailbox_receive` 中仅顶层带 `dispatch_id` 的原信已核验接单。按本轮 `body` 直接执行，不重复请示、不另建任务。补做时聚焦本轮缺口。用户当前要求优先，超出范围、有冲突或缺资料时反馈负责人。
 
+带 `supplement_to` 的追加工作信并入本轮，送验前查收，只回该字段指向的原信。
+
 用 `mailbox_reply` 回复本轮原信。进度省略 `feedback`，受阻填 `blocked` 并说明所需帮助。送验填 `review`，附结论、证据和未验范围。
 
 ```json

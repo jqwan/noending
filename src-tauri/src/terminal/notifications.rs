@@ -174,7 +174,12 @@ impl ReminderKind<'_> {
                 || r.summary.activity.revision == 0)
             && (!d.automatic
                 || matches!(self, Self::AgyStartup(..))
-                || automatic_ready(r, &d.target_session_id).is_ok())
+                || automatic_ready_for_work(
+                    r,
+                    &d.target_session_id,
+                    d.resumed && d.resume_without_prompt(),
+                )
+                .is_ok())
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
@@ -214,6 +219,14 @@ pub(crate) fn allows_cold_wake(
 type Readiness = std::result::Result<(), &'static str>;
 
 fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> Readiness {
+    automatic_candidate_for_work(r, session, false)
+}
+
+fn automatic_candidate_for_work(
+    r: &super::TerminalRecord,
+    session: &str,
+    resumed_without_prompt: bool,
+) -> Readiness {
     use crate::domain::AgentTool;
     let n = &r.notification;
     if !r.summary.live
@@ -241,7 +254,10 @@ fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> Readiness {
     if !matches!(
         r.summary.activity.state,
         ActivityState::Idle | ActivityState::Completed
-    ) {
+    ) && !(resumed_without_prompt
+        && r.summary.activity.state == ActivityState::Unknown
+        && r.summary.activity.revision == 0)
+    {
         return Err("terminal_not_idle");
     }
     if n.awaiting_input_hook.is_some() || n.agy_paste_prefix.is_some() || !n.delivery_queue_clear()
@@ -255,7 +271,19 @@ fn automatic_candidate(r: &super::TerminalRecord, session: &str) -> Readiness {
 }
 
 fn automatic_ready(r: &super::TerminalRecord, session: &str) -> Readiness {
-    automatic_candidate(r, session)?;
+    automatic_ready_for_work(r, session, false)
+}
+
+fn automatic_ready_for_work(
+    r: &super::TerminalRecord,
+    session: &str,
+    resumed_without_prompt: bool,
+) -> Readiness {
+    if resumed_without_prompt {
+        automatic_candidate_for_work(r, session, true)?;
+    } else {
+        automatic_candidate(r, session)?;
+    }
     #[cfg(any(target_os = "macos", windows))]
     if events::bound_worker(r) {
         return Ok(());
@@ -1598,6 +1626,29 @@ mod dispatch_startup_tests {
         r.summary.agent = agent;
         r.session_access.clear();
         assert!(automatic_candidate(&r, "s").is_err());
+    }
+
+    #[test]
+    fn prompt_free_resumed_work_allows_only_an_untouched_unknown_worker() {
+        let registry = TerminalRegistry::new(None);
+        let native = uuid::Uuid::new_v4().to_string();
+        let id = super::super::tests::identity_terminal(
+            &registry,
+            AgentTool::Codex,
+            Some(&native),
+            Some("s"),
+        );
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let mut r = record.lock().unwrap();
+        r.notification.managed = true;
+        r.summary.activity.state = ActivityState::Unknown;
+        assert!(automatic_candidate(&r, "s").is_err());
+        assert!(automatic_candidate_for_work(&r, "s", true).is_ok());
+        r.summary.activity.revision = 1;
+        assert!(automatic_candidate_for_work(&r, "s", true).is_err());
+        r.summary.activity.revision = 0;
+        r.notification.queued_inputs = 1;
+        assert!(automatic_candidate_for_work(&r, "s", true).is_err());
     }
 
     #[test]

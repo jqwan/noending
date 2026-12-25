@@ -139,5 +139,5 @@ done
 - [CLI 使用说明](docs/guides/cli.md)：安装、后台管理、运行工具检查和身份诊断。
 - [MCP 接入说明](docs/guides/mcp.md)：服务配置和工具用法。
 - [智能体档案与会话权限](docs/guides/agents.md)介绍智能体分身和终端文件权限。
-- [任务、调度和验收](docs/guides/tasks.md)介绍自办、并行执行、原信反馈与验收。
+- [任务、调度和验收](docs/guides/tasks.md)介绍自办、并行执行、追加工作信、原信反馈与验收。
 - [工作区指南](src-tauri/guides/index.md)和[任务协作指南](src-tauri/guides/tasks.md)提供分步操作指南。

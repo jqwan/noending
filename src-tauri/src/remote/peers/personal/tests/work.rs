@@ -47,7 +47,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.subject.{revision}:"),
+                &format!("w1:auto.subject.append.{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -494,6 +494,114 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
             |r| r.get::<_, bool>(0)
         )
         .unwrap());
+}
+
+#[test]
+fn peer_uncertain_worker_is_excluded_only_after_verified_stop() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    b.project("https://example.org/demo");
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let task = a.change(
+        "task_create",
+        json!({"title":"work","items":[{"title":"test"}]}),
+    );
+    let sent=a.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+      "instruction":"check","item_id":task["items"][0]["id"],"session_id":a.routes()["contacts"][0]["address"]}]}));
+    b.work(&a);
+    let order = dispatch::next(&b.db).unwrap().unwrap();
+    dispatch::claim(&b.db, &order, false).unwrap();
+    dispatch::finish(&b.db, &order.id, "uncertain", "unknown").unwrap();
+    a.work(&b);
+    let expiry = || {
+        b.db.read().query_row("SELECT max(expires) FROM dispatch_exclusions WHERE kind='session' AND scope='' AND subject=?",[&b.session],|r|r.get::<_,Option<i64>>(0)).unwrap()
+    };
+    assert_eq!(expiry(), None);
+    a.change("task_stop",json!({"task_id":task["id"],"dispatch_id":sent["assignments"][0]["dispatch_id"],"verified_stop":"已停止未执行"}));
+    b.work(&a);
+    let until = expiry().unwrap();
+    assert!(until > chrono::Utc::now().timestamp());
+    b.work(&a);
+    assert_eq!(expiry(), Some(until));
+}
+
+#[test]
+fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
+    use crate::mailbox::{receive::batch, Feedback};
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    b.project("https://example.org/demo");
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let task = a.change(
+        "task_create",
+        json!({"title":"work","project_ids":[remote],"items":[{"title":"test"}]}),
+    );
+    let tid = &task["id"];
+    let item = &task["items"][0]["id"];
+    let assigned=a.change("task_assign",json!({"task_id":tid,"assignments":[{"instruction":"check","item_id":item,"project_id":remote}]}));
+    let d = &assigned["assignments"][0];
+    let mid = d["message_id"].as_str().unwrap();
+    b.work(&a);
+    dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
+    let order = dispatch::next(&b.db).unwrap().unwrap();
+    dispatch::claim(&b.db, &order, false).unwrap();
+    dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
+    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    a.work(&b);
+    b.reply(mid, "early", Some(Feedback::Review));
+    let args =
+        json!({"task_id":tid,"dispatch_id":d["dispatch_id"],"instruction":"also check restart"});
+    let added = a.change("task_append", args);
+    assert_eq!(added["delivery"], "queued");
+    a.work(&b);
+    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
+    b.work(&a);
+    b.work(&a);
+    let id = added["message_id"].as_str().unwrap().to_string();
+    assert_eq!(b.db.mailbox_unread_ids(&b.session).unwrap(), [id.clone()]);
+    assert!(crate::terminal::notifications::allows_cold_wake(
+        &b.db,
+        Some(&b.home),
+        &b.session,
+        &[id.clone()]
+    ));
+    let early = crate::mailbox::reply_as(
+        &b.db,
+        &b.home,
+        &b.session,
+        crate::mailbox::Reply {
+            reply_to: mid.into(),
+            feedback: Some(Feedback::Review),
+            message: "too soon".into(),
+            reply_required: false,
+        },
+        Some(&new_id()),
+        || {},
+    );
+    assert!(early.is_err());
+    let letters = batch(&b.db, &b.session, "take").unwrap();
+    assert_eq!(letters["items"][0]["id"], id);
+    assert_eq!(letters["items"][0]["supplement_to"], mid);
+    assert_eq!(letters["items"][0]["reply_required"], false);
+    assert_eq!(letters["items"][0]["body"], "also check restart");
+    b.reply(mid, "covered", Some(Feedback::Review));
+    a.work(&b);
+    let latest = a.read();
+    assert_eq!(latest["body"], "covered");
+    assert_eq!(
+        a.change(
+            "task_review",
+            json!({"task_id":tid,"item_id":item,"reply_id":latest["id"],"approved":true})
+        )["status"],
+        "completed"
+    );
 }
 
 #[test]

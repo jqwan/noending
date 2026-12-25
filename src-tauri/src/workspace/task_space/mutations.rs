@@ -292,6 +292,7 @@ pub(super) fn apply(
         ],
         "item_create" => &["task_id", "title"],
         "item_update" => &["task_id", "item_id", "revision", "title", "status"],
+        "task_append" => &["task_id", "dispatch_id", "instruction"],
         "task_review" => &["task_id", "item_id", "reply_id", "approved", "text"],
         _ => &[],
     };
@@ -334,9 +335,12 @@ pub(super) fn apply(
         if name == "task_stop" {
             return apply(c, id, s, "dispatch_cancel", a);
         }
-        if matches!(name, "task_assign" | "task_review") {
+        if matches!(name, "task_assign" | "task_append" | "task_review") {
             if t.status != "active" {
                 return Err(invalid());
+            }
+            if name == "task_append" {
+                return assignments::append(c, id, s.ok_or_else(denied)?, a);
             }
             return if name == "task_assign" {
                 assignments::assign(c, id, s.ok_or_else(denied)?, t.version, a)

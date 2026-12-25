@@ -85,7 +85,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 资料库想法 | `idea_list`、`idea_get`、`idea_create`、`idea_update` |
 | 按需查阅任务 | `task_list`、`task_get` |
 | 按需管理任务 | `task_create`、`task_update`、`task_transfer`、`task_close`、`item_create`、`item_update`、`task_review` |
-| 事项指派 | `task_projects`、`task_targets`、`task_assign`、`task_stop` |
+| 事项指派 | `task_projects`、`task_targets`、`task_assign`、`task_append`、`task_stop` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 按需操作会话 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness` |
 | 按需通信 | `mailbox_peers` |
@@ -192,6 +192,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
 | `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,exclude_session_ids?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和 `exclude_session_ids`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
+| `task_append` | `{task_id,dispatch_id,instruction}` 仅负责人可向已接单且未送验的本轮追加要求，限 64 KiB。远程 `queued` 表示待同步。收件方查收后只回复 `supplement_to` 指向的原信 |
 | `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮最新有效回信 ID，不传 `revision`。通过时省略 `text`。退回时必填 `text`，作为下一轮工作信正文原样发给原会话 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |

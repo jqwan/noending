@@ -843,6 +843,91 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
 }
 
 #[test]
+fn supplements_keep_one_reply_target_and_gate_only_this_round() {
+    use crate::mailbox::{receive::batch, Feedback};
+    let f = Space::new();
+    let db = &f.db;
+    let run = |name: &str, args: Value| write(db, Some("planning"), name, &args, &new_id());
+    let task = run(
+        "task_create",
+        json!({"title":"交付","items":[{"title":"核验"}]}),
+    )
+    .unwrap();
+    let t = &task["task_id"];
+    let i = &task["items"][0]["item_id"];
+    run("task_assign",json!({"task_id":t,"assignments":[{"item_id":i,"instruction":"检查","session_id":"technical"}]})).unwrap();
+    let d = dispatch::next(db).unwrap().unwrap();
+    let mid = &d.message_id;
+    let s = "technical";
+    let args = json!({"task_id":t,"dispatch_id":d.id,"instruction":"追加一项"});
+    let append = |who: &str, key: &str| write(db, Some(who), "task_append", &args, key);
+    dispatch::claim(db, &d, false).unwrap();
+    dispatch::finish(db, &d.id, "delivered", "test").unwrap();
+    assert!(append("planning", &new_id()).is_err());
+    assert_eq!(batch(db, s, "accept").unwrap()["items"][0]["id"], *mid);
+    assert!(append(s, &new_id()).is_err());
+    let progress = db.mailbox_reply_local(s, mid, "正在检查").unwrap();
+    let key = new_id();
+    let receipt = append("planning", &key).unwrap();
+    assert_eq!(receipt, append("planning", &key).unwrap());
+    let added = receipt["message_id"].as_str().unwrap();
+    assert!(db.mailbox_delete(s, added, 1).is_err());
+    assert!(db.mailbox_mark(s, added, 1, true).is_err());
+    assert!(db.mailbox_reply_local(s, added, "另回").is_err());
+    let approve = |id: &str| {
+        run(
+            "task_review",
+            json!({"task_id":t,"item_id":i,"reply_id":id,"approved":true}),
+        )
+    };
+    assert!(approve(&progress.id).is_err());
+    let submit = || db.reply_feedback(s, mid, "已验证", Some(Feedback::Review));
+    assert!(submit()
+        .unwrap_err()
+        .to_string()
+        .contains("mailbox_receive"));
+    db.reply_feedback(s, mid, "还缺资料", Some(Feedback::Blocked))
+        .unwrap();
+    let next = append("planning", &new_id()).unwrap();
+    let incoming = batch(db, s, "more").unwrap();
+    assert_eq!(incoming, batch(db, s, "more").unwrap());
+    let letters = incoming["items"].as_array().unwrap();
+    assert_eq!(letters.len(), 2);
+    assert_eq!(letters[0]["id"], added);
+    assert_eq!(letters[1]["id"], next["message_id"]);
+    for letter in letters {
+        assert_eq!(letter["supplement_to"], *mid);
+        assert_eq!(letter["reply_required"], false);
+        assert!(letter.get("dispatch_id").is_none());
+    }
+    db.mailbox_send(s, Some("planning"), "普通信").unwrap();
+    let review = submit().unwrap();
+    assert!(append("planning", &new_id()).is_err());
+    approve(&review.id).unwrap();
+    assert!(append("planning", &new_id()).is_err());
+    let next = run("item_create", json!({"task_id":t,"title":"下一项"})).unwrap();
+    run("task_assign",json!({"task_id":t,"assignments":[{"item_id":next["item_id"],"instruction":"检查","session_id":s}]})).unwrap();
+    let d = dispatch::next(db).unwrap().unwrap();
+    dispatch::claim(db, &d, false).unwrap();
+    dispatch::finish(db, &d.id, "delivered", "test").unwrap();
+    batch(db, s, "second").unwrap();
+    run(
+        "task_append",
+        json!({"task_id":t,"dispatch_id":d.id,"instruction":"补充"}),
+    )
+    .unwrap();
+    assert_eq!(db.mailbox_unread(s).unwrap(), 1);
+    run(
+        "task_stop",
+        json!({"task_id":t,"dispatch_id":d.id,"verified_stop":"已核实停止"}),
+    )
+    .unwrap();
+    assert_eq!(db.mailbox_unread(s).unwrap(), 0);
+    assert!(db.mailbox_unread_ids(s).unwrap().is_empty());
+    assert_eq!(batch(db, s, "after-stop").unwrap()["items"], json!([]));
+}
+
+#[test]
 fn reopening_and_self_completion_preserve_earlier_verdicts_until_task_purge() {
     let f = Space::new();
     let db = &f.db;

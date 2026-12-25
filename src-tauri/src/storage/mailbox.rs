@@ -14,6 +14,8 @@ pub struct LetterFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub supplement_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dispatch_refs: Vec<DispatchRef>,
@@ -127,9 +129,19 @@ const MESSAGE_COLUMNS: &str =
 // Work orders use their own delivery path. Replies to them may themselves
 // request an answer. Answered letters stay out of both polling and wakeups,
 // even when the recipient replied from a header without reading the body.
-pub(crate) const REMINDABLE: &str = "EXISTS (SELECT 1 FROM visible_mailbox_messages v
- WHERE v.id=m.id AND NOT v.replied AND (v.dispatch_id IS NULL OR v.reply_to IS NOT NULL))";
-const UNREAD: &str = "read_at IS NULL AND NOT replied";
+// Keep retired supplements in history, out of both unread counts and reminders.
+macro_rules! current_letter {
+    () => {
+        "(json_extract(inbox.headers,'$.supplement_to') IS NULL OR EXISTS (
+        SELECT 1 FROM dispatches d WHERE d.message_id=json_extract(inbox.headers,'$.supplement_to')
+          AND d.active=1 AND d.target_session_id=inbox.recipient_session_id
+          AND d.sender_session_id=inbox.sender_session_id))"
+    };
+}
+pub(crate) const REMINDABLE: &str = concat!("EXISTS (SELECT 1 FROM visible_mailbox_messages inbox
+ WHERE inbox.id=m.id AND NOT inbox.replied AND (inbox.dispatch_id IS NULL OR inbox.reply_to IS NOT NULL) AND ",
+ current_letter!(),")");
+const UNREAD: &str = concat!("read_at IS NULL AND NOT replied AND ", current_letter!());
 
 struct Projection<T> {
     columns: &'static str,
@@ -275,12 +287,50 @@ pub(crate) fn insert_order(
     link: Option<&str>,
     subject: Option<&str>,
 ) -> Result<()> {
-    let mut letter = Incoming::instruction(to, Some(from), body, true);
+    insert_work(
+        c,
+        id,
+        Incoming::instruction(to, Some(from), body, true),
+        link,
+        subject.map(LetterFields::titled),
+    )
+}
+
+pub(crate) fn insert_supplement(
+    c: &Connection,
+    id: &str,
+    to: &str,
+    from: &str,
+    body: &str,
+    link: Option<&str>,
+    original: &str,
+) -> Result<()> {
+    let fields = LetterFields {
+        supplement_to: Some(original.into()),
+        ..LetterFields::titled("追加工作信")
+    };
+    insert_work(
+        c,
+        id,
+        Incoming::instruction(Some(to), Some(from), body, false),
+        link,
+        Some(fields),
+    )
+}
+
+fn insert_work(
+    c: &Connection,
+    id: &str,
+    letter: Incoming<'_>,
+    link: Option<&str>,
+    fields: Option<LetterFields>,
+) -> Result<()> {
     let epoch: Option<String> = if let Some(peer) = link {
         c.query_row("SELECT remote_epoch FROM remote_mail_links WHERE namespace='personal-mail' AND peer_id=?",[peer],|r|r.get(0)).optional()?.flatten()
     } else {
         None
     };
+    let mut letter = letter;
     if let Some(peer) = link {
         if epoch.is_none() {
             return Err(other("跨端投递代次尚未确认"));
@@ -289,7 +339,44 @@ pub(crate) fn insert_order(
         letter.remote = Some(id);
         letter.epoch = epoch.as_deref();
     }
-    letter.insert_with_fields(c, id, &now(), subject.map(LetterFields::titled).as_ref())
+    letter.insert_with_fields(c, id, &now(), fields.as_ref())
+}
+
+// A review covers exactly the supplements already collected by this worker.
+pub(crate) fn reply_checkpoint(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    feedback: Option<Feedback>,
+) -> Result<Option<String>> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE id=? AND recipient_session_id=?
+      AND json_extract(headers,'$.supplement_to') IS NOT NULL)",
+        params![id, session],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(other(
+            "invalid_state: 追加工作信无需单独回复，请回复 supplement_to 指向的原信",
+        ));
+    }
+    if feedback != Some(Feedback::Review) {
+        return Ok(None);
+    }
+    let latest = c
+        .query_row(
+            "SELECT id,read_at IS NULL FROM mailbox_messages
+        WHERE recipient_session_id=? AND json_extract(headers,'$.supplement_to')=?
+        ORDER BY read_at IS NULL DESC,seq DESC LIMIT 1",
+            params![session, id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    match latest {
+        Some((_, true)) => Err(other(
+            "invalid_state: 本轮有未读追加工作信，请用 mailbox_receive 查收后回复原信送验",
+        )),
+        _ => Ok(latest.map(|(id, _)| id)),
+    }
 }
 
 pub(crate) fn require_id(id: &str) -> Result<()> {
@@ -506,6 +593,7 @@ impl Db {
                     ));
                 }
                 require_id(original)?;
+                reply_checkpoint(&tx, current, original, feedback)?;
                 // A model can reply with the exact ID before ingestion observes its
                 // native turn. Never make an unattempted instruction addressable.
                 let to=tx.query_row("SELECT m.sender_session_id FROM mailbox_messages m
@@ -597,6 +685,7 @@ impl Db {
             reply_required,
             reply_to,
             feedback,
+            None,
             peer_id,
             |_, _| Ok(()),
         )
@@ -614,6 +703,7 @@ impl Db {
         reply_required: bool,
         reply_to: Option<&str>,
         feedback: Option<Feedback>,
+        review_through: Option<&str>,
         epoch: &str,
         checkpoint: impl FnOnce(&Connection, &str) -> Result<()>,
     ) -> Result<Option<(String, bool)>> {
@@ -646,6 +736,14 @@ impl Db {
             )?
         {
             return Ok(None);
+        }
+        if feedback == Some(Feedback::Review) {
+            let latest: Option<String> = tx.query_row(
+                "SELECT json_extract(headers,'$.supplements[#-1].id') FROM mailbox_messages WHERE id=?",
+                [reply_to],|r|r.get(0))?;
+            if latest.as_deref() != review_through {
+                return Ok(None);
+            }
         }
         let incoming = Incoming {
             feedback,
@@ -876,7 +974,7 @@ impl Db {
         mail: &mut MailboxMessage,
         instruction: bool,
     ) -> Result<bool> {
-        if mail.read_at.is_some() && !instruction {
+        if mail.read_at.is_some() && !instruction && mail.fields.supplement_to.is_none() {
             return Ok(false);
         }
         let mut c = self.write();
@@ -893,6 +991,11 @@ impl Db {
                 && current.body == mail.body)
         {
             return Err(other("消息已变化，请重新读取"));
+        }
+        if let Some(original) = &current.fields.supplement_to {
+            if !crate::workspace::dispatch::can_report(&tx, session, original)? {
+                return Err(other("invalid_state: 追加工作信对应的派工已不可执行"));
+            }
         }
         let actionable =
             instruction && crate::workspace::dispatch::automatic::acknowledge_in(&tx, session, id)?;
@@ -920,6 +1023,9 @@ impl Db {
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let old = message(&tx, session, id)?;
+        if old.fields.supplement_to.is_some() {
+            return Err(other("追加工作信请由执行会话查收"));
+        }
         if old.revision != revision {
             return Err(other("消息已变化，请重新读取"));
         }
@@ -953,7 +1059,7 @@ impl Db {
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
         }
-        if old.dispatch_id.is_some() {
+        if old.dispatch_id.is_some() || old.fields.supplement_to.is_some() {
             return Err(other("工作指令及其回信不可修改或删除"));
         }
         if old.revision != revision || old.read_at.is_some() {
@@ -977,7 +1083,7 @@ impl Db {
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
         }
-        if old.dispatch_id.is_some() {
+        if old.dispatch_id.is_some() || old.fields.supplement_to.is_some() {
             return Err(other("工作指令及其回信不可修改或删除"));
         }
         if old.revision != revision || old.read_at.is_some() {
@@ -1069,7 +1175,7 @@ mod tests {
         let sender = format!("peer:{peer}:{}", new_id());
         let accept = |db: &Db, fail: bool, epoch: &str| {
             db.accept_peer_mail_epoch(
-            &peer,&remote,1,"a",&sender,"atomic letter",false,None,None,epoch,
+            &peer,&remote,1,"a",&sender,"atomic letter",false,None,None,None,epoch,
             |tx, _| {
                 tx.execute("INSERT INTO remote_mail_links(namespace,peer_id,epoch,next_seq,through_seq) VALUES('peers',?,?,0,1)",params![peer,epoch])?;
                 if fail { return Err(other("injected checkpoint failure")); }
@@ -1099,6 +1205,7 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
                 &epoch,
                 |_, _| Ok(()),
             )
@@ -1115,6 +1222,7 @@ mod tests {
                 &sender,
                 "atomic letter",
                 false,
+                None,
                 None,
                 None,
                 &new_epoch,
