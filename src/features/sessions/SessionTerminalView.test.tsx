@@ -35,6 +35,8 @@ vi.mock("../../api", () => ({
     readProjectFile: vi.fn(),
     getProjectFileRevision: vi.fn().mockResolvedValue("first"),
     terminalAttach: vi.fn(),
+    terminalAcknowledgeOutput: vi.fn().mockResolvedValue(undefined),
+    terminalReleaseOutput: vi.fn().mockResolvedValue(undefined),
     terminalInput: vi.fn().mockResolvedValue(undefined),
     terminalReconnect: vi.fn(),
     terminalClose: vi.fn(),
@@ -156,8 +158,9 @@ const { FakeTerminal } = vi.hoisted(() => {
   return { FakeTerminal };
 });
 vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { activate() {} fit() {} dispose() {} } }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class {
+  activate() {}
   onContextLoss() { return { dispose() {} }; }
   dispose() {}
 } }));
@@ -357,6 +360,45 @@ it("attaches by terminal ID, replays scrollback and forwards input", async () =>
 
   FakeTerminal.last!.handlers.forEach((h) => h("q"));
   await waitFor(() => expect(api.terminalInput).toHaveBeenCalledWith("t-1", "q", undefined, 0));
+});
+
+it("opening a managed Windows terminal never sends historical queries back to the running tool", async () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false, addListener() {}, removeListener() {}}));
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const { Terminal } = await vi.importActual<typeof import("@xterm/xterm")>("@xterm/xterm");
+  const constructor = vi.spyOn(await import("@xterm/xterm"), "Terminal").mockImplementationOnce(options => new Terminal(options));
+  document.documentElement.dataset.theme = "dark";
+  const queries = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[6n\x1b[?996n";
+  const initial = "working" + queries + "\x1b[c\x1b[?2031$p\x1b[?2004h";
+  const managed = { ...await api.terminalNotifications("t-1"), managed: true };
+  vi.mocked(api.terminalNotifications).mockResolvedValue(managed);
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ scrollback: btoa(initial) }));
+  try {
+    const page = renderView();
+    await screen.findByRole("button", { name: "接管终端" });
+    await waitFor(() => expect(api.terminalAcknowledgeOutput).toHaveBeenCalledWith("t-1", initial.length, expect.any(String)));
+    const term = liveTerminals.get("t-1")!.term;
+    expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("working");
+    expect(term.modes.bracketedPasteMode).toBe(true);
+    expect(api.terminalInput).not.toHaveBeenCalled();
+    act(() => eventHandlers.get("terminal-output://t-1")!({
+      payload: { offset: initial.length, data: btoa(queries) },
+    }));
+    await waitFor(() => expect(api.terminalAcknowledgeOutput).toHaveBeenCalledWith("t-1", initial.length + queries.length, expect.any(String)));
+    expect(vi.mocked(api.terminalInput).mock.calls.map(call => call[1])).toEqual([
+      expect.stringMatching(/^\x1b\]10;rgb:/), expect.stringMatching(/^\x1b\]11;rgb:/),
+      "\x1b[1;8R", "\x1b[?997;1n",
+    ]);
+    page.unmount();
+  } finally {
+    constructor.mockRestore();
+    agent.mockRestore();
+    platform.mockRestore();
+    canvas.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("retains output and exit events emitted while the attach snapshot is in flight", async () => {

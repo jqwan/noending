@@ -45,14 +45,14 @@ function snapshot(scrollback: string): TerminalSnapshot {
 
 it("replies to ConPTY's cursor query received after the snapshot boundary but before xterm exists", async () => {
   const stream = await subscribe();
-  const initial = snapshot("");
-  output(0, "\x1b[6n");
+  const initial = snapshot("ready");
+  output(initial.output_offset, "\x1b[6n");
   const term = new Terminal({ cols: 80, rows: 24 });
   terminals.push(term);
   const replies: string[] = [];
-  term.onData(data => replies.push(data));
-  stream.replay(initial, bytes => term.write(bytes), () => {});
-  await waitFor(() => expect(replies).toEqual(["\x1b[1;1R"]));
+  term.onData(data => { if (!stream.replaying) replies.push(data); });
+  stream.replay(initial, (bytes, done) => term.write(bytes, done), () => {});
+  await waitFor(() => expect(replies).toEqual(["\x1b[1;6R"]));
 });
 
 it("replays overlapping snapshot/events exactly once at raw-byte boundaries", async () => {

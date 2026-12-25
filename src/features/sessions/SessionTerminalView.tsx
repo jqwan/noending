@@ -253,8 +253,11 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
         fontFamily: "Consolas, 'Courier New', monospace", fontSize: 14,
         cursorBlink: false, minimumContrastRatio: 1, allowProposedApi: true,
       } : {}) });
+      // ConPTY startup is handled by the host. Answering old OSC/CSI probes
+      // on first view can send Esc and a color report into a running prompt.
+      const replayingHistory = () => windows && stream.replaying;
       const stopTheme = observeTerminalTheme(term, (data) => {
-        if (!snapshot.live || liveTerminals.get(id)?.exited) return;
+        if (replayingHistory() || !snapshot.live || liveTerminals.get(id)?.exited) return;
         void api.terminalInput(id, data, false, liveTerminals.get(id)?.inputRevision ?? 0).catch(() => {});
       }, windows);
       const fit = new FitAddon();
@@ -293,7 +296,9 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       const stopInput = connectTerminalInput(term, (data, binary) => {
         const liveNow = liveTerminals.get(id);
         if (!liveNow || liveNow.exited) return;
-        if (!isTerminalReply(data)) {
+        if (isTerminalReply(data)) {
+          if (replayingHistory()) return;
+        } else {
           if (!liveNow.inputReady) return;
           if (liveNow.managed && (term.modes.mouseTrackingMode === "none" || !isTerminalWheel(data, binary))) return;
         }

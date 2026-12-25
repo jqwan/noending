@@ -6,7 +6,7 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 /** Subscribe before attach, buffer until xterm exists, and skip snapshot overlap.
- * In particular, Windows ConPTY's initial cursor query must never be dropped.
+ * Keep live queries received after the snapshot, even before xterm mounts.
  * Ownership transfers to the cached terminal when replay starts. */
 export function subscribeTerminalStream(id: string, flow?: {
   acknowledge: (offset: number, consumerId: string) => Promise<unknown>;
@@ -71,6 +71,7 @@ export function subscribeTerminalStream(id: string, flow?: {
 
   const stream = {
     retained: false,
+    replaying: false,
     exited: false,
     ready: Promise.resolve(),
     attach(load: (consumerId?: string) => Promise<TerminalSnapshot>) {
@@ -84,8 +85,13 @@ export function subscribeTerminalStream(id: string, flow?: {
       write = sink;
       onExit = exit;
       stream.exited ||= !snapshot.live;
-      // Register input and cache ownership before replay: queries can emit replies.
-      sink(decodeBase64(snapshot.scrollback), () => parsed(snapshot.output_offset));
+      // xterm emits replies during asynchronous parsing. The write callback
+      // separates scrollback from live output, including already queued events.
+      stream.replaying = true;
+      sink(decodeBase64(snapshot.scrollback), () => {
+        stream.replaying = false;
+        parsed(snapshot.output_offset);
+      });
       pending.sort((a, b) => a.offset - b.offset).forEach(deliver);
       pending = [];
       if (stream.exited) exit();
