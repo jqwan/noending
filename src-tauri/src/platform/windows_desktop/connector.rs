@@ -560,6 +560,18 @@ pub(crate) fn install() -> io::Result<PathBuf> {
     store.install(&desktop, &source, CONNECTOR_PROTOCOL)
 }
 
+// Match the registered path without opening a config-supplied executable.
+// Embedded Codex uses the desktop's own worker instead of running this image.
+pub(crate) fn current_command() -> io::Result<PathBuf> {
+    let desktop = normalized(&std::env::current_exe()?)?;
+    let store = Store::open(&base()?, &desktop, false)?;
+    let record: Builds = read(&store.record())?;
+    if record.desktop != desktop || !supported(record.current.revision) {
+        return Err(invalid());
+    }
+    Ok(store.folder(&record.current).join("ne.exe"))
+}
+
 // Some supported hosts may not be installed during this refresh. Their
 // settings can still refer to an older build. Unreadable settings defer GC.
 fn profile_text() -> Option<String> {

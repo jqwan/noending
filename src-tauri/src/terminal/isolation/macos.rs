@@ -2777,6 +2777,38 @@ setInterval(()=>{},1000);
     }
 
     #[test]
+    fn codex_remote_tui_keeps_embedded_policy_before_the_prompt() {
+        let policy = "--dangerously-bypass-approvals-and-sandbox";
+        let id = crate::storage::new_id();
+        for (args, expected) in [
+            (vec![policy], vec![policy]),
+            (vec![policy, "--", "resume"], vec![policy, "--", "resume"]),
+            (vec!["resume", policy, &id], vec!["resume", &id]),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let state = state_under(&tmp.path().canonicalize().unwrap(), AgentTool::Codex);
+            let cmd = AgentToolCommand {
+                program: "codex".into(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                cwd: None,
+            };
+            let launch =
+                codex_events::launch_args(&cmd, &state, &mut String::new(), Path::new("codex"))
+                    .unwrap();
+            let count: usize = launch[6].to_str().unwrap().parse().unwrap();
+            let (server, tui) = launch[7..].split_at(count);
+            assert!(server
+                .iter()
+                .any(|s| s == "sandbox_mode=\"danger-full-access\""));
+            assert!(server.iter().any(|s| s == "approval_policy=\"never\""));
+            assert_eq!(
+                tui,
+                expected.into_iter().map(OsString::from).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
     fn codex_requires_event_support_under_the_restricted_probe() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();

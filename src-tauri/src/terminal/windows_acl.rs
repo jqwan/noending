@@ -80,6 +80,7 @@ pub(super) struct Prepared {
     pub endpoint: std::path::PathBuf,
     pub binding: Binding,
     pub terminal_id: String,
+    pub session_access: String,
 }
 
 /// A fixed session cannot inherit an agent's identity through a workspace
@@ -99,6 +100,7 @@ pub(super) struct Binding {
     native: Option<native::Admission>,
     pub(super) events: Option<Arc<crate::adapters::codex::events::windows::Private>>,
     codex_tls: Option<codex_tls::Bundle>,
+    codex_mcp: Option<crate::mcp::terminal_http::Endpoint>,
     startup: Option<File>,
     scratch: Option<tempfile::TempDir>,
     _boundary: Arc<Boundary>,
@@ -238,6 +240,16 @@ impl Binding {
             return self.session.get().is_some() && self.valid();
         }
         self.authorized()
+    }
+
+    // Called only after the credential, record and scope checks. A new Codex
+    // terminal has a single immutable native proof and one eventual session.
+    pub(super) fn awaiting_codex_binding(&self) -> bool {
+        self.agent == crate::domain::AgentTool::Codex
+            && self.native.is_some()
+            && self.native_id.is_none()
+            && self.session.get().is_none()
+            && !self.revoked.load(Ordering::Acquire)
     }
 
     pub fn authorized(&self) -> bool {
@@ -690,6 +702,7 @@ fn prepare(
         native: None,
         events: None,
         codex_tls: None,
+        codex_mcp: None,
         startup: None,
         scratch: None,
         _boundary: boundary.clone(),
@@ -754,6 +767,43 @@ fn prepare(
     {
         return Err(other("当前工作区包含无法通过 Windows 文件权限保护的档案。"));
     }
+    let session_access = crate::storage::new_id();
+    let mut configured;
+    let runtime = if target.agent == AgentTool::Codex
+        && binding.native.is_some()
+        && crate::packages::official::enabled(&binding.db, target.agent)
+    {
+        configured = runtime.clone();
+        if let Some(config) = binding
+            .native_root()
+            .and_then(|root| trust::config(&root.join("config.toml")))
+        {
+            let mut flags = super::windows_native::codex_mcp_flags(
+                &config,
+                &binding.home.root,
+                worker,
+                || crate::platform::windows_desktop::connector::current_command().ok(),
+            )?;
+            if container && !flags.is_empty() {
+                use crate::mcp::terminal_http::{Endpoint, TOKEN_ENV};
+                let client = crate::session_control::terminal_rpc::Client::new(
+                    endpoint.clone(),
+                    terminal_id.clone(),
+                    session_access.clone(),
+                    Some(&binding.home.root),
+                    true,
+                );
+                let http = Endpoint::start(client)?;
+                flags = super::windows_native::codex_http_flags(&config, &http.address)?;
+                environment.push((TOKEN_ENV.to_owned(), http.token.clone()));
+                binding.codex_mcp = Some(http);
+            }
+            configured.args.splice(0..0, flags);
+        }
+        &configured
+    } else {
+        runtime
+    };
     let (marker, checks) = boundary.policy(layout, compat)?;
     // Construct only the event route for embedded Codex. Failure must not
     // submit the prompt to an ordinary CLI without the private server.
@@ -914,6 +964,7 @@ fn prepare(
         endpoint,
         binding,
         terminal_id,
+        session_access,
     })
 }
 

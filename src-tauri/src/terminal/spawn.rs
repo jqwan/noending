@@ -257,7 +257,8 @@ pub(super) fn codex_pair(
     let mut tui = vec!["--remote-auth-token-env", "NOENDING_WAKE_TOKEN"];
     let cwd = cmd.cwd.as_deref().map(normalize_external_path);
     let mut args = cmd.args.iter().map(String::as_str);
-    let mut embedded = false;
+    let mut policy = None;
+    let mut resuming = false;
     while let Some(arg) = args.next() {
         match arg {
             "-c" => {
@@ -267,7 +268,7 @@ pub(super) fn codex_pair(
                     tui.extend([arg, v])
                 }
             }
-            "--dangerously-bypass-approvals-and-sandbox" => embedded = true,
+            "--dangerously-bypass-approvals-and-sandbox" => policy = Some(arg),
             "-m" | "--model" => tui.extend([arg, args.next()?]),
             "--" => {
                 tui.push(arg);
@@ -276,13 +277,18 @@ pub(super) fn codex_pair(
             }
             // The remote TUI cannot infer the verified worker directory
             // when the user selects tui.resume_cwd = "current".
-            "resume" => tui.extend(["--cd", cwd.as_ref()?.to_str()?, arg]),
+            "resume" => {
+                resuming = true;
+                tui.extend(["--cd", cwd.as_ref()?.to_str()?, arg]);
+            }
             id if uuid::Uuid::parse_str(id).is_ok() => tui.push(id),
             _ => return None,
         }
     }
-    if !embedded {
-        return None;
+    let policy = policy?;
+    // A new remote TUI can override the server default. Remote resume rejects policy flags.
+    if !resuming {
+        tui.insert(0, policy);
     }
     // Same effective settings as the original embedded CLI, only inside the worker job.
     server.extend([
@@ -460,12 +466,37 @@ mod tests {
             cwd: None,
         };
         assert!(super::codex_pair(&cmd, &temp.path().join("status")).is_none());
+        let worker = temp.path().join("NoEnding's tools").join("ne.exe");
+        let config = serde_json::json!({"mcp_servers":{"noending":{
+            "command":worker,"args":["mcp","serve"]
+        }}});
+        cmd.args = crate::terminal::windows_native::codex_mcp_flags(
+            &config,
+            temp.path(),
+            &worker,
+            || unreachable!(),
+        )
+        .unwrap();
         cmd.args
             .push("--dangerously-bypass-approvals-and-sandbox".into());
         let (script, _, token) = super::codex_pair(&cmd, &temp.path().join("status")).unwrap();
+        let (server, client) = script.split_once("$clientArgs=").unwrap();
+        assert!(server.contains("mcp_servers.noending.command="));
+        assert!(server.contains("NOENDING_TERMINAL_RPC_SOCKET"));
+        assert!(!client.contains("mcp_servers."));
+        assert!(server.contains("sandbox_mode=") && server.contains("danger-full-access"));
+        assert!(server.contains("approval_policy=") && server.contains("never"));
+        assert!(client.contains("--dangerously-bypass-approvals-and-sandbox"));
         assert!(!script.contains(&token));
         assert!(script.contains("--ws-token-sha256"));
         assert!(script.contains("ws://127.0.0.1:0"));
+        cmd.cwd = Some(temp.path().to_owned());
+        cmd.args.insert(0, "resume".into());
+        cmd.args.push(crate::storage::new_id());
+        let (script, _, _) = super::codex_pair(&cmd, &temp.path().join("status")).unwrap();
+        let (_, client) = script.split_once("$clientArgs=").unwrap();
+        assert!(client.contains("resume"));
+        assert!(!client.contains("--dangerously-bypass-approvals-and-sandbox"));
         cmd.args.push("--remote".into());
         assert!(super::codex_pair(&cmd, &temp.path().join("status")).is_none());
     }

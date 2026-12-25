@@ -46,7 +46,8 @@ pub(super) fn launch_args(
         .unwrap_or_default();
     let mut tui = server.clone();
     let mut iter = cmd.args.iter();
-    let mut embedded = false;
+    let mut policy = None;
+    let mut resuming = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-c" => {
@@ -64,18 +65,24 @@ pub(super) fn launch_args(
                 };
                 tui.extend([arg.clone(), value.clone()]);
             }
-            "--dangerously-bypass-approvals-and-sandbox" => embedded = true,
+            "--dangerously-bypass-approvals-and-sandbox" => policy = Some(arg),
             "--" => {
                 tui.push(arg.clone());
                 tui.extend(iter.cloned());
                 break;
             }
-            _ if arg == "resume" || uuid::Uuid::parse_str(arg).is_ok() => tui.push(arg.clone()),
+            "resume" => {
+                resuming = true;
+                tui.push(arg.clone());
+            }
+            _ if uuid::Uuid::parse_str(arg).is_ok() => tui.push(arg.clone()),
             _ => return Err(other("Codex 本地事件服务启动参数无效。")),
         }
     }
-    if !embedded {
-        return Err(other("Codex 本地事件服务启动参数无效。"));
+    let policy = policy.ok_or_else(|| other("Codex 本地事件服务启动参数无效。"))?;
+    // A new remote TUI can override the server default. Remote resume rejects policy flags.
+    if !resuming {
+        tui.insert(0, policy.clone());
     }
     server.extend([
         "-c".into(),

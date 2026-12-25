@@ -32,6 +32,115 @@ pub(super) fn same_path(left: &Path, right: &Path) -> bool {
         .is_some_and(|(a, b)| same_directory(a, b))
 }
 
+// The private app-server starts stdio servers with a filtered environment.
+// Bind the command and the variable names together for this launch only.
+pub(super) fn codex_mcp_flags(
+    config: &serde_json::Value,
+    home: &Path,
+    worker: &Path,
+    connector: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Vec<String>> {
+    use crate::{
+        external_session::{trusted_launch::LAUNCH_KEY_ENV, MCP_SERVER},
+        session_control::{CALLER_TERMINAL_ENV, SESSION_ACCESS_ENV, TERMINAL_RPC_SOCKET_ENV},
+    };
+    let server = &config["mcp_servers"][MCP_SERVER];
+    let Some(command) = server["command"].as_str().map(Path::new) else {
+        return Ok(Vec::new());
+    };
+    let direct = same_path(command, worker);
+    let args = &server["args"];
+    let managed_args = args.as_array().is_some_and(|a| {
+        a.len() == 4
+            && a[0] == "mcp"
+            && a[1] == "serve"
+            && a[2] == "--home"
+            && a[3]
+                .as_str()
+                .is_some_and(|root| same_path(Path::new(root), home))
+    });
+    if server.get("enabled").is_some_and(|v| v != true)
+        || server.get("url").is_some()
+        || !(managed_args || direct && args == &serde_json::json!(["mcp", "serve"]))
+        || (!direct
+            && (server["env"]["NOENDING_EXTERNAL_HOST"] != "codex"
+                || !connector().is_some_and(|path| same_path(command, &path))))
+    {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    if let Some(vars) = server.get("env_vars") {
+        let Some(vars) = vars.as_array() else {
+            return Ok(Vec::new());
+        };
+        for var in vars {
+            let Some(name) = var.as_str() else {
+                return Ok(Vec::new());
+            };
+            if !name.eq_ignore_ascii_case(LAUNCH_KEY_ENV) {
+                names.push(name);
+            }
+        }
+    }
+    for key in [
+        CALLER_TERMINAL_ENV,
+        SESSION_ACCESS_ENV,
+        TERMINAL_RPC_SOCKET_ENV,
+    ] {
+        if !names.contains(&key) {
+            names.push(key);
+        }
+    }
+    let worker = crate::platform::paths::normalize_external_path(worker);
+    let prefix = format!("mcp_servers.{MCP_SERVER}");
+    Ok(vec![
+        "-c".into(),
+        format!("{prefix}.command={}", serde_json::to_string(&worker)?),
+        "-c".into(),
+        format!("{prefix}.env_vars={}", serde_json::to_string(&names)?),
+    ])
+}
+
+// Codex merges CLI settings with the user's stdio entry. A URL and a
+// command cannot coexist, so use a separate launch-only name for HTTP.
+pub(super) fn codex_http_flags(config: &serde_json::Value, address: &str) -> Result<Vec<String>> {
+    use serde::Serialize;
+    let servers = &config["mcp_servers"];
+    if servers.get("noending_terminal").is_some() {
+        return Err(other(
+            "Codex 已配置同名 noending_terminal 服务，无法安全启用内嵌 MCP。",
+        ));
+    }
+    let mut entry = serde_json::json!({
+        "url":format!("http://{address}/mcp"),
+        "bearer_token_env_var":crate::mcp::terminal_http::TOKEN_ENV
+    });
+    let server = &servers[crate::external_session::MCP_SERVER];
+    for key in [
+        "required",
+        "startup_timeout_sec",
+        "startup_timeout_ms",
+        "tool_timeout_sec",
+        "enabled_tools",
+        "disabled_tools",
+        "default_tools_approval_mode",
+        "tools",
+    ] {
+        if let Some(value) = server.get(key) {
+            entry[key] = value.clone();
+        }
+    }
+    let value = entry
+        .serialize(toml_edit::ser::ValueSerializer::new())
+        .map_err(other)?;
+    Ok(vec![
+        "-c".into(),
+        "mcp_servers.noending.enabled=false".into(),
+        "-c".into(),
+        format!("mcp_servers.noending_terminal={value}"),
+    ])
+}
+
 // A prompt can itself contain a selector. Inspect only the arguments that
 // precede the adapter's prompt delimiter, and never parse any prompt text.
 fn selects(agent: AgentTool, args: &[String], id: Option<&str>, resume: bool) -> bool {
@@ -208,6 +317,72 @@ mod tests {
 
     const A: &str = "11223344-5555-6666-7777-88889999aaaa";
     const B: &str = "11223344-5555-6666-7777-88889999bbbb";
+
+    #[test]
+    fn codex_mcp_projects_only_the_current_homes_enabled_connector() {
+        use serde_json::json;
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("NoEnding Home");
+        let worker = fixture.path().join("运行 工具").join("ne.exe");
+        let connector = fixture.path().join("store").join("ne.exe");
+        let config = json!({"mcp_servers": {
+            "other": {"command": "unrelated"},
+            "noending": {
+                "command": connector, "args": ["mcp", "serve", "--home", home],
+                "env": {"NOENDING_EXTERNAL_HOST":"codex"},
+                "env_vars":["NOENDING_CODEX_LAUNCH_KEY", "EXISTING", "NOENDING_TERMINAL_ID"]
+            }
+        }});
+        let flags = |doc: &serde_json::Value| {
+            codex_mcp_flags(doc, &home, &worker, || Some(connector.clone())).unwrap()
+        };
+        let overrides = flags(&config);
+        assert_eq!(overrides.len(), 4);
+        let mut projected = toml_edit::Document::new();
+        for pair in overrides.chunks_exact(2) {
+            assert_eq!(pair[0], "-c");
+            let (key, value) = pair[1].split_once('=').unwrap();
+            let field = key.strip_prefix("mcp_servers.noending.").unwrap();
+            projected[field] = toml_edit::Item::Value(value.parse().unwrap());
+        }
+        assert!(same_path(
+            Path::new(projected["command"].as_str().unwrap()),
+            &worker
+        ));
+        assert_eq!(
+            projected["env_vars"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "EXISTING",
+                "NOENDING_TERMINAL_ID",
+                "NOENDING_SESSION_ACCESS",
+                "NOENDING_TERMINAL_RPC_SOCKET"
+            ]
+        );
+        for (key, value) in [
+            ("enabled", json!(false)),
+            ("command", json!(fixture.path().join("other/ne.exe"))),
+            ("args", json!(["mcp", "serve", "--home", fixture.path()])),
+            ("env", json!({})),
+            ("env_vars", json!("invalid")),
+        ] {
+            let mut changed = config.clone();
+            changed["mcp_servers"]["noending"][key] = value;
+            assert!(flags(&changed).is_empty(), "{key}");
+        }
+        assert!(flags(&json!({})).is_empty());
+        let direct = json!({"mcp_servers":{"noending":{"command":worker,"args":["mcp","serve"]}}});
+        assert_eq!(
+            codex_mcp_flags(&direct, &home, &worker, || unreachable!())
+                .unwrap()
+                .len(),
+            4
+        );
+    }
 
     fn event(root: &Path, id: &str, relative: &str) -> NativeIdentityEvent {
         NativeIdentityEvent {
@@ -404,4 +579,24 @@ mod tests {
             assert!(!validate(ClaudeCode, line));
         }
     }
+}
+
+#[test]
+fn codex_loopback_preserves_tool_filters_and_keeps_secrets_out_of_args() {
+    use serde_json::json;
+    let mut config = json!({"mcp_servers":{"noending":{
+        "args":["mcp","serve"],"env":{"private":"do-not-copy"},
+        "disabled_tools":["mailbox_send"],"tool_timeout_sec":25
+    }}});
+    let flags = codex_http_flags(&config, "127.0.0.1:1337").unwrap();
+    assert_eq!(flags[1], "mcp_servers.noending.enabled=false");
+    assert!(!flags.join("").contains("do-not-copy"));
+    let actual: serde_json::Value = toml_edit::de::from_str(&flags[3]).unwrap();
+    let entry = &actual["mcp_servers"]["noending_terminal"];
+    assert_eq!(entry["disabled_tools"], json!(["mailbox_send"]));
+    assert_eq!(entry["tool_timeout_sec"], 25);
+    assert_eq!(entry["url"], "http://127.0.0.1:1337/mcp");
+    assert_eq!(entry["bearer_token_env_var"], "NOENDING_TERMINAL_MCP_TOKEN");
+    config["mcp_servers"]["noending_terminal"] = json!({});
+    assert!(codex_http_flags(&config, "127.0.0.1:1337").is_err());
 }

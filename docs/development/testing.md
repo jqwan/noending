@@ -73,6 +73,10 @@ cargo test --locked --lib background::upgrade::database::tests
 
 在 `src-tauri` 下运行 `cargo test --locked --test mcp_test managed_connector_wakes_once_after_quit_and_still_requires_host_identity -- --ignored`，在临时用户目录核对新连接器的路径、并发唤醒和未核验调用拒绝。按 README 构建并签名后，再运行 `python3 scripts/test_install_macos.py` 检查安装交接。
 
+## Windows 终端 RPC 集成测试
+
+在普通桌面终端中从 `src-tauri` 运行 `cargo test --locked --test mcp_test restricted_terminal_mcp_routes_tools_and_wait_through_the_host`。测试进程模拟桌面宿主，需要在首个管道仍打开时创建同名的下一实例。受限内嵌终端可能允许客户端连接，却拒绝宿主创建第二实例（Windows 错误 5）。遇到此错误时保留访问控制，单独报告测试环境限制。内嵌会话调用已运行的桌面端只能验证客户端路径。
+
 ## Windows 连接器升级回归
 
 在 Windows 交互式登录环境中构建正式版后，在 `src-tauri` 下运行以下 PowerShell 命令。使用自定义 Cargo 输出目录时，将第一行换成当前构建的 release 目录。

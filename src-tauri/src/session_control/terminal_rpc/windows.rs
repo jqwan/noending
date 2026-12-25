@@ -94,6 +94,14 @@ pub(super) struct Listener {
 impl Listener {
     pub(super) fn bind(path: &Path) -> io::Result<Self> {
         let next = create_pipe(path, true)?;
+        // Creating a new name can succeed even if this host cannot create
+        // a second instance. Check before publishing an unusable endpoint.
+        drop(create_pipe(path, false).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("终端 RPC 宿主无法创建第二个命名管道实例（{error}）"),
+            )
+        })?);
         Ok(Self {
             path: path.into(),
             next,
@@ -176,7 +184,7 @@ fn a_pipe_named_for_another_process_cannot_receive_session_credentials() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let _entered = runtime.enter();
     let path = PathBuf::from(format!("{PREFIX}0-{}", Uuid::new_v4()));
-    let _listener = Listener::bind(&path).unwrap();
+    let _listener = create_pipe(&path, true).unwrap();
     assert!(matches!(
         ClientStream::connect(&path),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied

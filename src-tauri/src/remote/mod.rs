@@ -455,7 +455,7 @@ async fn serve(
     exchange.abort();
 }
 
-async fn accept_loop<F, Fut>(
+pub(crate) async fn accept_loop<F, Fut>(
     listener: TcpListener,
     mut stop: tokio::sync::watch::Receiver<bool>,
     route: F,

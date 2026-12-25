@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { api } from "../../api";
 import { affectsSidebar, EVT_SYNCED, EVT_TERMINALS, onEvent } from "../../app/routes";
 import type { TerminalResumeState } from "../../types";
@@ -24,6 +24,11 @@ export function warmTerminalResumeStates(ids: string[]) {
 export function useTerminalResumeStates(sessionIds: string[]) {
   const key = stateKey(sessionIds);
   const states = resumeStates.useValue(key);
+  // 终端绑定会改变整批 ID。新批次未返回时，只沿用重叠会话的上次结果。
+  const lastResolved = useRef<Record<string, TerminalResumeState>>({});
+  useEffect(() => {
+    if (states) lastResolved.current = states;
+  }, [states]);
   useEffect(() => {
     const refresh = () => {
       void resumeStates.refresh(key);
@@ -35,5 +40,7 @@ export function useTerminalResumeStates(sessionIds: string[]) {
     window.addEventListener("focus", refresh);
     return () => { window.removeEventListener(EVT_SYNCED, synced); offTerminals(); window.removeEventListener("focus", refresh); };
   }, [key]);
-  return states ?? {};
+  if (states) return states;
+  const previous = lastResolved.current;
+  return Object.fromEntries(sessionIds.filter(id => previous[id]).map(id => [id, previous[id]]));
 }

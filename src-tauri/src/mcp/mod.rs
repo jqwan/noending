@@ -1,5 +1,7 @@
-//! Connection-scoped stdio MCP server; no desktop runtime or network listener.
+//! MCP dispatch shared by stdio and the private Windows terminal transport.
 mod bridge;
+#[cfg(any(windows, test))]
+pub(crate) mod terminal_http;
 mod tools;
 pub(crate) use bridge::{BridgeRequest, Resolution};
 
@@ -216,6 +218,30 @@ fn result_with_notice(
     }
 }
 
+impl Server {
+    fn new(backend: Backend) -> Self {
+        let mut tools = tools::catalog();
+        if backend.connector().is_some() {
+            tools.retain(|spec| {
+                matches!(spec.tool.name.as_ref(), "status" | "runtime_list")
+                    || tools::workspace_tool(spec)
+            });
+        }
+        if !backend.has_verified_identity() {
+            tools.retain(|spec| matches!(spec.tool.name.as_ref(), "status" | "runtime_list"));
+        }
+        tools.extend(tools::service_tools(
+            matches!(backend, Backend::Terminal(_)) || crate::background::service::in_terminal(),
+        ));
+        if backend.has_verified_identity() {
+            tools.push(tools::verified_identity());
+            tools.retain(|spec| !tools::on_demand(spec));
+            tools.extend(bridge::entries());
+        }
+        Self { backend, tools }
+    }
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -393,29 +419,7 @@ pub(crate) fn run(home: Option<&Path>) -> i32 {
             .enable_all()
             .build()?;
         let outcome = runtime.block_on(async {
-            let mut tools = tools::catalog();
-            if backend.connector().is_some() {
-                tools.retain(|spec| {
-                    matches!(spec.tool.name.as_ref(), "status" | "runtime_list")
-                        || tools::workspace_tool(spec)
-                });
-            }
-            if !backend.has_verified_identity() {
-                tools.retain(|spec| matches!(spec.tool.name.as_ref(), "status" | "runtime_list"));
-            }
-            tools.extend(tools::service_tools(
-                matches!(backend, Backend::Terminal(_))
-                    || crate::background::service::in_terminal(),
-            ));
-            if backend.has_verified_identity() {
-                tools.push(tools::verified_identity());
-                tools.retain(|spec| !tools::on_demand(spec));
-                tools.extend(bridge::entries());
-            }
-            let server = Server {
-                backend: backend.clone(),
-                tools,
-            };
+            let server = Server::new(backend.clone());
             let running = tokio::select! {
                 running = server.serve(rmcp::transport::stdio()) => running
                     .map_err(|error| CliError::new("mcp_connection_error", error))?,

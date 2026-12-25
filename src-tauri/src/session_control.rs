@@ -1025,6 +1025,24 @@ pub(crate) fn dispatch_verified(
     receipts::execute_launch(db, home, id, session, &payload, member, || run(command))
 }
 
+// The first MCP handshake can beat Windows native discovery. Only retry
+// pending identity checks, never a denied credential or a tool operation.
+fn first_terminal_access<T>(
+    deadline: Instant,
+    mut verify: impl FnMut() -> CliResult<T>,
+    mut bind: impl FnMut(),
+) -> CliResult<T> {
+    let mut result = verify();
+    while matches!(&result, Err(e) if e.code == "sender_unbound") && Instant::now() < deadline {
+        bind();
+        result = verify();
+        if matches!(&result, Err(e) if e.code == "sender_unbound") {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    result
+}
+
 /// The RPC host and the desktop use the same terminal credential and profile
 /// checks. Discovery may change the binding, so verify again afterwards.
 pub fn verify_terminal_identity(
@@ -1035,7 +1053,12 @@ pub fn verify_terminal_identity(
 ) -> CliResult<Value> {
     let terminal = sender_terminal
         .ok_or_else(|| CliError::new("session_access_required", "缺少会话凭证来源"))?;
-    let initial = registry.verify_session_access(terminal, access)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let initial = first_terminal_access(
+        deadline,
+        || registry.verify_session_access(terminal, access),
+        || registry.bind_pending(db, Some(terminal)),
+    )?;
     if !crate::packages::official::enabled(db, initial.tool) {
         return Err(crate::packages::official::disabled());
     }
@@ -1045,7 +1068,6 @@ pub fn verify_terminal_identity(
     // Wait only for the original native ID, before accepting any operation,
     // and leave headroom for the five-second RPC handshake.
     if initial.session_id.is_none() && initial.pi_native_id.is_some() {
-        let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if initial.pi_native_id != current.pi_native_id
                 || current.identity_revision
@@ -1222,5 +1244,49 @@ pub(crate) fn dispatch(
             }
             Ok(json!({"launch":result,"session_id":Value::Null,"binding":"pending"}))
         }
+    }
+}
+
+#[test]
+fn first_terminal_access_only_waits_for_a_pending_binding() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for revoked in [false, true] {
+        let mut checks = 0;
+        let mut binds = 0;
+        let result = first_terminal_access(
+            deadline,
+            || {
+                checks += 1;
+                if checks == 1 {
+                    Err(sender_unbound())
+                } else if revoked {
+                    Err(CliError::new("session_access_denied", "revoked"))
+                } else {
+                    Ok("bound")
+                }
+            },
+            || binds += 1,
+        );
+        assert_eq!((checks, binds), (2, 1));
+        if revoked {
+            assert_eq!(result.unwrap_err().code, "session_access_denied");
+        } else {
+            assert_eq!(result.unwrap(), "bound");
+        }
+    }
+    for (until, error) in [
+        (Instant::now(), sender_unbound()),
+        (
+            deadline,
+            CliError::new("session_access_denied", "wrong credential"),
+        ),
+    ] {
+        let expected = error.code.clone();
+        let result = first_terminal_access::<()>(
+            until,
+            || Err(CliError::new(&expected, "")),
+            || panic!("unexpected bind"),
+        );
+        assert_eq!(result.unwrap_err().code, error.code);
     }
 }

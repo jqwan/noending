@@ -86,18 +86,34 @@ impl Client {
         if !socket.is_absolute() {
             return Err(unavailable());
         }
-        Ok(Some(Arc::new(Self {
+        Ok(Some(Self::new(
+            socket,
+            required(super::CALLER_TERMINAL_ENV)?,
+            required(super::SESSION_ACCESS_ENV)?,
+            home,
+            mcp,
+        )))
+    }
+
+    pub(crate) fn new(
+        socket: PathBuf,
+        terminal: String,
+        access: String,
+        home: Option<&Path>,
+        mcp: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
             socket,
             credentials: Credentials {
                 version: crate::external_session::CONNECTOR_PROTOCOL,
-                terminal: required(super::CALLER_TERMINAL_ENV)?,
-                access: required(super::SESSION_ACCESS_ENV)?,
+                terminal,
+                access,
                 home: home.map(Path::to_path_buf),
                 instance: mcp.then(Uuid::new_v4),
             },
             identity: Mutex::new(None),
             hold: Mutex::new(None),
-        })))
+        })
     }
 
     fn connect(&self) -> CliResult<ClientStream> {
@@ -389,7 +405,17 @@ async fn serve(listener: Listener, backend: Arc<Backend>) {
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     while !backend.stop.load(Ordering::Acquire) {
         tokio::select! {
-            connection = listener.accept() => if let Ok((stream, _)) = connection {
+            connection = listener.accept() => {
+                let (stream, _) = match connection {
+                    Ok(connected) => connected,
+                    Err(error) => {
+                        eprintln!("[noending] terminal RPC accept failed: {error}");
+                        // A connected Windows pipe cannot be handed out without
+                        // its replacement. Avoid spinning on a persistent error.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 if let Ok(slot) = slots.clone().try_acquire_owned() {
                     let backend = backend.clone();
                     tasks.spawn(async move { let _slot = slot; let _ = handle(stream, backend).await; });

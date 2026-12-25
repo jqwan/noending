@@ -161,6 +161,37 @@ describe("Sidebar unified sessions", () => {
     expect(screen.getAllByText("已绑定会话")).toHaveLength(1);
   });
 
+  it("keeps continuable sessions visible while a newly bound terminal changes the resume check batch", async () => {
+    viewState.set("sidebar.recent.filters", ["canContinue"]);
+    vi.mocked(api.listSessions).mockResolvedValue([
+      session({ id: "ready", title: "已有可续接会话" }),
+      session({ id: "blocked", title: "暂不可续接会话" }),
+    ]);
+    vi.mocked(api.terminalList).mockResolvedValue([terminal({})]);
+    const available = { available: true, reason: null };
+    const unavailable = { available: false, reason: "未检测到 CLI" };
+    type States = Awaited<ReturnType<typeof api.getSessionTerminalStates>>;
+    let finish!: (states: States) => void;
+    const checking = new Promise<States>(resolve => { finish = resolve; });
+    vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids =>
+      ids.includes("new") ? checking : { ready: available, blocked: unavailable });
+
+    renderSidebar();
+    const existing = await screen.findByText("已有可续接会话");
+    expect(screen.getByTitle("新会话 · /repo/x")).toBeTruthy();
+    vi.mocked(api.terminalList).mockResolvedValue([terminal({ session_id: "new", session_title: "刚绑定", identity_revision: 1 })]);
+    act(() => { window.dispatchEvent(new Event(EVT_TERMINALS)); });
+    await screen.findByRole("button", { name: "终端 · 已连接：刚绑定" });
+    await waitFor(() => expect(api.getSessionTerminalStates).toHaveBeenCalledWith(["blocked", "new", "ready"]));
+    expect(screen.getByText("已有可续接会话")).toBe(existing);
+    expect(screen.queryByText("暂不可续接会话")).toBeNull();
+
+    await act(async () => { finish({ ready: unavailable, blocked: available, new: available }); });
+    expect(await screen.findByText("暂不可续接会话")).toBeTruthy();
+    expect(screen.queryByText("已有可续接会话")).toBeNull();
+    expect(screen.getAllByText("刚绑定")).toHaveLength(1);
+  });
+
   it("restores the session subpage, but does not reopen a terminal that switched identity", async () => {
     vi.mocked(api.listSessions).mockResolvedValue([session({ id: "s1" })]);
     rememberSessionPage("s1", { view: "session", sessionId: "s1", entry: "conversation" });

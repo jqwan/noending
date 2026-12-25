@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-fn config(path: &Path) -> Option<Value> {
+pub(super) fn config(path: &Path) -> Option<Value> {
     let file = match pin(path, false) {
         Ok(f) => f,
         Err(_)

@@ -1127,6 +1127,9 @@ impl TerminalRegistry {
             drop(record);
             drop(records);
             if !binding.authorized() {
+                if binding.awaiting_codex_binding() {
+                    return Err(crate::session_control::sender_unbound());
+                }
                 return Err(denied());
             }
         }
@@ -1697,6 +1700,12 @@ fn spawn_prepared(
         .unwrap_or_else(new_id);
     #[cfg(not(windows))]
     let terminal_id = new_id();
+    #[cfg(windows)]
+    let session_access = isolated
+        .as_ref()
+        .map(|launch| launch.session_access.clone())
+        .unwrap_or_else(new_id);
+    #[cfg(not(windows))]
     let session_access = new_id();
     let app = target.registry.app.as_ref();
     #[cfg(windows)]

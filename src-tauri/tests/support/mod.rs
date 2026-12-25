@@ -134,7 +134,9 @@ pub fn restricted_session_command(
     program: impl AsRef<std::ffi::OsStr>,
     session: &str,
 ) -> std::process::Command {
-    let socket = host.terminal_rpc_socket().unwrap();
+    let socket = host.terminal_rpc_socket().expect(
+        "测试宿主未能启动终端 RPC，请查看启动错误。Windows 请在普通桌面终端中运行宿主集成测试",
+    );
     #[cfg(target_os = "macos")]
     let mut command = sandboxed_command(home, program, Some(socket));
     #[cfg(not(target_os = "macos"))]
