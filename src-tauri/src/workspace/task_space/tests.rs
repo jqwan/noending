@@ -130,8 +130,13 @@ fn revocation_removes_task_access() {
         .db
         .mailbox_reply_local("design", &d.message_id, "wrong")
         .is_err());
-    f.db.mailbox_reply_local("technical", &d.message_id, "secret-reply")
-        .unwrap();
+    f.db.report_for_test(
+        "technical",
+        &d.message_id,
+        "secret-reply",
+        crate::mailbox::Feedback::Blocked,
+    )
+    .unwrap();
     let user = read(&f.db, None, "task_get", &q).unwrap();
     assert_eq!(user["dispatches"][0]["replies"][0]["body"], "secret-reply");
     for session in [&*lead, &*peer, "technical", "design"] {
@@ -406,8 +411,13 @@ fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
                 w(&lead,"task_update",json!({"task_id":id,"version":1,"priority":"high","project_ids":["p"],"description":"检查工作区互联"})).unwrap();
             }
         }
-        f.db.mailbox_reply_local("technical", &d.message_id, "old")
-            .unwrap();
+        let reported = f.db.report_for_test(
+            "technical",
+            &d.message_id,
+            "old",
+            crate::mailbox::Feedback::Blocked,
+        );
+        assert_eq!(reported.is_ok(), change == "priority");
         let t = read(&f.db, Some(&lead), "task_get", &json!({"task_id":id})).unwrap();
         let r = &t["dispatches"][0];
         assert_eq!(r["delivery"], "delivered");
@@ -417,7 +427,7 @@ fn changed_scope_keeps_delivery_but_invalidates_feedback_until_verified_stop() {
         assert_eq!(t["counts"]["checks"], if stale { 1 } else { 0 });
         assert_eq!(t["counts"]["replies"], if stale { 0 } else { 1 });
         assert_eq!(r["feedback"], if stale { "superseded" } else { "replied" });
-        assert_eq!(r["replies"][0]["late"], stale);
+        assert_eq!(r["replies"].as_array().unwrap().is_empty(), stale);
         a["version"] = version.into();
         a["revision"] = out["revision"].clone();
         assert!(w(&lead, "dispatch_create", a.clone()).is_err());
@@ -437,6 +447,7 @@ fn failed_task_update_rolls_back_mail_and_retry_links_once() {
     dispatch::claim(&f.db, &d, false).unwrap();
     dispatch::finish(&f.db, &d.id, "delivered", "transcript").unwrap();
     let task = |s: &str| read(&f.db, Some(s), "task_get", &json!({"task_id":id})).unwrap();
+    assert!(dispatch::automatic::acknowledge(&f.db, "technical", &d.message_id).unwrap());
     let send = || {
         f.db.reply_feedback(
             "technical",
@@ -616,7 +627,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let body = letter["body"].as_str().unwrap();
     assert_eq!(body, "  只检查重连，\r\n须保留草稿。\n");
     let hint = letter["hint"].as_str().unwrap();
-    for rule in ["mailbox_reply", "feedback=review", "feedback=blocked"] {
+    for rule in ["task_report", "progress", "help", "submit"] {
         assert!(hint.contains(rule));
         assert!(!body.contains(rule));
     }
@@ -638,8 +649,16 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
             Some(crate::mailbox::Feedback::Review)
         )
         .is_err());
+    assert!(db
+        .mailbox_reply_local("technical", &d.message_id, "【送验】")
+        .is_err());
     let reply = db
-        .mailbox_reply_local("technical", &d.message_id, "【送验】普通正文不改变状态")
+        .reply_feedback(
+            "technical",
+            &d.message_id,
+            "私有阻碍",
+            Some(crate::mailbox::Feedback::Blocked),
+        )
         .unwrap();
     assert_eq!(db.mailbox_unread_ids(&lead).unwrap(), [reply.id.clone()]);
     let arrivals = db.mailbox_arrivals(0).unwrap();
@@ -664,18 +683,11 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         assert_eq!(t["counts"]["blocked"], i64::from(row["blocked"] == true));
         row["blocked"].clone()
     };
-    assert_eq!(blocked(), false);
-    db.reply_feedback(
-        "technical",
-        &d.message_id,
-        "私有阻碍",
-        Some(crate::mailbox::Feedback::Blocked),
-    )
-    .unwrap();
-    phase("active");
     assert_eq!(blocked(), true);
-    db.mailbox_reply_local("technical", &d.message_id, "【受阻】只是原文")
-        .unwrap();
+    assert!(w("task_review", &review).is_err());
+    let answer = db.mailbox_reply_local(&lead, &reply.id, "已确认").unwrap();
+    assert_eq!(blocked(), true);
+    crate::mailbox::read_with_context(db, &f.home, "technical", &answer.id).unwrap();
     assert_eq!(blocked(), false);
     let more = db
         .reply_feedback(
@@ -750,25 +762,14 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
             Some(crate::mailbox::Feedback::Review)
         )
         .is_err());
-    let late = db
+    assert!(db
         .mailbox_reply_local("technical", &d.message_id, "上一轮补充")
-        .unwrap();
+        .is_err());
     phase("active");
     review["approved"] = json!(true);
     review.as_object_mut().unwrap().remove("text");
-    review["reply_id"] = json!(late.id);
     assert!(w("task_review", &review).is_err());
-    db.reply_feedback(
-        "technical",
-        &again.message_id,
-        "初步结果",
-        Some(crate::mailbox::Feedback::Review),
-    )
-    .unwrap();
-    phase("review");
-    db.mailbox_reply_local("technical", &again.message_id, "仍需确认，暂缓验收")
-        .unwrap();
-    phase("active");
+    assert!(dispatch::automatic::acknowledge(db, "technical", &again.message_id).unwrap());
     let ok = db
         .reply_feedback(
             "technical",
@@ -786,9 +787,9 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let approve = || write(db, Some(&lead), "task_review", &review, &request).unwrap();
     let completed = approve();
     assert_eq!(completed["status"], "completed");
-    let extra = db
+    assert!(db
         .mailbox_reply_local("technical", &again.message_id, "验收后补充")
-        .unwrap();
+        .is_err());
     assert_eq!(approve(), completed);
     let revision = phase("completed");
     assert_eq!(
@@ -804,12 +805,8 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     )
     .unwrap();
     let replies = private["replies"].as_array().unwrap();
-    assert_eq!(replies.last().unwrap()["message_id"], extra.id);
-    assert_eq!(replies.last().unwrap()["late"], true);
-    assert_eq!(
-        replies.iter().rfind(|r| r["late"] == false).unwrap()["message_id"],
-        ok.id
-    );
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["message_id"], ok.id);
     let shared = view();
     assert!(!shared.to_string().contains(&ok.id));
     assert!(!shared.to_string().contains("断网测试已通过"));
@@ -866,7 +863,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     assert!(append("planning", &new_id()).is_err());
     assert_eq!(batch(db, s, "accept").unwrap()["items"][0]["id"], *mid);
     assert!(append(s, &new_id()).is_err());
-    let progress = db.mailbox_reply_local(s, mid, "正在检查").unwrap();
+    assert!(db.mailbox_reply_local(s, mid, "正在检查").is_err());
     let key = new_id();
     let receipt = append("planning", &key).unwrap();
     assert_eq!(receipt, append("planning", &key).unwrap());
@@ -880,7 +877,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
             json!({"task_id":t,"item_id":i,"reply_id":id,"approved":true}),
         )
     };
-    assert!(approve(&progress.id).is_err());
+
     let submit = || db.reply_feedback(s, mid, "已验证", Some(Feedback::Review));
     assert!(submit()
         .unwrap_err()
@@ -950,7 +947,12 @@ fn reopening_and_self_completion_preserve_earlier_verdicts_until_task_purge() {
         dispatch::claim(db, &d, false).unwrap();
         dispatch::finish(db, &d.id, "delivered", "test").unwrap();
         let reply = db
-            .mailbox_reply_local("technical", &d.message_id, "已完成")
+            .report_for_test(
+                "technical",
+                &d.message_id,
+                "已完成",
+                crate::mailbox::Feedback::Review,
+            )
             .unwrap();
         let verdict = json!({"task_id":id,"item_id":item,"approved":true,"reply_id":reply.id});
         // The linked message alone isn't sufficient if the bound worker changed.
@@ -1129,7 +1131,12 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
             assert!(mail["body"].as_str().unwrap().contains("retest"));
         }
         let reply = db
-            .mailbox_reply_local("quality", &d.message_id, "report")
+            .report_for_test(
+                "quality",
+                &d.message_id,
+                "report",
+                crate::mailbox::Feedback::Review,
+            )
             .unwrap();
         let verdict = json!({"task_id":id,"item_id":item,"reply_id":reply.id,"approved":round==2,"text":(round!=2).then_some("retest")});
         assert!(w("quality", "task_review", verdict.clone()).is_err());

@@ -1,10 +1,12 @@
 //! Mailbox data contracts shared by CLI, MCP and desktop. No PTY delivery state.
 pub(crate) mod receive;
+mod report;
 use crate::{
     cli::{receipts, service::Command, CliError, CliResult},
     storage::{mailbox::LocalTarget, Db},
     workspace::home::NoEndingHome,
 };
+pub(crate) use report::report;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -58,8 +60,6 @@ pub struct Reply {
     #[serde(default)]
     pub reply_required: bool,
     pub reply_to: String,
-    #[serde(default)]
-    pub feedback: Option<Feedback>,
     pub message: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -101,7 +101,7 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
 /// Render once per read, never in the stored body or a delivery receipt.
 fn reply_hint(dispatch: bool) -> &'static str {
     if dispatch {
-        "reply_required=true 时用 mailbox_reply {reply_to:id,message}。顶层带 dispatch_id 的信已核验接单，直接执行本轮，不另建任务。仅派工送验用 feedback=review 附结论和证据，受阻用 feedback=blocked。"
+        "带 dispatch_id 的原信已核验接单，不另建任务。授权内自主排查、安全重试，不直接询问用户。用 workspace_write 的 task_report {dispatch_id,action,message}，进度 progress，求助负责人 help，交付 submit 附证据。其他信件 reply_required=true 时用 mailbox_reply。"
     } else {
         "reply_required=true 时用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。"
     }
@@ -128,7 +128,7 @@ fn action_hint<'a>(
         upgrade |= f.upgrade.is_some();
     }
     if supplement {
-        hints.push("追加工作信并入本轮执行，只回复 supplement_to 指向的原工作信。");
+        hints.push("追加要求并入本轮，用原工作信的 dispatch_id 调 task_report，不单独回复。");
     }
     if handoff {
         hints
@@ -300,7 +300,23 @@ pub(crate) fn reply_as(
     request_id: Option<&str>,
     on_sent: impl FnOnce(),
 ) -> CliResult<serde_json::Value> {
-    let payload = serde_json::to_vec(&Command::MailboxReply(p.clone()))?;
+    deliver_reply(db, home, current, p, None, request_id, on_sent)
+}
+
+fn deliver_reply(
+    db: &Db,
+    home: &NoEndingHome,
+    current: &str,
+    p: Reply,
+    feedback: Option<Feedback>,
+    request_id: Option<&str>,
+    on_sent: impl FnOnce(),
+) -> CliResult<serde_json::Value> {
+    let mut payload = serde_json::to_value(Command::MailboxReply(p.clone()))?;
+    if let Some(kind) = feedback {
+        payload["report"] = serde_json::json!(kind);
+    }
+    let payload = serde_json::to_vec(&payload)?;
     if db.mailbox_is_peer(current, &p.reply_to)? {
         let event = request_id
             .map(|id| receipts::mail_event(current, id))
@@ -323,7 +339,7 @@ pub(crate) fn reply_as(
                 current,
                 address,
                 &p.message,
-                crate::remote::peers::Outgoing::Reply(&p.reply_to, p.feedback, p.reply_required),
+                crate::remote::peers::Outgoing::Reply(&p.reply_to, feedback, p.reply_required),
                 event.as_deref(),
             )?;
             if original.dispatch_id.is_some() && original.reply_to.is_none() {
@@ -340,7 +356,7 @@ pub(crate) fn reply_as(
         local_sent(
             db.mailbox_local(
                 current,
-                LocalTarget::Reply(&p.reply_to, p.feedback, p.reply_required),
+                LocalTarget::Reply(&p.reply_to, feedback, p.reply_required),
                 &p.message,
                 event,
             ),
@@ -494,7 +510,6 @@ mod wait_tests {
         let original = send_as(t.db(), &home, "a", send.clone(), Some("test"), || {}).unwrap();
         let reply = Reply {
             reply_required: false,
-            feedback: None,
             reply_to: original["message_id"].as_str().unwrap().into(),
             message: "feedback".into(),
         };

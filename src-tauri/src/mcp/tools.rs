@@ -399,7 +399,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("mailbox_list", "列出信头，默认未读。state=pending_reply 查已读待回复。单封正文用 mailbox_read。",false,false,Command::MailboxList),
         mailbox_read_spec(),
         Spec::new("mailbox_send", "to 填本地会话 ID 或 workspace_read 查询 mailbox_peers 得到的完整 address。默认要求回复，仅通知时设 reply_required=false。",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "reply_to 填原信 id。仅追问设 reply_required=true。feedback 仅用于有效派工。远程 queued 仍待送达。",true,true,Command::MailboxReply),
+        Spec::new("mailbox_reply", "reply_to 填原信 id。仅追问设 reply_required=true。工作指令请用 task_report。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
         Spec::new("mailbox_wait", "等待未读信件，返回信头。可用 timeout_seconds 限时。批量查收用 mailbox_receive。",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search ingested session titles and message bodies. Returns evidence locations; use session_messages for full text and context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
@@ -416,7 +416,10 @@ pub(super) fn catalog() -> Vec<Spec> {
             op.name,
             op.description,
             op.write,
-            matches!(op.name, "task_assign" | "task_append" | "task_review"),
+            matches!(
+                op.name,
+                "task_assign" | "task_append" | "task_review" | "task_report"
+            ),
             |args: Value| crate::cli::task_space::command(op.name, args),
         );
         spec.tool.input_schema = std::sync::Arc::new((op.schema)().as_object().unwrap().clone());

@@ -61,14 +61,23 @@ struct Assignment {
     revision: Option<i64>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ReportAction {
+    Progress,
+    Help,
+    Submit,
+}
+
 operations! {
+    "task_report","仅执行方使用已接单的 dispatch_id。progress 替换临时进度，help 请求负责人协助，submit 正式交付并锁定本轮。交付后用 mailbox_send 补充说明。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
     "task_list", "List tasks visible to this session. Use mine only for personal status, omit it when checking for duplicate work. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_projects","List online personal workspaces and ordinary projects. Use workspace_id for task_targets, or link a project id for automatic assignment.",false,true,TaskProjects {};
     "task_targets","List eligible sessions for explicit assignment by the active task lead. Default local, or filter by project_id or a personal workspace_id from task_projects. No project link required. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
-    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. Feedback on the latest valid reply determines review or blocked status. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. Active items can include temporary progress. Only formal submissions can be reviewed. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","Create and lead a task. At least one local project is required. Ordinary sessions include their own. Agents default to their own internal project unless ordinary projects are specified. Unbound sessions must supply a local ordinary project in project_ids.",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
@@ -92,10 +101,10 @@ operations! {
     "task_assign","Provide item_id, instruction and either project_id (linked project, own siblings for internal tasks) or session_id (explicit). External assignees of internal tasks receive only instruction. Check each result.",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_append","Add instructions to an accepted round before review. The worker replies only to the original letter.",true,true,TaskAppend {
+    "task_append","Add instructions to an accepted round before review. The worker reports against the original dispatch_id.",true,true,TaskAppend {
         task_id:String,dispatch_id:String,instruction:String
     };
-    "task_review","Review the latest reply to a finished assignment. Approve without text, or return it with text as the next letter body to the same session.",true,true,TaskReview {
+    "task_review","Review only a formal submission (feedback=review) by its reply_id. Approve without text, or return it with text as the next letter body to the same session.",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>
     };
     "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
@@ -169,7 +178,7 @@ pub(crate) fn command(name: &str, args: Value) -> CliResult<Command> {
     })
 }
 
-fn error(err: crate::error::AppError) -> CliError {
+pub(crate) fn error(err: crate::error::AppError) -> CliError {
     if let crate::error::AppError::Other(message) = &err {
         if let Some((code, description)) = message.split_once(':') {
             if matches!(
@@ -203,6 +212,11 @@ pub(super) fn write(
     args: &Value,
 ) -> CliResult<Value> {
     validate(name, args, true)?;
+    // Progress must never enter durable receipts. Help and delivery reuse
+    // mailbox receipts, including confirmed retries across process restarts.
+    if name == "task_report" {
+        return crate::mailbox::report(db, home, session, args, id);
+    }
     let digest = Sha256::digest(serde_json::to_vec(&(name, args))?);
     super::receipts::execute_task(
         super::receipts::Request {
@@ -245,7 +259,7 @@ impl Scope {
                     _ => self.manages,
                 };
             }
-            if name == "task_list" {
+            if name == "task_list" || name == "task_report" {
                 return self.can_lead;
             }
             return !op.write && self.tasks;

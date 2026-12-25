@@ -324,8 +324,10 @@ mod tests {
         for key in [
             "reply_required=true",
             "dispatch_id",
-            "feedback=review",
-            "feedback=blocked",
+            "授权内自主排查",
+            "task_report",
+            "submit",
+            "help",
         ] {
             assert!(hint.contains(key), "mixed mail hint must distinguish {key}");
         }
@@ -443,8 +445,13 @@ mod tests {
         assert_eq!(seq.len(), 2);
         assert!(seq[0] > seq[1], "the work order is delivered first");
         assert_eq!(digest, 32);
-        db.mailbox_reply_local("x", &d.message_id, "complete")
-            .unwrap();
+        db.report_for_test(
+            "x",
+            &d.message_id,
+            "complete",
+            crate::mailbox::Feedback::Review,
+        )
+        .unwrap();
         assert_eq!(batch(&db, "x", "order").unwrap(), page);
         let old = db.mailbox_read("x", &first.id).unwrap();
         let unread = db

@@ -192,13 +192,12 @@ it("shows late replies in their own round and never offers to resend uncertain w
 
 it("follows automatic allocation, acceptance and exceptions until a reply or terminal state takes priority", () => {
   const navigate = vi.fn();
-  const view = (changes: Partial<Dispatch>) => {
+  const view = (changes: Partial<Dispatch>, status: FlowItem["status"] = changes.accepted_at ? "active" : "pending") => {
     const round: Dispatch = {
       id: "order", round: 1, item_id: "one", sender_session_id: "lead", target_session_id: "worker",
       created_at, active: true, delivery: "delivered", feedback: "none", accepted_at: null,
       automatic: true, attempt: 1, issue: "", ...changes,
     };
-    const status = round.feedback === "replied" ? "review" : round.accepted_at ? "active" : "pending";
     return <TaskFlow task={{ ...task, lead_session_id:"lead", items:[{...item,status}], dispatches: [round] }} initialItem="one" navigate={navigate} />;
   };
   const ui = render(view({ target_session_id: "", delivery: "queued" }));
@@ -227,7 +226,14 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   fireEvent.click(log.getByRole("button", { name: "投递记录", expanded: false }));
   expect(log.getByText("接单").querySelector("time")?.dateTime).toBe(accepted.accepted_at);
 
-  ui.rerender(view({ ...accepted, feedback: "replied" }));
+  const reply = { message_id: "ordinary", body: "【送验】仅为示例", late: false, created_at };
+  ui.rerender(view({ ...accepted, feedback: "replied", replies: [reply] }));
+  log.getByText(reply.body);
+  log.getByRole("button", {name:/第 1 轮，已回复/, expanded:true});
+  expect(screen.queryByText(/由负责会话验收/)).toBeNull();
+  ui.rerender(view({ ...accepted, feedback: "replied", replies: [
+    reply, { ...reply, message_id: "submission", feedback: "review", body: "验证通过" },
+  ] }, "review"));
   log.getByRole("button", {name:/第 1 轮，待验收/, expanded:true});
   log.getByText(/已投递 · 已回复/);
   expect(log.queryByText(/改派前/)).toBeNull();

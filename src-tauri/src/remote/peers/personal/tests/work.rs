@@ -47,7 +47,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.subject.append.{revision}:"),
+                &format!("w1:auto.subject.append.progress1.{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -67,21 +67,21 @@ impl Site {
     fn change(&self, name: &str, args: Value) -> Value {
         task_space::write(&self.db, Some(&self.session), name, &args, &new_id()).unwrap()
     }
-    fn reply(&self, id: &str, body: &str, feedback: Option<crate::mailbox::Feedback>) {
-        crate::mailbox::reply_as(
+    fn report(&self, mid: &str, body: &str, action: &str) -> crate::cli::CliResult<Value> {
+        let id: String = self
+            .db
+            .read()
+            .query_row("SELECT id FROM dispatches WHERE message_id=?", [mid], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        crate::mailbox::report(
             &self.db,
             &self.home,
             &self.session,
-            crate::mailbox::Reply {
-                reply_required: false,
-                feedback,
-                reply_to: id.into(),
-                message: body.into(),
-            },
-            Some(&new_id()),
-            || {},
+            &json!({"dispatch_id":id,"action":action,"message":body}),
+            &new_id(),
         )
-        .unwrap();
     }
 }
 
@@ -149,12 +149,16 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let accepted = read("task_get", json!({"task_id":task})).unwrap();
     assert_eq!(accepted["project_ids"], json!([local]));
     assert_eq!(accepted["items"][0]["status"], "active");
+    for message in ["checking", "finishing"] {
+        b.report(&d.message_id, message, "progress").unwrap();
+        a.work(&b);
+        let task_view = read("task_get", json!({"task_id":task})).unwrap();
+        assert_eq!(task_view["items"][0]["progress"]["message"], message);
+        assert_eq!(task_view["version"], accepted["version"]);
+        assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
+    }
     assert_eq!(accepted["counts"]["active"], 1);
-    b.reply(
-        &d.message_id,
-        "first",
-        Some(crate::mailbox::Feedback::Blocked),
-    );
+    b.report(&d.message_id, "first", "help").unwrap();
     a.work(&b);
     a.work(&b);
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
@@ -173,7 +177,42 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let review = |id: &Value, approved: bool| {
         a.change("task_review",json!({"task_id":task,"item_id":item,"reply_id":id,"approved":approved,"text":(!approved).then_some("check again")}))
     };
-    let second = review(&feedback["id"], false);
+    assert_eq!(feedback["reply_required"], true);
+    assert_eq!(
+        read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
+        true
+    );
+    assert!(task_space::write(&a.db,Some(&a.session),"task_review",&json!({"task_id":task,"item_id":item,"reply_id":feedback["id"],"approved":false,"text":"wrong"}),&new_id()).is_err());
+    crate::mailbox::reply_as(
+        &a.db,
+        &a.home,
+        &a.session,
+        crate::mailbox::Reply {
+            reply_to: feedback["id"].as_str().unwrap().into(),
+            message: "continue".into(),
+            reply_required: false,
+        },
+        Some(&new_id()),
+        || {},
+    )
+    .unwrap();
+    b.work(&a);
+    assert_eq!(receive(&b, "answer")[0]["body"], "continue");
+    a.work(&b);
+    assert_eq!(
+        read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
+        false
+    );
+    b.report(&d.message_id, "ready", "submit").unwrap();
+    assert!(b.report(&d.message_id, "duplicate", "submit").is_err());
+    a.work(&b);
+    let submitted = receive(&a, "submission");
+    assert!(
+        read("task_get", json!({"task_id":task})).unwrap()["items"][0]
+            .get("progress")
+            .is_none()
+    );
+    let second = review(&submitted[0]["id"], false);
     assert_eq!(second["assignment"]["round"], 2);
     b.work(&a);
     b.work(&a);
@@ -183,14 +222,19 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_ne!(next.message_id, d.message_id);
     dispatch::claim(&b.db, &next, false).unwrap();
     dispatch::finish(&b.db, &next.id, "delivered", "native").unwrap();
-    assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
+    assert!(!b
+        .db
+        .mailbox_arrivals(0)
+        .unwrap()
+        .iter()
+        .any(|(_, _, id)| id == &next.message_id));
     assert_eq!(b.read()["body"], "check again");
     a.work(&b);
     assert_eq!(
         read("task_get", json!({"task_id":task})).unwrap()["dispatches"][1]["delivery"],
         "delivered"
     );
-    b.reply(&next.message_id, "verified", None);
+    b.report(&next.message_id, "verified", "submit").unwrap();
     a.work(&b);
     let feedback = a.read();
     assert_eq!(feedback["body"], "verified");
@@ -265,11 +309,8 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         dispatch::claim(&b.db, &delivery, false).unwrap();
         dispatch::finish(&b.db, &delivery.id, "delivered", "mock").unwrap();
         assert_eq!(b.read()["sender_authority"]["actionable"], true);
-        b.reply(
-            &delivery.message_id,
-            "verified",
-            Some(crate::mailbox::Feedback::Review),
-        );
+        b.report(&delivery.message_id, "verified", "submit")
+            .unwrap();
         a.work(&b);
         let feedback = a.read();
         assert!(feedback["reply_to"].is_string());
@@ -398,7 +439,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     assert_eq!(letter["subject"], "work · check");
     assert_eq!(letter["body"], "check\r\n草稿  ");
     // Acceptance and the result can arrive together on the very first exchange.
-    b.reply(mid, "done", Some(crate::mailbox::Feedback::Review));
+    b.report(mid, "done", "submit").unwrap();
     let worker_feedback = || {
         b.db.read()
             .query_row(
@@ -469,7 +510,7 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
     dispatch::claim(&b.db, &order, false).unwrap();
     dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
-    b.reply(&sent, "checked", Some(crate::mailbox::Feedback::Review));
+    b.report(&sent, "checked", "submit").unwrap();
     // Simulate losing only the project grant, leaving active rounds in place.
     a.db.write()
         .execute(
@@ -530,7 +571,7 @@ fn peer_uncertain_worker_is_excluded_only_after_verified_stop() {
 
 #[test]
 fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
-    use crate::mailbox::{receive::batch, Feedback};
+    use crate::mailbox::receive::batch;
     let a = Site::new("lead");
     let b = Site::new("worker");
     a.project("https://example.org/demo");
@@ -555,7 +596,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
     dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
     assert_eq!(b.read()["sender_authority"]["actionable"], true);
     a.work(&b);
-    b.reply(mid, "early", Some(Feedback::Review));
+    b.report(mid, "early", "submit").unwrap();
     let args =
         json!({"task_id":tid,"dispatch_id":d["dispatch_id"],"instruction":"also check restart"});
     let added = a.change("task_append", args);
@@ -572,26 +613,14 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
         &b.session,
         &[id.clone()]
     ));
-    let early = crate::mailbox::reply_as(
-        &b.db,
-        &b.home,
-        &b.session,
-        crate::mailbox::Reply {
-            reply_to: mid.into(),
-            feedback: Some(Feedback::Review),
-            message: "too soon".into(),
-            reply_required: false,
-        },
-        Some(&new_id()),
-        || {},
-    );
+    let early = b.report(mid, "too soon", "submit");
     assert!(early.is_err());
     let letters = batch(&b.db, &b.session, "take").unwrap();
     assert_eq!(letters["items"][0]["id"], id);
     assert_eq!(letters["items"][0]["supplement_to"], mid);
     assert_eq!(letters["items"][0]["reply_required"], false);
     assert_eq!(letters["items"][0]["body"], "also check restart");
-    b.reply(mid, "covered", Some(Feedback::Review));
+    b.report(mid, "covered", "submit").unwrap();
     a.work(&b);
     let latest = a.read();
     assert_eq!(latest["body"], "covered");
@@ -636,7 +665,7 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     dispatch::claim(&worker.db, &delivery, false).unwrap();
     dispatch::finish(&worker.db, &delivery.id, "delivered", "mock").unwrap();
     assert_eq!(worker.read()["sender_authority"]["actionable"], true);
-    worker.reply(&mid, "done", Some(crate::mailbox::Feedback::Review));
+    worker.report(&mid, "done", "submit").unwrap();
     lead.work(&worker);
     let reply = lead.read();
     assert!(reply["reply_to"].is_string());

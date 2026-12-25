@@ -1648,7 +1648,6 @@ mod tests {
         let reply = || {
             Command::MailboxReply(mailbox::Reply {
                 reply_required: false,
-                feedback: None,
                 reply_to: result["message_id"].as_str().unwrap().into(),
                 message: "desktop reply".into(),
             })

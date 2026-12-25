@@ -861,11 +861,28 @@ pub(crate) fn actionable(c: &Connection, session: &str, message: &str) -> Result
 
 /// Further progress and delivery are allowed after an earlier reply, but
 /// never after the owner has ended the round or its authority has changed.
-pub(crate) fn can_report(c: &Connection, session: &str, message: &str) -> Result<bool> {
-    valid_instruction(c, session, message, true)
+/// Local submissions and queued cross-device submissions both close the
+/// writer. A rejected remote attempt (e.g. an unseen supplement) does not.
+pub(crate) fn submitted(c: &Connection, message: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_messages
+          WHERE reply_to=?1 AND dispatch_late=0 AND feedback='review')
+        OR EXISTS(SELECT 1 FROM mailbox_messages o JOIN remote_mail_sent s
+          ON s.namespace='personal-mail' AND s.peer_id=o.peer_id AND s.actor=o.recipient_session_id
+          WHERE o.id=?1 AND json_extract(s.payload,'$.target_epoch')=o.remote_epoch
+            AND json_extract(s.payload,'$.reply_to')=o.remote_id
+            AND json_extract(s.payload,'$.feedback')='review'
+            AND json_extract(s.payload,'$.status') IN ('queued','delivered','read'))",
+        [message],
+        |r| r.get(0),
+    )?)
 }
 
-fn valid_instruction(
+pub(crate) fn can_report(c: &Connection, session: &str, message: &str) -> Result<bool> {
+    Ok(valid_instruction(c, session, message, true)? && !submitted(c, message)?)
+}
+
+pub(super) fn valid_instruction(
     c: &Connection,
     session: &str,
     message: &str,
@@ -1281,7 +1298,12 @@ pub(crate) mod tests {
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
         assert!(!db.mailbox_read("x", &d.message_id).unwrap().replied);
         let first = db
-            .mailbox_reply_local("x", &d.message_id, "feedback")
+            .report_for_test(
+                "x",
+                &d.message_id,
+                "feedback",
+                crate::mailbox::Feedback::Blocked,
+            )
             .unwrap();
         assert!(!first.replied);
         check_feedback_inbox(&db, &d);
@@ -1317,7 +1339,12 @@ pub(crate) mod tests {
         assert!(page["next_cursor"].is_null());
         db.mailbox_mark("x", &fresh.id, 1, true).unwrap();
         let another = db
-            .mailbox_reply_local("x", &d.message_id, "feedback")
+            .report_for_test(
+                "x",
+                &d.message_id,
+                "feedback",
+                crate::mailbox::Feedback::Review,
+            )
             .unwrap();
         assert_ne!(first.id, another.id);
         assert_eq!(another.dispatch_id.as_ref(), Some(&d.id));
@@ -1326,73 +1353,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn replies_follow_original_even_after_handoff() {
+    fn stale_worker_cannot_submit_after_handoff() {
         let (_dir, db, a) = fixture();
         create(&db, &a).unwrap();
         let first = next(&db).unwrap().unwrap();
         claim(&db, &first, false).unwrap();
-        finish(&db, &first.id, "queued", "native queue").unwrap();
-        assert!(db
-            .mailbox_reply_local("y", &first.message_id, "wrong")
-            .is_err());
-        assert!(db
-            .mailbox_send("s", Some("x"), &first.instruction)
-            .unwrap()
-            .dispatch_id
-            .is_none());
-        assert_eq!(state(&db, &first.id).1, "none");
-        let reply = |msg: &str| db.mailbox_reply_local("x", msg, "反馈").unwrap();
-        for _ in 0..2 {
-            let m = reply(&first.message_id);
-            assert_eq!(m.dispatch_id.as_ref(), Some(&first.id));
-            assert_eq!(m.reply_to.as_ref(), Some(&first.message_id));
-            assert!(db.mailbox_delete("s", &m.id, 1).is_err());
-        }
-        assert!(db.mailbox_edit("x", &first.message_id, 1, "other").is_err());
-        assert_eq!(
-            state(&db, &first.id),
-            ("delivered".into(), "replied".into())
-        );
-        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
-        assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
-        end(&db, &first.id);
-        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
-        // The first verified reply advanced the pending item once. A second
-        // reply must not advance the revision again.
-        assert!(create(&db, &a).is_err());
-        let mut refreshed = a;
-        refreshed["revision"] = json!(2);
-        assert_eq!(create(&db, &refreshed).unwrap()["round"], 2);
-        let second = next(&db).unwrap().unwrap();
-        claim(&db, &second, false).unwrap();
+        finish(&db, &first.id, "delivered", "verified").unwrap();
+        assert!(automatic::acknowledge(&db, "x", &first.message_id).unwrap());
         db.write()
             .execute("UPDATE workstreams SET lead_session_id='s2'", [])
             .unwrap();
-        let late = reply(&first.message_id);
-        assert_eq!(late.recipient_session_id, "s");
-        assert_eq!(late.dispatch_id, Some(first.id));
-        assert_eq!(state(&db, &second.id).1, "none");
-        assert_eq!(
-            db.read()
-                .query_row(
-                    "SELECT count(*) FROM mailbox_messages WHERE dispatch_late=1",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-            1
-        );
-        let other = reply(&second.message_id);
-        assert_eq!(other.dispatch_id.as_deref(), Some(second.id.as_str()));
-        assert_eq!(state(&db, &second.id).1, "none");
-        assert!(db.mailbox_delete("s", &other.id, 1).is_err());
-        assert_eq!(
-            db.read()
-                .query_row("SELECT sum(dispatch_late) FROM mailbox_messages", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
+        assert!(db
+            .reply_feedback(
+                "x",
+                &first.message_id,
+                "late",
+                Some(crate::mailbox::Feedback::Review)
+            )
+            .is_err());
+        assert!(db
+            .mailbox_reply_local("x", &first.message_id, "late")
+            .is_err());
+        assert_eq!(state(&db, &first.id).1, "none");
     }
 
     #[test]
@@ -1439,8 +1421,9 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert!(create(&db, &a).is_err());
-        db.mailbox_reply_local("x", &d.message_id, "迟到的信")
-            .unwrap();
+        assert!(db
+            .mailbox_reply_local("x", &d.message_id, "迟到的信")
+            .is_err());
         assert!(create(&db, &a).is_err());
         assert!(cancel("s2", "错误会话").is_err());
         cancel("s", "检查了原会话，已停止").unwrap();
@@ -1461,7 +1444,8 @@ pub(crate) mod tests {
             })
         };
         assert!(end().is_err());
-        db.mailbox_reply_local("x", &d.message_id, "完成").unwrap();
+        db.report_for_test("x", &d.message_id, "完成", crate::mailbox::Feedback::Review)
+            .unwrap();
         assert!(end().is_err());
         assert!(db
             .tx(|tx| change(
@@ -1479,7 +1463,7 @@ pub(crate) mod tests {
                     |r| r.get::<_, i64>(0)
                 )
                 .unwrap(),
-            2
+            1
         );
     }
     #[test]

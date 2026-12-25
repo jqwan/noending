@@ -4,8 +4,8 @@
 
 ## 验收派工
 
-- `mailbox_receive {request_id}` 已返回正文。按 `reply_to` 对照派工原信，`feedback=review` 表示送验，`blocked` 表示受阻，先协调解决。一般进度反馈不等于已完成。
-- 核实工作收尾后用 `task_review {task_id,item_id,reply_id,approved}`，不传 `revision`。`reply_id` 填本轮最新有效回信的 `id`。通过传 `approved:true`，省略 `text`。退回传 `approved:false`，`text` 写下一轮完整要求，原样发给原会话，不附上轮内容。原目标失效时整次回滚。
+- `task_get {task_id}` 的 `items[].progress` 仅显示本轮最新临时进度和更新时间，不含私信。`mailbox_receive {request_id}` 查求助信和送验信；求助用 `mailbox_reply` 回答执行会话，送验需核对成果。进度报告不等于已完成。
+- 核实工作收尾后用 `task_review {task_id,item_id,reply_id,approved}`，不传 `revision`。`reply_id` 填本轮送验信的 `id`。通过传 `approved:true`，省略 `text`。退回传 `approved:false`，`text` 写下一轮完整要求，原样发给原会话，不附上轮内容。原目标失效时整次回滚。
 - 派工异常信的 `dispatch_refs` 与正文逐行对应。按 `task_id` 查 `task_get`，用 `dispatch_id` 找到该轮，核实投递、接单和反馈。结果不明勿重发。
 - 异常撤销或改派用 `task_stop {task_id,dispatch_id,reason,verified_stop?}`。已尝试投递时，核实原会话已停止并传 `verified_stop` 依据。正常验收无需此步。
 

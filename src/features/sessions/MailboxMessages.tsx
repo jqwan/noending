@@ -48,6 +48,8 @@ export function useMailboxMessages(session: string | null, filter: "all" | "unre
 }
 function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const notice = noEndingSender(message);
+  const label = mailLabel(message);
+  const state = mailState(message);
   const senderId = message.sender_session_id;
   const origin = remoteOrigin(message);
   const mail = useWorkspaceMail();
@@ -76,12 +78,12 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       </>}
     </span>
     <span className="mailbox-history-status">
-      {mailLabel(message) && <span className="badge">{mailLabel(message)}</span>}
+      {label && <span className="badge">{label}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
     </span>
     <span className="mailbox-history-state">
-      <span className={mailState(message) === "未读" || mailState(message) === "待回复" ? "badge accent" : "badge"}>{mailState(message)}</span>
+      <span className={["未读", "待回复", "待反馈"].includes(state) ? "badge accent" : "badge"}>{state}</span>
     </span>
   </span>;
 }
@@ -126,6 +128,7 @@ function DispatchLink({id,navigate}: {id:string;navigate:(route:Route)=>void}) {
 export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
   const address = noEndingSender(message) ? null : message.sender_session_id;
+  const original = message.supplement_to ?? message.reply_to;
   return <div className="mailbox-message-detail">
     <MailboxMetadata linked={linked} message={message} navigate={navigate} />
     {message.subject && <div className="mailbox-subject">{message.subject}</div>}
@@ -138,7 +141,7 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
     {address && <div className="mailbox-message-ids small muted">
       <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>
     </div>}
-    {message.reply_to && <div className="small muted">原信 ID · <MailId id={message.reply_to} label="原信 ID"/></div>}
+    {original && <div className="small muted">原信 ID · <MailId id={original} label="原信 ID"/></div>}
   </div>;
 }
 

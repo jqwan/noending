@@ -23,11 +23,20 @@ pub(crate) const ITEMS: &str = "(
                WHERE accepted.item_id=i.id AND accepted.accepted_revision=i.revision
            ) AS self_completed,
            CASE WHEN m.feedback='review' THEN 'review' ELSE i.status END AS status,
-           coalesce(m.feedback='blocked',0) AS blocked
+           CASE WHEN m.feedback='blocked' THEN NOT (
+              EXISTS(SELECT 1 FROM mailbox_messages a WHERE a.reply_to=m.id
+                AND a.recipient_session_id=m.sender_session_id AND a.sender_session_id=m.recipient_session_id
+                AND a.read_at IS NOT NULL)
+              OR EXISTS(SELECT 1 FROM remote_mail_sent a WHERE a.namespace='personal-mail'
+                AND a.peer_id=m.peer_id AND a.actor=m.recipient_session_id
+                AND json_extract(a.payload,'$.reply_to')=m.remote_id
+                AND json_extract(a.payload,'$.target_epoch')=m.remote_epoch
+                AND json_extract(a.payload,'$.status')='read')
+           ) ELSE 0 END AS blocked
     FROM task_items i
     LEFT JOIN mailbox_messages m ON m.id=(
         SELECT reply.id FROM dispatches d
-        JOIN mailbox_messages reply ON reply.reply_to=d.message_id AND reply.dispatch_late=0
+        JOIN mailbox_messages reply ON reply.reply_to=d.message_id AND reply.dispatch_late=0 AND reply.feedback IS NOT NULL
         WHERE i.status='active' AND d.item_id=i.id AND d.task_id=i.task_id
           AND d.active=1 AND d.delivery='delivered'
         ORDER BY reply.seq DESC LIMIT 1

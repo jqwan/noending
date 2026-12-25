@@ -1134,6 +1134,19 @@ impl TerminalRegistry {
         }
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
+        // Unknown is not an idle signal. Only a verified native channel may
+        // deliver an automatic reminder before the first lifecycle callback.
+        #[cfg(any(target_os = "macos", windows))]
+        if kind == ReminderKind::Automatic
+            && summary.activity.state == ActivityState::Unknown
+            && matches!(&route, events::Route::Keyboard)
+        {
+            return Ok(None);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        if kind == ReminderKind::Automatic && summary.activity.state == ActivityState::Unknown {
+            return Ok(None);
+        }
         #[cfg(any(target_os = "macos", windows))]
         if matches!(kind, ReminderKind::Work(..)) && !route.supports_work(summary.agent) {
             return Ok(None);

@@ -29,6 +29,7 @@ export interface FlowItem extends TaskItem {
   status: keyof typeof itemStatus;
   blocked: boolean;
   revision: number;
+  progress?: { message: string; updated_at: string };
 }
 export interface Overview extends WorkstreamCardData {
   version:number; status:TaskStatus; priority:Priority;

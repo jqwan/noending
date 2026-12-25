@@ -137,6 +137,8 @@ impl Client {
             | "item_update"
             | "task_review"
             | "task_assign"
+            | "task_report"
+            | "task_append"
             | "task_stop" => "workspace_write",
             _ => return self.call_with_meta(name, arguments, None),
         };

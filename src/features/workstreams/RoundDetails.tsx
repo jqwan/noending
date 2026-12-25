@@ -7,7 +7,7 @@ import { dispatchIssue } from "../../taskLabels";
 import { feedbackLabel } from "../sessions/mailboxOrigin";
 import type { Dispatch } from "./taskSpace";
 
-function TextPreview({ body, label = "回信" }: { body: string; label?: string }) {
+export function TextPreview({ body, label = "回信" }: { body: string; label?: string }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const [clamped, setClamped] = useState(false);
@@ -54,9 +54,9 @@ function stamp(value: string) {
   return date.length === 16 && Number.isFinite(seconds) ? date + ":" + String(seconds).padStart(2, "0") : date;
 }
 
-function Timestamp({ value, start }: { value: string; start: string }) {
+export function Timestamp({ value, start }: { value: string; start?: string }) {
   const full = stamp(value);
-  const sameDay = full.startsWith(taskDate(start).slice(0, 10) + " ");
+  const sameDay = start && full.startsWith(taskDate(start).slice(0, 10) + " ");
   return <time dateTime={value} title={full}>{sameDay ? full.slice(11) : full}</time>;
 }
 
@@ -101,12 +101,12 @@ export function RoundDetails({ d }: { d: Dispatch }) {
   return <>
     {note && <div className="round-delivery flow-wrap">{note}</div>}
     {d.instruction && <div className="round-text">
-      <div className="flow-meta"><b><Icon name="send" />指令原信</b></div>
+      <div className="flow-meta"><b><Icon name="send" />派工原信</b></div>
       <TextPreview body={d.instruction} label="原信" />
     </div>}
     {d.replies?.map(r => <div key={r.message_id} className="round-text">
       <div className="flow-meta">
-        <b><Icon name="inbox" />{r.late ? "迟到回复" : (feedbackLabel(r.feedback) ?? "") + "回信"}</b>
+        <b><Icon name="inbox" />{r.late ? "迟到回复" : feedbackLabel(r.feedback) ?? "回信"}</b>
         <Timestamp value={r.created_at} start={d.created_at} />
       </div>
       {r.body && <TextPreview body={r.body} />}

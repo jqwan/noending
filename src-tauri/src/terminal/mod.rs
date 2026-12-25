@@ -3718,6 +3718,7 @@ mod tests {
             false,
         )))));
         let mut event = native_event("mailbox-native");
+        event.source = Some("startup".into());
         event.activity = Some(activity::ActivitySignal {
             state: activity::ActivityState::Idle,
             turn_id: None,
@@ -3875,7 +3876,7 @@ mod tests {
             bytes.lock().unwrap().clear();
             registry.check_mailboxes(&db).unwrap();
             registry.check_mailboxes(&db).unwrap();
-            let eligible = matches!(state, Unknown | Idle | Completed);
+            let eligible = matches!(state, Idle | Completed);
             let expected = if eligible {
                 format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~\t")
             } else {
@@ -4075,7 +4076,12 @@ mod tests {
         assert!(reopened.collect(&db).unwrap().is_empty());
         let ordinary = db.mailbox_send(&session, None, "普通来信").unwrap();
         let reply = db
-            .mailbox_reply_local(&session, &d.message_id, "已核实")
+            .report_for_test(
+                &session,
+                &d.message_id,
+                "已核实",
+                crate::mailbox::Feedback::Review,
+            )
             .unwrap();
         let batches = reopened.collect(&db).unwrap();
         assert_eq!(batches[&session], [ordinary.id]);
@@ -4559,7 +4565,7 @@ mod tests {
         }
     }
     #[test]
-    fn unknown_allows_auto_reminders_and_keeps_pending_requests_without_claiming_idle() {
+    fn unknown_defers_keyboard_reminders_and_keeps_pending_requests_until_idle() {
         use activity::ActivityState::*;
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
         let sender = ingested_native(&db, AgentTool::Codex, "mailbox-sender");
@@ -4584,9 +4590,9 @@ mod tests {
         event.activity = None;
         registry.report_native_identity(&db, &id, &event);
         registry.check_mailboxes(&db).unwrap();
+        assert!(bytes.lock().unwrap().is_empty());
         let key = "\t";
         let first_frame = format!("\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}");
-        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
         assert_eq!(
             registry.attach(&id).unwrap().summary.activity.state,
             Unknown
@@ -4612,20 +4618,24 @@ mod tests {
         db.mailbox_send(&session, Some(&sender.id), "second")
             .unwrap();
         registry.check_mailboxes(&db).unwrap();
-        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
+        assert!(bytes.lock().unwrap().is_empty());
         event.activity.as_mut().unwrap().state = Unknown;
         registry.report_native_identity(&db, &id, &event);
         registry.check_mailboxes(&db).unwrap();
-        let frames =
-            format!("{first_frame}\x1b[200~{EXPECTED_INCOMING_MAIL_REMINDER}\x1b[201~{key}");
-        assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
+        assert!(bytes.lock().unwrap().is_empty());
         assert!(registry.notification_state(&id).unwrap().managed);
         assert_eq!(
             registry.attach(&id).unwrap().summary.activity.state,
             Unknown
         );
         registry.check_mailboxes(&db).unwrap();
-        assert_eq!(*bytes.lock().unwrap(), frames.as_bytes());
+        assert!(bytes.lock().unwrap().is_empty());
+        event.activity.as_mut().unwrap().state = Idle;
+        registry.report_native_identity(&db, &id, &event);
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
+        registry.check_mailboxes(&db).unwrap();
+        assert_eq!(*bytes.lock().unwrap(), first_frame.as_bytes());
     }
     #[test]
     fn failed_and_interrupted_disable_automatic_notifications_and_return_to_idle_when_viewed() {
@@ -4783,6 +4793,7 @@ mod tests {
                 bytes.clone(),
                 false,
             )))));
+            record.lock().unwrap().summary.activity.state = activity::ActivityState::Idle;
             let rev = reopened.notification_state(&id).unwrap().identity_revision;
             let once = bytes.lock().unwrap().clone();
             reopened.set_managed(&db, &id, rev, true).unwrap();

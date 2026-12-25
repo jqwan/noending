@@ -11,6 +11,8 @@ use dispatch::automatic::Selection;
 pub(crate) struct Update {
     pub revision: String,
     snapshot: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transient_progress: Option<BTreeMap<String, crate::workspace::task_progress::RemoteProgress>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +65,15 @@ pub(super) fn conflict(c: &Connection, mid: &str, reason: &str) -> Result<bool> 
 }
 
 pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
-    db.write().execute(
+    let c = db.write();
+    let mut q = c.prepare("SELECT link FROM task_peer_cache WHERE (?1 IS NULL OR grant_id=?1)")?;
+    let links = q
+        .query_map([grant], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for link in links {
+        crate::workspace::task_progress::forget_link(&c, &link);
+    }
+    c.execute(
         "UPDATE task_peer_cache SET seen=0 WHERE (?1 IS NULL OR grant_id=?1) AND seen!=0",
         [grant],
     )?;
@@ -127,6 +137,9 @@ fn export_conn(
         .map_or((false, known), |s| (true, s));
     let (supplements, known) = known
         .strip_prefix("append.")
+        .map_or((false, known), |s| (true, s));
+    let (transient, known) = known
+        .strip_prefix("progress1.")
         .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
@@ -231,6 +244,11 @@ fn export_conn(
     };
     let revision = hash(&serde_json::to_string(&data)?);
     Ok(Update {
+        transient_progress: if transient {
+            Some(crate::workspace::task_progress::export_conn(c, link)?)
+        } else {
+            None
+        },
         snapshot: (revision != known).then_some(data),
         revision,
     })
@@ -342,7 +360,7 @@ fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool
         WHERE d.message_id=? AND d.workspace_id=? AND d.sender_session_id=? AND d.round=?
         AND d.task_id IS NULL AND k.accepted_at IS NOT NULL AND d.active=1 AND m.body=?",
         params![order.message,link,sender,order.round,order.body],|r|r.get::<_,String>(0)).optional()? else { return Ok(false) };
-    if !dispatch::can_report(c, &to, &order.message)? {
+    if !dispatch::valid_instruction(c, &to, &order.message, true)? {
         return Ok(false);
     }
     let mut changed = false;
@@ -377,9 +395,90 @@ fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool
     Ok(changed)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::task_progress;
+
+    #[test]
+    fn task_progress_imported_worker_exports_only_the_latest_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("noending.db")).unwrap();
+        let worker = new_id();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES(?1,'codex',?1,'test','test')", [&worker]).unwrap();
+        let link = new_id();
+        db.write().execute("INSERT INTO remote_mail_links(namespace,peer_id,epoch,remote_epoch,next_seq,through_seq) VALUES('personal-mail',?1,?2,?3,0,0)", params![link,new_id(),new_id()]).unwrap();
+        let original = new_id();
+        let local = directory(&db.read()).unwrap();
+        let snapshot = Snapshot {
+            directory: Directory::default(),
+            orders: vec![Order {
+                auto: None,
+                message: original.clone(),
+                from: new_id(),
+                to: worker.clone(),
+                project: String::new(),
+                binding: local.sessions[&worker].binding.clone(),
+                round: 1,
+                body: "work".into(),
+                subject: None,
+                supplements: vec![],
+            }],
+            receipts: BTreeMap::new(),
+            verified_stops: BTreeSet::new(),
+            progress: BTreeMap::new(),
+        };
+        let incoming = Update {
+            revision: hash(&serde_json::to_string(&snapshot).unwrap()),
+            snapshot: Some(snapshot),
+            transient_progress: None,
+        };
+        assert!(accept(&db, "grant", &link, "peer", incoming).unwrap());
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::finish(&db, &d.id, "queued", "test").unwrap();
+        let batch = crate::mailbox::receive::batch(&db, &worker, &new_id()).unwrap();
+        assert_eq!(batch["items"][0]["id"], original);
+        task_progress::update(&db, &worker, &d.id, "first transient note", "r1").unwrap();
+        task_progress::update(&db, &worker, &d.id, "latest transient note", "r2").unwrap();
+        let wire = serde_json::to_value(
+            export(&db, &link, "auto.subject.append.progress1.", true, "").unwrap(),
+        )
+        .unwrap();
+        assert!(!wire["snapshot"].to_string().contains("transient note"));
+        assert_eq!(wire["transient_progress"].as_object().unwrap().len(), 1);
+        assert_eq!(wire["transient_progress"][&original]["session"], worker);
+        assert_eq!(wire["transient_progress"][&original]["round"], 1);
+        assert_eq!(
+            wire["transient_progress"][&original]["progress"]["message"],
+            "latest transient note"
+        );
+        assert!(task_progress::export_conn(&db.read(), &new_id())
+            .unwrap()
+            .is_empty());
+        let old_wire =
+            serde_json::to_value(export(&db, &link, "auto.subject.append.", true, "").unwrap())
+                .unwrap();
+        assert!(old_wire.get("transient_progress").is_none());
+        assert_eq!(old_wire["revision"], wire["revision"]);
+    }
+}
+
 pub(crate) fn accept(db: &Db, grant: &str, link: &str, name: &str, update: Update) -> Result<bool> {
-    let Update { revision, snapshot } = update;
-    db.tx(|c| accept_conn(c, grant, link, name, revision, snapshot))
+    let Update {
+        revision,
+        snapshot,
+        transient_progress,
+    } = update;
+    db.tx(|c| {
+        let changed = accept_conn(c, grant, link, name, revision, snapshot)?;
+        crate::workspace::task_progress::accept_conn(
+            c,
+            link,
+            transient_progress.unwrap_or_default(),
+        )?;
+        Ok(changed)
+    })
 }
 fn accept_conn(
     c: &Connection,

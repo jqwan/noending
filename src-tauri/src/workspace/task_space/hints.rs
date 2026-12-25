@@ -53,10 +53,10 @@ pub(super) fn next(task: &Value) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "先协调受阻事项，需补做时用 task_review 传最新 reply_id 退回。";
+        return "用 mailbox_reply 答复求助信，协调受阻事项。";
     }
-    if count("replies") > 0 {
-        return "核对回信，收尾后用 task_review 传最新 reply_id 验收或退回。";
+    if count("review") > 0 {
+        return "用 task_review 传正式送验信的 reply_id 验收或打回。";
     }
     if count("total") == 0 {
         return "用 item_create 添加可独立验收的事项。";
@@ -119,7 +119,12 @@ mod tests {
         dispatch::claim(&db, &d, false).unwrap();
         dispatch::finish(&db, &d.id, "delivered", "test").unwrap();
         let reply = db
-            .mailbox_reply_local("y", &d.message_id, "private feedback")
+            .report_for_test(
+                "y",
+                &d.message_id,
+                "private feedback",
+                crate::mailbox::Feedback::Review,
+            )
             .unwrap();
         let detail = get(Some("x"));
         assert!(detail["hint"].as_str().unwrap().contains("task_review"));

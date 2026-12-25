@@ -895,7 +895,16 @@ fn link_replay_binds_the_exact_letter_and_local_wake_id() {
     let source = queued["message_id"].as_str().unwrap();
     assert!(uuid(source) && uuid(&received.id));
     assert_ne!(received.id, source);
-    assert_eq!(received.remote_id.as_deref(), Some(source));
+    assert_eq!(
+        a.db.read()
+            .query_row(
+                "SELECT remote_id FROM mailbox_messages WHERE id=?",
+                [&received.id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        source
+    );
     assert_eq!(received.peer_id.as_deref(), Some(pair.as_str()));
     assert!(received.reply_required);
     assert!(can_wake(&a.db, &a.home, &a.id, &received.id));
@@ -1004,7 +1013,16 @@ fn identical_remote_ids_on_independent_links_do_not_share_receipts() {
     assert_ne!(inbox[0].id, inbox[1].id);
     assert_ne!(first, second);
     assert_ne!(inbox[0].peer_id, inbox[1].peer_id);
-    assert!(inbox.iter().all(|r| r.remote_id.as_ref() == Some(&source)));
+    assert_eq!(
+        a.db.read()
+            .query_row(
+                "SELECT count(*) FROM mailbox_messages WHERE remote_id=?",
+                [&source],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

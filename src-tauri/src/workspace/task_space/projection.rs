@@ -194,7 +194,26 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
         ),
         [id],
     )?);
-    t["dispatches"] = Value::Array(rounds(c, id, None, user)?);
+    let rounds = rounds(c, id, None, user)?;
+    let current: std::collections::HashMap<_, _> = rounds
+        .iter()
+        .filter(|d| d["active"] == true)
+        .filter_map(|d| Some((d["item_id"].as_str()?, d["id"].as_str()?)))
+        .collect();
+    if let Some(items) = t["items"].as_array_mut() {
+        for item in items {
+            if item["status"] != "active" {
+                continue;
+            }
+            if let Some(progress) = current
+                .get(field(item, "id")?)
+                .and_then(|id| crate::workspace::task_progress::get_conn(c, id))
+            {
+                item["progress"] = json!(progress);
+            }
+        }
+    }
+    t["dispatches"] = Value::Array(rounds);
     Ok(t)
 }
 pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {

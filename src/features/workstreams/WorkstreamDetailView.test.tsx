@@ -140,6 +140,49 @@ function twoItems() {
   return { ...context(), items: rows };
 }
 
+it("refreshes only the latest item progress without a revision change and keeps mail separate", async () => {
+  const task = context();
+  const item = { id: "one", title: "核对接口", status: "active", revision: 2, blocked: false, self_completed: false };
+  const round = {
+    id: "current", round: 1, item_id: item.id, active: true, delivery: "delivered", feedback: "none",
+    target_session_id: "worker", sender_session_id: "lead", created_at: task.created_at,
+    accepted_at: task.created_at, instruction: "检查请求和响应",
+  };
+  const first = { message: "核对请求参数", updated_at: "2026-09-21T12:10:01" };
+  const latest = { message: "核对响应字段", updated_at: "2026-09-21T12:10:12" };
+  function snapshot(progress?: typeof first, submitted = false) {
+    const review = { message_id: "submission", body: "已核对接口", feedback: "review", late: false, created_at: task.created_at };
+    return { ...task, items: [{ ...item, status: submitted ? "review" : "active", progress }],
+      dispatches: [submitted ? { ...round, feedback: "replied", replies: [review] } : round] };
+  }
+  async function refresh(data: ReturnType<typeof snapshot>) {
+    vi.mocked(api.taskRead).mockResolvedValue(data);
+    await act(async () => { fireEvent(window, new Event("focus")); });
+  }
+  vi.mocked(api.taskRead).mockResolvedValue(snapshot(first));
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  const panel = within(await screen.findByRole("region", { name: "事项详情" }));
+  panel.getByText(first.message);
+  const history = within(panel.getByRole("region", { name: "执行轮次" }));
+  history.getByText("检查请求和响应");
+  expect(panel.queryByText(/验收或打回/)).toBeNull();
+  await refresh(snapshot(latest));
+  expect(screen.queryByText(first.message)).toBeNull();
+  expect(screen.getAllByText(latest.message)).toHaveLength(1);
+  const progress = within(panel.getByRole("region", { name: "最新进度" }));
+  progress.getByText(latest.message);
+  expect(progress.getByText("2026-09-21 12:10:12")).toHaveProperty("dateTime", latest.updated_at);
+  expect(history.queryByText(latest.message)).toBeNull();
+  expect(JSON.stringify(localStorage)).not.toContain(latest.message);
+  await refresh(snapshot());
+  expect(panel.queryByRole("region", { name: "最新进度" })).toBeNull();
+  await refresh(snapshot(latest, true));
+  history.getByText("已核对接口");
+  panel.getByText(/验收或打回/);
+  expect(screen.queryByText(latest.message)).toBeNull();
+  expect(api.taskWrite).not.toHaveBeenCalled();
+});
+
 it("keeps the list and both panel scroll positions while switching items, hiding and refreshing", async () => {
   vi.mocked(api.taskRead).mockResolvedValue(twoItems());
   render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);

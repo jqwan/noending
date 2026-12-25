@@ -294,7 +294,7 @@ pub(crate) fn feedback_allowed(
 
 // Progress, delivery receipts and work feedback must still match an active
 // round. Only project-based selection depends on a current project link.
-fn current_round(c: &Connection, link: &str, id: &str) -> Result<bool> {
+pub(super) fn current_round(c: &Connection, link: &str, id: &str) -> Result<bool> {
     Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dispatches d
         JOIN workstreams w ON w.id=d.task_id JOIN task_items i ON i.id=d.item_id

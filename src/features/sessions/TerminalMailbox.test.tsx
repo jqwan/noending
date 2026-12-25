@@ -261,8 +261,11 @@ it("keeps a supplementary work letter read-only before collection",async()=>{
   vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"追加工作信",supplement_to:"original",reply_required:false}],unread:1,total:1,next_cursor:null});
   mount();
   await screen.findByText("追加工作信");
+  screen.getByText("追加要求");
   expect(screen.queryByRole("button",{name:"编辑消息"})).toBeNull();
   expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /查看来信/ }));
+  screen.getByRole("button", { name: "复制完整原信 ID original" });
 });
 
 it("opens only a verified local work letter's exact item and protects the original letter",async()=>{
@@ -303,24 +306,27 @@ it("copies the complete local ID of each letter even when their prefixes coincid
 
 it("shows answered work in history without presenting it as fresh or marking it read", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ ...message, dispatch_id: "order", replied: true }, { ...message, id: "other" }],
-    total: 2, unread: 1, next_cursor: null,
+    items: [{ ...message, dispatch_id: "order", replied: true }, { ...message, id: "other" },
+      { ...message, id: "pending", dispatch_id: "working", read_at: message.created_at }],
+    total: 3, unread: 1, next_cursor: null,
   });
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   await screen.findByText("已回复");
+  screen.getByText("待反馈");
   expect(screen.getAllByText("未读")).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
 });
 
 it("labels typed local and remote feedback without interpreting ordinary text", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [
-    { ...message, body: "【送验】只是引用" },
+    { ...message, reply_to: "ordinary", body: "【送验】只是引用" },
     { ...message, id:"block", feedback: "blocked", dispatch_id:"b", reply_to:"work", body:"缺少设备" },
     { ...remote, id:"review", feedback: "review", dispatch_id:"r", reply_to:"work", body:"验证完成" },
   ], total:3, unread:3, next_cursor:null });
   mount();
   expect(await screen.findAllByText("送验")).toHaveLength(1);
-  expect(screen.getByText("受阻")).toBeTruthy();
+  expect(screen.getByText("求助")).toBeTruthy();
+  screen.getByText("回复");
   expect(screen.getByText("【送验】只是引用")).toBeTruthy();
 });
 

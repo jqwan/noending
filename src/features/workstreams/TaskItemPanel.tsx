@@ -7,7 +7,7 @@ import Notice from "../../components/Notice";
 import { peerAddress, itemCompletion, itemStatus } from "../../taskLabels";
 import type { Intent } from "./TaskAction";
 import { unresolved, useTaskWrite, type Dispatch, type FlowItem, type Overview } from "./taskSpace";
-import { RoundDetails } from "./RoundDetails";
+import { RoundDetails, TextPreview, Timestamp } from "./RoundDetails";
 import { RoundEntry } from "./ExecutionRounds";
 import "./TaskItemPanel.css";
 
@@ -47,6 +47,8 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   const current = attempt?.revision === item.revision ? attempt : undefined;
   const busy = !!current && !current.error;
   const completion = itemCompletion(item);
+  const progress = task.visibility === "normal" && task.status === "active" && item.status === "active"
+    ? item.progress : undefined;
   const editable = !rounds.some(unresolved) && item.status !== "review" && !item.blocked;
   const reopen = item.status === "completed" || item.status === "cancelled";
   const editLabel = reopen ? "重新打开事项" : "更新事项";
@@ -73,12 +75,19 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
           <Action disabled={busy} label={editLabel} icon={reopen ? "undo" : "edit"} onClick={() => act({ type: "edit", task, item })} />
           {!reopen && <Action disabled={busy} label="完成自办事项" icon="check" onClick={complete} />}
         </div>}
-        {item.status === "review" && <>
-          <span>由负责会话验收</span>
+        {(item.status === "review" || item.blocked) && <>
+          <span>{item.status === "review" ? "由负责会话验收或打回" : "已向负责会话求助"}</span>
           {lead && <Action label="前往负责会话" icon="chat" onClick={() => navigate({ view: "session", sessionId: lead })} />}
         </>}
       </div>
     </header>
+    {progress && <section className="round-text" aria-label="最新进度">
+      <div className="flow-meta">
+        <b><Icon name="pulse" />最新进度</b>
+        <Timestamp value={progress.updated_at} />
+      </div>
+      <TextPreview key={progress.updated_at} body={progress.message} label="进度" />
+    </section>}
     {current?.error && <Notice>{current.error}</Notice>}
     {!!rounds.length && <DetailSection variant="row" sectionId="item-rounds" label="执行轮次"
       title={<><Icon name="clock" />执行轮次（{rounds.length}）</>}>

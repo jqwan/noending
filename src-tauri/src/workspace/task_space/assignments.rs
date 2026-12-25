@@ -140,27 +140,13 @@ pub(super) fn review(
     let (dispatch, session, current): (String, String, i64) = c
         .query_row(
             "SELECT id,target_session_id,revision FROM dispatch_review_candidate
-             WHERE task_id=?1 AND item_id=?2 AND sender_session_id=?3 AND reply_id=?4",
+             WHERE task_id=?1 AND item_id=?2 AND sender_session_id=?3 AND reply_id=?4
+               AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?4 AND m.feedback='review')",
             params![task, item, lead, reply],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(stale)?;
-    // A progress report from before an append cannot stand in for a new review.
-    if approved
-        && c.query_row(
-            "SELECT m.feedback IS NOT 'review' AND (
-            coalesce(json_array_length(o.headers,'$.supplements'),0)>0 OR EXISTS(
-            SELECT 1 FROM mailbox_messages s WHERE s.recipient_session_id=d.target_session_id
-             AND json_extract(s.headers,'$.supplement_to')=o.id))
-         FROM dispatches d JOIN mailbox_messages o ON o.id=d.message_id
-         JOIN mailbox_messages m ON m.id=?2 WHERE d.id=?1",
-            params![dispatch, reply],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Err(other("invalid_state: 追加工作信后请等待执行会话查收并送验"));
-    }
     c.execute(
         "UPDATE dispatches SET active=0,closure='ended',updated_at=?2,
          review_reply_id=?3,accepted_revision=CASE WHEN ?4 THEN ?5+1 END WHERE id=?1",

@@ -39,7 +39,9 @@ it("shows the instruction and all replies once in order and keeps source IDs in 
   expect(screen.queryByRole("region", { name: /工作要求|最新回信|完成结果/ })).toBeNull();
   const history = within(screen.getByRole("region", { name: "执行轮次" }));
   history.getByRole("button", {name:/第 2 轮，受阻，执行详情/, expanded:true});
-  history.getByText("受阻回信");
+  history.getByText("求助");
+  screen.getByText("已向负责会话求助");
+  expect(screen.queryByText(/验收或打回/)).toBeNull();
   history.getByText("迟到回复");
   const messages = /^(核实断线后的状态|开始验证|设备离线|补充记录)$/;
   expect(screen.getAllByText(messages).map(el => el.textContent))
@@ -92,6 +94,7 @@ it("keeps legacy instructions and IDs intact across renaming, reopening and self
   expect(screen.queryByRole("region", { name: "完成结果" })).toBeNull();
   expect(screen.queryByText("负责人自办")).toBeNull();
   history.getByText("已核对 " + id);
+  history.getByText("送验");
   history.getByText("迟到的消息");
   fireEvent.click(history.getByRole("button", { name: "投递记录" }));
   history.getByText("01:01:04");

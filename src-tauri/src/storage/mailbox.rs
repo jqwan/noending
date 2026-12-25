@@ -88,8 +88,6 @@ pub struct MailboxMessage {
     pub reply_to: Option<String>,
     #[serde(skip)]
     pub(crate) peer_id: Option<String>,
-    #[serde(skip)]
-    pub(crate) remote_id: Option<String>,
     pub body: String,
     pub created_at: String,
     pub read_at: Option<String>,
@@ -124,7 +122,7 @@ pub(crate) struct MailboxHeader {
 }
 
 const MESSAGE_COLUMNS: &str =
-    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,peer_id,remote_id,replied,feedback,reply_required,headers";
+    "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,peer_id,replied,feedback,reply_required,headers";
 
 // Work orders use their own delivery path. Replies to them may themselves
 // request an answer. Answered letters stay out of both polling and wakeups,
@@ -179,7 +177,6 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
     Ok(MailboxMessage {
         id: r.get(offset)?,
         peer_id: r.get(offset + 9)?,
-        remote_id: r.get(offset + 10)?,
         recipient_session_id: r.get(offset + 1)?,
         sender_session_id: r.get(offset + 2)?,
         sender: None,
@@ -188,10 +185,10 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         read_at: r.get(offset + 5)?,
         revision: r.get(offset + 6)?,
         dispatch_id: r.get(offset + 7)?,
-        fields: LetterFields::read(r, offset + 14)?,
-        replied: r.get(offset + 11)?,
-        feedback: r.get(offset + 12)?,
-        reply_required: r.get(offset + 13)?,
+        fields: LetterFields::read(r, offset + 13)?,
+        replied: r.get(offset + 10)?,
+        feedback: r.get(offset + 11)?,
+        reply_required: r.get(offset + 12)?,
         reply_to: r.get(offset + 8)?,
     })
 }
@@ -227,7 +224,7 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     }
     Ok(c.query_row(
         "SELECT m.id,m.recipient_session_id,m.sender_session_id,m.body,m.created_at,m.read_at,m.revision,d.id,
-                m.reply_to,m.peer_id,m.remote_id,0,m.feedback,m.reply_required,m.headers
+                m.reply_to,m.peer_id,0,m.feedback,m.reply_required,m.headers
          FROM mailbox_messages m JOIN dispatches d ON d.message_id=m.id
          WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
         params![session,id],row)?)
@@ -356,8 +353,24 @@ pub(crate) fn reply_checkpoint(
         |r| r.get::<_, bool>(0),
     )? {
         return Err(other(
-            "invalid_state: 追加工作信无需单独回复，请回复 supplement_to 指向的原信",
+            "invalid_state: 追加工作信无需单独回复，请用原工作信的 dispatch_id 调用 task_report",
         ));
+    }
+    let accepted = c.query_row("SELECT k.accepted_at IS NOT NULL FROM dispatches d
+        JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?1 AND d.target_session_id=?2",
+        params![id,session],|r|r.get::<_,bool>(0)).optional()?;
+    if let Some(accepted) = accepted {
+        if feedback.is_none() {
+            return Err(other(
+                "invalid_state: 工作指令请用 task_report，普通说明请用 mailbox_send",
+            ));
+        }
+        if !accepted {
+            return Err(other("invalid_state: 请先用 mailbox_receive 查收本轮派工"));
+        }
+        if crate::workspace::dispatch::submitted(c, id)? {
+            return Err(other("invalid_state: 本轮已交付，请等待验收"));
+        }
     }
     if feedback != Some(Feedback::Review) {
         return Ok(None);
@@ -373,7 +386,7 @@ pub(crate) fn reply_checkpoint(
         .optional()?;
     match latest {
         Some((_, true)) => Err(other(
-            "invalid_state: 本轮有未读追加工作信，请用 mailbox_receive 查收后回复原信送验",
+            "invalid_state: 本轮有未读追加工作信，请用 mailbox_receive 查收后再交付",
         )),
         _ => Ok(latest.map(|(id, _)| id)),
     }
@@ -642,6 +655,17 @@ impl Db {
         self.reply_feedback(current, original, body, None)
     }
     #[cfg(test)]
+    pub(crate) fn report_for_test(
+        &self,
+        session: &str,
+        mid: &str,
+        message: &str,
+        kind: Feedback,
+    ) -> Result<MailboxMessage> {
+        crate::workspace::dispatch::automatic::acknowledge(self, session, mid)?;
+        self.reply_feedback(session, mid, message, Some(kind))
+    }
+    #[cfg(test)]
     pub(crate) fn reply_feedback(
         &self,
         current: &str,
@@ -651,7 +675,7 @@ impl Db {
     ) -> Result<MailboxMessage> {
         let (receipt, _) = self.mailbox_local(
             current,
-            LocalTarget::Reply(original, feedback, false),
+            LocalTarget::Reply(original, feedback, feedback == Some(Feedback::Blocked)),
             body,
             None,
         )?;
@@ -736,6 +760,26 @@ impl Db {
             )?
         {
             return Ok(None);
+        }
+        if let Some(mid) = reply_to {
+            // Enforce the same lock at the task owner's transaction boundary.
+            // An already stored delivery must still be able to replay its ACK.
+            let duplicate: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_messages
+                WHERE peer_id=? AND remote_epoch=? AND remote_id=? AND remote_seq=?)",
+                params![peer_id, epoch, remote_id, remote_seq],
+                |r| r.get(0),
+            )?;
+            if !duplicate
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM dispatches WHERE message_id=?)",
+                    [mid],
+                    |r| r.get::<_, bool>(0),
+                )?
+                && (feedback.is_none() || crate::workspace::dispatch::submitted(&tx, mid)?)
+            {
+                return Ok(None);
+            }
         }
         if feedback == Some(Feedback::Review) {
             let latest: Option<String> = tx.query_row(

@@ -873,6 +873,7 @@ mod tests {
             dispatch::claim(&db, &delivery, false).unwrap();
             dispatch::finish(&db, &delivery.id, "delivered", "test").unwrap();
         }
+        assert!(acknowledge(&db, "x", mid(&external)).unwrap());
         let mail = db.mailbox_read("x", mid(&external)).unwrap();
         assert_eq!(mail.body, "只检查版本");
         assert!(mail.fields.subject.is_none());

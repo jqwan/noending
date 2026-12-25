@@ -220,7 +220,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let execution = manager.ok("workspace_tools", json!({"guide":"execution"}));
     let worker = execution["body"].as_str().unwrap();
     assert!(worker.contains("dispatch_id") && worker.contains("不另建任务"));
-    assert!(worker.contains("mailbox_reply") && worker.contains("request_get"));
+    assert!(worker.contains("task_report") && worker.contains("request_get"));
     let dispatch = manager.ok("workspace_tools", json!({"guide":"dispatch"}));
     assert!(dispatch["body"].as_str().unwrap().contains("task_assign"));
     assert!(guide.get("pages").is_none());
@@ -2138,9 +2138,18 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id,cwd)
           VALUES(?1,'codex',?1,'jsonl',?1,?2,?3)",rusqlite::params![actor,path.id,path.canonical_path]).unwrap();
     }
-    let _host = support::session_desktop(&f.home, &["developer", "reviewer"]);
-    let mut lead = f.start_as("developer");
-    let mut peer = f.start_as("reviewer");
+    let host = support::session_desktop(&f.home, &["developer", "reviewer"]);
+    let start = |session| {
+        let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
+        support::session_credentials(&mut command, session);
+        command.env(
+            "NOENDING_TERMINAL_RPC_SOCKET",
+            host.terminal_rpc_socket().unwrap(),
+        );
+        Client::start(command)
+    };
+    let mut lead = start("developer");
+    let mut peer = start("reviewer");
     let list = json!({"project_id":path.project_id});
     let empty = lead.ok("task_list", list.clone());
     assert_eq!(empty["items"], json!([]));
@@ -2176,6 +2185,56 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     assert_eq!(shared["items"][0]["id"], task["task_id"]);
     assert_eq!(shared["items"][0]["lead_session_id"], "developer");
     assert_eq!(shared["items"][0]["can_manage"], false);
+
+    // The desktop scheduler normally confirms delivery. Exercise the two real
+    // clients against that boundary without launching a model in the fixture.
+    let round = &batch["assignments"][0]["dispatch_id"];
+    db.write().execute("UPDATE dispatches SET delivery='delivered',attempted_at='now',confirmed_at='now' WHERE id=?",
+        [round.as_str().unwrap()]).unwrap();
+    let order = peer.ok("mailbox_receive", json!({"request_id":"new-task"}));
+    assert_eq!(order["items"][0]["dispatch_id"], *round);
+    assert!(order["hint"].as_str().unwrap().contains("task_report"));
+    let details = || json!({"task_id":task["task_id"]});
+    let report = |action: &str, key: &str| json!({"dispatch_id":round,"action":action,"message":"验证中","request_id":key});
+    let progress = report("progress", "temp-progress");
+    assert_eq!(lead.call("task_report", progress.clone())["ok"], false);
+    peer.ok("task_report", progress.clone());
+    assert_eq!(db.read().query_row("SELECT count(*) FROM cli_requests WHERE actor='reviewer' AND request_id='temp-progress'",[],|row|row.get::<_,i64>(0)).unwrap(),0);
+    assert!(lead.ok("task_get", details())["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["progress"]["message"] == "验证中"));
+    assert_eq!(lead.ok("mailbox_list", json!({}))["unread"], 0);
+    let help = peer.ok("task_report", report("help", "ask"));
+    let letter = lead.ok("mailbox_receive", json!({"request_id":"help-received"}));
+    assert_eq!(letter["items"][0]["reply_required"], true);
+    assert_eq!(letter["items"][0]["id"], help["message_id"]);
+    lead.ok(
+        "mailbox_reply",
+        json!({"reply_to":help["message_id"],"message":"可以继续"}),
+    );
+    assert_eq!(lead.ok("task_get", details())["counts"]["blocked"], 1);
+    peer.ok("mailbox_receive", json!({"request_id":"answer-read"}));
+    assert_eq!(lead.ok("task_get", details())["counts"]["blocked"], 0);
+    let submit = report("submit", "deliver");
+    let sent = peer.ok("task_report", submit.clone());
+    for action in ["help", "progress", "submit"] {
+        let e = peer.call("task_report", report(action, action));
+        assert_eq!(e["error"]["details"]["status"], "review", "{e}");
+        assert_eq!(e["error"]["details"]["next"], "mailbox_send");
+    }
+    assert!(lead.ok("task_get", details())["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i.get("progress").is_none()));
+    lead.ok("task_review",json!({"task_id":task["task_id"],"item_id":task["items"][1]["item_id"],"reply_id":sent["message_id"],"approved":true}));
+    assert_eq!(sent, peer.ok("task_report", submit));
+    assert_eq!(
+        peer.call("task_report", report("progress", "late"))["error"]["details"]["status"],
+        "completed"
+    );
 }
 
 #[test]

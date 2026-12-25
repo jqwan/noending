@@ -307,8 +307,9 @@ fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
         .unwrap();
     let reply: serde_json::Value = serde_json::from_str(sample).unwrap();
     assert!(index.get("pages").is_none());
-    assert!(reply["reply_to"].is_string() && reply["request_id"].is_string());
-    assert_eq!(reply["feedback"], "review");
+    assert_eq!(reply["name"], "task_report");
+    assert!(reply["arguments"]["dispatch_id"].is_string() && reply["request_id"].is_string());
+    assert_eq!(reply["arguments"]["action"], "submit");
     #[cfg(target_os = "macos")]
     {
         let files = terminal_files(&db, &home, AgentTool::Codex).unwrap();
