@@ -442,7 +442,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     <DetailPanelProvider kind="terminal" fileContext={fileContext}
       connectingSessionId={state.kind === "loading" ? initialSessionId : undefined}
       fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
-      hint={snapshot?.live && !exited && mailboxNotification?.managed ? "终端已自动托管，可在下方发送消息或点击「接管终端」恢复输入" : undefined}><div className="main fill detail-page">
+      hint={snapshot?.live && !exited && mailboxNotification?.managed
+        ? boundSessionId ? "终端已自动托管，可在下方发送消息或点击「接管终端」恢复输入"
+          : "等待会话绑定。需要登录或手动发送首条消息时，请点击「接管终端」。"
+        : undefined}><div className="main fill detail-page">
       <PageHeader
         title={headerTitle} icon={headerAgent ? <AgentToolIcon agent={headerAgent} size={18} /> : <Icon name="terminal" />}
         navigation={<SessionSubpageTabs sessionId={boundSessionId} title={headerTitle} terminalId={terminalId} terminalLive={state.kind === "ready" ? !exited : undefined}

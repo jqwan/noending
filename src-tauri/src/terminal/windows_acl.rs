@@ -150,6 +150,21 @@ impl Binding {
         }
     }
 
+    pub(super) fn initial_source(
+        &self,
+        native: &str,
+    ) -> Option<(&str, &std::path::Path, std::path::PathBuf)> {
+        if self.session.get().is_some() || self.expected() != Some(native) || !self.valid() {
+            return None;
+        }
+        let path = match (&self.pi, &self.native) {
+            (Some(pi), None) => pi.checked_source(self)?.0,
+            (None, Some(proof)) => proof.initial_source()?,
+            _ => return None,
+        };
+        Some((&self.scope.project, &self.cwd, path))
+    }
+
     pub fn admit(&self, session: &crate::domain::Session) -> bool {
         if self.session.get().is_some()
             || session.is_archived()
@@ -242,12 +257,10 @@ impl Binding {
         self.authorized()
     }
 
-    // Called only after the credential, record and scope checks. A new Codex
-    // terminal has a single immutable native proof and one eventual session.
-    pub(super) fn awaiting_codex_binding(&self) -> bool {
-        self.agent == crate::domain::AgentTool::Codex
-            && self.native.is_some()
-            && self.native_id.is_none()
+    // Called only after credential, record and scope checks. Unbound native
+    // launches can retry verification. This never authorizes an operation.
+    pub(super) fn awaiting_native_binding(&self) -> bool {
+        self.native.is_some()
             && self.session.get().is_none()
             && !self.revoked.load(Ordering::Acquire)
     }

@@ -160,7 +160,10 @@ impl Service {
             }
             SessionControl {
                 command: ControlCommand::Start(start),
-            } => authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ()),
+            } => {
+                crate::session_control::require_initial_message(&start.message)?;
+                authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ())
+            }
             SessionControl {
                 command: ControlCommand::List { session },
             } => require(

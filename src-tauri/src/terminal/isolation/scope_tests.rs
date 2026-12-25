@@ -90,6 +90,33 @@ impl Workspace {
 }
 
 #[test]
+fn verified_start_rejects_invalid_messages_before_claiming_the_request() {
+    use crate::session_control::{dispatch_verified, ControlCommand, StartSession};
+    let w = Workspace::new();
+    let cwd = w.home.root.join("ordinary");
+    std::fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    insert_workspace_path_conn(&w.db.write(), cwd, "ordinary").unwrap();
+    let start = |message: &str| {
+        let command = ControlCommand::Start(StartSession {
+            tool: "codex".into(),
+            cwd: cwd.into(),
+            message: message.into(),
+            runtime: None,
+            member_origin: None,
+        });
+        dispatch_verified(&w.home, &w.db, &w.session, command, Some("start"), |_| {
+            assert_eq!(message, "ready");
+            Ok(serde_json::json!({"terminal_id":"pty"}))
+        })
+    };
+    for message in [" \u{0085}", "a\0b"] {
+        assert_eq!(start(message).unwrap_err().code, "invalid_arguments");
+    }
+    assert_eq!(start("ready").unwrap()["terminal_id"], "pty");
+}
+
+#[test]
 fn agent_can_start_and_resume_only_its_own_active_sessions() {
     use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
     use serde_json::json;
@@ -106,7 +133,7 @@ fn agent_can_start_and_resume_only_its_own_active_sessions() {
                         Path::new(&options.cwd).canonicalize().unwrap(),
                         w.archive.canonicalize().unwrap()
                     );
-                    assert_eq!(options.message.as_deref(), Some("独立核对"));
+                    assert_eq!(options.message, "独立核对");
                     assert!(options.runtime.is_none());
                     Ok(json!({"launch":{"terminal_id":"self-pty"},"binding":"pending"}))
                 }
@@ -302,6 +329,7 @@ fn archiving_its_identity_stops_it() {
                 exit_code: None,
                 session_title: None,
             },
+            None,
             None,
             None,
             crate::storage::new_id(),
@@ -708,4 +736,39 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
     );
     assert_eq!(agent::session_agent_id(&w.db, &members[2]).unwrap(), None);
     assert!(FileScope::resolve(&w.db, &w.home, &outside, None, false).is_err());
+}
+
+#[test]
+fn first_input_respects_existing_sessions_and_project_ownership() {
+    let w = Workspace::new();
+    let path = w.archive.to_str().unwrap();
+    let original = w.db.get_session(&w.session).unwrap().unwrap();
+    let register = |native: &str, project: &str, source: &str| {
+        w.db.register_terminal_session(
+            &crate::storage::new_id(),
+            AgentTool::Codex,
+            native,
+            project,
+            path,
+            source,
+            "2026-12-12T00:00:00Z",
+        )
+        .unwrap()
+    };
+    assert!(register("new", "ordinary", "wrong-project").is_none());
+    assert!(w
+        .db
+        .find_session_by_root_native_id(AgentTool::Codex, "new")
+        .unwrap()
+        .is_none());
+    assert!(register(&original.root_native_session_id, &w.project, "other-source").is_none());
+    let same = register(
+        &original.root_native_session_id,
+        &w.project,
+        &original.source_path,
+    )
+    .unwrap();
+    assert_eq!(same.id, w.session);
+    assert_eq!(same.source_kind, original.source_kind);
+    assert_eq!(same.last_activity_at, original.last_activity_at);
 }

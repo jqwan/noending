@@ -161,6 +161,42 @@ describe("Sidebar unified sessions", () => {
     expect(screen.getAllByText("已绑定会话")).toHaveLength(1);
   });
 
+  it("keeps a newly opened terminal reachable before binding and deduplicates history that arrives after binding", async () => {
+    vi.mocked(api.terminalList).mockResolvedValue([terminal({ session_id: null })]);
+    const navigate = renderSidebar({ view: "terminal", terminalId: "t-1" });
+    const pending = await screen.findByRole("button", { name: "新会话" });
+    expect(pending.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(pending);
+    expect(navigate).toHaveBeenLastCalledWith({
+      view: "terminal", terminalId: "t-1", initialTool: "codex",
+      initialSessionId: undefined, initialTitle: undefined,
+    });
+
+    vi.mocked(api.terminalList).mockResolvedValue([terminal({ session_id: "first-bound", session_title: "首次绑定", identity_revision: 1 })]);
+    act(() => { window.dispatchEvent(new Event(EVT_TERMINALS)); });
+    const bound = await screen.findByRole("button", { name: "首次绑定" });
+    expect(screen.queryByRole("button", { name: "新会话" })).toBeNull();
+    expect(screen.getAllByText("首次绑定")).toHaveLength(1);
+    expect(bound.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(bound);
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: "session", sessionId: "first-bound", entry: "conversation",
+    }));
+
+    vi.mocked(api.listSessions).mockResolvedValue([session({ id: "first-bound", title: "首条消息已摄入" })]);
+    act(() => { window.dispatchEvent(new Event(EVT_SYNCED)); });
+    const ingested = await screen.findByRole("button", { name: "首条消息已摄入" });
+    expect(screen.queryByRole("button", { name: "首次绑定" })).toBeNull();
+    expect(screen.getAllByText("首条消息已摄入")).toHaveLength(1);
+    expect(ingested.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(ingested);
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: "session", sessionId: "first-bound", entry: "conversation", initialTitle: "首条消息已摄入",
+    }));
+    expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
+    expect(api.terminalReconnect).not.toHaveBeenCalled();
+  });
+
   it("keeps continuable sessions visible while a newly bound terminal changes the resume check batch", async () => {
     viewState.set("sidebar.recent.filters", ["canContinue"]);
     vi.mocked(api.listSessions).mockResolvedValue([

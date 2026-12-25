@@ -206,24 +206,20 @@ impl Admission {
         ))
     }
 
-    pub(super) fn admit_source(&self, source: &str, binding: &Binding) -> bool {
-        let Ok(state) = self.state.lock() else {
-            return false;
-        };
+    pub(super) fn checked_source(&self, binding: &Binding) -> Option<(PathBuf, File)> {
+        let state = self.state.lock().ok()?;
         let State::Confirmed(path) = &*state else {
-            return false;
+            return None;
         };
-        if Path::new(source) != path {
-            return false;
-        }
-        let Ok(file) = pin(path, false) else {
-            return false;
-        };
-        binding
-            .native_id
-            .as_ref()
-            .is_some_and(|id| check_header(&file, id, &binding.cwd).is_ok())
-            && self.new_file.set(file).is_ok()
+        let file = pin(path, false).ok()?;
+        check_header(&file, binding.native_id.as_ref()?, &binding.cwd).ok()?;
+        Some((path.clone(), file))
+    }
+
+    pub(super) fn admit_source(&self, source: &str, binding: &Binding) -> bool {
+        self.checked_source(binding).is_some_and(|(path, file)| {
+            Path::new(source) == path && self.new_file.set(file).is_ok()
+        })
     }
 
     pub(super) fn confirmed(&self) -> bool {

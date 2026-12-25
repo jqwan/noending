@@ -41,7 +41,7 @@ const DATA_CONTROLS: &[&str] = &[
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FileScope {
-    project: String,
+    pub(super) project: String,
     pub(super) agent: Option<uuid::Uuid>,
     pub(super) cwd: PathBuf,
     // Replacing the launch directory invalidates the session even at the same path.

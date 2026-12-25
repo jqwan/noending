@@ -392,6 +392,7 @@ fn parse_member(
     summaries: Option<&Connection>,
     source_kind: &str,
     previous: Option<&Session>,
+    identity_only: bool,
 ) -> Result<Option<DiscoveredMember>> {
     let Some(conversation_id) = db_path.file_stem().and_then(|s| s.to_str()) else {
         return Ok(None);
@@ -461,7 +462,7 @@ fn parse_member(
 
     let parent = parent.filter(|p| !p.trim().is_empty());
     let is_root = parent.is_none();
-    let needs_prose = is_root && previous.is_none_or(|s| s.title.is_none());
+    let needs_prose = is_root && !identity_only && previous.is_none_or(|s| s.title.is_none());
     cwd = cwd.or_else(|| previous.and_then(|s| s.cwd.clone()));
     let mut first_user_text = None;
     let mut first_agent_text = None;
@@ -544,20 +545,24 @@ fn parse_member(
     }))
 }
 
-/// A Windows PTY can only resume a root in the CLI store. Read the
-/// selected trajectory and its summary row, never the IDE or sibling sessions.
-#[cfg(any(windows, test))]
+/// An embedded terminal can bind only a CLI root. Prefer its summary so a
+/// new binding need not read the trajectory when the workspace is known.
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn terminal_root_cwd(store: &Path, id: &str) -> Result<Option<String>> {
     if uuid::Uuid::parse_str(id).is_err() {
         return Ok(None);
     }
     let summaries = open_read_only(&store.join("conversation_summaries.db"))?;
     let source = store.join("conversations").join(format!("{id}.db"));
-    Ok(
-        parse_member(&source, Some(&summaries), "antigravity_conversation", None)?
-            .filter(|member| member.source_member_id == id && member.kind.is_logical_root())
-            .and_then(|member| member.cwd),
-    )
+    Ok(parse_member(
+        &source,
+        Some(&summaries),
+        "antigravity_conversation",
+        None,
+        true,
+    )?
+    .filter(|member| member.source_member_id == id && member.kind.is_logical_root())
+    .and_then(|member| member.cwd))
 }
 
 /// Native CortexStepStatus values, verified from the CLI protobuf descriptor:
@@ -669,6 +674,7 @@ impl AntigravityAdapter {
                     summaries.as_ref(),
                     source_kind,
                     sessions.get(path.as_path()).copied(),
+                    false,
                 ) {
                     Ok(Some(m)) => out.push(m),
                     Ok(None) => {}

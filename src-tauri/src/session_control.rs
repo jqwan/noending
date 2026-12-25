@@ -25,12 +25,34 @@ pub(crate) const CALLER_TERMINAL_ENV: &str = "NOENDING_TERMINAL_ID";
 pub(crate) const SESSION_ACCESS_ENV: &str = "NOENDING_SESSION_ACCESS";
 pub(crate) const TERMINAL_RPC_SOCKET_ENV: &str = "NOENDING_TERMINAL_RPC_SOCKET";
 
+fn initial_message_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    // Match Rust's Unicode White_Space even in clients with a different \s.
+    let space = r"\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000";
+    schemars::json_schema!({
+        "type": "string",
+        "minLength": 1,
+        "pattern": format!(r"^[{space}]*[^{space}\u0000][^\u0000]*$"),
+        "description": "Required initial message. Must contain non-whitespace text and no NUL."
+    })
+}
+
+pub(crate) fn require_initial_message(message: &str) -> CliResult<()> {
+    if message.trim().is_empty() || message.contains('\0') {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "首条消息 message 不能为空、全为空白或含有 NUL",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartSession {
     pub tool: String,
     pub cwd: String,
-    pub message: Option<String>,
+    #[schemars(schema_with = "initial_message_schema")]
+    pub message: String,
     pub runtime: Option<AgentRuntimeOverrides>,
     // Set only by dispatch_verified. A serialized Start can never carry it.
     #[serde(skip)]
@@ -43,7 +65,7 @@ pub struct StartAgentSession {
     /// Your own active agent ID.
     pub agent_id: String,
     pub tool: String,
-    /// Initial prompt for yourself, or the assignment for another member.
+    #[schemars(schema_with = "initial_message_schema")]
     pub message: String,
 }
 
@@ -63,21 +85,15 @@ impl StartAgentSession {
     ) -> CliResult<StartSession> {
         let recipient = uuid::Uuid::parse_str(&self.agent_id)
             .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 必须是 UUID"))?;
-        if self.message.trim().is_empty()
-            || self.message.contains('\0')
-            || AgentTool::parse(&self.tool).is_none()
-        {
-            return Err(CliError::new(
-                "invalid_arguments",
-                "请选择有效运行工具并提供任务内容",
-            ));
+        require_initial_message(&self.message)?;
+        if AgentTool::parse(&self.tool).is_none() {
+            return Err(CliError::new("invalid_arguments", "请选择有效运行工具"));
         }
         let (actor, cwd) = member_target(db, home, sender, recipient)?;
-        let message = self.message.clone();
         Ok(StartSession {
             tool: self.tool.clone(),
             cwd,
-            message: Some(message),
+            message: self.message.clone(),
             runtime: None,
             member_origin: Some(MemberOrigin {
                 sender: sender.to_owned(),
@@ -1006,6 +1022,7 @@ pub(crate) fn dispatch_verified(
             command = ControlCommand::Start(resolved);
         }
         ControlCommand::Start(start) => {
+            require_initial_message(&start.message)?;
             require_ordinary_launch(home, &start.cwd)?;
             start.cwd =
                 crate::cli::authority::authorized_launch_directory(db, home, &scope, &start.cwd)?;
@@ -1225,14 +1242,13 @@ pub(crate) fn dispatch(
                     "cwd 必须是已存在的绝对目录",
                 ));
             }
-            let message = options.message.filter(|s| !s.trim().is_empty());
             let result = crate::commands::launch_embedded_new_with_origin(
                 app.clone(),
                 state,
                 registry,
                 options.tool,
                 Some(options.cwd),
-                message,
+                Some(options.message),
                 options.runtime,
                 false,
             )?;

@@ -173,6 +173,11 @@ impl Admission {
         self.confirmed.load(Ordering::Acquire)
     }
 
+    pub(super) fn initial_source(&self) -> Option<PathBuf> {
+        (self.confirmed() && self.selection.resume().is_none())
+            .then_some(self.proof.get()?.source.clone())
+    }
+
     pub(super) fn native_id(&self) -> Option<&str> {
         self.proof.get().map(|proof| proof.id.as_str())
     }
@@ -272,6 +277,11 @@ impl Admission {
             {
                 binding.revoked.store(true, Ordering::Release);
                 return;
+            }
+            // A later lifecycle hook can reach us while the first transcript
+            // header is incomplete. Keep the input fact for this exact source.
+            if event.input.is_none() {
+                event.input = pending.as_ref().and_then(|old| old.event.input.clone());
             }
             Announced { event, source }
         } else if let Some(candidate) = pending.take() {

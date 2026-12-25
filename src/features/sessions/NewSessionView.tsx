@@ -427,7 +427,8 @@ export default function NewSessionView({
           if (drafts[selectedProjectId] === message) delete drafts[selectedProjectId];
           return { ...current, drafts };
         });
-        if (mounted.current) setMessage("");
+        if (!mounted.current) return;
+        setMessage("");
         navigate({ view: "terminal", terminalId: r.terminal_id });
       } else {
         throw new Error("未返回新会话终端");

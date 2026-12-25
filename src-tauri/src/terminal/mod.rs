@@ -29,6 +29,7 @@ pub use activity::TerminalActivity;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod directory_confirmation;
 pub mod identity;
+mod initial_binding;
 #[cfg(any(target_os = "macos", windows))]
 mod isolation;
 #[cfg(all(target_os = "macos", test))]
@@ -208,6 +209,8 @@ impl Scrollback {
 /// across its own field update, never across a Db call and never across an
 /// emit, so contention is bounded to microseconds.
 struct TerminalRecord {
+    // Private until both the native source and first input are verified.
+    pending_session_id: Option<String>,
     child_pid: Option<u32>,
     summary: TerminalSummary,
     session_access: String,
@@ -497,6 +500,7 @@ impl TerminalRegistry {
                     .kill()
                     .map_err(|e| other(format!("无法停止旧终端：{e}")))?;
             }
+            record.pending_session_id = None;
             record.summary.live = false;
             record.writer = None;
             record.notification.reset();
@@ -565,6 +569,7 @@ impl TerminalRegistry {
         if record.summary.live {
             let _ = record.killer.kill();
         }
+        record.pending_session_id = None;
         record.summary.live = false;
         record.writer = None;
         record.notification.reset();
@@ -599,11 +604,10 @@ impl TerminalRegistry {
         event: &identity::NativeIdentityEvent,
     ) -> Option<TerminalSummary> {
         self.apply_native_identity(db, terminal_id, event)
-            .map(|(summary, _)| summary)
+            .map(|(summary, _, _)| summary)
     }
 
-    /// Native hooks only schedule history work. The ingestion worker owns all
-    /// source reads and database updates, independently of mailbox notifications.
+    /// Hooks can bind the verified identity. Only ingestion imports message history.
     #[cfg(test)]
     fn native_ingest_request(
         &self,
@@ -621,15 +625,19 @@ impl TerminalRegistry {
         event: &identity::NativeIdentityEvent,
         hint: &mut bool,
     ) -> Option<crate::commands::ingestion::IngestScope> {
-        let (current, new_input) = self.apply_native_identity(db, terminal_id, event)?;
+        let (current, new_input, needs_initial_scan) =
+            self.apply_native_identity(db, terminal_id, event)?;
         *hint = self.hook_mail_hint(db, &current, event);
+        // Initial binding has no member/cursor yet. Always reconcile the native
+        // source on that hook, even if the ID is already usable by MCP.
+        let has_history = current.session_id.is_some() && !needs_initial_scan;
         // Pi can publish its first user message after message_start. Its
         // first context callback is then our first chance to ingest the
         // transcript and bind the terminal before it invokes a tool.
         if matches!(
             event.source.as_deref(),
             Some("mailbox_context" | "mailbox_context_continue")
-        ) && current.session_id.is_some()
+        ) && has_history
         {
             return None;
         }
@@ -641,7 +649,7 @@ impl TerminalRegistry {
                 // Never let the generic fallback search the desktop's global stores
                 // for an ID supplied by an isolated process.
                 let path = restricted.source()?;
-                if current.session_id.is_some()
+                if has_history
                     && !new_input
                     && event
                         .activity
@@ -657,7 +665,11 @@ impl TerminalRegistry {
                 });
             }
         }
-        if let Some(session) = current.session_id.as_ref().filter(|_| new_input) {
+        if let Some(session) = current
+            .session_id
+            .as_ref()
+            .filter(|_| new_input && has_history)
+        {
             // Reuse the cursor-based member refresh. Claude/Pi must not discover
             // every neighboring transcript whenever a new input starts.
             return Some(crate::commands::ingestion::IngestScope::RefreshSession(
@@ -666,7 +678,7 @@ impl TerminalRegistry {
         }
         // A user input can start while the agent tool is already Working. Conversely,
         // a new model invocation alone is not a new input (notably Antigravity).
-        if current.session_id.is_some()
+        if has_history
             && !new_input
             && (event.input.is_some()
                 || event.activity.as_ref().is_some_and(|signal| {
@@ -690,7 +702,7 @@ impl TerminalRegistry {
         db: &crate::storage::Db,
         terminal_id: &str,
         event: &identity::NativeIdentityEvent,
-    ) -> Option<(TerminalSummary, bool)> {
+    ) -> Option<(TerminalSummary, bool, bool)> {
         if event.native_id.trim().is_empty() {
             return None;
         }
@@ -811,6 +823,7 @@ impl TerminalRegistry {
             if identity_changed {
                 record.observed_inputs.clear();
                 if !first_binding {
+                    record.pending_session_id = None;
                     record.notification.reset();
                 }
                 record.started_turns = 0;
@@ -878,24 +891,34 @@ impl TerminalRegistry {
         } else if changed.1 {
             self.emit_activity();
         }
-        if summary.session_id.is_none() {
-            self.resolve_native_identity(db, &summary, &event.native_id);
-        }
+        let needs_initial_scan = summary.session_id.is_none()
+            && self.resolve_native_identity(db, &summary, &event.native_id);
         self.kick_notifications(terminal_id);
         self.attach(terminal_id)
             .ok()
-            .map(|snapshot| (snapshot.summary, new_input))
+            .map(|snapshot| (snapshot.summary, new_input, needs_initial_scan))
     }
 
+    /// Only a reservation promoted here needs an initial scan. Discovery
+    /// may already have ingested the session before this hook arrived.
     fn resolve_native_identity(
         &self,
         db: &crate::storage::Db,
         summary: &TerminalSummary,
         native_id: &str,
-    ) {
-        if let Ok(Some(session)) = db.find_session_by_root_native_id(summary.agent, native_id) {
-            self.finish_native_binding(db, summary, native_id, &session);
-        }
+    ) -> bool {
+        let (session, initial) = match db.find_session_by_root_native_id(summary.agent, native_id) {
+            Ok(Some(session)) => (session, false),
+            Ok(None) => {
+                let Some(result) = self.register_first_input(db, summary, native_id) else {
+                    return false;
+                };
+                result
+            }
+            Err(_) => return false,
+        };
+        self.finish_native_binding(db, summary, native_id, &session);
+        initial
     }
 
     /// Apply a lookup only to the exact identity version that requested it.
@@ -916,7 +939,10 @@ impl TerminalRegistry {
         let Ok(Some(current)) = db.get_session(&session.id) else {
             return;
         };
-        if current.agent != session.agent || current.root_native_session_id != native_id {
+        if current.is_archived()
+            || current.agent != session.agent
+            || current.root_native_session_id != native_id
+        {
             return;
         }
         #[cfg(windows)]
@@ -925,6 +951,9 @@ impl TerminalRegistry {
             // hold a PTY or records lock across file and database checks.
             let binding = self.records.lock().ok().and_then(|records| {
                 let record = records.get(&expected.terminal_id)?.lock().ok()?;
+                if !record.summary.live || !record.awaiting_identity(expected, native_id) {
+                    return None;
+                }
                 Some(record.windows_binding.clone())
             });
             match binding {
@@ -943,9 +972,7 @@ impl TerminalRegistry {
             let Ok(mut record) = record.lock() else {
                 return;
             };
-            if record.summary.identity_revision != expected.identity_revision
-                || record.root_native_session_id.as_deref() != Some(native_id)
-                || record.summary.session_id.is_some()
+            if !record.awaiting_identity(expected, native_id)
                 || record.summary.agent != session.agent
                 || session.root_native_session_id != native_id
             {
@@ -976,6 +1003,7 @@ impl TerminalRegistry {
                 );
                 return;
             }
+            record.pending_session_id = None;
             record.summary.session_id = Some(session.id.clone());
             record.summary.session_title = current.title;
             record.summary.identity_revision += 1;
@@ -1074,6 +1102,7 @@ impl TerminalRegistry {
             };
             if record.summary.live {
                 let _ = record.killer.kill();
+                record.pending_session_id = None;
                 record.summary.live = false;
             }
             record.notification.reset();
@@ -1127,7 +1156,7 @@ impl TerminalRegistry {
             drop(record);
             drop(records);
             if !binding.authorized() {
-                if binding.awaiting_codex_binding() {
+                if binding.awaiting_native_binding() {
                     return Err(crate::session_control::sender_unbound());
                 }
                 return Err(denied());
@@ -1374,6 +1403,7 @@ impl TerminalRegistry {
             record.notification.reset();
             if record.summary.live {
                 let _ = record.killer.kill();
+                record.pending_session_id = None;
                 record.summary.live = false;
             }
         }
@@ -1387,6 +1417,7 @@ impl TerminalRegistry {
         &self,
         identity: std::sync::MutexGuard<'_, ()>,
         summary: TerminalSummary,
+        pending_session_id: Option<String>,
         root_native_session_id: Option<String>,
         identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
         session_access: String,
@@ -1433,6 +1464,7 @@ impl TerminalRegistry {
         #[cfg(windows)]
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
+            pending_session_id,
             child_pid: child.process_id(),
             summary: summary.clone(),
             session_access,
@@ -1610,6 +1642,7 @@ impl TerminalRegistry {
             #[cfg(target_os = "macos")]
             drop(native_state);
             let bridge = if let Ok(mut record) = wait_record.lock() {
+                record.pending_session_id = None;
                 record.summary.live = false;
                 record.summary.exit_code = exit_code;
                 record.writer = None;
@@ -1864,6 +1897,7 @@ fn spawn_prepared(
     let writer = pty.take_writer()?;
     // No argv or worker script can reach a process until this point.
     // Once inside spawn_command even a failed launch may have consumed it.
+    let pending_session_id = target.session_id.is_none().then(new_id);
     before_spawn()?;
     let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
@@ -1930,6 +1964,7 @@ fn spawn_prepared(
         .register(
             identity,
             summary,
+            pending_session_id,
             target.root_native_session_id.map(str::to_string),
             bridge.clone(),
             session_access,
@@ -2362,6 +2397,7 @@ mod tests {
         let writer = pty.take_writer().unwrap();
         let terminal_id = new_id();
         let record = TerminalRecord {
+            pending_session_id: None,
             child_pid: None,
             summary: TerminalSummary {
                 terminal_id: terminal_id.clone(),

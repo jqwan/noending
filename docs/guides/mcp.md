@@ -250,7 +250,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 活跃智能体可用 `agent_session_start` 指定自己的 ID 新建分身，或用 `session_resume {id}` 续接自己档案里其他未归档会话。正式派工可指定其他智能体的会话，但不授予直接启动或续接该会话的权限。
 
-活跃智能体可用 `session_start` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。直接输入由用户在界面操作。新建时用 `cwd` 指定目录。启动时传入运行工具 `tool` 和运行参数，返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
+活跃智能体可用 `session_start {cwd,tool,message}` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。新建时用 `cwd` 指定绝对目录，`tool` 指定运行工具，可选传 `runtime` 设置运行参数。启动后返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
+
+`session_start` 和 `agent_session_start` 都必须提供首条消息 `message`。缺失、`null`、空字符串、全为空白或含 NUL 的消息都会返回 `invalid_arguments`。重试时沿用原请求号和相同参数。桌面手动新建仍可留空，续接会话无需首条消息。
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
 

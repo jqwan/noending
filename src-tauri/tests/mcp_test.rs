@@ -737,16 +737,56 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
     assert_eq!(response["request_id"], "cross-schedule");
     assert_eq!(response["data"], created, "{response}");
     assert_eq!(client.ok("schedule_list", json!({}))["owner"], "sender");
+    // Invalid prompts must fail before launching or reserving the request ID.
+    let check_prompt = |client: &mut Client, name: &str, valid: &Value| {
+        for message in [
+            None,
+            Some(Value::Null),
+            Some(json!("")),
+            Some(json!(" \t\n\u{3000}")),
+            Some(json!("before\0after")),
+        ] {
+            let mut args = valid.clone();
+            if let Some(value) = message {
+                args["message"] = value;
+            } else {
+                args.as_object_mut().unwrap().remove("message");
+            }
+            let response = client.call(name, args.clone());
+            assert_eq!(
+                response["error"]["code"], "invalid_arguments",
+                "{name} {args}: {response}"
+            );
+        }
+        let spec = client.ok("workspace_tools", json!({"name":name}));
+        let schema = &spec["tool"]["arguments_schema"];
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("message")));
+        let message = &schema["properties"]["message"];
+        assert_eq!(message["type"], "string");
+        assert_eq!(message["minLength"], 1);
+        assert!(message["pattern"].is_string());
+    };
     let cwd = f.root.to_str().unwrap();
     let arguments = json!({
         "cwd": cwd,
         "tool": "codex",
-        "message": "literal 中文\n$()",
+        "message": "  literal 中文\n$()\n",
         "request_id": "mcp-start"
     });
+    check_prompt(&mut client, "session_start", &arguments);
     let start = client.ok("session_start", arguments.clone());
-    let replay = client.ok("session_start", arguments);
+    assert_eq!(start["options"]["message"], arguments["message"]);
+    let replay = reconnected.ok("session_start", arguments.clone());
     assert_eq!(start["terminal_id"], replay["terminal_id"]);
+    let mut changed = arguments;
+    changed["message"] = json!("different prompt");
+    assert_eq!(
+        client.call("session_start", changed)["error"]["code"],
+        "request_conflict"
+    );
     assert_eq!(start["caller_terminal"], "caller-terminal");
     assert_eq!(
         start["options"]["cwd"],
@@ -796,12 +836,11 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
 
     assert_eq!(perms["own_session_resume"], true);
     let prompt = "继续我的工作";
-    let self_start = client.ok(
-        "agent_session_start",
-        json!({
-            "agent_id":profile,"tool":"codex","message":prompt,"request_id":"own-start"
-        }),
-    );
+    let args = json!({
+        "agent_id":profile,"tool":"codex","message":prompt,"request_id":"own-start"
+    });
+    check_prompt(&mut client, "agent_session_start", &args);
+    let self_start = client.ok("agent_session_start", args);
     assert_eq!(self_start["options"]["message"], prompt);
     let resumed = client.ok(
         "session_resume",

@@ -141,6 +141,7 @@ pub(crate) fn storage_home_root(path: &std::path::Path) -> Option<&std::path::Pa
 #[allow(clippy::too_many_arguments)]
 fn upsert_logical_session_conn(
     conn: &Connection,
+    reserved_id: Option<&str>,
     agent: AgentTool,
     root_native_session_id: &str,
     native_title: Option<&str>,
@@ -196,6 +197,11 @@ fn upsert_logical_session_conn(
     #[cfg(target_os = "macos")]
     let source_path = original_source.as_deref().unwrap_or(source_path);
     if let Some((id, previous_activity)) = existing {
+        // Discovery can win while a hook is verifying its source. Never replace
+        // the real title, source, timestamps or primary key with launch data.
+        if reserved_id.is_some() {
+            return Ok((id, false));
+        }
         let activity = later_timestamp(previous_activity.as_deref(), last_activity_at);
         conn.execute(
             "UPDATE sessions SET
@@ -229,7 +235,7 @@ fn upsert_logical_session_conn(
         index_session_conn(conn, &id)?;
         return Ok((id, false));
     }
-    let id = new_id();
+    let id = reserved_id.map(str::to_owned).unwrap_or_else(new_id);
     conn.execute(
         "INSERT INTO sessions
            (id, agent_tool, root_native_session_id, title, cwd, workspace_path_id,
@@ -460,6 +466,7 @@ impl Db {
         self.tx(|tx| {
             upsert_logical_session_conn(
                 tx,
+                None,
                 agent,
                 root_native_session_id,
                 native_title,
@@ -473,6 +480,61 @@ impl Db {
                 source_path,
                 metadata,
             )
+        })
+    }
+
+    /// Create only the verified identity. Ingestion owns the title, messages,
+    /// metadata and read cursor, including when it wins the insert race.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_terminal_session(
+        &self,
+        reserved_id: &str,
+        agent: AgentTool,
+        native_id: &str,
+        project: &str,
+        cwd: &str,
+        source: &str,
+        created: &str,
+    ) -> Result<Option<Session>> {
+        let kind = match agent {
+            AgentTool::Codex => "codex_rollout",
+            AgentTool::ClaudeCode => "claude_code_transcript",
+            AgentTool::Pi => "pi_session_transcript",
+            AgentTool::Antigravity => "antigravity_cli_conversation",
+            _ => return Ok(None),
+        };
+        let Some(path_id) = crate::workspace::path_identity_of(cwd) else {
+            return Ok(None);
+        };
+        self.tx(|tx| {
+            if !workspace::get_workspace_path_conn(tx, &path_id)?
+                .is_some_and(|w| w.project_id == project)
+                || !workspace::get_project_conn(tx, project)?
+                    .is_some_and(|p| p.visibility == "normal")
+            {
+                return Ok(None);
+            }
+            let (id, _) = upsert_logical_session_conn(
+                tx,
+                Some(reserved_id),
+                agent,
+                native_id,
+                None,
+                None,
+                Some(cwd),
+                Some(&path_id),
+                None,
+                Some(created),
+                Some(created),
+                kind,
+                source,
+                &serde_json::json!({}),
+            )?;
+            Ok(Self::get_session_conn(tx, &id)?.filter(|s| {
+                !s.is_archived()
+                    && s.workspace_path_id.as_deref() == Some(path_id.as_str())
+                    && s.source_path == source
+            }))
         })
     }
 

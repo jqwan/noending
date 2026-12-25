@@ -966,7 +966,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
             };
             let cwd = Path::new(&start.cwd);
             assert_eq!(cwd, agent::directory(&home).join(&target));
-            let prompt = start.message.unwrap();
+            let prompt = start.message;
             assert_eq!(prompt, assignment);
             let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), target);
@@ -1676,5 +1676,142 @@ fn embedded_launch_reuses_global_guides_without_copying_or_seeding_them() {
         }
         drop(stage);
         assert_eq!(fs::read_to_string(source).unwrap(), "existing");
+    }
+}
+
+#[test]
+fn first_input_binds_verified_source_without_waiting_for_history() {
+    use crate::storage::{new_id, workspace::insert_workspace_path_conn};
+    use crate::terminal::{
+        identity::{NativeIdentityEvent, NativeInput},
+        tests::identity_terminal,
+        TerminalRegistry,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let host = fixture_roots(&root);
+    let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
+    let db = Db::open(&home.db_path).unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
+    let directory = cwd.to_str().unwrap();
+    db.upsert_project(&crate::domain::Project {
+        id: "main".into(),
+        name: "fixture".into(),
+        git_id: None,
+        name_customized: false,
+        visibility: "normal".into(),
+        created_at: "now".into(),
+        updated_at: "now".into(),
+    })
+    .unwrap();
+    insert_workspace_path_conn(&db.write(), directory, "main").unwrap();
+    let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+    let registry = TerminalRegistry::new(None);
+    for tool in [AgentTool::Codex, AgentTool::Pi, AgentTool::ClaudeCode] {
+        let native = new_id();
+        let key = new_id();
+        let assigned = (tool != AgentTool::Codex).then_some(native.as_str());
+        let terminal = identity_terminal(&registry, tool, assigned, None);
+        let state = native_launch(&db, &home, &host, &scope, tool, None).unwrap();
+        let (file, header) = match tool {
+            AgentTool::Codex => (
+                host.codex.join(format!(
+                    "sessions/2026/12/12/rollout-2026-12-12T00-00-00-{native}.jsonl"
+                )),
+                json!({"type":"session_meta","payload":{"id":native,"cwd":cwd}}),
+            ),
+            AgentTool::Pi => (
+                host.pi
+                    .join(format!("sessions/fixture/start_{native}.jsonl")),
+                json!({"type":"session","id":native,"cwd":cwd,"version":3}),
+            ),
+            _ => (
+                host.claude
+                    .join(format!("projects/-project/{native}.jsonl")),
+                json!({"type":"user","sessionId":native,"cwd":cwd}),
+            ),
+        };
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let write_header = || fs::write(&file, format!("{header}\n")).unwrap();
+        if tool != AgentTool::Pi {
+            write_header();
+        }
+        let access = {
+            let records = registry.records.lock().unwrap();
+            let mut r = records[&terminal].lock().unwrap();
+            r.summary.cwd = Some(directory.into());
+            r.pending_session_id = Some(key.clone());
+            r.restricted_identity = Some(RestrictedIdentity::new(&state, &scope, None));
+            r.session_access.clone()
+        };
+        let mut event = NativeIdentityEvent {
+            native_id: native.clone(),
+            cwd: Some(directory.into()),
+            source_path: file.to_str().map(str::to_owned),
+            source: Some("startup".into()),
+            activity: None,
+            input: None,
+        };
+        registry
+            .report_native_identity(&db, &terminal, &event)
+            .expect("startup");
+        assert!(registry
+            .verify_session_access(&terminal, &access)
+            .unwrap()
+            .session_id
+            .is_none());
+        assert!(db
+            .find_session_by_root_native_id(tool, &native)
+            .unwrap()
+            .is_none());
+        event.input = Some(NativeInput { id: Some(new_id()) });
+        let request = registry.native_ingest_request(&db, &terminal, &event);
+        assert!(matches!(
+            request,
+            Some(crate::commands::ingestion::IngestScope::ReconcileNative { .. })
+        ));
+        if tool == AgentTool::Pi {
+            assert!(db.get_session(&key).unwrap().is_none());
+            write_header();
+            registry.bind_pending(&db, Some(&terminal));
+        }
+        assert_eq!(
+            registry
+                .verify_session_access(&terminal, &access)
+                .unwrap()
+                .session_id
+                .as_ref(),
+            Some(&key),
+            "{tool:?}"
+        );
+        let row = db.get_session(&key).unwrap().unwrap();
+        assert_eq!(row.source_byte_offset, 0);
+        assert_eq!(row.source_path, file.to_str().unwrap());
+        assert!(row.title.is_none());
+        let (id, created) = db
+            .upsert_logical_session(
+                tool,
+                &native,
+                None,
+                Some("first prompt"),
+                Some(directory),
+                row.workspace_path_id.as_deref(),
+                None,
+                None,
+                None,
+                &row.source_kind,
+                &row.source_path,
+                &json!({}),
+            )
+            .unwrap();
+        assert!(!created);
+        assert_eq!(id, key);
+        assert_eq!(
+            db.get_session(&id).unwrap().unwrap().title.as_deref(),
+            Some("first prompt")
+        );
+        registry.close(&terminal).unwrap();
     }
 }

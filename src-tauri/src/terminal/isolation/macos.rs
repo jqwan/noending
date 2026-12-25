@@ -868,6 +868,16 @@ impl RestrictedIdentity {
         self.store.clone()
     }
 
+    pub(in crate::terminal) fn initial_admission(
+        &self,
+    ) -> Option<(TranscriptAdmission, native::Store)> {
+        let proof = self.admitted.as_ref()?;
+        if proof.resume_session.is_some() {
+            return None;
+        }
+        Some((proof.clone(), self.store.clone()?))
+    }
+
     pub(in crate::terminal) fn source(&self) -> Option<&Path> {
         self.admitted
             .as_ref()

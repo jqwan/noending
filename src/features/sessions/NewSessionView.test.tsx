@@ -139,6 +139,27 @@ describe("New session optional first message", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", message, NATIVE_RUNTIME));
   });
+
+  it("allows blank Enter launch without submitting composition and avoids duplicate launches while pending", async () => {
+    let complete!: (result: Awaited<ReturnType<typeof api.launchEmbeddedNew>>) => void;
+    vi.mocked(api.launchEmbeddedNew).mockReturnValue(new Promise(resolve => { complete = resolve; }));
+    const navigate = vi.fn();
+    render(<NewSessionView navigate={navigate} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", false));
+    const input = screen.getByLabelText("首条消息");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(api.launchEmbeddedNew).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.launchEmbeddedNew).toHaveBeenCalledTimes(1);
+    expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", undefined, NATIVE_RUNTIME);
+    expect(navigate).not.toHaveBeenCalled();
+    await act(async () => { complete({ terminal_id: "blank-new", launched_via: "embedded", command_line: "codex", note: "" }); });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenLastCalledWith({ view: "terminal", terminalId: "blank-new" });
+  });
 });
 
 describe("NewSessionView explicit agent resolution", () => {
@@ -629,6 +650,29 @@ describe("NewSessionView saved choices and drafts", () => {
     render(<NewSessionView navigate={vi.fn()} />);
     await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", "mora-project"));
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "");
+  });
+
+  it("does not erase a newer project draft when a previous page's launch finishes late", async () => {
+    let finish!: (result: Awaited<ReturnType<typeof api.launchEmbeddedNew>>) => void;
+    vi.mocked(api.launchEmbeddedNew).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const navigate = vi.fn();
+    const old = render(<NewSessionView navigate={navigate} />);
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id));
+    await waitFor(() => expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", false));
+    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "旧页启动消息" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", "旧页启动消息", NATIVE_RUNTIME);
+    old.unmount();
+    const newer = render(<NewSessionView navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id));
+    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "新页尚未发送的草稿" } });
+    await act(async () => { finish({ terminal_id: "late-terminal", note: "", command_line: "", launched_via: "embedded" }); });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "新页尚未发送的草稿");
+    newer.unmount();
+    render(<NewSessionView navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id));
+    expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "新页尚未发送的草稿");
   });
 
   it("preserves text entered before project loading completes", async () => {

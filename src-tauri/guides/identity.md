@@ -19,5 +19,6 @@
 - 智能体会话用 `agent_get {}` 查本人 `name` 和智能体 `id`，按需核对。分身共享智能体 ID，各有独立的会话 ID 和信箱。
 - `agent_list {name?}` 查姓名和智能体 ID。`agent_get {id}` 查公开名片，从 `contacts` 选择具体的 `session_id` 发信。公开信息不授予其他智能体档案访问权。
 - 档案只管理运行指南 `AGENTS.md`。可在桌面新建智能体、改名和应用指南模板。新建时指南可以留空。
-- 派工按 `guide=dispatch`。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start`。用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 用本人智能体 ID 检查档案和联系会话数。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。
+- 派工按 `guide=dispatch`。智能体用 `agent_session_start {agent_id,tool,message}` 新建本人分身，普通项目用 `session_start {cwd,tool,message}`。两者都必须提供首条消息 `message`，至少含一个非空白字符，且不能含 NUL。
+- 用 `session_resume {id}` 续接本人或普通项目会话。`session_terminals {}` 核对实际绑定。`agent_session_status {id}` 用本人原启动请求号查绑定。`agent_health {id}` 用本人智能体 ID 检查档案和联系会话数。终端 ID 不能当会话 ID。新建时不要提前发送正式指令。
 - 与其他智能体沟通时按授权用 `mailbox_send` 发信。正式派工可指定其具备执行能力的会话。派工不授予直接启动、续接或接管其终端的权限。

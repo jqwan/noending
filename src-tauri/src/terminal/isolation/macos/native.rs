@@ -58,6 +58,32 @@ fn validate_record(
 }
 
 impl Store {
+    pub(in crate::terminal) fn verify_initial(&self, proof: &TranscriptAdmission) -> Option<()> {
+        if !proof.source.is_file() || self.resume.is_some() {
+            return None;
+        }
+        let path = self.source(
+            proof.agent,
+            &self.root,
+            &proof.native_id,
+            &proof.source,
+            &proof.cwd,
+            false,
+        )?;
+        if path != proof.source {
+            return None;
+        }
+        if proof.agent == AgentTool::Antigravity {
+            let reported =
+                crate::adapters::antigravity::terminal_root_cwd(&self.root, &proof.native_id)
+                    .ok()??;
+            if Path::new(&reported).canonicalize().ok()? != proof.cwd {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     // None is reserved for older records which still need the private
     // launcher (e.g. relocated Pi cwd or an unpublished Codex page chain).
     pub(super) fn select(

@@ -935,7 +935,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         }
         ControlCommand::Start(options) => {
             let terminal_id = noending::storage::new_id();
-            if options.message.as_deref() == Some("disconnect fixture") {
+            if options.message == "disconnect fixture" {
                 submitted_tx.send(terminal_id.clone()).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
