@@ -571,7 +571,7 @@ fn reserve_launch(
             if n != 1 {
                 return Err(denied());
             }
-            Ok(())
+            record(c, &o.id, "dispatch_delivery")
         })?;
         return Ok(path);
     }
@@ -615,6 +615,7 @@ fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<
             "UPDATE dispatches SET issue=?2,reason=?2,updated_at=?3 WHERE id=?1",
             params![o.id, reason, now()],
         )?;
+        record(c, &o.id, "dispatch_issue")?;
         Ok(Some(true))
     })
 }
@@ -1795,36 +1796,55 @@ mod tests {
             availability::Fault::Auth,
             availability::Fault::Network,
         ] {
-            let (_dir, db, _) = dispatch::tests::fixture();
+            let (dir, db, _) = dispatch::tests::fixture();
+            let home =
+                NoEndingHome::new(dir.path().canonicalize().unwrap().to_str().unwrap(), None)
+                    .unwrap();
+            let project = home.root.join("project");
+            std::fs::create_dir(&project).unwrap();
+            crate::storage::workspace::insert_workspace_path_conn(
+                &db.write(),
+                project.to_str().unwrap(),
+                "p",
+            )
+            .unwrap();
             let first = send(&db, "i");
             let id = first["dispatch_id"].as_str().unwrap();
             let order = Order::load(&db.read(), id).unwrap();
             let key = "codex:provider-a:model-one";
+            let acknowledge = || {
+                let task =
+                    task_space::read(&db, Some("s"), "task_get", &json!({"task_id":"t"})).unwrap();
+                task_space::write(&db, Some("s"), "task_update", &json!({
+                    "task_id":"t","version":task["version"],"reviewed_through":task["activity_cursor"]
+                }), &new_id()).unwrap();
+            };
+            let pending = || {
+                task_space::read(
+                    &db,
+                    Some("s"),
+                    "task_list",
+                    &json!({"mine":true,"pending_changes":true}),
+                )
+                .unwrap()["items"][0]["id"]
+                    == "t"
+            };
+            acknowledge();
+            assert!(!pending());
             availability::record(&db.write(), key, fault).unwrap();
             assert_eq!(
                 wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
                 Some(true)
             );
-            db.write()
-                .execute(
-                    "UPDATE dispatches SET updated_at='unchanged' WHERE id=?1",
-                    [id],
-                )
-                .unwrap();
+            assert!(pending(), "cooldown is a new change for the lead");
+            acknowledge();
             let changes = db.write().total_changes();
             assert_eq!(
                 wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
                 Some(false)
             );
-            assert!(changes > 0);
             assert_eq!(db.write().total_changes(), changes);
-            assert_eq!(
-                db.read()
-                    .query_row("SELECT updated_at FROM dispatches WHERE id=?1", [id], |r| r
-                        .get::<_, String>(0))
-                    .unwrap(),
-                "unchanged"
-            );
+            assert!(!pending(), "unchanged cooldown must stay acknowledged");
             let next = send(&db, "j");
             let next = Order::load(&db.read(), next["dispatch_id"].as_str().unwrap()).unwrap();
             db.tx(|c| next.bind(c, "x", None, "codex:provider-b:model-two"))
@@ -1834,13 +1854,10 @@ mod tests {
                 wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
                 None
             );
+            acknowledge();
+            reserve_launch(&db, &home, &order, "codex", key).unwrap();
+            assert!(pending(), "resuming allocation clears the cooldown");
             availability::record(&db.write(), key, fault).unwrap();
-            db.write()
-                .execute(
-                    "UPDATE dispatches SET attempted_at='attempted',delivery='sending' WHERE id=?1",
-                    [id],
-                )
-                .unwrap();
             assert_eq!(
                 wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
                 None
