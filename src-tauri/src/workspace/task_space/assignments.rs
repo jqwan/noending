@@ -130,10 +130,9 @@ pub(super) fn append(c: &Connection, task: &str, lead: &str, a: &Value) -> Resul
     let (original, to): (String, String) = c
         .query_row(
             "SELECT d.message_id,d.target_session_id FROM dispatches d
-         JOIN dispatch_control k ON k.dispatch_id=d.id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id
          WHERE d.id=?1 AND d.task_id=?2 AND d.sender_session_id=?3 AND d.active=1
-           AND d.delivery='delivered' AND k.accepted_at IS NOT NULL AND i.status='active'
+           AND d.delivery='delivered' AND d.accepted_at IS NOT NULL AND i.status='active'
            AND NOT EXISTS(SELECT 1 FROM mailbox_messages WHERE reply_to=d.message_id
                           AND dispatch_late=0 AND feedback='review')",
             params![id, task, lead],

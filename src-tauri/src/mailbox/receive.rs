@@ -17,8 +17,8 @@ const MAX_BYTES: usize = 512 * 1024;
 // all pending letters. Do not suppress a later reminder after acceptance.
 pub(crate) fn pending(db: &Db, session: &str) -> Result<bool> {
     Ok(db.read().query_row("SELECT EXISTS(
-        SELECT 1 FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
-        WHERE d.target_session_id=?1 AND d.active=1 AND d.feedback='none' AND k.accepted_at IS NULL
+        SELECT 1 FROM dispatch_state d
+        WHERE d.target_session_id=?1 AND d.active=1 AND d.feedback='none' AND d.accepted_at IS NULL
         AND d.delivery IN ('queued','sending','delivered') AND julianday(d.attempted_at)>julianday('now','-60 seconds')
     )",[session],|r|r.get(0))?)
 }
@@ -140,9 +140,9 @@ pub(crate) fn receipt(c: &Connection, session: &str, id: &str) -> CliResult<Opti
 
 fn binding(c: &Connection, session: &str) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+        "SELECT EXISTS(SELECT 1 FROM dispatch_state d
              JOIN sessions s ON s.id=?1 JOIN workspace_paths p ON p.id=s.workspace_path_id
-             WHERE d.target_session_id='' AND d.active=1 AND d.delivery='sending' AND k.selection IS NOT NULL
+             WHERE d.target_session_id='' AND d.active=1 AND d.delivery='sending' AND d.selection IS NOT NULL
              AND julianday(d.attempted_at)>julianday('now','-90 seconds')
              AND d.tool=s.agent_tool AND d.project_id=p.project_id)",
         [session],
@@ -238,11 +238,10 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
     let mut stmt = c.prepare_cached(&format!(
         "SELECT {LETTER_COLUMNS}
         FROM mailbox_messages m LEFT JOIN dispatch_state d ON d.message_id=m.id
-        LEFT JOIN dispatch_control k ON k.dispatch_id=d.id
         WHERE m.recipient_session_id=?1 AND (
         (d.id IS NULL AND m.read_at IS NULL AND {REMINDABLE}) OR
         (m.reply_to IS NULL AND d.target_session_id=?1 AND d.active=1
-         AND d.attempted_at IS NOT NULL AND k.accepted_at IS NULL AND d.feedback='none'))
+         AND d.attempted_at IS NOT NULL AND d.accepted_at IS NULL AND d.feedback='none'))
         ORDER BY CASE WHEN m.sender_session_id='system' AND m.event_key LIKE 'recovery:%' THEN 0
         WHEN d.id IS NOT NULL THEN 1 ELSE 2 END,m.seq",
     ))?;
@@ -394,7 +393,7 @@ mod tests {
         assert!(db
             .read()
             .query_row(
-                "SELECT accepted_at IS NOT NULL FROM dispatch_control WHERE dispatch_id=?",
+                "SELECT accepted_at IS NOT NULL FROM dispatches WHERE id=?",
                 [&d.id],
                 |r| r.get::<_, bool>(0)
             )
@@ -405,8 +404,7 @@ mod tests {
         let (_dir, db, args) = fixture();
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
-        db.write().execute_batch("UPDATE dispatch_control SET selection='{}';
-        UPDATE dispatches SET target_session_id='', delivery='sending',attempted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 seconds')").unwrap();
+        db.write().execute_batch("UPDATE dispatches SET selection='{}',target_session_id='', delivery='sending',attempted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 seconds')").unwrap();
         let poll = |session: &str| db.tx(|c| collect(c, session, 120)).unwrap().value();
         assert_eq!(
             poll("x"),

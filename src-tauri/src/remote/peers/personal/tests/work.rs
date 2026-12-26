@@ -633,6 +633,21 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     );
     assert!(result["accepted_at"].is_string(), "{result}");
     assert_eq!(result["feedback"], "replied");
+    // Repeated progress frames must retain the same bound row and acceptance
+    // time, rather than generating writes just because control was inlined.
+    let state = || {
+        a.db.read().query_row(
+        "SELECT target_session_id,attempt,accepted_at,selection,issue,updated_at FROM dispatches WHERE message_id=?",
+        [mid], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<String>>(2)?,
+            r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).unwrap()
+    };
+    let bound = state();
+    assert_eq!(bound.1, 1);
+    assert!(bound.2.is_some() && bound.3.is_some());
+    a.work(&b);
+    a.work(&b);
+    assert_eq!(state(), bound);
+
     let reply = a.receive_work();
     assert!(reply["reply_to"].is_string());
     assert_eq!(reply["feedback"], "review");
@@ -686,9 +701,14 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
         )
         .unwrap();
     a.work(&b);
-    let (delivery,accepted):(String,bool) = a.db.read().query_row(
-        "SELECT delivery,k.accepted_at IS NOT NULL FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id WHERE d.message_id=?",
-        [&sent], |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let (delivery, accepted): (String, bool) =
+        a.db.read()
+            .query_row(
+                "SELECT delivery,d.accepted_at IS NOT NULL FROM dispatches d  WHERE d.message_id=?",
+                [&sent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
     assert_eq!(delivery, "queued");
     assert!(!accepted);
     assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);

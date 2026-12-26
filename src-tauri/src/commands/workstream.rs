@@ -231,10 +231,9 @@ pub fn session_task_work_for(db: &Db, session_id: &str) -> Result<Vec<SessionTas
                        WHEN i.blocked THEN '受阻'
                        WHEN d.feedback='superseded' THEN '待核实停止'
                        WHEN d.delivery='uncertain' THEN '送达待核实'
-                       WHEN dc.accepted_at IS NOT NULL THEN '已接单'
+                       WHEN d.accepted_at IS NOT NULL THEN '已接单'
                        ELSE '待接单' END,w.updated_at
            FROM dispatch_state d
-           JOIN dispatch_control dc ON dc.dispatch_id=d.id
            JOIN {} i ON i.id=d.item_id AND i.task_id=d.task_id AND i.status IN ('pending','active','review')
            JOIN workstreams w ON w.id=d.task_id
            WHERE d.target_session_id=?1 AND d.active=1 AND d.stop_verified=0
@@ -311,7 +310,7 @@ mod session_task_work_tests {
                  INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,feedback,reply_to,dispatch_late,created_at) VALUES
                    ('00000000-0000-4000-8000-000000000021','other','worker','需要帮助','blocked','00000000-0000-4000-8000-000000000011',0,'1'),
                    ('00000000-0000-4000-8000-000000000022','other','worker','已完成','review','00000000-0000-4000-8000-000000000012',0,'2');
-                 UPDATE dispatch_control SET accepted_at='1' WHERE dispatch_id IN ('run-dispatch','help-dispatch','review-dispatch');",
+                 UPDATE dispatches SET accepted_at='1' WHERE id IN ('run-dispatch','help-dispatch','review-dispatch');",
             )
             .unwrap();
 

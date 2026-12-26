@@ -29,17 +29,17 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     // A failed delivery retires its round, so active=1 alone would miss it.
     // A newer round or a committed reply wins.
     let mut stmt = c.prepare(
-        "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,k.issue,k.notified,
-                d.delivery='delivered' AND k.accepted_at IS NULL
+        "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,d.issue,d.notified,
+                d.delivery='delivered' AND d.accepted_at IS NULL
                   AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason
-         FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+         FROM dispatch_state d
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
          WHERE w.status='active' AND w.visibility='normal' AND d.task_id!=''
            AND i.status IN ('pending','active')
            AND d.feedback='none' AND d.stop_verified=0 AND d.delivery!='revoked'
            AND (d.active=1 OR d.delivery='failed')
-           AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(k.issue)!='')
+           AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(d.issue)!='')
            AND NOT EXISTS(SELECT 1 FROM dispatches n WHERE n.item_id=d.item_id AND n.round>d.round)
          ORDER BY d.sender_session_id,d.task_id,d.id",
     )?;
@@ -119,7 +119,7 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                     alert.notified.insert(key);
                 }
                 c.execute(
-                    "UPDATE dispatch_control SET notified=? WHERE dispatch_id=?",
+                    "UPDATE dispatches SET notified=? WHERE id=?",
                     params![serde_json::to_string(&alert.notified)?, alert.dispatch],
                 )?;
             }
@@ -148,7 +148,7 @@ mod tests {
         db.write().execute_batch(
             "UPDATE dispatches SET delivery='failed',active=0,proof='private' WHERE item_id='i';
              UPDATE dispatches SET delivery='uncertain',reason='private' WHERE item_id='j';
-             CREATE TRIGGER fail_receipt BEFORE UPDATE OF notified ON dispatch_control
+             CREATE TRIGGER fail_receipt BEFORE UPDATE OF notified ON dispatches
              BEGIN SELECT raise(ABORT,'test rollback'); END;",
         ).unwrap();
         assert!(sweep(&db).is_err());
@@ -207,7 +207,7 @@ mod tests {
         let count: i64 = db
             .read()
             .query_row(
-                "SELECT count(*) FROM dispatch_control k, json_each(k.notified) n WHERE n.value IN ('failed','uncertain')",
+                "SELECT count(*) FROM dispatches d, json_each(d.notified) n WHERE n.value IN ('failed','uncertain')",
                 [],
                 |r| r.get(0),
             )
@@ -224,9 +224,8 @@ mod tests {
         db.write()
             .execute_batch(
                 "UPDATE dispatches SET delivery='delivered',created_at=datetime('now','-1 day'),
-             confirmed_at=datetime('now','-4 minutes');
-             UPDATE dispatch_control SET accepted_at=datetime('now') WHERE dispatch_id IN
-             (SELECT id FROM dispatches WHERE item_id='j');",
+             confirmed_at=datetime('now','-4 minutes'),
+             accepted_at=CASE WHEN item_id='j' THEN datetime('now') END;",
             )
             .unwrap();
         assert!(!sweep(&db).unwrap());
@@ -252,7 +251,7 @@ mod tests {
         ] {
             db.write()
                 .execute(
-                    "UPDATE dispatch_control SET issue=? WHERE dispatch_id=?",
+                    "UPDATE dispatches SET issue=? WHERE id=?",
                     params![issue, accepted],
                 )
                 .unwrap();
@@ -278,7 +277,7 @@ mod tests {
         let (_dir, db, args) = fixture();
         order(&db, &args);
         db.write()
-            .execute("UPDATE dispatch_control SET issue='工具不可用'", [])
+            .execute("UPDATE dispatches SET issue='工具不可用'", [])
             .unwrap();
         for state in [
             "closure='superseded',active=0,delivery='uncertain'",
@@ -299,7 +298,7 @@ mod tests {
         assert!(!sweep(&db).unwrap());
         db.write()
             .execute_batch(
-                "UPDATE dispatch_control SET issue='进程退出';
+                "UPDATE dispatches SET issue='进程退出';
              UPDATE workstreams SET lead_session_id='s2';",
             )
             .unwrap();
@@ -329,7 +328,7 @@ mod tests {
             &json!({"task_id":task["task_id"],"assignments":[{"instruction":"check","item_id":task["items"][0]["item_id"],"session_id":"y"}]}), "assign").unwrap();
         let second = batch["assignments"][0]["dispatch_id"].as_str().unwrap();
         db.write()
-            .execute("UPDATE dispatch_control SET issue='private diagnostic'", [])
+            .execute("UPDATE dispatches SET issue='private diagnostic'", [])
             .unwrap();
         assert!(sweep(&db).unwrap());
         let arrivals = db.mailbox_arrivals(0).unwrap();

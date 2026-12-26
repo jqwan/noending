@@ -125,30 +125,7 @@ fn fresh_database_has_the_current_identity_and_valid_structure() {
             "updated_at",
         ]
     );
-    let controls = db
-        .read()
-        .prepare("SELECT name FROM pragma_table_info('dispatch_control') ORDER BY cid")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(
-        controls,
-        [
-            "dispatch_id",
-            "selection",
-            "attempt",
-            "accepted_at",
-            "issue",
-            "notified",
-            "terminal_id",
-            "model",
-            "last_progress",
-            "last_seq"
-        ]
-    );
-    for name in ["dispatch_replies", "dispatch_reconcile"] {
+    for name in ["dispatch_control", "dispatch_replies", "dispatch_reconcile"] {
         assert!(!object_exists(&db.read(), name));
     }
     for (table, column) in [

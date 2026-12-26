@@ -125,11 +125,10 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 执行轮次由 `dispatches.message_id` 关联工作信，进度按轮次保存当前值，求助和送验另有信件。派工表的 `closure` 记录结束或替换原因。跨设备信件在对端确认后才算送达，原执行会话是否停止仍须单独核实。
 
-`dispatch_control` 按轮次保存调度信息。
+派工调度信息与轮次保存在同一条 `dispatches` 记录中。本地任务派工记录保留任务关联 `task_id`。接收端的远程派工镜像记录不写本机 `task_id`。远端项目关联快照由 `task_peer_projects` 独立保存，远端暂时离线时任务仍可显示已关联项目。
 
 | 字段 | 用途 |
 |---|---|
-| `dispatch_id` | 关联唯一派工轮次 |
 | `selection` | 指定会话时为空，自动选择时保存运行工具、独立复核标记和系统计算的本轮排除范围。接收端用 `remote_task_id` 区分远程任务，本地直接使用任务 ID |
 | `attempt` | 同一轮内的分配次数，只有明确未发出时才可再试一次 |
 | `accepted_at` | 首次核验接单时间 |

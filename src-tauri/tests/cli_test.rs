@@ -114,24 +114,17 @@ fn schema_rehearsal_neither_opens_a_home_nor_uses_terminal_rpc() {
     assert!(addition["data"]["without_table"].is_string());
     assert_ne!(addition["data"]["without_table"], data["catalog"]);
     assert_eq!(addition["data"]["result"], data["catalog"]);
-    let combined = run(&["retire-session-summaries", "add-table:ideas"]);
-    assert_eq!(combined["ok"], true);
-    assert_eq!(combined["data"]["result"], data["catalog"]);
-    assert_ne!(
-        combined["data"]["before_retirement"],
-        run(&["retire-session-summaries"])["data"]["before_retirement"]
-    );
+    let merged = run(&["merge-dispatch"]);
+    assert_eq!(merged["ok"], true, "{merged}");
+    assert_eq!(merged["data"]["result"], data["catalog"]);
+    assert!(merged["data"]["before_merge"].is_string());
+    assert_ne!(merged["data"]["before_merge"], data["catalog"]);
     assert_eq!(run(&[]), first);
     for args in [
         &["--home", "unused"][..],
         &["add-table:ideas; DROP TABLE settings"],
         &["add-table:missing_table"],
-        &["retire-session-summaries", "add-table:settings"],
-        &[
-            "retire-session-summaries",
-            "add-table:ideas",
-            "settings ADD COLUMN extra",
-        ],
+        &["merge-dispatch", "add-table:ideas"],
         &["add-table:search_index"],
         &["add-table:search_index_data"],
         &["add-table:session_schedules"],

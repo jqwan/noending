@@ -13,19 +13,11 @@ struct Plan {
     alter: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     add_table: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    retire: Option<Retirement>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    merge_dispatch: bool,
 }
 
-#[derive(Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Retirement {
-    SessionSummaries,
-    ItemText,
-}
-
-mod item_letters;
-mod retire_summaries;
+mod merge_dispatch;
 
 fn catalog(conn: &Connection) -> Result<String> {
     let mut hash = Sha256::new();
@@ -90,30 +82,10 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
     // here, in memory, then execute the very same CREATE used during trial.
     let mut previous = None;
     let without_table = match clauses {
-        [clause] if clause == "retire-item-text" => {
-            item_letters::predecessor(&tx)?;
+        [clause] if clause == "merge-dispatch" => {
+            merge_dispatch::predecessor(&tx)?;
             previous = Some(catalog(&tx)?);
-            item_letters::apply(&tx)?;
-            None
-        }
-        [clause, rest @ ..] if clause == "retire-session-summaries" => {
-            // Only on this empty, throwaway database. Some installations skipped
-            // the build that introduced the library.
-            let ideas = match rest {
-                [] => None,
-                [add] if add == "add-table:ideas" => {
-                    let ddl = table_ddl(&tx, "ideas")?;
-                    tx.execute("DROP TABLE ideas", [])?;
-                    Some(ddl)
-                }
-                _ => return Err(other("移除会话摘要仅可同时补建想法表")),
-            };
-            retire_summaries::predecessor(&tx)?;
-            previous = Some(catalog(&tx)?);
-            if let Some(ddl) = ideas {
-                tx.execute(&ddl, [])?;
-            }
-            retire_summaries::apply(&tx)?;
+            merge_dispatch::apply(&tx)?;
             None
         }
         [clause] if clause.starts_with("add-table:") => {
@@ -148,7 +120,7 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
         report["without_table"] = source.into();
     }
     if let Some(source) = previous {
-        report["before_retirement"] = source.into();
+        report["before_merge"] = source.into();
     }
     Ok(report)
 }
@@ -164,17 +136,12 @@ pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) 
 
     let expected = Connection::open_in_memory()?;
     create(&expected)?;
-    match (&plan.retire, &plan.add_table, plan.alter.as_slice()) {
-        (Some(Retirement::ItemText), None, []) => item_letters::apply(tx)?,
-        (Some(Retirement::SessionSummaries), None, []) => retire_summaries::apply(tx)?,
-        (Some(Retirement::SessionSummaries), Some(name), []) if name == "ideas" => {
-            tx.execute(&table_ddl(&expected, "ideas")?, [])?;
-            retire_summaries::apply(tx)?;
-        }
-        (None, Some(name), []) => {
+    match (plan.merge_dispatch, &plan.add_table, plan.alter.as_slice()) {
+        (true, None, []) => merge_dispatch::apply(tx)?,
+        (false, Some(name), []) => {
             tx.execute(&table_ddl(&expected, name)?, [])?;
         }
-        (None, None, [_, ..]) => alter(tx, &plan.alter)?,
+        (false, None, [_, ..]) => alter(tx, &plan.alter)?,
         _ => return Err(other("每次仅可执行一种已演练的非空开发转换")),
     }
     if catalog(tx)? != catalog(&expected)? {

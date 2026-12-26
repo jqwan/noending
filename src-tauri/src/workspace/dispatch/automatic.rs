@@ -71,10 +71,9 @@ fn validate(c: &Connection, task: &str, item: &str, lead: &str) -> Result<()> {
 fn participants(c: &Connection, task: &str, project: &str) -> Result<BTreeSet<String>> {
     let mut q = c.prepare(
         "SELECT DISTINCT d.target_session_id FROM dispatches d
-         JOIN dispatch_control k ON k.dispatch_id=d.id
          WHERE d.task_id=? AND d.target_session_id!=''
-           AND (k.accepted_at IS NOT NULL OR d.review_reply_id IS NOT NULL)
-           AND coalesce(json_extract(k.selection,'$.independent_review'),0)=0
+           AND (d.accepted_at IS NOT NULL OR d.review_reply_id IS NOT NULL)
+           AND coalesce(json_extract(d.selection,'$.independent_review'),0)=0
            AND NOT EXISTS (SELECT 1 FROM dispatches prev WHERE prev.item_id=d.item_id
              AND prev.round=d.round-1 AND prev.approved=0 AND prev.target_session_id=d.target_session_id)"
     )?;
@@ -166,9 +165,9 @@ struct Order {
 }
 impl Order {
     fn load(c: &Connection, id: &str) -> Result<Self> {
-        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.exclusion_scope,k.selection,d.message_id
- FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
- WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND k.selection IS NOT NULL AND d.project_id NOT LIKE 'peer:%'",
+        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.exclusion_scope,d.selection,d.message_id
+ FROM dispatch_state d
+ WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND d.selection IS NOT NULL AND d.project_id NOT LIKE 'peer:%'",
  [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
@@ -278,12 +277,12 @@ impl Order {
             return Err(denied());
         }
         let n=c.execute("UPDATE dispatches SET target_session_id=?2,tool=?3,native_id=?4,path_id=?5,updated_at=?6,reason='',
- delivery='queued'
+ delivery='queued',terminal_id=?7,model=?9,issue=''
  WHERE id=?1 AND active=1 AND target_session_id='' AND message_id=?8
  AND ((?7 IS NULL AND attempted_at IS NULL AND delivery='queued') OR
- (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND (SELECT terminal_id FROM dispatch_control WHERE dispatch_id=?1)=?7))
+ (?7 IS NOT NULL AND delivery='sending' AND tool=?3 AND path_id=?5 AND terminal_id=?7))
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=?2)",
- params![self.id,session,tool,row.root_native_session_id,path,now(),terminal,self.mid])?;
+ params![self.id,session,tool,row.root_native_session_id,path,now(),terminal,self.mid,model])?;
         if n != 1 {
             return Err(denied());
         }
@@ -296,10 +295,6 @@ impl Order {
         {
             return Err(denied());
         }
-        c.execute(
-            "UPDATE dispatch_control SET terminal_id=?2,model=?3,issue='' WHERE dispatch_id=?1",
-            params![self.id, terminal, model],
-        )?;
         record(c, &self.id, "dispatch_bound")
     }
 }
@@ -519,18 +514,14 @@ fn reserve_launch(
             }
             let n = c.execute(
                 "UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,
-                 tool=?3,path_id=?4,reason='等待启动及身份绑定'
+                 tool=?3,path_id=?4,model=?6,reason='等待启动及身份绑定'
                  WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
                  AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",
-                params![o.id, now(), tool, path.id, path.canonical_path],
+                params![o.id, now(), tool, path.id, path.canonical_path, key],
             )?;
             if n != 1 {
                 return Err(denied());
             }
-            c.execute(
-                "UPDATE dispatch_control SET model=?2 WHERE dispatch_id=?1",
-                params![o.id, key],
-            )?;
             Ok(())
         })?;
         return Ok(path);
@@ -590,8 +581,8 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         Ok(launch) => {
             let id = launch.terminal_id.ok_or_else(|| other("无法确认启动"))?;
             db.write().execute(
-                "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1 AND terminal_id IS NULL
-                 AND EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND target_session_id='' AND delivery='sending')",
+                "UPDATE dispatches SET terminal_id=?2 WHERE id=?1 AND terminal_id IS NULL
+                 AND active=1 AND target_session_id='' AND delivery='sending'",
                 params![o.id, id],
             )?;
             Ok(())
@@ -626,13 +617,13 @@ enum Failure {
 
 fn reject(c: &Connection, id: &str, failure: Failure, unbound: bool) -> Result<()> {
     let row = c.query_row(
-        "SELECT d.exclusion_scope,k.attempt,d.target_session_id,d.message_id,
-                k.selection IS NOT NULL,d.resumed
-         FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
-         WHERE d.id=?1 AND d.active=1 AND k.accepted_at IS NULL AND d.feedback='none'
+        "SELECT d.exclusion_scope,d.attempt,d.target_session_id,d.message_id,
+                d.selection IS NOT NULL,d.resumed
+         FROM dispatch_state d
+         WHERE d.id=?1 AND d.active=1 AND d.accepted_at IS NULL AND d.feedback='none'
            AND d.project_id NOT LIKE 'peer:%' AND (
              (d.delivery='queued' AND d.attempted_at IS NULL)
-             OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.terminal_id IS NULL))",
+             OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND d.terminal_id IS NULL))",
         params![id,unbound], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?,
             r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,bool>(4)?, r.get::<_,bool>(5)?))
     ).optional()?;
@@ -654,10 +645,11 @@ fn reject(c: &Connection, id: &str, failure: Failure, unbound: bool) -> Result<(
         if !to.is_empty() {
             c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",params![mid,to])?;
         }
-        c.execute("UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次' WHERE id=?1",params![id,now()])?;
         c.execute(
-            "UPDATE dispatch_control SET attempt=2,issue='',terminal_id=NULL WHERE dispatch_id=?",
-            [id],
+            "UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',
+             delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次',
+             attempt=2,issue='',terminal_id=NULL WHERE id=?1",
+            params![id, now()],
         )?;
         record(c, id, "dispatch_retry")
     } else {
@@ -667,11 +659,7 @@ fn reject(c: &Connection, id: &str, failure: Failure, unbound: bool) -> Result<(
 
 fn fail(c: &Connection, id: &str, reason: &str) -> Result<()> {
     c.execute(
-        "UPDATE dispatch_control SET issue=?2 WHERE dispatch_id=?1",
-        params![id, reason],
-    )?;
-    c.execute(
-        "UPDATE dispatches SET active=0,delivery='failed',reason=?2,updated_at=?3 WHERE id=?1",
+        "UPDATE dispatches SET active=0,delivery='failed',issue=?2,reason=?2,updated_at=?3 WHERE id=?1",
         params![id, reason, now()],
     )?;
     record(c, id, "dispatch_delivery")
@@ -708,10 +696,10 @@ pub(crate) fn launch_failed(db: &Db, id: &str, e: &crate::error::AppError) -> Re
 pub(crate) fn stopped_unsubmitted(db: &Db, id: &str, session: &str) -> Result<bool> {
     db.tx(|c| {
         let pending: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+            "SELECT EXISTS(SELECT 1 FROM dispatches d
              WHERE d.id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.delivery='queued'
-               AND d.attempted_at IS NULL AND d.resumed=1 AND k.selection IS NOT NULL
-               AND k.accepted_at IS NULL)",
+               AND d.attempted_at IS NULL AND d.resumed=1 AND d.selection IS NOT NULL
+               AND d.accepted_at IS NULL)",
             params![id, session],
             |r| r.get(0),
         )?;
@@ -738,8 +726,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
     let terminals = registry.list();
     let ids = {
         let c = db.read();
-        let mut stmt=c.prepare("SELECT d.id,k.terminal_id,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE k.selection IS NOT NULL AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
+        let mut stmt=c.prepare("SELECT d.id,d.terminal_id,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d
+ WHERE d.selection IS NOT NULL AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND (d.delivery='sending' OR (d.delivery='queued' AND d.attempted_at IS NULL))
  ORDER BY d.delivery DESC,d.updated_at,d.rowid LIMIT 32")?;
@@ -772,10 +760,13 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
             }
             if current.is_some_and(|t| !t.live && t.session_id.is_none()) {
                 // A stopped, never-bound process had no recipient row.
-                db.tx(|c|{
-                    c.execute("UPDATE dispatch_control SET terminal_id=NULL WHERE dispatch_id=?1 AND terminal_id=?2
-                        AND EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND target_session_id='' AND delivery='sending')",params![id,tid])?;
-                    reject(c,&id,Failure::Worker("新建会话失败，未绑定接收方"),true)
+                db.tx(|c| {
+                    c.execute(
+                        "UPDATE dispatches SET terminal_id=NULL WHERE id=?1 AND terminal_id=?2
+                        AND active=1 AND target_session_id='' AND delivery='sending'",
+                        params![id, tid],
+                    )?;
+                    reject(c, &id, Failure::Worker("新建会话失败，未绑定接收方"), true)
                 })?;
                 changed = true;
             } else if expired || current.is_some_and(|t| !t.live) {
@@ -848,18 +839,22 @@ pub(crate) fn acknowledge_in(c: &Connection, session: &str, mid: &str) -> Result
     if !super::actionable(c, session, mid)? {
         return Ok(false);
     }
-    let id: String = c.query_row("SELECT id FROM dispatches WHERE message_id=?", [mid], |r| {
-        r.get(0)
-    })?;
-    let at = now();
-    let changed = c.execute("UPDATE dispatch_control SET accepted_at=?2,last_progress=?2,issue='' WHERE dispatch_id=?1 AND accepted_at IS NULL",params![id,at])?;
-    if changed != 0 {
-        c.execute("UPDATE dispatches SET delivery='delivered',updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信' WHERE id=?1",params![id,at])?;
-        c.execute(
-            "DELETE FROM dispatch_exclusions WHERE scope='' AND kind='session' AND subject=?1
-            AND EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=?2 AND selection IS NULL)",
-            params![session, id],
-        )?;
+    let accepted = c
+        .query_row(
+            "UPDATE dispatches SET accepted_at=?2,last_progress=?2,issue='',delivery='delivered',
+         updated_at=?2,confirmed_at=coalesce(confirmed_at,?2),reason='',proof='收件会话已核验原信'
+         WHERE message_id=?1 AND accepted_at IS NULL RETURNING id,selection IS NULL",
+            params![mid, now()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((id, named)) = accepted {
+        if named {
+            c.execute(
+                "DELETE FROM dispatch_exclusions WHERE scope='' AND kind='session' AND subject=?",
+                [session],
+            )?;
+        }
         record(c, &id, "dispatch_accepted")?;
     }
     Ok(true)
@@ -1012,10 +1007,7 @@ mod tests {
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,cwd,source_kind,source_path)
             SELECT 'fresh','codex','fresh',workspace_path_id,'/wrong','test','/new' FROM sessions WHERE id='s'",[]).unwrap();
         db.write()
-            .execute(
-                "UPDATE dispatch_control SET terminal_id='mock' WHERE dispatch_id=?",
-                [id],
-            )
+            .execute("UPDATE dispatches SET terminal_id='mock' WHERE id=?", [id])
             .unwrap();
         let bind = |terminal| db.tx(|c| o.bind(c, "fresh", Some(terminal), "codex:test"));
         assert!(bind("mock").is_err());
@@ -1618,10 +1610,14 @@ mod tests {
         assert!(!stopped_unsubmitted(&db, &d.id, "y").unwrap());
         assert!(stopped_unsubmitted(&db, &d.id, "x").unwrap());
         assert!(!stopped_unsubmitted(&db, &d.id, "x").unwrap());
-        let (target, attempt): (String, i64) = db.read().query_row(
-            "SELECT d.target_session_id,k.attempt FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.id=?",
-            [&d.id], |r| Ok((r.get(0)?,r.get(1)?)),
-        ).unwrap();
+        let (target, attempt): (String, i64) = db
+            .read()
+            .query_row(
+                "SELECT d.target_session_id,d.attempt FROM dispatches d WHERE d.id=?",
+                [&d.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
         assert_eq!((target, attempt), (String::new(), 2));
         assert!(blocked(&db.read(), "session", "x").unwrap());
     }
@@ -1639,7 +1635,7 @@ mod tests {
         let stamp = || {
             db.read()
                 .query_row(
-                    "SELECT accepted_at FROM dispatch_control WHERE dispatch_id=?",
+                    "SELECT accepted_at FROM dispatches WHERE id=?",
                     [&d.id],
                     |r| r.get::<_, Option<String>>(0),
                 )
@@ -1674,7 +1670,7 @@ mod tests {
         let (_dir, db, _) = dispatch::tests::fixture();
         let o = send(&db, "i");
         let id = o["dispatch_id"].as_str().unwrap();
-        db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET terminal_id='a'").unwrap();
+        db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending',terminal_id='a'").unwrap();
         let order = Order::load(&db.read(), id).unwrap();
         assert!(db
             .tx(|c| order.bind(c, "x", Some("b"), "codex:test"))

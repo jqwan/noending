@@ -86,8 +86,8 @@ fn report_status(
 ) -> crate::error::Result<Option<(String, String)>> {
     let c = db.read();
     let row = c.query_row(
-        "SELECT d.sender_session_id, d.active, d.approved, i.status, k.accepted_at IS NOT NULL, d.closure
-         FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
+        "SELECT d.sender_session_id, d.active, d.approved, i.status, d.accepted_at IS NOT NULL, d.closure
+         FROM dispatches d
          LEFT JOIN task_items i ON i.id=d.item_id WHERE d.id=? AND d.target_session_id=?",
          params![id,session],
          |r| Ok((

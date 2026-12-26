@@ -42,37 +42,24 @@ CREATE TABLE IF NOT EXISTS dispatches (
  stop_verified INTEGER GENERATED ALWAYS AS (review_reply_id IS NOT NULL OR verified_stop!='') VIRTUAL,
  reason TEXT NOT NULL DEFAULT '', proof TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0,
+ attempted_at TEXT, confirmed_at TEXT, resumed INTEGER NOT NULL DEFAULT 0, selection TEXT
+ CHECK(selection IS NULL OR json_type(selection)='object'), attempt INTEGER NOT NULL DEFAULT 1
+ CHECK(attempt IN (1,2)), accepted_at TEXT, issue TEXT NOT NULL DEFAULT '', notified TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_type(notified)='array'), terminal_id TEXT, model TEXT NOT NULL DEFAULT '', last_progress TEXT, last_seq INTEGER NOT NULL DEFAULT -1,
  CHECK((task_id IS NOT NULL AND item_id IS NOT NULL) OR
        (task_id IS NULL AND item_id IS NULL AND sender_session_id LIKE 'peer:%')),
  CHECK(accepted_revision IS NULL OR (review_reply_id IS NOT NULL AND typeof(accepted_revision)='integer' AND accepted_revision>0)),
  CHECK(review_reply_id IS NULL OR (task_id IS NOT NULL AND active=0 AND closure IS 'ended' AND delivery='delivered')),
  UNIQUE(item_id,round)
 );
-CREATE TABLE IF NOT EXISTS dispatch_control (
- dispatch_id TEXT PRIMARY KEY REFERENCES dispatches(id) ON DELETE CASCADE,
- selection TEXT CHECK(selection IS NULL OR json_type(selection)='object'),
- attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt IN (1,2)),
- accepted_at TEXT, issue TEXT NOT NULL DEFAULT '', notified TEXT NOT NULL DEFAULT '[]' CHECK(json_type(notified)='array'),
- terminal_id TEXT, model TEXT NOT NULL DEFAULT '',
- last_progress TEXT,last_seq INTEGER NOT NULL DEFAULT -1
-);
-CREATE TRIGGER IF NOT EXISTS dispatch_control_init AFTER INSERT ON dispatches BEGIN
- INSERT INTO dispatch_control(dispatch_id) VALUES(new.id);
-END;
--- A withdrawal alone is not proof of a stop. Keep the selection (including
--- peer exclusion scope), attempt, acceptance and diagnostics for history.
-CREATE TRIGGER IF NOT EXISTS dispatch_control_retire AFTER UPDATE OF active,verified_stop,review_reply_id ON dispatches
- WHEN new.active=0 AND new.stop_verified=1 AND (old.active=1 OR old.stop_verified=0) BEGIN
- UPDATE dispatch_control SET notified='[]',terminal_id=NULL,model='',last_progress=NULL,last_seq=-1
- WHERE dispatch_id=new.id;
-END;
--- A cold launch can return its terminal ID after the verdict committed.
-CREATE TRIGGER IF NOT EXISTS dispatch_late_terminal AFTER UPDATE OF terminal_id ON dispatch_control
- WHEN new.terminal_id IS NOT NULL AND EXISTS(
-   SELECT 1 FROM dispatches WHERE id=new.dispatch_id AND active=0 AND stop_verified=1
- ) BEGIN
- UPDATE dispatch_control SET terminal_id=NULL WHERE dispatch_id=new.dispatch_id;
+-- Retain the selection, attempts and acceptance history. A verified stop
+-- releases live state even if a cold launch reports its terminal ID late.
+CREATE TRIGGER IF NOT EXISTS dispatch_release_runtime
+ AFTER UPDATE OF active,verified_stop,review_reply_id,terminal_id ON dispatches
+ WHEN new.active=0 AND new.stop_verified=1 AND
+ (old.active=1 OR old.stop_verified=0 OR new.terminal_id IS NOT NULL) BEGIN
+ UPDATE dispatches SET notified='[]',terminal_id=NULL,model='',last_progress=NULL,last_seq=-1
+ WHERE id=new.id;
 END;
 CREATE TABLE IF NOT EXISTS dispatch_exclusions (
  scope TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('session','model','tool')),
@@ -150,8 +137,7 @@ END;
 -- reply to this exact letter, received while the round was still open.
 CREATE VIEW IF NOT EXISTS dispatch_state AS
  SELECT d.*,
-   coalesce(d.task_id, (SELECT 'peer:'||d.workspace_id||':'||json_extract(k.selection,'$.remote_task_id')
-      FROM dispatch_control k WHERE k.dispatch_id=d.id), '') AS exclusion_scope,
+   coalesce(d.task_id, 'peer:'||d.workspace_id||':'||json_extract(d.selection,'$.remote_task_id'), '') AS exclusion_scope,
    CASE
    -- A withdrawal and its reply receipt may arrive in the same sync, in
    -- either order. Neither receipt alone proves the worker has stopped.
@@ -174,7 +160,7 @@ CREATE TRIGGER IF NOT EXISTS dispatch_detach_session BEFORE DELETE ON sessions B
 END;
 CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON dispatches
  WHEN new.delivery IN ('failed','revoked') AND new.attempted_at IS NULL AND new.confirmed_at IS NULL
- AND NOT EXISTS(SELECT 1 FROM dispatch_control WHERE dispatch_id=new.id AND accepted_at IS NOT NULL)
+ AND new.accepted_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM mailbox_messages WHERE reply_to=new.message_id AND dispatch_late IS NOT NULL)
  BEGIN
  UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=new.message_id AND recipient_session_id=new.target_session_id
@@ -488,15 +474,10 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let recipient = (auto.is_none() && !to.starts_with("peer:")).then_some(to);
     let header = subject(&task_title, &item_title);
     insert_instruction(tx, &mid, recipient, session, input, None, Some(&header))?;
-    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13)",
- params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path])?;
-    if let Some(selection) = selection {
-        tx.execute(
-            "UPDATE dispatch_control SET selection=?2 WHERE dispatch_id=?1",
-            params![id, selection.encode()?],
-        )?;
-    }
+    let selection = selection.map(|s| s.encode()).transpose()?;
+    tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id,selection)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13,?14)",
+ params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path,selection])?;
     Ok(
         json!({"automatic":auto.is_some(),"dispatch_id":id,"item_id":item,"message_id":mid,"round":round,"target_session_id":to,"delivery":"queued","feedback":"none","active":true}),
     )
@@ -509,10 +490,10 @@ pub(super) fn exclude_unaccepted_stop(c: &Connection, id: &str) -> Result<()> {
     c.execute(
         "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject,expires)
          SELECT '','session',d.target_session_id,unixepoch()+86400
-         FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id
-         WHERE d.id=?1 AND d.active=0 AND d.stop_verified=1 AND k.accepted_at IS NULL
+         FROM dispatches d
+         WHERE d.id=?1 AND d.active=0 AND d.stop_verified=1 AND d.accepted_at IS NULL
            AND d.target_session_id!='' AND d.target_session_id NOT LIKE 'peer:%'
-           AND (d.delivery IN ('sending','uncertain','failed') OR k.issue!='')
+           AND (d.delivery IN ('sending','uncertain','failed') OR d.issue!='')
            AND NOT EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.reply_to=d.message_id AND m.dispatch_late=0)",
         [id],
     )?;
@@ -550,8 +531,8 @@ pub(crate) struct ResumeWork<'a> {
 // Inspect without consuming. A busy destination must not starve another target.
 pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
     let c = db.read();
-    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed,k.selection IS NOT NULL
- FROM dispatches d LEFT JOIN dispatch_control k ON k.dispatch_id=d.id
+    let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed,d.selection IS NOT NULL
+ FROM dispatches d
  WHERE d.active=1 AND d.target_session_id!='' AND d.target_session_id NOT LIKE 'peer:%'
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND d.delivery='queued' AND d.attempted_at IS NULL
@@ -578,28 +559,20 @@ pub(crate) fn next(db: &Db) -> Result<Option<Delivery>> {
     Ok(pending(db)?.into_iter().next())
 }
 
-fn check_selection(c: &Connection, message: &str, session: &str) -> Result<()> {
-    let (automatic,task,project):(bool,Option<String>,String)=c.query_row(
-        "SELECT k.selection IS NOT NULL,d.task_id,d.project_id FROM dispatches d JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?",
-        [message],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    if automatic {
-        automatic::check_bound_session(c, task.as_deref(), &project, session)?;
-    }
-    Ok(())
-}
-
 fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
     if d.instruction != prompt() {
         return Err(other("invalid_state: 工作指令已变化"));
     }
-    let (task,item,sender,workspace,project,path):(String,String,String,String,String,String)=c.query_row(
- "SELECT coalesce(task_id,''),coalesce(item_id,''),sender_session_id,workspace_id,project_id,path_id FROM dispatches
+    let (task,item,sender,workspace,project,path,automatic):(Option<String>,String,String,String,String,String,bool)=c.query_row(
+ "SELECT task_id,coalesce(item_id,''),sender_session_id,workspace_id,project_id,path_id,selection IS NOT NULL FROM dispatches
  WHERE id=?1 AND message_id=?2 AND target_session_id=?3 AND active=1
  AND ((?4 AND delivery='sending' AND attempted_at IS NOT NULL) OR (NOT ?4 AND delivery='queued' AND attempted_at IS NULL))
  AND EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.id=?2 AND m.recipient_session_id=?3 AND m.reply_to IS NULL AND m.sender_session_id=dispatches.sender_session_id)",
- params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
-    check_selection(c, &d.message_id, &d.target_session_id)?;
-    if task.is_empty() {
+ params![d.id,d.message_id,d.target_session_id,sending],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?.ok_or_else(||other("permission_denied: 原信或关联已失效"))?;
+    if automatic {
+        automatic::check_bound_session(c, task.as_deref(), &project, &d.target_session_id)?;
+    }
+    let Some(task) = task else {
         return inbound(
             c,
             &workspace,
@@ -609,7 +582,7 @@ fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
             &d.native_id,
             &path,
         );
-    }
+    };
     if !super::task_space::can_manage_task_conn(c, &sender, &task)? {
         return Err(other("permission_denied: 负责人已变化"));
     }
@@ -693,18 +666,14 @@ pub(crate) fn await_readiness(db: &Db, id: &str) -> Result<bool> {
 }
 
 pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
-    if c.query_row(
-        "SELECT task_id IS NULL FROM dispatches WHERE id=?",
-        [id],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Ok(());
-    }
-    let (task, item): (String, String) = c.query_row(
+    let (task, item): (Option<String>, Option<String>) = c.query_row(
         "SELECT task_id,item_id FROM dispatches WHERE id=?",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let (Some(task), Some(item)) = (task, item) else {
+        return Ok(());
+    };
     // A verified reply may arrive before a peer's acceptance receipt.
     // Do not advance unaccepted deliveries, superseded rounds or closed items.
     if matches!(
@@ -714,11 +683,11 @@ pub(super) fn record(c: &Connection, id: &str, kind: &str) -> Result<()> {
         c.execute(
             "UPDATE task_items SET status='active',revision=revision+1,updated_at=?1
              WHERE task_id=?2 AND id=?3 AND status='pending' AND EXISTS(
-                SELECT 1 FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+                SELECT 1 FROM dispatch_state d
                 JOIN workstreams w ON w.id=d.task_id
                 WHERE d.id=?4 AND d.active=1 AND w.status='active' AND w.visibility='normal'
                   AND w.lead_session_id=d.sender_session_id
-                  AND (k.accepted_at IS NOT NULL OR d.feedback='replied'))",
+                  AND (d.accepted_at IS NOT NULL OR d.feedback='replied'))",
             params![now(), task, item, id],
         )?;
     }
@@ -869,22 +838,22 @@ pub(super) fn valid_instruction(
     follow_up: bool,
 ) -> Result<bool> {
     let round=c.query_row(
-        "SELECT coalesce(d.task_id,''),coalesce(d.item_id,''),d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id
+        "SELECT d.task_id,coalesce(d.item_id,''),d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id,d.selection IS NOT NULL
          FROM dispatch_state d JOIN mailbox_messages m ON m.id=d.message_id
          WHERE d.message_id=?1 AND d.target_session_id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL
          AND d.delivery IN ('sending','queued','uncertain','delivered') AND (d.feedback='none' OR (?3 AND d.feedback='replied'))
          AND m.reply_to IS NULL AND m.recipient_session_id=?2 AND m.sender_session_id=d.sender_session_id",
-         params![message,session,follow_up], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
-            (r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?)))).optional()?;
-    let Some((task, item, sender, workspace, dest)) = round else {
+         params![message,session,follow_up], |r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
+            (r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?),r.get::<_,bool>(8)?))).optional()?;
+    let Some((task, item, sender, workspace, dest, automatic)) = round else {
         return Ok(false);
     };
-    if check_selection(c, message, session).is_err() {
+    if automatic && automatic::check_bound_session(c, task.as_deref(), &dest.0, session).is_err() {
         return Ok(false);
     }
-    if task.is_empty() {
+    let Some(task) = task else {
         return Ok(inbound(c, &workspace, session, &dest.0, &dest.1, &dest.2, &dest.3).is_ok());
-    }
+    };
     Ok(super::task_space::can_manage_task_conn(c, &sender, &task)?
         && target(c, &task, &item, &sender, session, &workspace)
             .is_ok_and(|current| current == dest))

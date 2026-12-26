@@ -43,9 +43,17 @@ fn valid_text(s: &str) -> bool {
 }
 
 fn eligible(c: &Connection, id: &str, target: &str) -> Result<bool> {
-    let Some((mid, actual)) = c.query_row("SELECT d.message_id,d.target_session_id FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
-        WHERE d.id=? AND d.active=1 AND k.accepted_at IS NOT NULL",
-        [id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? else { return Ok(false) };
+    let Some((mid, actual)) = c
+        .query_row(
+            "SELECT d.message_id,d.target_session_id FROM dispatch_state d
+        WHERE d.id=? AND d.active=1 AND d.accepted_at IS NOT NULL",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
     if actual != target {
         return Ok(false);
     }

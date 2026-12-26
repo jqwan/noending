@@ -314,9 +314,8 @@ pub(super) fn current_round(c: &Connection, link: &str, id: &str) -> Result<bool
     Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dispatches d
         JOIN workstreams w ON w.id=d.task_id JOIN task_items i ON i.id=d.item_id
-        JOIN dispatch_control k ON k.dispatch_id=d.id
         WHERE d.message_id=?1 AND d.active=1 AND d.project_id LIKE ?2 AND d.attempted_at IS NOT NULL
-        AND (k.selection IS NULL OR EXISTS(SELECT 1 FROM task_peer_projects p
+        AND (d.selection IS NULL OR EXISTS(SELECT 1 FROM task_peer_projects p
             WHERE p.workstream_id=w.id AND p.project_id=d.project_id))
         AND d.proof!='peer_conflict' AND d.delivery IN ('sending','queued','delivered','uncertain')
         AND w.lead_session_id=d.sender_session_id AND w.status='active' AND w.visibility='normal'

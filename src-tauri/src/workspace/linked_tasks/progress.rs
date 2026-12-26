@@ -20,12 +20,12 @@ pub(super) fn export(
     link: &str,
     answers: bool,
 ) -> Result<BTreeMap<String, Progress>> {
-    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason,
+    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,d.attempt,d.accepted_at,d.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason,
  CASE WHEN ?2 THEN (SELECT a.id FROM mailbox_messages a WHERE a.recipient_session_id=d.target_session_id
   AND a.peer_id=d.workspace_id AND a.sender_session_id=d.sender_session_id
   AND json_extract(a.headers,'$.supplement_to')=d.message_id
   AND json_extract(a.headers,'$.answer_to') IS NOT NULL AND a.read_at IS NOT NULL ORDER BY a.seq DESC LIMIT 1) END
- FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
+ FROM dispatches d
  WHERE d.task_id IS NULL AND d.workspace_id=?1 AND d.closure IS NULL")?;
     let entries = q.query_map(params![link, answers], |r| {
         Ok((
@@ -63,8 +63,8 @@ pub(super) fn apply(
     {
         return Err(denied());
     }
-    let Some((id,project,old,auto,prev,accepted,selection))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,k.selection IS NOT NULL,k.attempt,k.accepted_at IS NOT NULL,k.selection
- FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
+    let Some((id,project,old,auto,prev,accepted,selection))=c.query_row("SELECT d.id,d.project_id,d.target_session_id,d.selection IS NOT NULL,d.attempt,d.accepted_at IS NOT NULL,d.selection
+ FROM dispatches d
  WHERE d.task_id IS NOT NULL AND d.message_id=? AND d.project_id LIKE ? AND d.attempted_at IS NOT NULL AND d.active=1 AND d.proof!='peer_conflict'",
  params![mid,format!("peer:{link}:%")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,i64>(4)?,r.get::<_,bool>(5)?,r.get::<_,Option<dispatch::automatic::Selection>>(6)?.unwrap_or_default()))).optional()? else{return Ok(false)};
     if p.attempt < prev {
@@ -109,14 +109,11 @@ pub(super) fn apply(
         false
     };
     let issue = dispatch::issue::public(&p.issue);
-    let changed=c.execute("UPDATE dispatch_control SET attempt=?2,accepted_at=coalesce(accepted_at,?3),issue=?4 WHERE dispatch_id=?1 AND (attempt!=?2 OR (accepted_at IS NULL AND ?3 IS NOT NULL) OR issue!=?4)",
- params![id,p.attempt,p.accepted_at,issue])?>0;
-    if rebind {
-        c.execute(
-            "UPDATE dispatches SET target_session_id=?2 WHERE id=?1",
-            params![id, target],
-        )?;
-    }
+    // Accept and bind against the same row image. Keep the waiting receipt
+    // update below separate: it has its own timestamp transition predicate.
+    let changed=c.execute("UPDATE dispatches SET target_session_id=?5,attempt=?2,accepted_at=coalesce(accepted_at,?3),issue=?4
+ WHERE id=?1 AND (target_session_id!=?5 OR attempt!=?2 OR (accepted_at IS NULL AND ?3 IS NOT NULL) OR issue!=?4)",
+ params![id,p.attempt,p.accepted_at,issue,target])?>0;
     let wait = p.waiting && !accepted;
     // A live, deduplicated peer wait is distinct from an unknown terminal write.
     let noted = c.execute(
@@ -126,8 +123,8 @@ pub(super) fn apply(
  WHERE id=?1 AND delivery IN ('queued','uncertain') AND (proof='peer_waiting')!=?2",
         params![id, wait, now()],
     )? > 0;
-    if rebind || changed || noted || read {
+    if changed || noted || read {
         dispatch::record(c, &id, "dispatch_progress")?;
     }
-    Ok(rebind || changed || noted || read)
+    Ok(changed || noted || read)
 }

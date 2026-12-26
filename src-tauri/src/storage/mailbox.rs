@@ -393,9 +393,14 @@ pub(crate) fn reply_checkpoint(
         }
         return Ok(None);
     }
-    let accepted = c.query_row("SELECT k.accepted_at IS NOT NULL FROM dispatches d
-        JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?1 AND d.target_session_id=?2",
-        params![id,session],|r|r.get::<_,bool>(0)).optional()?;
+    let accepted = c
+        .query_row(
+            "SELECT d.accepted_at IS NOT NULL FROM dispatches d
+         WHERE d.message_id=?1 AND d.target_session_id=?2",
+            params![id, session],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?;
     if let Some(accepted) = accepted {
         if !accepted {
             return Err(other("invalid_state: 请先用 inbox_receive 查收本轮派工"));

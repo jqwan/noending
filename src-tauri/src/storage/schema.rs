@@ -332,12 +332,6 @@ fn validate(conn: &Connection) -> Result<()> {
                 "approved",
                 "review_reply_id",
                 "accepted_revision",
-            ][..],
-        ),
-        (
-            "dispatch_control",
-            &[
-                "dispatch_id",
                 "selection",
                 "attempt",
                 "accepted_at",

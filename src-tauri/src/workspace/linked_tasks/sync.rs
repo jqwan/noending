@@ -150,9 +150,9 @@ fn export_conn(
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
-    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,k.selection IS NOT NULL,k.selection,json_extract(m.headers,'$.subject'),json_extract(m.headers,'$.supplements') FROM dispatches d
+    let mut stmt=c.prepare("SELECT d.message_id,d.sender_session_id,target_session_id,project_id,native_id,round,m.body,task_id,d.selection IS NOT NULL,d.selection,json_extract(m.headers,'$.subject'),json_extract(m.headers,'$.supplements') FROM dispatches d
  JOIN mailbox_messages m ON m.id=d.message_id AND m.reply_to IS NULL
- JOIN dispatch_control k ON d.id=k.dispatch_id
+
  WHERE active=1 AND EXISTS(SELECT 1 FROM workstreams w WHERE w.id=d.task_id AND w.status='active')
  AND project_id LIKE ? AND delivery IN ('queued','delivered','uncertain')
  AND proof!='peer_conflict' ORDER BY message_id")?;
@@ -327,18 +327,14 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
                 subject.as_deref(),
             )?;
         }
-        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
-        VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?9)", params![id,round,link,sender,project,message,if valid{"queued"}else{"failed"},valid,now()])?;
         let selection = Selection {
             tool: auto.tool.clone(),
             exclude_session_ids: auto.exclude_session_ids.clone(),
             remote_task_id: Some(auto.scope.clone()),
             ..Default::default()
         };
-        c.execute(
-            "UPDATE dispatch_control SET selection=?2 WHERE dispatch_id=?1",
-            params![id, selection.encode()?],
-        )?;
+        c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at,selection)
+        VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?9,?10)", params![id,round,link,sender,project,message,if valid{"queued"}else{"failed"},valid,now(),selection.encode()?])?;
         return Ok(true);
     }
     let target = local
@@ -377,10 +373,10 @@ fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool
     }
     let sender = format!("peer:{link}:{}", order.from);
     let Some(to)=c.query_row("SELECT d.target_session_id FROM dispatches d
-        JOIN dispatch_control k ON k.dispatch_id=d.id JOIN mailbox_messages m ON m.id=d.message_id
+         JOIN mailbox_messages m ON m.id=d.message_id
         JOIN remote_mail_links l ON l.peer_id=m.peer_id AND l.namespace='personal-mail' AND l.remote_epoch=m.remote_epoch
         WHERE d.message_id=? AND d.workspace_id=? AND d.sender_session_id=? AND d.round=?
-        AND d.task_id IS NULL AND k.accepted_at IS NOT NULL AND d.active=1 AND m.body=?",
+        AND d.task_id IS NULL AND d.accepted_at IS NOT NULL AND d.active=1 AND m.body=?",
         params![order.message,link,sender,order.round,order.body],|r|r.get::<_,String>(0)).optional()? else { return Ok(false) };
     if !dispatch::valid_instruction(c, &to, &order.message, true)? {
         return Ok(false);
@@ -604,7 +600,7 @@ fn accept_conn(
         }
         changed|=dispatch::transitions(c,"UPDATE dispatches SET delivery=?2,updated_at=?3,
  reason=CASE WHEN ?2='delivered' THEN '' ELSE coalesce(
-   (SELECT nullif(issue,'') FROM dispatch_control WHERE dispatch_id=dispatches.id),
+   nullif(issue,''),
    CASE WHEN ?2='uncertain' THEN '未收到送达确认' ELSE '对端未能投递' END) END,
  proof='个人互联对端投递回执',confirmed_at=CASE WHEN ?2='delivered' THEN ?3 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END

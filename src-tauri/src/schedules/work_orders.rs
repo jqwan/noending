@@ -170,7 +170,7 @@ fn stopped_unwritten(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         return Ok(false);
     }
     let terminal: Option<String> = db.read().query_row(
-        "SELECT terminal_id FROM dispatch_control WHERE dispatch_id=?",
+        "SELECT terminal_id FROM dispatches WHERE id=?",
         [&d.id],
         |r| r.get(0),
     )?;
@@ -212,7 +212,7 @@ fn deliver(
             return Ok(None);
         }
         db.write().execute(
-            "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1",
+            "UPDATE dispatches SET terminal_id=?2 WHERE id=?1",
             rusqlite::params![d.id, terminal.terminal_id],
         )?;
         return registry.submit_work(db, &terminal, d, || claim(false));
@@ -264,7 +264,7 @@ fn deliver(
         }
     })?;
     db.write().execute(
-        "UPDATE dispatch_control SET terminal_id=?2 WHERE dispatch_id=?1",
+        "UPDATE dispatches SET terminal_id=?2 WHERE id=?1",
         rusqlite::params![d.id, terminal],
     )?;
     if d.resume_without_prompt() {

@@ -825,9 +825,8 @@ mod tests {
             .execute_batch(
                 "INSERT INTO mailbox_messages(id,reply_required,sender_session_id,body,created_at)
                  VALUES('00000000-0000-4000-8000-000000000002',1,'lead','私密原信','now');
-                 DELETE FROM dispatch_control WHERE dispatch_id='old';
-                 UPDATE dispatch_control SET selection='{}',attempt=2,issue='暂无可用会话'
-                 WHERE dispatch_id='auto';",
+                 UPDATE dispatches SET selection='{}',attempt=2,issue='暂无可用会话'
+                 WHERE id='auto';",
             )
             .unwrap();
         let pending = task_detail(&db, &task).unwrap();
@@ -857,7 +856,7 @@ mod tests {
             .unwrap();
         db.write()
             .execute(
-                "UPDATE dispatch_control SET accepted_at=?,issue='私密原信' WHERE dispatch_id='auto'",
+                "UPDATE dispatches SET accepted_at=?,issue='私密原信' WHERE id='auto'",
                 [accepted],
             )
             .unwrap();
@@ -1015,7 +1014,7 @@ mod tests {
             .unwrap();
         db.write()
             .execute(
-                "UPDATE dispatch_control SET accepted_at='1' WHERE dispatch_id='dispatch'",
+                "UPDATE dispatches SET accepted_at='1' WHERE id='dispatch'",
                 [],
             )
             .unwrap();

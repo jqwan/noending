@@ -181,9 +181,9 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             "SELECT d.id,d.task_id,d.item_id,d.round,d.sender_session_id,d.target_session_id,
                     CASE WHEN d.project_id='' OR d.project_id LIKE 'peer:%:' THEN NULL ELSE d.project_id END AS project_id,d.delivery,d.feedback,d.active,d.approved,
                     d.stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
-                    dc.selection IS NOT NULL AS automatic,coalesce(dc.attempt,1) AS attempt,
-                    dc.accepted_at,coalesce(dc.issue,'') AS issue,d.reason{private}
-             FROM dispatch_state d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
+                    d.selection IS NOT NULL AS automatic,d.attempt,
+                    d.accepted_at,d.issue,d.reason{private}
+             FROM dispatch_state d
              WHERE d.task_id=?1 AND (?2 IS NULL OR d.id=?2) ORDER BY d.created_at,d.round"
         ),
         params![id, only],
