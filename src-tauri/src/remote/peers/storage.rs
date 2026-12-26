@@ -56,7 +56,11 @@ pub(super) fn history(db: &Db, l: &Link, actor: &str) -> CliResult<Vec<Sent>> {
     let conn = db.read();
     let mut st = conn.prepare(
         "SELECT message_id,seq,actor,event_key,payload FROM remote_mail_sent
-        WHERE namespace=? AND peer_id=? AND actor=? ORDER BY seq DESC",
+        WHERE namespace=? AND peer_id=? AND actor=? AND json_extract(payload,'$.feedback') IS NULL
+          AND NOT EXISTS(SELECT 1 FROM mailbox_messages m WHERE m.remote_id=json_extract(remote_mail_sent.payload,'$.reply_to')
+            AND m.peer_id=remote_mail_sent.peer_id AND m.remote_epoch=json_extract(remote_mail_sent.payload,'$.target_epoch')
+            AND m.recipient_session_id=remote_mail_sent.actor AND m.feedback IS NOT NULL)
+          ORDER BY seq DESC",
     )?;
     let rows = st.query_map(params![l.namespace, l.id, actor], sent_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

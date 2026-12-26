@@ -157,7 +157,7 @@ impl BridgeRequest {
             // Receiving and replying may also use the same
             // verified write envelope. Never list these direct tools twice.
             if !tools::on_demand(spec)
-                && !(write && matches!(name, "mailbox_reply" | "mailbox_receive"))
+                && !(write && matches!(name, "mailbox_reply" | "inbox_receive"))
             {
                 return Err(CliError::new("direct_tool_required", "此工具请直接调用"));
             }
@@ -404,20 +404,20 @@ mod tests {
     }
 
     #[test]
-    fn mailbox_receive_accepts_only_empty_arguments_and_an_outer_write_id() {
+    fn inbox_receive_accepts_only_empty_arguments_and_an_outer_write_id() {
         let scope = Scope::default();
         let direct = catalog()
             .iter()
-            .find(|s| s.tool.name == "mailbox_receive")
+            .find(|s| s.tool.name == "inbox_receive")
             .unwrap();
         assert!(direct.command(json!({})).is_err());
         assert!(direct
             .command(json!({"request_id":"batch","session":"other"}))
             .is_err());
         let (command, id) = direct.command(json!({"request_id":"batch"})).unwrap();
-        assert!(matches!(command, Command::MailboxReceive {}));
+        assert!(matches!(command, Command::InboxReceive {}));
         assert_eq!(id.as_deref(), Some("batch"));
-        let pull = json!({"name":"mailbox_receive","arguments":{}});
+        let pull = json!({"name":"inbox_receive","arguments":{}});
         assert_eq!(
             resolve("workspace_read", pull.clone(), scope)
                 .err()
@@ -433,7 +433,7 @@ mod tests {
             resolve(
                 "workspace_write",
                 json!({
-                    "name":"mailbox_receive","arguments":args,"request_id":"pull-1"
+                    "name":"inbox_receive","arguments":args,"request_id":"pull-1"
                 }),
                 scope,
             )
@@ -448,7 +448,7 @@ mod tests {
         let Resolution::Operation(command) = write(json!({})).unwrap() else {
             panic!()
         };
-        assert!(matches!(command, Command::MailboxReceive {}));
+        assert!(matches!(command, Command::InboxReceive {}));
         assert!(command.is_write() && command.available_to_external_session());
     }
 

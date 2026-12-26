@@ -3,6 +3,13 @@ use crate::workspace::{dispatch, linked_tasks, task_space};
 use rusqlite::params;
 
 impl Site {
+    fn receive_work(&self) -> Value {
+        let batch = crate::mailbox::receive::batch(&self.db, &self.session, &new_id()).unwrap();
+        let items = batch["items"].as_array().unwrap();
+        assert!(!items.is_empty(), "{batch}");
+        items.last().unwrap().clone()
+    }
+
     fn project(&self, remote: &str) -> String {
         let id = new_id();
         let meta = json!({"remotes":{"origin":remote}}).to_string();
@@ -47,7 +54,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.subject.append.progress1.{revision}:"),
+                &format!("w1:auto.subject.append.progress1.answer1.{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -138,12 +145,8 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
     assert_eq!(receive(&b, "first"), work);
     assert_eq!(receive(&b, "after"), json!([]));
-    let letter =
-        crate::mailbox::read_with_context(&b.db, &b.home, &b.session, &d.message_id).unwrap();
-    assert_eq!(letter["sender_authority"]["actionable"], true);
-    assert!(letter["dispatch_id"].is_string());
-    assert_eq!(letter["body"], "verify-build");
-    assert_eq!(letter["subject"], "owner · check");
+    assert_eq!(work[0]["type"], "assignment");
+    assert!(crate::mailbox::read_with_context(&b.db, &b.home, &b.session, &d.message_id).is_err());
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
     a.work(&b);
     let accepted = read("task_get", json!({"task_id":task})).unwrap();
@@ -161,15 +164,15 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     b.report(&d.message_id, "first", "help").unwrap();
     a.work(&b);
     a.work(&b);
-    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 1);
+    assert_eq!(a.db.mailbox_unread(&a.session).unwrap(), 0);
     let replies = receive(&a, "replies");
     assert_eq!(replies.as_array().unwrap().len(), 1);
     assert_eq!(replies[0]["feedback"], "blocked");
     assert_eq!(replies[0]["reply_to"], d.message_id);
     a.work(&b);
     assert_eq!(receive(&a, "replies-after-sync"), json!([]));
-    let feedback = a.read();
-    assert_eq!(replies[0]["id"], feedback["id"]);
+    let feedback = &replies[0];
+    assert_eq!(feedback["type"], "help");
     assert!(feedback["reply_to"].is_string());
     assert_eq!(feedback["feedback"], "blocked");
     assert_eq!(feedback["body"], "first");
@@ -195,9 +198,29 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         Some(&new_id()),
         || {},
     )
-    .unwrap();
+    .unwrap_err();
+    let answer = a.change(
+        "task_append",
+        json!({"reply_to":feedback["id"],"instruction":"continue"}),
+    );
+    assert_eq!(answer["delivery"], "queued");
     b.work(&a);
-    assert_eq!(receive(&b, "answer")[0]["body"], "continue");
+    a.work(&b);
+    assert_eq!(
+        read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
+        true
+    );
+    assert!(b.report(&d.message_id, "too early", "submit").is_err());
+    let answers = receive(&b, "answer");
+    assert_eq!(answers[0]["type"], "answer");
+    assert_eq!(answers[0]["body"], "continue");
+    assert_eq!(answers[0]["supplement_to"], d.message_id);
+    assert_eq!(
+        b.db.mailbox_list(&b.session, "all", None, 10)
+            .unwrap()
+            .total,
+        0
+    );
     a.work(&b);
     assert_eq!(
         read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
@@ -228,7 +251,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         .unwrap()
         .iter()
         .any(|(_, _, id)| id == &next.message_id));
-    assert_eq!(b.read()["body"], "check again");
+    assert_eq!(b.receive_work()["body"], "check again");
     a.work(&b);
     assert_eq!(
         read("task_get", json!({"task_id":task})).unwrap()["dispatches"][1]["delivery"],
@@ -236,7 +259,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     );
     b.report(&next.message_id, "verified", "submit").unwrap();
     a.work(&b);
-    let feedback = a.read();
+    let feedback = a.receive_work();
     assert_eq!(feedback["body"], "verified");
     assert_eq!(review(&feedback["id"], true)["status"], "completed");
     b.work(&a);
@@ -308,11 +331,11 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         assert_eq!(delivery.target_session_id, b.session);
         dispatch::claim(&b.db, &delivery, false).unwrap();
         dispatch::finish(&b.db, &delivery.id, "delivered", "mock").unwrap();
-        assert_eq!(b.read()["sender_authority"]["actionable"], true);
+        assert_eq!(b.receive_work()["type"], "assignment");
         b.report(&delivery.message_id, "verified", "submit")
             .unwrap();
         a.work(&b);
-        let feedback = a.read();
+        let feedback = a.receive_work();
         assert!(feedback["reply_to"].is_string());
         assert_eq!(feedback["feedback"], "review");
         let accepted = a.change(
@@ -408,7 +431,7 @@ fn a_remote_launch_block_reports_only_the_safe_cause_once() {
     .unwrap();
     a.work(&b);
     assert!(dispatch::alerts::sweep(&a.db).unwrap());
-    let letter = a.read();
+    let letter = a.receive_work();
     assert_eq!(
         letter["body"],
         "work · check · 投递失败 · 运行工具配置不可用"
@@ -484,8 +507,8 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     dispatch::claim(&b.db, &d, false).unwrap();
     dispatch::finish(&b.db, &d.id, "delivered", "mock").unwrap();
     assert!(b.db.mailbox_arrivals(0).unwrap().is_empty());
-    let letter = b.read();
-    assert_eq!(letter["sender_authority"]["actionable"], true);
+    let letter = b.receive_work();
+    assert_eq!(letter["type"], "assignment");
     assert_eq!(letter["subject"], "work · check");
     assert_eq!(letter["body"], "check\r\n草稿  ");
     // Acceptance and the result can arrive together on the very first exchange.
@@ -516,7 +539,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     );
     assert!(result["accepted_at"].is_string(), "{result}");
     assert_eq!(result["feedback"], "replied");
-    let reply = a.read();
+    let reply = a.receive_work();
     assert!(reply["reply_to"].is_string());
     assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
@@ -559,7 +582,7 @@ fn detached_auto_project_cannot_export_or_receive_work_updates() {
     let order = dispatch::next(&b.db).unwrap().unwrap();
     dispatch::claim(&b.db, &order, false).unwrap();
     dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
-    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    assert_eq!(b.receive_work()["type"], "assignment");
     b.report(&sent, "checked", "submit").unwrap();
     // Simulate losing only the project grant, leaving active rounds in place.
     a.db.write()
@@ -644,7 +667,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
     let order = dispatch::next(&b.db).unwrap().unwrap();
     dispatch::claim(&b.db, &order, false).unwrap();
     dispatch::finish(&b.db, &order.id, "delivered", "test").unwrap();
-    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    assert_eq!(b.receive_work()["type"], "assignment");
     a.work(&b);
     b.report(mid, "early", "submit").unwrap();
     let args =
@@ -672,7 +695,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
     assert_eq!(letters["items"][0]["body"], "also check restart");
     b.report(mid, "covered", "submit").unwrap();
     a.work(&b);
-    let latest = a.read();
+    let latest = a.receive_work();
     assert_eq!(latest["body"], "covered");
     assert_eq!(
         a.change(
@@ -714,10 +737,10 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     assert_eq!(delivery.message_id, mid);
     dispatch::claim(&worker.db, &delivery, false).unwrap();
     dispatch::finish(&worker.db, &delivery.id, "delivered", "mock").unwrap();
-    assert_eq!(worker.read()["sender_authority"]["actionable"], true);
+    assert_eq!(worker.receive_work()["type"], "assignment");
     worker.report(&mid, "done", "submit").unwrap();
     lead.work(&worker);
-    let reply = lead.read();
+    let reply = lead.receive_work();
     assert!(reply["reply_to"].is_string());
     assert_eq!(reply["feedback"], "review");
     assert_eq!(reply["body"], "done");
@@ -802,10 +825,10 @@ fn complete_peer_work(a: &Site, b: &Site, task: &Value, remote: &Value) {
     assert_eq!(delivery.message_id, mid);
     dispatch::claim(&b.db, &delivery, false).unwrap();
     dispatch::finish(&b.db, &delivery.id, "delivered", "mock").unwrap();
-    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    assert_eq!(b.receive_work()["type"], "assignment");
     b.report(mid, "done", "submit").unwrap();
     a.work(b);
-    let reply = a.read();
+    let reply = a.receive_work();
     assert_eq!(reply["feedback"], "review");
     a.change(
         "task_review",

@@ -1,3 +1,4 @@
+import { RemoteMailboxWriteButton } from "../features/sessions/MailboxCompose";
 import { SharedRounds } from "../features/workstreams/ExecutionRounds";
 import MailId from "../components/MailId";
 import TaskProgress from "../features/workstreams/TaskProgress";
@@ -209,6 +210,7 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
   </>;
 }
 function mailSender(letter: Letter) {
+  if (letter.sender_session_id === "user") return "用户来信";
   const notice = noEndingSender(letter);
   if (notice) return notice;
   const remote = remoteOrigin(letter);
@@ -326,6 +328,7 @@ function SessionDetail({ api, id, epoch, onError, online, intents, memory }: Vie
     </div>}
     {navigation}
     <History api={api} id={id} epoch={epoch} onError={onError} online={online} hidden={tab !== "history"} />
+    {tab === "mailbox" && <RemoteMailboxWriteButton key={id} sessionId={id} disabled={locked} intents={intents} drafts={memory.drafts} sent={memory.sent} />}
     {tab === "mailbox" && <Mailbox api={api} id={id} epoch={epoch} onError={onError} online={online} />}
     {session && (session.archived_at || !session.live) && <p className="mobile-composer-hint muted small">
       {session.archived_at ? "归档会话仅供查阅。" : session.can_resume ? "接续会话后即可发送消息。" : "终端未运行。"}
@@ -438,7 +441,7 @@ function Workspace({ api, epoch, onError, online, onRefresh, deviceName, memory,
   useEffect(() => {
     const done = intents.completed;
     if (!done || done.action === "resume") return;
-    const key = "message:" + done.target;
+    const key = (done.action === "send" ? "mail:" : "message:") + done.target;
     if (memory.drafts.get(key) === memory.sent.get(key)) memory.drafts.delete(key);
     memory.sent.delete(key);
   }, [intents.completed, memory]);

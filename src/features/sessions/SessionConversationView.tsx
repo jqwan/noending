@@ -1,3 +1,4 @@
+import MailboxWriteButton from "./MailboxCompose";
 import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { removedTargets } from "../../app/removedTargets";
 import {
@@ -15,6 +16,7 @@ import PageHeader from "../../layout/PageHeader";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { useRefreshSignal } from "../../components/common";
 import SessionDetailPanel from "./SessionDetailPanel";
+import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
 import { api } from "../../api";
 import "./sessions.css";
 import { showToast } from "../../components/Toast";
@@ -717,6 +719,7 @@ export default function SessionConversationView({
             />}
         actions={(
           <>
+            <MailboxWriteButton key={`mail:${sessionId}`} sessionId={sessionId} disabled={!cachedDetail || !!cachedDetail.session.archived_at} />
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
               <SessionHeaderActions key={`actions:${sessionId}`}
@@ -733,7 +736,10 @@ export default function SessionConversationView({
       />
 
       <DetailLayout mainClassName="detail-main-conversation" panel={detail?.session.id === sessionId
-        ? <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
+        ? <>
+          <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
+          <SessionTaskWorkPanel key={`work:${sessionId}`} sessionId={sessionId} navigate={navigate} />
+        </>
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
       {missingAnchor && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
       <div className="conversation-body">

@@ -12,12 +12,22 @@ pub(super) struct Progress {
     accepted_at: Option<String>,
     issue: String,
     waiting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read_answer: Option<String>,
 }
-pub(super) fn export(c: &Connection, link: &str) -> Result<BTreeMap<String, Progress>> {
-    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason
+pub(super) fn export(
+    c: &Connection,
+    link: &str,
+    answers: bool,
+) -> Result<BTreeMap<String, Progress>> {
+    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason,
+ CASE WHEN ?2 THEN (SELECT a.id FROM mailbox_messages a WHERE a.recipient_session_id=d.target_session_id
+  AND a.peer_id=d.workspace_id AND a.sender_session_id=d.sender_session_id
+  AND json_extract(a.headers,'$.supplement_to')=d.message_id
+  AND json_extract(a.headers,'$.answer_to') IS NOT NULL AND a.read_at IS NOT NULL ORDER BY a.seq DESC LIMIT 1) END
  FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
- WHERE d.task_id IS NULL AND d.workspace_id=? AND d.closure IS NULL")?;
-    let entries = q.query_map([link], |r| {
+ WHERE d.task_id IS NULL AND d.workspace_id=?1 AND d.closure IS NULL")?;
+    let entries = q.query_map(params![link, answers], |r| {
         Ok((
             r.get(0)?,
             Progress {
@@ -31,6 +41,7 @@ pub(super) fn export(c: &Connection, link: &str) -> Result<BTreeMap<String, Prog
                 )
                 .to_owned(),
                 waiting: r.get(5)?,
+                read_answer: r.get(8)?,
             },
         ))
     })?;
@@ -83,6 +94,20 @@ pub(super) fn apply(
     if p.accepted_at.is_some() && target.is_empty() {
         return Err(denied());
     }
+    // Only acknowledge an answer issued to this worker on this exact round.
+    let read = if let Some(answer) = p.read_answer.as_deref() {
+        if !uuid(answer) || rebind || !accepted {
+            return Err(denied());
+        }
+        c.execute("UPDATE mailbox_messages SET headers=json_set(coalesce(headers,'{}'),'$.answer_read',?1)
+          WHERE reply_to=?2 AND sender_session_id=?3 AND peer_id=?4 AND feedback='blocked' AND dispatch_late=0
+            AND json_extract(headers,'$.answer_read') IS NULL
+            AND id IN (SELECT json_extract(s.value,'$.answer_to') FROM mailbox_messages o,json_each(o.headers,'$.supplements') s
+              WHERE o.id=?2 AND json_extract(s.value,'$.id')=?1 AND json_extract(s.value,'$.to')=?5)",
+            params![answer,mid,target,link,p.session])?>0
+    } else {
+        false
+    };
     let issue = dispatch::issue::public(&p.issue);
     let changed=c.execute("UPDATE dispatch_control SET attempt=?2,accepted_at=coalesce(accepted_at,?3),issue=?4 WHERE dispatch_id=?1 AND (attempt!=?2 OR (accepted_at IS NULL AND ?3 IS NOT NULL) OR issue!=?4)",
  params![id,p.attempt,p.accepted_at,issue])?>0;
@@ -101,8 +126,8 @@ pub(super) fn apply(
  WHERE id=?1 AND delivery IN ('queued','uncertain') AND (proof='peer_waiting')!=?2",
         params![id, wait, now()],
     )? > 0;
-    if rebind || changed || noted {
+    if rebind || changed || noted || read {
         dispatch::record(c, &id, "dispatch_progress")?;
     }
-    Ok(rebind || changed || noted)
+    Ok(rebind || changed || noted || read)
 }

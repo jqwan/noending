@@ -576,7 +576,7 @@ async fn pull(remote: RemoteState, app: AppHandle, epoch: u64, origin: String) -
                 .unwrap_or_default();
             let revision:String=db.read().query_row("SELECT revision FROM task_peer_cache WHERE grant_id=? AND unixepoch()-seen BETWEEN 0 AND 15",[&grant],|r|r.get(0)).optional()?.unwrap_or_default();
             let checks = linked_tasks::stop_checks(&db, &grant)?;
-            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.subject.append.progress1.{revision}:{details}"), checks))
+            Ok((path, format!("{CONTACTS_PREFIX}w1:auto.subject.append.progress1.answer1.{revision}:{details}"), checks))
         })
     })
     .await

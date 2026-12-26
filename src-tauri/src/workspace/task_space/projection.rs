@@ -118,9 +118,64 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     }
     Ok(t)
 }
+// Only letters explicitly attached to this round may enter its private history.
+// Ordinary correspondence between the same sessions remains private mailbox data.
+fn supplements(c: &Connection, dispatch: &str) -> Result<Vec<Value>> {
+    let mut letters = rows(c, "SELECT m.id AS message_id,m.body,m.created_at,
+        coalesce(json_extract(m.headers,'$.answer_to'),m.reply_to) AS answer_to
+        FROM dispatches d JOIN mailbox_messages m
+          ON m.sender_session_id=d.sender_session_id AND m.recipient_session_id=d.target_session_id
+        WHERE d.id=?1 AND (
+          (m.reply_to IS NULL AND json_extract(m.headers,'$.supplement_to')=d.message_id)
+          OR m.reply_to IN (SELECT h.id FROM mailbox_messages h
+            WHERE h.reply_to=d.message_id AND h.dispatch_late IS NOT NULL AND h.feedback='blocked'
+              AND h.sender_session_id=d.target_session_id AND h.recipient_session_id=d.sender_session_id))
+        ORDER BY m.seq", [dispatch])?;
+    // Historical cross-device replies keep only verifiable send metadata after
+    // acknowledgement. Match the exact help letter, peer epoch and endpoints.
+    letters.extend(rows(
+        c,
+        "SELECT s.message_id,NULL AS body,
+        json_extract(s.payload,'$.created_at') AS created_at,h.id AS answer_to
+        FROM dispatches d JOIN mailbox_messages h ON h.reply_to=d.message_id
+          AND h.dispatch_late IS NOT NULL AND h.feedback='blocked'
+          AND h.sender_session_id=d.target_session_id AND h.recipient_session_id=d.sender_session_id
+        JOIN remote_mail_sent s ON s.namespace='personal-mail' AND s.peer_id=h.peer_id
+          AND s.actor=d.sender_session_id
+          AND json_extract(s.payload,'$.reply_to')=h.remote_id
+          AND json_extract(s.payload,'$.target_epoch')=h.remote_epoch
+          AND 'peer:'||s.peer_id||':'||json_extract(s.payload,'$.to')=d.target_session_id
+          AND json_extract(s.payload,'$.feedback') IS NULL
+        WHERE d.id=? ORDER BY s.seq",
+        [dispatch],
+    )?);
+    let remote: Option<String> = c
+        .query_row(
+            "SELECT json_extract(m.headers,'$.supplements') FROM dispatches d
+         JOIN mailbox_messages m ON m.id=d.message_id WHERE d.id=?",
+            [dispatch],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(remote) = remote {
+        let remote: Vec<Value> = serde_json::from_str(&remote)?;
+        for letter in remote {
+            let (Some(id), Some(body)) = (letter["id"].as_str(), letter["body"].as_str()) else {
+                continue;
+            };
+            if letters.iter().any(|v| v["message_id"] == id) {
+                continue;
+            }
+            letters.push(json!({"message_id":id,"body":body,
+                "created_at":letter["created_at"].as_str(),"answer_to":letter["answer_to"].as_str()}));
+        }
+    }
+    Ok(letters)
+}
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop"
+        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop,CASE WHEN d.review_reply_id IS NOT NULL THEN d.updated_at END AS reviewed_at"
     } else {
         ""
     };
@@ -163,6 +218,9 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
              WHERE d.id=? AND m.dispatch_late IS NOT NULL ORDER BY m.seq"
         );
         d["replies"] = Value::Array(rows(c, &sql, [field(d, "id")?])?);
+        if user {
+            d["supplements"] = Value::Array(supplements(c, field(d, "id")?)?);
+        }
     }
     Ok(rounds)
 }
@@ -368,5 +426,222 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
             .pop()
             .ok_or_else(denied),
         _ => Err(invalid()),
+    }
+}
+
+#[cfg(test)]
+mod correspondence_tests {
+    use super::*;
+
+    #[test]
+    fn round_history_collects_only_attached_letters_and_keeps_shared_projection_private() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("data/noending.db")).unwrap();
+        let c = db.write();
+        c.execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+            VALUES('lead','codex','lead','test','test'),('worker','codex','worker','test','test'),('other','codex','other','test','test');
+            INSERT INTO workstreams(id,title,status,lead_session_id,created_at,updated_at) VALUES('t','Task','active','lead','1','1');
+            INSERT INTO task_items(id,task_id,title,status,created_at,updated_at) VALUES('i','t','Item','active','1','1');").unwrap();
+        let original = new_id();
+        let help = new_id();
+        let append = new_id();
+        let answer = new_id();
+        let legacy = new_id();
+        let remote = new_id();
+        let unstamped = new_id();
+        let send = |id: &str,
+                    from: &str,
+                    to: &str,
+                    reply: Option<&str>,
+                    feedback: Option<&str>,
+                    headers: Value,
+                    body: &str| {
+            c.execute("INSERT INTO mailbox_messages(id,sender_session_id,recipient_session_id,reply_to,dispatch_late,feedback,headers,body,created_at,reply_required)
+                VALUES(?1,?2,?3,?4,CASE WHEN ?5 IS NOT NULL THEN 0 END,?5,?6,?7,'2026-12-26T10:00:00Z',?8)",
+                params![id,from,to,reply,feedback,headers.to_string(),body,id==original]).unwrap();
+        };
+        send(
+            &original,
+            "lead",
+            "worker",
+            None,
+            None,
+            json!({"supplements":[
+            {"id":remote,"body":"remote-append","created_at":"2026-12-26T10:01:00Z","answer_to":help},
+            {"id":append,"body":"duplicate-copy"}, {"id":unstamped,"body":"older-remote"}]}),
+            "original-secret",
+        );
+        c.execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,attempted_at,created_at,updated_at)
+            VALUES('d','t','i',1,(SELECT value FROM settings WHERE key='dispatch.workspace_id'),'lead','worker','','worker','codex','',?1,'delivered','1','2026-12-26T10:00:00Z','1')",[&original]).unwrap();
+        send(
+            &help,
+            "worker",
+            "lead",
+            Some(&original),
+            Some("blocked"),
+            json!({}),
+            "help-secret",
+        );
+        send(
+            &append,
+            "lead",
+            "worker",
+            None,
+            None,
+            json!({"supplement_to":original}),
+            "local-append",
+        );
+        send(
+            &answer,
+            "lead",
+            "worker",
+            None,
+            None,
+            json!({"supplement_to":original,"answer_to":help}),
+            "new-answer",
+        );
+        send(
+            &legacy,
+            "lead",
+            "worker",
+            Some(&help),
+            None,
+            json!({}),
+            "legacy-answer",
+        );
+        let unrelated = new_id();
+        send(
+            &unrelated,
+            "lead",
+            "worker",
+            None,
+            None,
+            json!({}),
+            "ordinary-private",
+        );
+        send(
+            &new_id(),
+            "other",
+            "worker",
+            None,
+            None,
+            json!({"supplement_to":original}),
+            "foreign-sender",
+        );
+        send(
+            &new_id(),
+            "lead",
+            "other",
+            Some(&help),
+            None,
+            json!({}),
+            "wrong-recipient",
+        );
+        send(
+            &new_id(),
+            "lead",
+            "worker",
+            None,
+            None,
+            json!({"supplement_to":new_id()}),
+            "another-round",
+        );
+        send(
+            &new_id(),
+            "lead",
+            "worker",
+            Some(&unrelated),
+            None,
+            json!({}),
+            "ordinary-reply",
+        );
+        let private = rounds(&c, "t", None, true).unwrap().remove(0);
+        let letters = private["supplements"].as_array().unwrap();
+        assert_eq!(
+            letters
+                .iter()
+                .map(|v| v["body"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "local-append",
+                "new-answer",
+                "legacy-answer",
+                "remote-append",
+                "older-remote"
+            ]
+        );
+        assert_eq!(letters[1]["answer_to"], help);
+        assert_eq!(letters[2]["answer_to"], help);
+        assert_eq!(letters[3]["created_at"], "2026-12-26T10:01:00Z");
+        assert!(letters[4]["created_at"].is_null());
+        assert_eq!(private["replies"][0]["body"], "help-secret");
+        let shared = rounds(&c, "t", None, false).unwrap().remove(0);
+        assert!(shared.get("supplements").is_none());
+        assert!(shared.get("instruction").is_none());
+        assert!(shared["replies"][0].get("body").is_none());
+        assert!(shared["replies"][0].get("message_id").is_none());
+        assert!(!shared.to_string().contains(&help));
+        // A real review emits its verdict time without changing the original letter.
+        let submission = new_id();
+        send(
+            &submission,
+            "worker",
+            "lead",
+            Some(&original),
+            Some("review"),
+            json!({}),
+            "submitted",
+        );
+        c.execute("UPDATE dispatches SET review_reply_id=?1,active=0,closure='ended',updated_at='2026-12-26T10:05:00Z' WHERE id='d'",[submission]).unwrap();
+        let reviewed = rounds(&c, "t", None, true).unwrap().remove(0);
+        assert_eq!(reviewed["approved"], false);
+        assert_eq!(reviewed["reviewed_at"], "2026-12-26T10:05:00Z");
+        assert_eq!(reviewed["instruction"], "original-secret");
+    }
+    #[test]
+    fn old_remote_answers_require_the_exact_help_peer_epoch_and_endpoints() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("data/noending.db")).unwrap();
+        let c = db.write();
+        let peer = new_id();
+        let worker = new_id();
+        let address = format!("peer:{peer}:{worker}");
+        let original = new_id();
+        let help = new_id();
+        let native_help = new_id();
+        c.execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('lead','codex','lead','test','test');
+            INSERT INTO workstreams(id,title,status,lead_session_id,created_at,updated_at) VALUES('t','Task','active','lead','1','1');
+            INSERT INTO task_items(id,task_id,title,status,created_at,updated_at) VALUES('i','t','Item','active','1','1');").unwrap();
+        c.execute("INSERT INTO mailbox_messages(id,sender_session_id,body,created_at,reply_required) VALUES(?1,'lead','original','1',1)",[&original]).unwrap();
+        c.execute("INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,attempted_at,created_at,updated_at)
+            VALUES('d','t','i',1,'ours','lead',?1,'',?2,'codex','',?3,'delivered','1','1','1')",params![address,worker,original]).unwrap();
+        c.execute("INSERT INTO mailbox_messages(id,sender_session_id,recipient_session_id,body,created_at,reply_to,dispatch_late,feedback,peer_id,remote_id,remote_epoch)
+            VALUES(?1,?2,'lead','help','1',?3,0,'blocked',?4,?5,'epoch')",params![help,address,original,peer,native_help]).unwrap();
+        c.execute("INSERT INTO remote_mail_links(namespace,peer_id,epoch,next_seq,through_seq) VALUES('personal-mail',?1,'ours',10,0)",[&peer]).unwrap();
+        let payload = json!({"reply_to":native_help,"target_epoch":"epoch","to":worker,"created_at":"2026-12-26T10:02:00Z","status":"read"});
+        let good = new_id();
+        c.execute("INSERT INTO remote_mail_sent(namespace,peer_id,message_id,seq,actor,payload) VALUES('personal-mail',?1,?2,1,'lead',?3)",params![peer,good,payload.to_string()]).unwrap();
+        for (i, (key, value)) in [
+            ("target_epoch", "other-epoch"),
+            ("reply_to", "unrelated-help"),
+            ("to", "other-worker"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut wrong = payload.clone();
+            wrong[key] = value.into();
+            c.execute("INSERT INTO remote_mail_sent(namespace,peer_id,message_id,seq,actor,payload) VALUES('personal-mail',?1,?2,?3,'lead',?4)",params![peer,new_id(),i+2,wrong.to_string()]).unwrap();
+        }
+        c.execute("INSERT INTO remote_mail_sent(namespace,peer_id,message_id,seq,actor,payload) VALUES('personal-mail',?1,?2,5,'other-lead',?3)",params![peer,new_id(),payload.to_string()]).unwrap();
+        assert_eq!(
+            supplements(&c, "d").unwrap(),
+            vec![
+                json!({"message_id":good,"body":null,"created_at":"2026-12-26T10:02:00Z","answer_to":help})
+            ]
+        );
+        assert!(rounds(&c, "t", None, false).unwrap()[0]
+            .get("supplements")
+            .is_none());
     }
 }

@@ -232,7 +232,7 @@ fn shortcuts_request_embedded_guides_without_copying_them_into_the_library() {
     assert!(guide("index").unwrap()["body"]
         .as_str()
         .unwrap()
-        .contains("mailbox_receive"));
+        .contains("inbox_receive"));
     let index = guide("tasks").unwrap();
     assert_eq!(index["name"], "ne-task");
     for (name, intent, page, operations) in [

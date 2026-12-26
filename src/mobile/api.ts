@@ -73,6 +73,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     session: id => request(sessionPath(id)),
     history: (id, params) => request(sessionPath(id) + "/messages" + query({ ...params, limit: 60 })),
     mailbox: (id, cursor) => request(mailboxPath(id) + query({ cursor, limit: 50 })),
+    send: (intent, body) => request(mailboxPath(intent.target), { request_id: intent.request_id, body }),
     sendMessage: (intent, body) => request(sessionPath(intent.target) + "/terminal-message", {
       request_id: intent.request_id, body, delivery: intent.delivery,
       ...(intent.resume_if_needed === true ? { resume_if_needed: true } : {}),
@@ -83,6 +84,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     project: id => request("/projects/" + enc(id)),
     tasks: projectId => request("/tasks" + query({ project_id: projectId })),
     task: id => request("/tasks/" + enc(id)),
+    sessionTaskWork: id => request(sessionPath(id) + "/task-work"),
   };
 }
 export const mobileApi = createMobileApi((path, body, device, signal) => fetchRemote(path, body, undefined, device, signal));

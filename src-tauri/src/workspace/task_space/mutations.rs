@@ -292,7 +292,7 @@ pub(super) fn apply(
         ],
         "item_create" => &["task_id", "title"],
         "item_update" => &["task_id", "item_id", "revision", "title", "status"],
-        "task_append" => &["task_id", "dispatch_id", "instruction"],
+        "task_append" => &["task_id", "dispatch_id", "reply_to", "instruction"],
         "task_review" => &["task_id", "item_id", "reply_id", "approved", "text"],
         _ => &[],
     };

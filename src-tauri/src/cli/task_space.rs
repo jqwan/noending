@@ -101,8 +101,8 @@ operations! {
     "task_assign","逐项选 project_id 自动派工或 session_id 指定会话。支持批量，逐项核对结果。",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_append","接单后、送验前只追加新增或变更的要求，沿用原轮次。",true,true,TaskAppend {
-        task_id:String,dispatch_id:String,instruction:String
+    "task_append","instruction 写答复或变化。答复只传求助信 id 作 reply_to，主动追加传 task_id 和 dispatch_id。",true,true,TaskAppend {
+        task_id:Option<String>,dispatch_id:Option<String>,reply_to:Option<String>,instruction:String
     };
     "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text，打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>

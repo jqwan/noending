@@ -10,6 +10,7 @@ import { viewState } from "../../hooks/useViewState";
 import { sessionPages, sessionTerminals } from "./sessionNavigation";
 import type { TerminalBound, TerminalNotifications, TerminalOutput, TerminalSnapshot } from "../../types";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import Icon from "../../components/Icon";
 
@@ -54,6 +55,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     return Promise.resolve(() => eventHandlers.delete(event));
   }),
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
   readText: vi.fn(),
   writeText: vi.fn().mockResolvedValue(undefined),
@@ -187,6 +189,7 @@ beforeEach(() => {
   const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
   restoreUserAgent = () => userAgent.mockRestore();
   sessionPages.clear(); sessionTerminals.clear(); viewState.clear();
+  vi.mocked(invoke).mockResolvedValue([] as never);
   vi.mocked(api.terminalNotifications).mockReset().mockImplementation(async terminalId => ({ terminal_id: terminalId, session_id: "s1", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, draft_revision: null, waiting: false, identity_revision: 1, managed: false, writing:false, error:null }));
   vi.mocked(api.mailboxList).mockReset().mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   vi.mocked(listen).mockReset().mockImplementation((event, handler) => {
@@ -246,6 +249,19 @@ function renderView(navigate?: ReturnType<typeof vi.fn>) {
     <SessionTerminalView terminalId="t-1" navigate={navigate ?? vi.fn()} />,
   );
 }
+
+it("shows responsible tasks and active items beside the terminal mailbox", async () => {
+  vi.mocked(invoke).mockResolvedValue([{
+    task_id: "task-terminal", title: "终端任务", status: "active", role: "lead",
+    items: [{ id: "terminal-item", title: "检查终端结果", status: "active", blocked: false,
+      activity_status: null, dispatch_id: null }],
+  }] as never);
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
+  renderView();
+  expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "信箱" })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("session_task_work", { sessionId: "s1" });
+});
 
 it("restarts a running AgentTool in the same session only after confirmation", async () => {
   const pending = deferred<TerminalSnapshot>();
@@ -1016,7 +1032,7 @@ it("collapses the status sidebar without changing ownership or losing a composer
   const input = await screen.findByRole("textbox", { name: "发送消息" });
   const sidebar = screen.getByRole("complementary", { name: "终端详情栏" });
   expect(within(sidebar).queryByRole("textbox", { name: "发送消息" })).toBeNull();
-  expect(within(sidebar).queryByRole("button", { name: "写信" })).toBeNull();
+  expect(within(sidebar).getByRole("button", { name: "写信" })).toBeTruthy();
   fireEvent.change(input, { target: { value: "keep this draft" } });
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.queryByRole("complementary", { name: "终端详情栏" })).toBeNull();
@@ -1235,7 +1251,7 @@ it("keeps the unread mailbox and its focus when returning before notification st
   await act(async () => { pending.resolve(confirmed); });
   expect(document.activeElement).toBe(title);
   expect(screen.queryByRole("textbox", { name: "发送消息" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
 
   // A real unbind clears the old mailbox immediately and waits for confirmation.
   pushIdentity(null, 2);

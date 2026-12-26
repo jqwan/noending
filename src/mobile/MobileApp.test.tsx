@@ -19,6 +19,8 @@ function mock(initial = authorized) {
     sessions: vi.fn(async () => [session]), session: vi.fn(async () => session),
     history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
     mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
+    sessionTaskWork: vi.fn(async () => []),
+    send: vi.fn(async () => ({ message_id: "mail", created_at: "2026-12-26" })),
     sendMessage: vi.fn(async () => ({ session_id: "a" })),
     resume: vi.fn(async () => ({ session_id: "a", already_live: false })),
     receipt: vi.fn(async () => { throw new MobileError("未找到请求", 404); }),
@@ -206,11 +208,13 @@ it("labels system and remote letters without offering a sender action", async ()
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 1, next_cursor: null, items: [
     { ...base, id: "a6c5d2ff-3d61-48d6-bdf1-dd1264fabb70",sender_session_id:"system",reply_required:false },
     { ...base, id: "a6c5d2ff-144f-4035-8084-dbaa40cc5b47",read_at:base.created_at },
+    { ...base, id: "user-letter", sender_session_id: "user", reply_required: false },
   ] });
   render(<MobileApp api={api} />);
   await openSession();
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("远程会话来信");
+  screen.getByText("用户来信");
   expect(screen.getByText("NoEnding")).toBeTruthy();
   expect(screen.getByText("待回复")).toBeTruthy();
   const write = vi.fn().mockResolvedValue(undefined);
@@ -226,7 +230,7 @@ it("labels system and remote letters without offering a sender action", async ()
     if(original) Object.defineProperty(navigator,"clipboard",original);
     else Reflect.deleteProperty(navigator,"clipboard");
   }
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   expect(api.sendMessage).not.toHaveBeenCalled();
   expect(api.resume).not.toHaveBeenCalled();
 });
@@ -261,7 +265,7 @@ it("only resumes on explicit tap and routes contact from an agent profile to its
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "尚未运行" } });
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   await waitFor(() => expect(api.mailbox).toHaveBeenCalledWith("a"));
   expect(api.sendMessage).not.toHaveBeenCalled();
 });
@@ -309,7 +313,7 @@ it("retains older history and independent drafts across tabs, then catches up wi
   scroller.scrollTop = 241;
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "终端草稿" } });
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   online();
   fireEvent.click(await screen.findByRole("button", { name: "历史消息" }));
   await screen.findByText("新记录");
@@ -319,7 +323,7 @@ it("retains older history and independent drafts across tabs, then catches up wi
   expect(vi.mocked(api.history).mock.calls.filter(call => !call[1])).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("暂无来信");
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   expect(api.sendMessage).not.toHaveBeenCalled();
 });
 
@@ -497,11 +501,11 @@ it("filters task items and shows the verdict for each round", async () => {
   screen.getByText("已取消");
 });
 
-it("keeps answered orders in mobile history and counts only outstanding mail", async () => {
+it("keeps answered letters in mobile history and counts only outstanding mail", async () => {
   const { api } = mock();
   const mail = { replied:false,reply_required:true, body: "正文", created_at: "2026-12-21", read_at: null, sender_session_id: "s", revision: 1, origin: "local" as const };
   vi.mocked(api.mailbox).mockResolvedValue({ unread: 1, total: 2, next_cursor: null, items: [
-    { ...mail, id: "original", subject: "断线重连 · 手机端", dispatch_id: "round", replied: true }, { ...mail, id: "other" },
+    { ...mail, id: "original", subject: "断线重连 · 手机端", replied: true }, { ...mail, id: "other" },
   ] });
   render(<MobileApp api={api} />);
   await openSession();
@@ -542,4 +546,43 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   fireEvent.click(screen.getByText("执行轮次"));
   expect(screen.getByText(/远程设备 abcd1234 · 会话 98765432/).title).toBe("peer:abcd1234-xyz:98765432-xyz");
   expect(screen.queryByRole("button", { name:/验收成果|更新事项/ })).toBeNull();
+});
+
+
+it("writes user mail to a non-running external session without starting its terminal", async () => {
+  const { api } = mock();
+  vi.mocked(api.session).mockResolvedValue({ ...session, live: false, can_resume: false });
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "用户补充" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
+  expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ action: "send", target: "a", request_id: expect.any(String) }), "用户补充");
+  expect(api.sendMessage).not.toHaveBeenCalled();
+  expect(api.resume).not.toHaveBeenCalled();
+});
+
+it("recovers user mail through its receipt without automatically resending or persisting the body", async () => {
+  const { api } = mock();
+  vi.mocked(api.send).mockRejectedValueOnce(new MobileError("断线", 0));
+  render(<MobileApp api={api} />);
+  await openSession();
+  fireEvent.click(screen.getByRole("button", { name: "信箱" }));
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "私有信件正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+  await waitFor(() => expect(api.send).toHaveBeenCalledOnce());
+  const [intent] = vi.mocked(api.send).mock.calls[0];
+  await waitFor(() => expect(screen.getByRole("button", { name: "取消" })).toHaveProperty("disabled", false));
+  expect(localStorage.getItem("noending.mobile.pending.v1")).not.toContain("私有信件正文");
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  vi.mocked(api.receipt).mockResolvedValue({ status: "completed", response: { ok: true } });
+  online();
+  await screen.findByText("信件已送达会话信箱。");
+  expect(api.receipt).toHaveBeenCalledWith(intent.request_id);
+  expect(api.send).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  expect(screen.getByRole("textbox", { name: "信件正文" })).toHaveProperty("value", "");
 });

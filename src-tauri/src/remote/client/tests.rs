@@ -28,6 +28,7 @@ async fn only_known_origins_and_business_paths_reach_the_transport() {
         ("/sessions?limit=100&offset=100", false),
         ("/sessions?limit=100&offset=100&resume=1", false),
         ("/sessions/x/messages?after_ordinal=0&limit=60", false),
+        ("/sessions/x/task-work", false),
         (
             "/history-search?q=%E6%B5%8B%E8%AF%95+text&session_id=abc",
             false,

@@ -157,14 +157,15 @@ pub fn mailbox(db: &Db, session_id: &str, query: &str) -> Result<MessageSearchRe
     }
     let conn = db.read();
     let mut statement = conn.prepare(
-        "SELECT m.id,m.recipient_session_id,
+        &format!("SELECT m.id,m.recipient_session_id,
                 CASE WHEN m.peer_id IS NOT NULL THEN '远程会话'
                      WHEN m.sender_session_id='system' THEN 'NoEnding'
+                     WHEN m.sender_session_id='user' THEN '用户'
                      WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END,
                 m.created_at,m.body
-         FROM visible_mailbox_messages m LEFT JOIN sessions s ON m.peer_id IS NULL AND s.id=m.sender_session_id
+         FROM {} m LEFT JOIN sessions s ON m.peer_id IS NULL AND s.id=m.sender_session_id
          WHERE m.recipient_session_id=?1 AND (m.id=?2 OR (?4=0 AND instr(lower(m.body),lower(?2))>0))
-         ORDER BY m.seq DESC LIMIT ?3",
+         ORDER BY m.seq DESC LIMIT ?3", crate::storage::mailbox::MAIL),
     )?;
     // A copied message ID must not also match replies quoting the original ID.
     let exact = uuid::Uuid::parse_str(query).is_ok_and(|id| id.to_string() == query);

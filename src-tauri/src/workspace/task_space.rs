@@ -190,6 +190,15 @@ pub(crate) fn write(
             return Err(other("request_interrupted: 原任务请求已结束"));
         }
     }
+    // Resolve a private question only after checking request replay, in the
+    // same transaction that checks the current lead and appends the answer.
+    let resolved;
+    let args = if name == "task_append" && !args["reply_to"].is_null() {
+        resolved = assignments::resolve_help(&tx, session.ok_or_else(denied)?, args)?;
+        &resolved
+    } else {
+        args
+    };
     let task = if name == "task_create" {
         new_id()
     } else {

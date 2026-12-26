@@ -640,7 +640,7 @@ pub(crate) fn verify_submission(db: &Db, d: &Delivery) -> Result<()> {
 }
 
 /// Reserve the launch only. Without an attempted_at the order remains
-/// invisible to mailbox_receive until the original terminal is ready.
+/// invisible to inbox_receive until the original terminal is ready.
 pub(crate) fn reserve_native_resume(db: &Db, d: &Delivery) -> Result<()> {
     db.tx(|c| {
         verify(c, d, false)?;
@@ -1216,44 +1216,27 @@ pub(crate) mod tests {
         recover(&db).unwrap();
         assert!(next(&db).unwrap().is_none());
         assert_eq!(state(&db, &second.id).0, "queued");
-        assert_eq!(db.mailbox_unread("x").unwrap(), 1);
+        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
     }
 
     fn check_feedback_inbox(db: &Db, d: &Delivery) {
         let all = db.mailbox_list("x", "all", None, 10).unwrap();
-        assert_eq!((all.total, all.unread, all.items.len()), (1, 0, 1));
-        assert_eq!(all.items[0].id, d.message_id);
-        assert!(all.items[0].replied);
-        let headers =
-            serde_json::to_value(db.mailbox_headers("x", "all", None, 10).unwrap()).unwrap();
-        assert_eq!(headers["items"][0]["replied"], true);
-        let hits = crate::search::messages::mailbox(db, "x", &d.message_id).unwrap();
-        assert_eq!(hits.items.len(), 1);
-        assert_eq!(hits.items[0].id, d.message_id);
+        assert_eq!((all.total, all.unread, all.items.len()), (0, 0, 0));
         assert!(db
-            .mailbox_still_unread(&[d.message_id.clone()].into())
+            .mailbox_headers("x", "all", None, 10)
             .unwrap()
+            .items
             .is_empty());
+        assert!(crate::search::messages::mailbox(db, "x", &d.message_id)
+            .unwrap()
+            .items
+            .is_empty());
+        assert!(db.mailbox_read_with_sender("x", &d.message_id).is_err());
         let original = db.mailbox_read("x", &d.message_id).unwrap();
         assert_ne!(original.body, d.instruction);
         assert!(original.body.contains("核对 \"原文\""));
         assert!(original.replied);
         assert_eq!((original.read_at, original.revision), (None, 1));
-        assert!(db
-            .mailbox_list("x", "read", None, 10)
-            .unwrap()
-            .items
-            .is_empty());
-        assert!(db
-            .mailbox_headers("x", "unread", None, 10)
-            .unwrap()
-            .items
-            .is_empty());
-        assert!(db
-            .mailbox_list_latest("x", "unread", None, 10)
-            .unwrap()
-            .items
-            .is_empty());
         assert_eq!(db.mailbox_unread("x").unwrap(), 0);
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
@@ -1281,7 +1264,7 @@ pub(crate) mod tests {
         let d = next(&db).unwrap().unwrap();
         claim(&db, &d, false).unwrap();
         finish(&db, &d.id, "delivered", "native input").unwrap();
-        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
+        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
         assert!(!db.mailbox_read("x", &d.message_id).unwrap().replied);
         let first = db
             .report_for_test(
@@ -1294,22 +1277,12 @@ pub(crate) mod tests {
         assert!(!first.replied);
         check_feedback_inbox(&db, &d);
         assert_eq!(db.mailbox_unread_ids("s").unwrap(), [first.id.clone()]);
-        assert_eq!(db.mailbox_wait_probe("s").unwrap(), (true, 1));
+        assert_eq!(db.mailbox_wait_probe("s").unwrap(), (true, 0));
 
         let path = std::path::PathBuf::from(db.read().path().unwrap());
         drop(db);
         let db = Db::open(&path).unwrap();
         check_feedback_inbox(&db, &d);
-        let marked = db.mailbox_mark("x", &d.message_id, 1, true).unwrap();
-        assert!(marked.read_at.is_some());
-        assert!(marked.replied);
-        assert_eq!(
-            db.mailbox_list("x", "read", None, 1).unwrap().items.len(),
-            1
-        );
-        db.mailbox_mark("x", &d.message_id, marked.revision, false)
-            .unwrap();
-        assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
         let fresh = db.mailbox_send("x", Some("s"), "ordinary mail").unwrap();
         assert_eq!(db.mailbox_unread_ids("x").unwrap(), [fresh.id.clone()]);
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 1));
@@ -1320,7 +1293,7 @@ pub(crate) mod tests {
         assert_eq!(page["items"][0]["replied"], false);
         assert_eq!(
             (page["total"].as_i64(), page["unread"].as_i64()),
-            (Some(2), Some(1))
+            (Some(1), Some(1))
         );
         assert!(page["next_cursor"].is_null());
         db.mailbox_mark("x", &fresh.id, 1, true).unwrap();
@@ -1335,7 +1308,7 @@ pub(crate) mod tests {
         assert_ne!(first.id, another.id);
         assert_eq!(another.dispatch_id.as_ref(), Some(&d.id));
         assert_eq!(db.mailbox_wait_probe("x").unwrap(), (true, 0));
-        assert_eq!(db.mailbox_unread("s").unwrap(), 2);
+        assert_eq!(db.mailbox_unread("s").unwrap(), 0);
     }
 
     #[test]

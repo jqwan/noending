@@ -18,6 +18,13 @@ export type TaskDetail = Task & {
   dispatches?: (import("../taskLabels").DispatchState & {id:string;item_id:string;round:number;created_at?:string})[];
   items: import("../taskLabels").TaskItem[];
 };
+export type SessionTaskWorkItem = {
+  id: string; title: string; status: string; blocked: boolean;
+  activity_status: string | null; dispatch_id: string | null;
+};
+export type SessionTaskWork = {
+  task_id: string; title: string; status: string; role: "lead" | "worker"; items: SessionTaskWorkItem[];
+};
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
   latest_message_seq?: number;
@@ -34,9 +41,8 @@ export type HistoryPage = {
 export type Letter = {
   replied: boolean;
   reply_required: boolean;
-  feedback?: import("../features/sessions/mailboxOrigin").MailFeedback | null;
   subject?: string | null;
-  dispatch_id?:string|null; reply_to?:string|null;
+  reply_to?: string | null;
   remote_contact?: import("../types").WorkspaceContact;
   id: string; body: string; created_at: string; read_at: string | null;
   sender_session_id: string; revision: number;
@@ -50,7 +56,7 @@ export type Status = {
   device_id?: string | null;
 };
 export type IntentRecord = { request_id: string; kind: "session"; target: string } & (
-  { action: "resume" } | { action: "message"; delivery: TerminalMessageDelivery; resume_if_needed?: true }
+  { action: "send" | "resume" } | { action: "message"; delivery: TerminalMessageDelivery; resume_if_needed?: true }
 );
 export type Receipt = {
   status: "running" | "completed" | "interrupted";
@@ -71,6 +77,7 @@ export interface MobileApi {
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
   mailbox(id: string, cursor?: number): Promise<LettersPage>;
+  send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
   sendMessage(intent: Extract<IntentRecord, { action: "message" }>, body: string): Promise<{ session_id: string }>;
   resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;
   receipt(requestId: string): Promise<Receipt>;
@@ -78,6 +85,7 @@ export interface MobileApi {
   project(id: string): Promise<Project>;
   tasks(projectId?: string): Promise<Task[]>;
   task(id: string): Promise<TaskDetail>;
+  sessionTaskWork(id: string): Promise<SessionTaskWork[]>;
 }
 export class MobileError extends Error {
   constructor(message: string, public readonly status: number, public readonly code = "") { super(message); }

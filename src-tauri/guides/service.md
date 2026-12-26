@@ -29,4 +29,4 @@
 
 - `staged` 表示已交接。内嵌发起者结束本轮等待接续，外部发起者留在原宿主。
 - 重启后先核对已有结果，接续未完成的工作。等待用户输入的会话恢复后继续等待。
-- 原会话用 `mailbox_receive` 查 `upgrade.status`。`installed` 已安装，`rolled_back` 已回滚，`unverified` 待核实。比对 `current_build` 和 `service_status.build_id`，不符时查 `target_build`。核实工作区及互联，勿重复安装。
+- 原会话用 `inbox_receive` 查 `upgrade.status`。`installed` 已安装，`rolled_back` 已回滚，`unverified` 待核实。比对 `current_build` 和 `service_status.build_id`，不符时查 `target_build`。核实工作区及互联，勿重复安装。

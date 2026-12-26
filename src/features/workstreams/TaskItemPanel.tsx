@@ -53,6 +53,7 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
   const reopen = item.status === "completed" || item.status === "cancelled";
   const editLabel = reopen ? "重新打开事项" : "更新事项";
   const lead = task.lead_session_id;
+  const history = [...rounds].sort((a, b) => a.round - b.round);
   const complete = async () => {
     if (busy || !editable || reopen || !act) return;
     // Keep this revision locked until the refreshed item arrives.
@@ -91,8 +92,8 @@ export default function TaskItemPanel({ item, rounds, task, navigate, focused, a
     {current?.error && <Notice>{current.error}</Notice>}
     {!!rounds.length && <DetailSection variant="row" sectionId="item-rounds" label="执行轮次"
       title={<><Icon name="clock" />执行轮次（{rounds.length}）</>}>
-      <ol className="execution-rounds">{rounds.map((d, index) => <Round key={d.id} d={d} item={item} task={task} navigate={navigate}
-        defaultOpen={index === 0 && !focused?.dispatchId && !!(d.instruction || d.replies?.length)}
+      <ol className="execution-rounds">{history.map((d, index) => <Round key={d.id} d={d} item={item} task={task} navigate={navigate}
+        defaultOpen={index === history.length - 1 && !focused?.dispatchId && !!(d.instruction || d.replies?.length || d.supplements?.length)}
         focused={d.id === focused?.dispatchId ? focused : undefined} />)}</ol>
     </DetailSection>}
   </div>;

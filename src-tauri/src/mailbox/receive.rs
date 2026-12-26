@@ -34,17 +34,32 @@ struct Batch {
 impl Batch {
     fn value(&self) -> Value {
         let mut result = json!({"items":self.items,"more":self.more});
-        if let Some(hint) = super::action_hint(
-            self.items.iter().map(|m| &m.fields),
-            self.items
-                .iter()
-                .any(|m| m.reply_required && m.dispatch_id.is_none()),
-            self.items.iter().any(|m| m.dispatch_id.is_some()),
-            self.items
-                .iter()
-                .any(|m| m.feedback.as_deref() == Some(super::Feedback::Review.as_str())),
-        ) {
-            result["hint"] = json!(hint);
+        // Classify on output only. Changing guidance must not change receipt digests.
+        let mut hints = Vec::new();
+        for (letter, item) in self
+            .items
+            .iter()
+            .zip(result["items"].as_array_mut().unwrap())
+        {
+            let kind = letter.kind();
+            item["type"] = json!(kind);
+            let hint=match kind {
+                "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
+                "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
+                "submission" => "核对本轮成果后用 task_review，reply_id 填送验信 id。",
+                "supplement" | "answer" => "答复和追加要求并入原派工，继续用原 dispatch_id 回报。",
+                "handoff" => "交接用 task_get 核对负责人、状态与在途工作，仍由本人负责且进行中才接续。",
+                "dispatch_alert" => "dispatch_refs 逐行对应 task_get 中的派工轮次。",
+                "upgrade" => "核对 service_status、工作区和互联。受派时用 task_report，结果不明勿重复安装。",
+                "mail" | "reply" if letter.reply_required => super::REPLY_HINT,
+                _ => continue,
+            };
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
+        }
+        if !hints.is_empty() {
+            result["hint"] = json!(hints.join(" "));
         }
         if let Some(ms) = self.retry_after_ms {
             result["retry_after_ms"] = json!(ms);
@@ -178,6 +193,25 @@ struct Letter {
     feedback: Option<String>,
 }
 
+impl Letter {
+    // Only verified relations and host-written headers carry task authority.
+    fn kind(&self) -> &'static str {
+        match self.feedback.as_deref() {
+            Some("blocked") => "help",
+            Some("review") => "submission",
+            _ if self.dispatch_id.is_some() => "assignment",
+            _ if self.fields.answer_to.is_some() => "answer",
+            _ if self.fields.supplement_to.is_some() => "supplement",
+            _ if self.fields.task_id.is_some() => "handoff",
+            _ if !self.fields.dispatch_refs.is_empty() => "dispatch_alert",
+            _ if self.fields.upgrade.is_some() => "upgrade",
+            _ if self.from == "system" => "notice",
+            _ if self.reply_to.is_some() => "reply",
+            _ => "mail",
+        }
+    }
+}
+
 fn letter(row: &rusqlite::Row<'_>) -> rusqlite::Result<Letter> {
     Ok(Letter {
         seq: row.get(6)?,
@@ -270,10 +304,8 @@ mod tests {
                 .unwrap();
         }
         let headers = json!(db.mailbox_headers("x", "unread", None, 10).unwrap());
-        assert_eq!(headers["unread"], 2);
-        assert_eq!(headers["items"][0]["subject"], "派工异常");
-        assert!(headers["items"][0].get("body").is_none());
-        assert_eq!(db.mailbox_unread("x").unwrap(), 2);
+        assert_eq!(headers["total"], 0);
+        assert_eq!(db.mailbox_unread("x").unwrap(), 0);
         let page = batch(&db, "x", "notice-batch").unwrap();
         assert_eq!(page["items"].as_array().unwrap().len(), 2);
         let hint = page["hint"].as_str().unwrap();

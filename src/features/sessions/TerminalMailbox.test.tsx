@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
   const set = handlers.get(name) ?? new Set(); set.add(callback); handlers.set(name, set); return () => set.delete(callback);
 }) }));
 vi.mock("../../api", () => ({ api: {
-  taskRead: vi.fn(), mailboxList: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
+  mailboxSend: vi.fn(), mailboxList: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
   terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
@@ -49,7 +49,7 @@ it("hides remote sent history when a contact has only sent incoming mail", async
   expect(screen.queryByRole("button", { name: "远程发信记录" })).toBeNull();
 });
 
-it("shows existing receipts even without current contacts and keeps the mailbox read-only", async () => {
+it("shows existing receipts even without current contacts alongside user mail", async () => {
   vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [], sent: [{
     message_id: "sent-id", address: contact.address, workspace: contact.workspace,
     title: contact.title, created_at: message.created_at, status: "read",
@@ -58,7 +58,7 @@ it("shows existing receipts even without current contacts and keeps the mailbox 
   fireEvent.click(await screen.findByRole("button", { name: "远程发信记录" }));
   const dialog = await screen.findByRole("dialog", { name: "远程发信记录" });
   within(dialog).getByText("已读");
-  expect(screen.queryByRole("button", {name:"写信"})).toBeNull();
+  expect(screen.getByRole("button", {name:"写信"})).toBeTruthy();
 });
 
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {
@@ -89,7 +89,7 @@ it("uses the verified address to distinguish system, remote and deleted senders"
   await screen.findByText("NoEnding");
   expect(screen.getByText("远程会话")).toBeTruthy();
   expect(screen.getByText(/已删除会话/)).toBeTruthy();
-  expect(screen.queryByRole("button", {name:"写信"})).toBeNull();
+  expect(screen.getByRole("button", {name:"写信"})).toBeTruthy();
 });
 
 it("keeps latest unread arrivals first when the terminal sidebar loads older messages", async () => {
@@ -215,7 +215,7 @@ it("removes mail from the sidebar after an external read-state update", async ()
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [], total: 0, unread: 0, next_cursor: null });
   act(() => handlers.get("cli-data-changed")?.forEach(fn => fn())); await screen.findByText("暂无未读来信");
   expect(screen.queryByText(message.body)).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
 });
 it("previews read mail and opens its complete content in a read-only dialog without changing state", async () => {
   const body = "请核对技能配置与任务记录。".repeat(30) + "\n最后一段保留原始换行和路径 /workspace/report.md";
@@ -269,33 +269,6 @@ it("distinguishes a reply awaiting a follow-up from a read-only notification", a
   expect(screen.queryByRole("button",{name:"回复远程来信"})).toBeNull();
 });
 
-it("keeps a supplementary work letter read-only before collection",async()=>{
-  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"追加工作信",supplement_to:"original",reply_required:false}],unread:1,total:1,next_cursor:null});
-  mount();
-  await screen.findByText("追加工作信");
-  screen.getByText("追加要求");
-  expect(screen.queryByRole("button",{name:"编辑消息"})).toBeNull();
-  expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /查看来信/ }));
-  screen.getByRole("button", { name: "复制完整原信 ID original" });
-});
-
-it("opens only a verified local work letter's exact item and protects the original letter",async()=>{
-  vi.mocked(api.mailboxList).mockResolvedValue({items:[{...message,subject:"远程联机 · 保留草稿",dispatch_id:"dispatch"}],unread:1,total:1,next_cursor:null});
-  vi.mocked(api.taskRead).mockResolvedValueOnce({items:[{id:"task"}]}).mockResolvedValueOnce({id:"dispatch",item_id:"item"});
-  mount();
-  fireEvent.click(await screen.findByRole("button",{name:/查看来信/}));
-  expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
-  expect(screen.getAllByText("远程联机 · 保留草稿")).toHaveLength(2);
-  const dialog = screen.getByRole("dialog");
-  expect(dialog.textContent).toContain(message.body);
-  expect(within(dialog).queryByRole("button", { name: "前往收件会话" })).toBeNull();
-  fireEvent.click(within(dialog).getByRole("button", { name: "查看关联事项" }));
-  await waitFor(()=>expect(navigate).toHaveBeenCalledWith({view:"workstream",workstreamId:"task",itemId:"item"}));
-  expect(api.taskRead).toHaveBeenCalledWith("task_list",{dispatch_id:"dispatch",limit:2});
-  expect(api.taskRead).toHaveBeenCalledWith("dispatch_get",{task_id:"task",dispatch_id:"dispatch"});
-});
-
 it("copies the complete local ID of each letter even when their prefixes coincide",async()=>{
   const ids=["393a47db-dcae-4350-a042-778a1e3dea01","393a47db-20b0-49e5-88f5-07a6f150215f"];
   const write = vi.fn().mockResolvedValue(undefined);
@@ -318,30 +291,32 @@ it("copies the complete local ID of each letter even when their prefixes coincid
   }
 });
 
-it("shows answered work in history without presenting it as fresh or marking it read", async () => {
+it("shows answered letters and pending replies in history without marking them read", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({
-    items: [{ ...message, dispatch_id: "order", replied: true }, { ...message, id: "other" },
-      { ...message, id: "pending", dispatch_id: "working", read_at: message.created_at }],
+    items: [{ ...message, replied: true }, { ...message, id: "other" },
+      { ...message, id: "pending", read_at: message.created_at }],
     total: 3, unread: 1, next_cursor: null,
   });
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   await screen.findByText("已回复");
-  screen.getByText("待反馈");
+  screen.getByText("待回复");
   expect(screen.getAllByText("未读")).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
 });
 
-it("labels typed local and remote feedback without interpreting ordinary text", async () => {
+it("labels ordinary replies without interpreting task words in their text", async () => {
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [
     { ...message, reply_to: "ordinary", body: "【送验】只是引用" },
-    { ...message, id:"block", feedback: "blocked", dispatch_id:"b", reply_to:"work", body:"缺少设备" },
-    { ...remote, id:"review", feedback: "review", dispatch_id:"r", reply_to:"work", body:"验证完成" },
-  ], total:3, unread:3, next_cursor:null });
+    { ...remote, id: "remote-reply", reply_to: "original", body: "远程回复正文" },
+  ], total: 2, unread: 2, next_cursor: null });
   mount();
-  expect(await screen.findAllByText("送验")).toHaveLength(1);
-  expect(screen.getByText("求助")).toBeTruthy();
-  screen.getByText("回复");
-  expect(screen.getByText("【送验】只是引用")).toBeTruthy();
+  expect(await screen.findAllByText("回复")).toHaveLength(2);
+  screen.getByText("【送验】只是引用");
+  screen.getByText("远程回复正文");
+  expect(screen.queryByText("送验")).toBeNull();
+  expect(screen.queryByText("求助")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "查看来信：远程回复正文" }));
+  screen.getByRole("button", { name: "复制完整原信 ID original" });
 });
 
 it("keeps the chat draft without submitting over a manually controlled terminal", () => {
@@ -353,4 +328,33 @@ it("keeps the chat draft without submitting over a manually controlled terminal"
   expect(screen.getByText(/手动接管/)).toBeTruthy();
   expect(input).toHaveProperty("value", "未提交的内容");
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});
+
+
+it.each(["history", "terminal"])("sends user mail from %s and retries the same request without terminal input", async kind => {
+  vi.mocked(api.mailboxSend).mockRejectedValueOnce(new Error("连接中断")).mockResolvedValueOnce({ ...message, sender_session_id: "user" });
+  if (kind === "history") render(<MailboxHistory sessionId="self" navigate={navigate} />);
+  else mount({ ...notification, managed: true });
+  fireEvent.click(await screen.findByRole("button", { name: "写信" }));
+  const input = screen.getByRole("textbox", { name: "信件正文" });
+  fireEvent.change(input, { target: { value: "请核对结果" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+  await screen.findByText("Error: 连接中断");
+  expect(input).toHaveProperty("value", "请核对结果");
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
+  expect(api.mailboxSend).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.mailboxSend).mock.calls[0]).toEqual(["self", "请核对结果", expect.any(String)]);
+  expect(vi.mocked(api.mailboxSend).mock.calls[1]).toEqual(vi.mocked(api.mailboxSend).mock.calls[0]);
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});
+
+it("shows user letters without a session identity or sender navigation", async () => {
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, sender_session_id: "user" }], unread: 1, total: 1, next_cursor: null });
+  render(<MailboxHistory sessionId="self" navigate={navigate} readOnly />);
+  await screen.findByText("用户");
+  expect(screen.getByRole("button", { name: "写信" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: /打开发件会话|复制发件会话/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /查看来信/ }));
+  expect(within(screen.getByRole("dialog")).queryByText(/发件会话 ID/)).toBeNull();
 });

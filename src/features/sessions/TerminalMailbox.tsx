@@ -1,3 +1,4 @@
+import MailboxWriteButton from "./MailboxCompose";
 import { DetailPanelBadge } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from "react";
@@ -32,8 +33,9 @@ function useTerminalAction(refresh: TerminalProps["refresh"], refreshMessages?: 
   return { busy, error, run };
 }
 
-export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate }: TerminalProps & {
+export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate, readOnly }: TerminalProps & {
   error: string;
+  readOnly?: boolean;
   navigate: (route: Route) => void;
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
@@ -54,7 +56,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   const managed = notification?.managed ?? false;
   const mutable = !!confirmedSession && !managed && !notification?.writing;
   return <WorkspaceMailProvider session={confirmedSession} latest={page?.items[0]?.id}>
-    <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} status={<>
+    <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" actions={confirmedSession && <MailboxWriteButton key={confirmedSession} sessionId={confirmedSession} disabled={readOnly} onSent={() => void refreshMessages()} />} title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} status={<>
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}
     </>}>
 
@@ -68,7 +70,7 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
         <textarea aria-label="编辑来信" value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} disabled={busy} />
         <div className="mailbox-actions"><button className="btn small" disabled={busy || !editing.text.trim()} onClick={() => void edit(editing.message, editing.text)}>保存</button><button className="btn small ghost" onClick={() => setEditing(null)}>取消</button></div>
       </div> : <MailboxMessagePreview message={m} navigate={navigate} />}
-      {mutable && !m.sender_session_id?.startsWith("peer:") && !m.dispatch_id && !m.supplement_to && !m.reply_to && !noEndingSender(m) && <div className="mailbox-actions">
+      {mutable && !m.sender_session_id?.startsWith("peer:") && !m.reply_to && !noEndingSender(m) && <div className="mailbox-actions">
           <button className="btn ghost icon-button small" aria-label="编辑消息" disabled={busy} onClick={() => { setDeleting(null); setEditing({ message: m, text: m.body }); }}><Icon name="edit" /></button>
           {deleting === m.id ? <><button className="btn small danger" disabled={busy} onClick={() => void edit(m, null)}>确认永久删除</button><button className="btn small ghost" onClick={() => setDeleting(null)}>取消</button></>
             : <button className="btn ghost icon-button small" aria-label="删除消息" disabled={busy} onClick={() => { setEditing(null); setDeleting(m.id); }}><Icon name="trash" /></button>}

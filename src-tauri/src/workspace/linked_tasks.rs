@@ -59,6 +59,8 @@ struct Directory {
     session_exclusions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     supplements: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    answers: bool,
     projects: BTreeMap<String, Project>,
     sessions: BTreeMap<String, Candidate>,
 }
@@ -136,6 +138,7 @@ fn directory(c: &Connection) -> Result<Directory> {
         automatic: false,
         session_exclusions: false,
         supplements: false,
+        answers: false,
     })
 }
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
@@ -233,6 +236,10 @@ struct Supplement {
     id: String,
     to: String,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at: Option<String>,
 }
 
 pub(crate) fn append(
@@ -241,20 +248,20 @@ pub(crate) fn append(
     target: &str,
     id: &str,
     body: &str,
+    answer_to: Option<&str>,
 ) -> Result<()> {
     let (link, to) = parts(target)?;
     let (_, dir) = online(c, link)?;
-    if !dir.supplements {
+    if !dir.supplements || (answer_to.is_some() && !dir.answers) {
         return Err(other("invalid_state: 对端暂不支持追加工作信，请先升级两端"));
     }
     if !dir.sessions.contains_key(to) || !current_round(c, link, original)? {
         return Err(denied());
     }
-    let letter = Supplement {
-        id: id.into(),
-        to: to.into(),
-        body: body.into(),
-    };
+    let mut letter = json!({"id":id,"to":to,"body":body,"created_at":crate::storage::now()});
+    if let Some(question) = answer_to {
+        letter["answer_to"] = json!(question);
+    }
     let changed = c.execute(
         "UPDATE mailbox_messages SET headers=json_insert(
       json_insert(coalesce(headers,'{}'),'$.supplements',json('[]')),

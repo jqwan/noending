@@ -290,10 +290,10 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
             );
         }
         assert_eq!(
-            entry("mailbox_receive")["annotations"]["destructiveHint"],
+            entry("inbox_receive")["annotations"]["destructiveHint"],
             false
         );
-        for name in ["mailbox_receive", "mailbox_reply"] {
+        for name in ["inbox_receive", "mailbox_reply"] {
             assert_eq!(entry(name)["annotations"]["readOnlyHint"], false);
         }
         assert!(deferred
@@ -1169,7 +1169,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     };
     let question = send(true, "question-1");
     let note = send(false, "notice-1");
-    let batch = recipient.ok("mailbox_receive", json!({"request_id":"questions"}));
+    let batch = recipient.ok("inbox_receive", json!({"request_id":"questions"}));
     assert_eq!(batch["items"][0]["id"], question["message_id"]);
     let hint = batch["hint"].as_str().unwrap();
     assert!(hint.contains("mailbox_reply") && hint.contains("reply_required=true"));
@@ -1177,7 +1177,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
     assert_eq!(batch["items"][0]["body"], "question");
     assert_eq!(batch["items"][1]["id"], note["message_id"]);
     assert_eq!(batch["items"][1]["reply_required"], false);
-    assert!(batch["items"][0].get("type").is_none());
+    assert_eq!(batch["items"][0]["type"], "mail");
     let owed = recipient.ok("mailbox_list", pending.clone());
     assert_eq!(owed["items"].as_array().unwrap().len(), 1);
     assert_eq!(owed["items"][0]["id"], question["message_id"]);
@@ -1190,7 +1190,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         json!([])
     );
     let follow_id = &follow["message_id"];
-    let received = sender.ok("mailbox_receive", json!({"request_id":"follow-up"}));
+    let received = sender.ok("inbox_receive", json!({"request_id":"follow-up"}));
     assert_eq!(received["items"][0]["reply_to"], question["message_id"]);
     assert_eq!(
         sender.ok("mailbox_list", pending.clone())["items"][0]["id"],
@@ -1200,7 +1200,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         "mailbox_reply",
         json!({"reply_to":follow_id,"message":"done"}),
     );
-    let end = recipient.ok("mailbox_receive", json!({"request_id":"last"}));
+    let end = recipient.ok("inbox_receive", json!({"request_id":"last"}));
     assert_eq!(end["items"][0]["reply_to"], *follow_id);
     assert_eq!(end["items"][0]["reply_required"], false);
     assert!(end.get("hint").is_none());
@@ -1211,7 +1211,7 @@ fn mailbox_tools_verify_the_ordinary_session_and_use_its_identity_for_receipts()
         );
     }
     assert_eq!(
-        recipient.ok("mailbox_receive", json!({"request_id":"questions"})),
+        recipient.ok("inbox_receive", json!({"request_id":"questions"})),
         batch
     );
     let notice = db.mailbox_send("target", None, "请转给 sender").unwrap();
@@ -1530,7 +1530,7 @@ fn managed_connector_wakes_once_after_quit_and_still_requires_host_identity() {
         "workspace_write",
         "session_permissions",
         "mailbox_reply",
-        "mailbox_receive",
+        "inbox_receive",
     ] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
     }
@@ -1815,13 +1815,13 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
             assert_eq!(read["annotations"]["destructiveHint"], false);
             for (name, term) in [
                 ("mailbox_send", "mailbox_peers"),
-                ("mailbox_read", "sender_authority.actionable"),
+                ("mailbox_read", "普通信"),
                 ("mailbox_reply", "reply_to"),
-                ("mailbox_receive", "data.hint"),
-                ("mailbox_receive", "因来信唤醒"),
-                ("mailbox_receive", "一句话"),
-                ("mailbox_receive", "用户主动查信"),
-                ("mailbox_receive", "用户决策"),
+                ("inbox_receive", "data.hint"),
+                ("inbox_receive", "因来信唤醒"),
+                ("inbox_receive", "一句话"),
+                ("inbox_receive", "用户主动查信"),
+                ("inbox_receive", "用户决策"),
                 ("mailbox_list", "pending_reply"),
                 ("mailbox_send", "reply_required"),
                 ("mailbox_reply", "reply_required"),
@@ -2094,7 +2094,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
         "permission_denied"
     );
     let pull = |recipient: &mut Client, request: &str| {
-        recipient.ok("mailbox_receive", json!({"request_id":request}))["items"].clone()
+        recipient.ok("inbox_receive", json!({"request_id":request}))["items"].clone()
     };
     let letters = pull(&mut next, "pull-handoff");
     assert_eq!(letters.as_array().unwrap().len(), 1);
@@ -2191,7 +2191,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     let round = &batch["assignments"][0]["dispatch_id"];
     db.write().execute("UPDATE dispatches SET delivery='delivered',attempted_at='now',confirmed_at='now' WHERE id=?",
         [round.as_str().unwrap()]).unwrap();
-    let order = peer.ok("mailbox_receive", json!({"request_id":"new-task"}));
+    let order = peer.ok("inbox_receive", json!({"request_id":"new-task"}));
     assert_eq!(order["items"][0]["dispatch_id"], *round);
     let hint = order["hint"].as_str().unwrap();
     assert!(hint.contains("task_report") && hint.contains("help"));
@@ -2209,19 +2209,48 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         .any(|i| i["progress"]["message"] == "验证中"));
     assert_eq!(lead.ok("mailbox_list", json!({}))["unread"], 0);
     let help = peer.ok("task_report", report("help", "ask"));
-    let letter = lead.ok("mailbox_receive", json!({"request_id":"help-received"}));
+    let letter = lead.ok("inbox_receive", json!({"request_id":"help-received"}));
     assert_eq!(letter["items"][0]["reply_required"], true);
     assert_eq!(letter["items"][0]["id"], help["message_id"]);
+    assert_eq!(letter["items"][0]["type"], "help");
     let hint = letter["hint"].as_str().unwrap();
-    assert!(hint.contains("mailbox_reply") && !hint.contains("task_report"));
-    let single = lead.ok("mailbox_read", json!({"message_id":help["message_id"]}));
-    assert_eq!(single["hint"], letter["hint"]);
-    lead.ok(
-        "mailbox_reply",
-        json!({"reply_to":help["message_id"],"message":"可以继续"}),
+    assert!(hint.contains("task_append") && !hint.contains("mailbox_reply"));
+    assert_eq!(
+        lead.call("mailbox_read", json!({"message_id":help["message_id"]}))["ok"],
+        false
+    );
+    assert_eq!(
+        lead.call(
+            "mailbox_reply",
+            json!({"reply_to":help["message_id"],"message":"不走普通回信"})
+        )["ok"],
+        false
+    );
+    assert_eq!(
+        lead.ok("mailbox_list", json!({"state":"pending_reply"}))["total"],
+        0
+    );
+    let answer =
+        json!({"reply_to":help["message_id"],"instruction":"可以继续","request_id":"answer-1"});
+    assert_eq!(peer.call("task_append", answer.clone())["ok"], false);
+    let sent_answer = lead.ok("task_append", answer.clone());
+    assert_eq!(sent_answer, lead.ok("task_append", answer));
+    assert_eq!(
+        lead.call(
+            "task_append",
+            json!({"reply_to":help["message_id"],"instruction":"重复"})
+        )["ok"],
+        false
     );
     assert_eq!(lead.ok("task_get", details())["counts"]["blocked"], 1);
-    peer.ok("mailbox_receive", json!({"request_id":"answer-read"}));
+    let received = peer.ok("inbox_receive", json!({"request_id":"answer-read"}));
+    assert_eq!(received["items"].as_array().unwrap().len(), 1);
+    assert_eq!(received["items"][0]["type"], "answer");
+    assert_eq!(received["items"][0]["answer_to"], help["message_id"]);
+    assert_eq!(
+        received["items"][0]["supplement_to"],
+        order["items"][0]["id"]
+    );
     assert_eq!(lead.ok("task_get", details())["counts"]["blocked"], 0);
     let submit = report("submit", "deliver");
     let sent = peer.ok("task_report", submit.clone());
@@ -2235,8 +2264,16 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         .unwrap()
         .iter()
         .all(|i| i.get("progress").is_none()));
-    let review = lead.ok("mailbox_receive", json!({"request_id":"review-received"}));
+    let review = lead.ok("inbox_receive", json!({"request_id":"review-received"}));
     assert_eq!(review["items"][0]["id"], sent["message_id"]);
+    assert_eq!(review["items"][0]["type"], "submission");
+    assert_eq!(
+        lead.call(
+            "mailbox_reply",
+            json!({"reply_to":sent["message_id"],"message":"不能回信验收"})
+        )["ok"],
+        false
+    );
     let hint = review["hint"].as_str().unwrap();
     assert!(hint.contains("task_review") && !hint.contains("mailbox_reply"));
     lead.ok("task_review",json!({"task_id":task["task_id"],"item_id":task["items"][1]["item_id"],"reply_id":sent["message_id"],"approved":true}));

@@ -413,7 +413,7 @@ fn committed_task_replays_after_lost_response_and_missing_evidence_never_recreat
     let retry = || f.call("task_create", input.clone());
     assert_eq!(retry().unwrap()["task_id"], committed["task_id"]);
     assert_eq!(
-        f.call("mailbox_receive", json!({"request_id":id}))
+        f.call("inbox_receive", json!({"request_id":id}))
             .unwrap_err()
             .code,
         "request_conflict"
@@ -835,7 +835,7 @@ fn mcp_global_search_filters_before_paging_and_excludes_retired_messages() {
 }
 
 #[test]
-fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
+fn inbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
     let f = Fixture::new();
     let actor = f.session();
     for args in [
@@ -844,14 +844,15 @@ fn mailbox_receive_requires_a_request_id_and_replays_only_the_callers_batch() {
         json!({"request_id":"pull-1","limit":1}),
     ] {
         assert_eq!(
-            f.call("mailbox_receive", args).unwrap_err().code,
+            f.call("inbox_receive", args).unwrap_err().code,
             "invalid_arguments"
         );
     }
     assert!(
-        service::connector_command(json!({"action":"mailbox_receive","session":"other"})).is_err()
+        service::connector_command(json!({"action":"inbox_receive","session":"other"})).is_err()
     );
-    let pull = |id| f.call("mailbox_receive", json!({"request_id":id}));
+    assert!(service::connector_command(json!({"action":"inbox_receive"})).is_ok());
+    let pull = |id| f.call("inbox_receive", json!({"request_id":id}));
     let first = pull("pull-1").unwrap();
     assert_eq!(first["items"], json!([]));
     assert_eq!(first["request_id"], "pull-1");

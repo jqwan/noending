@@ -1357,12 +1357,12 @@ mod tests {
             assert!(db.mailbox_read("x", mid(&order)).is_err());
             assert!(dispatch::alerts::sweep(&db).unwrap());
             assert!(!dispatch::alerts::sweep(&db).unwrap());
-            let mail = db
-                .mailbox_list("s", "all", None, 10)
-                .unwrap()
-                .items
-                .remove(0);
-            assert_eq!(mail.body, format!("T · I · 投递失败 · {cause}"));
+            let page = crate::mailbox::receive::batch(&db, "s", "alert").unwrap();
+            assert_eq!(page["items"][0]["type"], "dispatch_alert");
+            assert_eq!(
+                page["items"][0]["body"],
+                format!("T · I · 投递失败 · {cause}")
+            );
             let detail =
                 task_space::read(&db, Some("s"), "task_get", &json!({"task_id":"t"})).unwrap();
             let round = &detail["dispatches"][0];
@@ -1497,13 +1497,15 @@ mod tests {
         assert!(stamp().is_none());
         let home =
             crate::workspace::home::NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
-        let mail = crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).unwrap();
-        assert_eq!(mail["sender_authority"]["actionable"], true);
-        assert!(mail["read_at"].is_string());
+        assert!(crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).is_err());
+        assert!(stamp().is_none());
+        let mail = crate::mailbox::receive::batch(&db, "x", "order").unwrap();
+        assert_eq!(mail["items"][0]["type"], "assignment");
         let accepted = stamp().unwrap();
-        let again = crate::mailbox::read_with_context(&db, &home, "x", mid(&o)).unwrap();
-        assert_eq!(again["read_at"], mail["read_at"]);
-        assert_eq!(again["revision"], mail["revision"]);
+        assert_eq!(
+            mail,
+            crate::mailbox::receive::batch(&db, "x", "order").unwrap()
+        );
         assert!(acknowledge(&db, "x", mid(&o)).unwrap());
         assert_eq!(stamp(), Some(accepted));
         assert!(dispatch::pending(&db).unwrap().is_empty());

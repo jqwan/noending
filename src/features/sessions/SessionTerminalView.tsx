@@ -12,6 +12,7 @@ import PageHeader from "../../layout/PageHeader";
 import SessionSchedules from "../schedules/SessionSchedules";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
+import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
 import { useMailbox, isTerminalReply } from "./useMailbox";
 import { DesktopContinueButton } from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
@@ -520,10 +521,12 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           )}
           <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={<>
               <TerminalMailbox key={`mailbox:${mailboxSessionId ?? terminalId}`} terminalId={terminalId} sessionId={mailboxSessionId} notification={mailboxNotification} error={mailboxError}
-                refresh={refreshMailbox} navigate={navigate} />
+                refresh={refreshMailbox} navigate={navigate} readOnly={meta?.archived} />
               {identity.revision >= 0 && boundSessionId && !meta?.archived && (
                 <SessionSchedules key={boundSessionId} sessionId={boundSessionId} />
               )}
+              {boundSessionId && <SessionTaskWorkPanel key={`work:${boundSessionId}`} sessionId={boundSessionId}
+                navigate={navigate} includeLead />}
             </>}>
             <div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} />
             <TerminalMessageComposer key={mailboxSessionId ?? terminalId} terminalId={terminalId} sessionId={mailboxSessionId}

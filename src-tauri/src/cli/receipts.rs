@@ -354,6 +354,8 @@ pub(super) fn execute_idea(
     })
 }
 
+// The RPC action and receipt key stay stable for connectors already running at upgrade.
+// The public MCP entry is inbox_receive.
 pub(super) fn execute_receive(request: Request<'_>, command: &[u8]) -> CliResult<Value> {
     request.execute("mailbox_receive", &Sha256::digest(command), None, || {
         crate::mailbox::receive::batch(request.db, request.session, request.id)

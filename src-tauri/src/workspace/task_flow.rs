@@ -24,7 +24,9 @@ pub(crate) const ITEMS: &str = "(
            ) AS self_completed,
            CASE WHEN m.feedback='review' THEN 'review' ELSE i.status END AS status,
            CASE WHEN m.feedback='blocked' THEN NOT (
-              EXISTS(SELECT 1 FROM mailbox_messages a WHERE a.reply_to=m.id
+              json_extract(m.headers,'$.answer_read') IS NOT NULL
+              OR EXISTS(SELECT 1 FROM mailbox_messages a WHERE (a.reply_to=m.id OR
+                (json_extract(a.headers,'$.answer_to')=m.id AND json_extract(a.headers,'$.supplement_to')=m.reply_to))
                 AND a.recipient_session_id=m.sender_session_id AND a.sender_session_id=m.recipient_session_id
                 AND a.read_at IS NOT NULL)
               OR EXISTS(SELECT 1 FROM remote_mail_sent a WHERE a.namespace='personal-mail'

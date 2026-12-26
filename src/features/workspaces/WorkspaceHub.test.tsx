@@ -357,7 +357,7 @@ it("sends to a resumable peer once and keeps the mailbox separate without remote
   letter.getByText("NoEnding");
   expect(letter.queryByText(/发件会话 ID|noending:/)).toBeNull();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭弹窗" }));
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   expect(b.call.mock.calls.every(([,body]) => !body)).toBe(true);
   fireEvent.click(button("聊天"));
   await screen.findByText("历史 " + alpha);
@@ -464,4 +464,21 @@ it("shows overlapping remote updates once and folds them together only after com
   expectOnce("最终结果");
   fireEvent.click(toggle);
   replies.forEach(expectOnce);
+});
+
+it("sends user mail to the selected linked workspace without terminal input", async () => {
+  const { a, b } = setup("local", true);
+  a.session.live = false;
+  a.session.can_resume = false;
+  fireEvent.click(await screen.findByLabelText("来自 alpha"));
+  await screen.findByText("历史 " + alpha);
+  fireEvent.click(button("会话详情"));
+  fireEvent.click(await screen.findByRole("button", { name: "写信" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "外部会话的用户来信" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
+  expect(a.call.mock.calls.filter(([, body]) => !!body)).toEqual([
+    ["/sessions/same/mailbox", { request_id: expect.any(String), body: "外部会话的用户来信" }, "device1"],
+  ]);
+  expect(b.call.mock.calls.every(([, body]) => !body)).toBe(true);
 });

@@ -47,6 +47,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         (false, ["history-search"]) => &["q", "session_id"],
         (false, ["sessions"]) => &["project_id", "limit", "offset", "resume"],
         (false, ["tasks"]) => &["project_id"],
+        (false, ["sessions", _, "task-work"]) => &[],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
         (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
         (
@@ -56,7 +57,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         )
         | (false, ["sessions" | "projects" | "tasks" | "requests", _])
         | (true, ["access"])
-        | (true, ["sessions", _, "terminal-message" | "resume"]) => &[],
+        | (true, ["sessions", _, "mailbox" | "terminal-message" | "resume"]) => &[],
         _ => return Err(INVALID.into()),
     };
     if path.contains('?')
@@ -250,3 +251,19 @@ pub(crate) async fn remote_client_request(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod user_mail_tests {
+    use super::*;
+    #[test]
+    fn user_mail_post_only_allows_the_exact_session_route() {
+        assert!(validate("/sessions/session-1/mailbox", true).is_ok());
+        for path in [
+            "/sessions/session-1/mailbox?sender=user",
+            "/sessions/session-1/mailbox/extra",
+            "/sessions/a%2fb/mailbox",
+        ] {
+            assert!(validate(path, true).is_err(), "{path}");
+        }
+    }
+}

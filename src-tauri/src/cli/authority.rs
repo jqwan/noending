@@ -140,7 +140,7 @@ impl Service {
             | IdeaGet { .. }
             | IdeaCreate(_)
             | IdeaUpdate(_)
-            | MailboxReceive {}
+            | InboxReceive {}
             | SessionControl {
                 command: ControlCommand::Schedule { .. } | ControlCommand::UpgradeInstall { .. },
             } => require(access.active_session),

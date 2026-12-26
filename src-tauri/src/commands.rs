@@ -1217,6 +1217,26 @@ pub(crate) fn notify_mailbox_changed(app: &AppHandle) {
 }
 
 #[tauri::command]
+pub fn mailbox_send(
+    app: AppHandle,
+    state: State<AppState>,
+    session: String,
+    body: String,
+    expected_agent_id: Option<uuid::Uuid>,
+    request_id: String,
+) -> Result<crate::storage::mailbox::MailboxMessage> {
+    let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
+    let (mail, fresh) =
+        state
+            .db
+            .mailbox_send_user(&home, expected_agent_id, &session, &body, &request_id)?;
+    if fresh {
+        notify_mailbox_changed(&app);
+    }
+    Ok(mail)
+}
+
+#[tauri::command]
 pub fn terminal_notifications(
     terminal: State<crate::terminal::TerminalRegistry>,
     terminal_id: String,

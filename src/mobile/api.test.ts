@@ -19,9 +19,20 @@ it("uses the independent same-origin API paths, no cache and no reusable token",
   await mobileApi.sendMessage({ request_id: "direct", kind: "session", target: "session/id", action: "message", delivery: "steer" }, "直接消息");
   expect(fetcher.mock.calls[3][0]).toBe("/api/v1/sessions/session%2Fid/terminal-message");
   expect(JSON.parse(fetcher.mock.calls[3][1].body)).toEqual({ request_id: "direct", body: "直接消息", delivery: "steer" });
+  await mobileApi.send({ request_id: "mail", kind: "session", target: "session/id", action: "send" }, "用户信件");
+  expect(fetcher.mock.calls[4][0]).toBe("/api/v1/sessions/session%2Fid/mailbox");
+  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toEqual({ request_id: "mail", body: "用户信件" });
   await mobileApi.requestAccess();
-  expect(fetcher.mock.calls[4][0]).toBe("/api/v1/access");
-  expect(JSON.parse(fetcher.mock.calls[4][1].body)).toEqual({});
+  expect(fetcher.mock.calls[5][0]).toBe("/api/v1/access");
+  expect(JSON.parse(fetcher.mock.calls[5][1].body)).toEqual({});
+});
+
+it("reads session task-work summaries through the exact session route", async () => {
+  const fetcher = vi.fn().mockResolvedValue(good([]));
+  vi.stubGlobal("fetch", fetcher);
+  await mobileApi.sessionTaskWork("session/id");
+  expect(fetcher.mock.calls[0][0]).toBe("/api/v1/sessions/session%2Fid/task-work");
+  expect(fetcher.mock.calls[0][1].method).toBe("GET");
 });
 
 it("distinguishes a server rejection, a missing receipt and lost connection", async () => {

@@ -9,6 +9,7 @@ import SessionDetailView from "./SessionDetailView";
 import { sessionDetailCache } from "./sessionDetailCache";
 import { viewState } from "../../hooks/useViewState";
 import { api } from "../../api";
+import { invoke } from "@tauri-apps/api/core";
 import type {
   SessionMessage,
   SessionMessageMark,
@@ -40,10 +41,12 @@ vi.mock("../../api", () => ({
     getSessionUserMessageMarks: vi.fn(),
   },
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 beforeEach(() => {
   clearReadResources();
   vi.resetAllMocks();
+  vi.mocked(invoke).mockResolvedValue([] as never);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   vi.mocked(api.terminalList).mockResolvedValue([]);
@@ -145,6 +148,20 @@ async function renderConversation(marks: SessionMessageMark[] = []) {
   await act(async () => { view = render(<SessionConversationView sessionId="me" navigate={vi.fn()} />); });
   return view.container;
 }
+
+it("shows the current assigned items beside chat", async () => {
+  vi.mocked(invoke).mockResolvedValue([{
+    task_id: "task-chat", title: "聊天派工", status: "active", role: "worker",
+    items: [{ id: "chat-item", title: "处理聊天任务", status: "active", blocked: false,
+      activity_status: "待接单", dispatch_id: "chat-dispatch" }],
+  }] as never);
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page());
+  vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
+  await renderConversation();
+  expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
+  expect(screen.getByText("聊天派工")).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("session_task_work", { sessionId: "me" });
+});
 
 it("resumes and sends once, then reconciles the echo and reuses the verified terminal", async () => {
   vi.mocked(api.getSessionMessages).mockResolvedValue(page());

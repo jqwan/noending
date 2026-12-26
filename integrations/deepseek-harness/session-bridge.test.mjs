@@ -52,7 +52,7 @@ test("DSH renders the separate mail hint only on the query that received it", as
     const value = await tool.execute({}, { agent: { session: { id: "fixture" } } });
     return JSON.parse(tool.output.render({}, value)[0].text);
   }
-  expect(await query()).toEqual({ ...data, noending_mail_notice: expect.stringContaining("noending_mailbox_receive") });
+  expect(await query()).toEqual({ ...data, noending_mail_notice: expect.stringContaining("noending_inbox_receive") });
   expect(await query()).toEqual(data);
   expect(calls.map(c => c._meta.sessionId)).toEqual(["fixture", "fixture"]);
 });
@@ -75,25 +75,25 @@ test.each(["mailbox_list","mailbox_read"])("DSH uses the host identity for %s wi
 
 
 test("DSH forwards only the host session and preserves the mailbox receive request ID", async () => {
-  const calls = mockConnector([{ name: "mailbox_receive", inputSchema: { type: "object" } }], { items: [], more: false });
+  const calls = mockConnector([{ name: "inbox_receive", inputSchema: { type: "object" } }], { items: [], more: false });
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[tool]] = register.mock.calls;
-  expect(tool.name).toBe("noending_mailbox_receive");
+  expect(tool.name).toBe("noending_inbox_receive");
   const input = { request_id: "wake-1" };
   await expect(tool.execute(input, {})).rejects.toThrow("session ID");
   expect(calls).toHaveLength(0);
   await expect(tool.execute(input, { agent: { session: { id: "host" } } })).resolves.toEqual({ items: [], more: false });
-  expect(calls).toEqual([{ name: "mailbox_receive", arguments: input, _meta: { sessionId: "host" } }]);
+  expect(calls).toEqual([{ name: "inbox_receive", arguments: input, _meta: { sessionId: "host" } }]);
 });
 
 test("DSH exposes the server guidance once using its own registered tool names", async () => {
-  mockConnector(["workspace_tools", "mailbox_receive"].map(name => ({
+  mockConnector(["workspace_tools", "inbox_receive"].map(name => ({
     name, inputSchema: { type: "object" }, description: "description",
-  })), {}, '📩 mailbox_receive, workspace_tools {"guide":"tasks"}');
+  })), {}, '📩 inbox_receive, workspace_tools {"guide":"tasks"}');
   const register = vi.fn();
   await apply({ tools: { register } });
   const [[catalog], [receive]] = register.mock.calls;
-  expect(catalog.description).toContain('noending_mailbox_receive, noending_workspace_tools {"guide":"tasks"}');
+  expect(catalog.description).toContain('noending_inbox_receive, noending_workspace_tools {"guide":"tasks"}');
   expect(receive.description).toBe("description");
 });

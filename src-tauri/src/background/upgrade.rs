@@ -373,9 +373,9 @@ pub(crate) fn submit(
             owner.exit(0);
         })?;
     let next = if terminal.is_some() {
-        "结束本轮。恢复后用 mailbox_receive 核对升级结果。"
+        "结束本轮。恢复后用 inbox_receive 核对升级结果。"
     } else {
-        "保持当前会话。等待后台重启，用 service_status 和 mailbox_receive 核对升级结果。"
+        "保持当前会话。等待后台重启，用 service_status 和 inbox_receive 核对升级结果。"
     };
     Ok(
         json!({"status":"staged","session_id":session,"build_id":release.build,"backup":stage,"next":next}),

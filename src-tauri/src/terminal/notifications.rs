@@ -186,7 +186,7 @@ impl ReminderKind<'_> {
         !state.manual_input && (self.user_initiated() || state.managed)
     }
 }
-pub(crate) const MAIL_CONTEXT: &str = "📩调用 NoEnding mailbox_receive，传入新的 request_id。";
+pub(crate) const MAIL_CONTEXT: &str = "📩调用 NoEnding inbox_receive，传入新的 request_id。";
 pub(crate) const INCOMING_MAIL_REMINDER: &str = "📩";
 const MANUAL_MAIL_REMINDER: &str = "用 NoEnding 查收未读信件，核对来源并处理。";
 

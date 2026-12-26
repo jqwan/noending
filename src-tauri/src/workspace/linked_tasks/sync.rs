@@ -141,6 +141,9 @@ fn export_conn(
     let (transient, known) = known
         .strip_prefix("progress1.")
         .map_or((false, known), |s| (true, s));
+    let (answers, known) = known
+        .strip_prefix("answer1.")
+        .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
@@ -209,10 +212,19 @@ fn export_conn(
             round: r.get(5)?,
             body: r.get(6)?,
             supplements: if supplements {
-                r.get::<_, Option<String>>(11)?
+                let mut items:Vec<Supplement>=r.get::<_, Option<String>>(11)?
                     .map(|s| serde_json::from_str(&s))
                     .transpose()?
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                for s in &mut items {
+                    if !answers { s.created_at=None; }
+                    if let Some(id)=&s.answer_to {
+                        if !answers {return Err(other("对端暂不支持求助答复"));}
+                        // The worker knows the original remote question ID.
+                        s.answer_to=Some(c.query_row("SELECT remote_id FROM mailbox_messages WHERE id=? AND peer_id=? AND reply_to=? AND feedback='blocked'",params![id,link,r.get::<_,String>(0)?],|row|row.get(0))?);
+                    }
+                }
+                items
             } else {
                 vec![]
             },
@@ -231,10 +243,11 @@ fn export_conn(
     directory.automatic = modern;
     directory.session_exclusions = exclusions;
     directory.supplements = supplements;
+    directory.answers = answers;
     let data = Snapshot {
         directory,
         progress: if modern {
-            super::progress::export(c, link)?
+            super::progress::export(c, link, answers)?
         } else {
             BTreeMap::new()
         },
@@ -366,15 +379,20 @@ fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool
     }
     let mut changed = false;
     for s in &order.supplements {
-        if s.to != to || !uuid(&s.id) || !dispatch::valid_body(&s.body) {
+        if s.to != to
+            || !uuid(&s.id)
+            || s.answer_to.as_deref().is_some_and(|id| !uuid(id))
+            || !dispatch::valid_body(&s.body)
+        {
             return Err(denied());
         }
         let replay = c
             .query_row(
                 "SELECT recipient_session_id IS ?2 AND sender_session_id=?3
                 AND json_extract(headers,'$.supplement_to') IS ?4 AND body=?5
+                AND json_extract(headers,'$.answer_to') IS ?6
                 FROM mailbox_messages WHERE id=?1",
-                params![s.id, to, sender, order.message, s.body],
+                params![s.id, to, sender, order.message, s.body, s.answer_to],
                 |r| r.get::<_, bool>(0),
             )
             .optional()?;
@@ -389,6 +407,7 @@ fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool
                 &s.body,
                 Some(link),
                 &order.message,
+                s.answer_to.as_deref(),
             )?,
         }
         changed = true;

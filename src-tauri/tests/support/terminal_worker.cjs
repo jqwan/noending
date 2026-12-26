@@ -42,11 +42,11 @@ async function verifyMcp(listen = false) {
     process.stdout.write("MAIL_READY")
     const wait = await call(3, "mailbox_wait", {timeout_seconds: 10})
     assert.equal(wait.data.status, "messages")
-    const batch = await call(4, "mailbox_receive", {request_id: "conpty-read"})
+    const batch = await call(4, "inbox_receive", {request_id: "conpty-read"})
     assert.equal(batch.data.items.length, 1)
     assert.equal(batch.data.items[0].id, wait.data.items[0].id)
     assert.equal(batch.data.items[0].body, "reply")
-    const next = await call(5, "mailbox_receive", {request_id: "conpty-recheck"})
+    const next = await call(5, "inbox_receive", {request_id: "conpty-recheck"})
     assert.deepEqual(next.data.items, [])
     child.stdin.end()
     return

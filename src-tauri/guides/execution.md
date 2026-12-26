@@ -1,6 +1,6 @@
 # 执行派工
 
-`mailbox_receive` 中顶层带 `dispatch_id` 的原信已接单，按 `body` 执行，不另建任务。送验前查收 `supplement_to` 追加信，并入原轮，不单独回复。
+`inbox_receive` 中`type=assignment` 已接单，按 `body` 执行，不另建任务。送验前查收追加和答复，沿用原信的 `dispatch_id`。
 
 授权内自主处理。需求不清、方案待定或受阻时，用 `help` 说明问题和需负责人确认的事，继续其余工作。超出授权或风险未明时先停相关步骤。必要审批照常进行。
 

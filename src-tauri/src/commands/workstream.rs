@@ -182,3 +182,178 @@ pub fn task_write(
 pub fn task_projects(state: State<AppState>) -> Result<Vec<serde_json::Value>> {
     crate::workspace::linked_tasks::projects(&state.db.read())
 }
+
+#[derive(Serialize)]
+pub struct SessionTaskWorkItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub blocked: bool,
+    pub activity_status: Option<String>,
+    pub dispatch_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SessionTaskWork {
+    pub task_id: String,
+    pub title: String,
+    pub status: String,
+    pub role: String,
+    pub items: Vec<SessionTaskWorkItem>,
+}
+
+#[tauri::command]
+pub fn session_task_work(
+    state: State<AppState>,
+    session_id: String,
+) -> Result<Vec<SessionTaskWork>> {
+    with_db(&state, |db| session_task_work_for(db, &session_id))
+}
+
+pub fn session_task_work_for(db: &Db, session_id: &str) -> Result<Vec<SessionTaskWork>> {
+    use std::collections::HashMap;
+
+    let conn = db.read();
+    let query = format!(
+        "SELECT task_id,title,status,role,item_id,item_title,item_status,blocked,dispatch_id,activity_status
+         FROM (
+           SELECT w.id AS task_id,w.title,w.status,'lead' AS role,i.id AS item_id,
+                  i.title AS item_title,i.status AS item_status,i.blocked,NULL AS dispatch_id,
+                  CASE WHEN i.status='review' THEN '待验收' WHEN i.blocked THEN '受阻' END AS activity_status,
+                  w.updated_at AS sort_at
+           FROM workstreams w
+           LEFT JOIN {} i ON i.task_id=w.id AND i.status IN ('pending','active','review')
+           WHERE w.lead_session_id=?1 AND w.visibility='normal'
+             AND w.status NOT IN ('completed','cancelled')
+           UNION ALL
+           SELECT w.id,w.title,w.status,'worker',i.id,i.title,i.status,i.blocked,d.id,
+                  CASE WHEN i.status='review' THEN '待验收'
+                       WHEN i.blocked THEN '受阻'
+                       WHEN d.feedback='superseded' THEN '待核实停止'
+                       WHEN d.delivery='uncertain' THEN '送达待核实'
+                       WHEN dc.accepted_at IS NOT NULL THEN '已接单'
+                       ELSE '待接单' END,w.updated_at
+           FROM dispatch_state d
+           JOIN dispatch_control dc ON dc.dispatch_id=d.id
+           JOIN {} i ON i.id=d.item_id AND i.task_id=d.task_id AND i.status IN ('pending','active','review')
+           JOIN workstreams w ON w.id=d.task_id
+           WHERE d.target_session_id=?1 AND d.active=1 AND d.stop_verified=0
+             AND d.delivery IN ('delivered','uncertain') AND w.visibility='normal'
+             AND w.status NOT IN ('completed','cancelled')
+         ) ORDER BY sort_at DESC,task_id,role,item_id",
+        crate::workspace::task_flow::ITEMS,
+        crate::workspace::task_flow::ITEMS,
+    );
+    let mut stmt = conn.prepare(&query)?;
+    let mut rows = stmt.query([session_id])?;
+    let mut result: Vec<SessionTaskWork> = Vec::new();
+    let mut positions = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let task_id: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        let status: String = row.get(2)?;
+        let role: String = row.get(3)?;
+        let key = (task_id.clone(), role.clone());
+        let index = *positions.entry(key).or_insert_with(|| {
+            result.push(SessionTaskWork {
+                task_id,
+                title,
+                status,
+                role,
+                items: Vec::new(),
+            });
+            result.len() - 1
+        });
+        if let Some(id) = row.get::<_, Option<String>>(4)? {
+            result[index].items.push(SessionTaskWorkItem {
+                id,
+                title: row.get(5)?,
+                status: row.get(6)?,
+                blocked: row.get::<_, Option<bool>>(7)?.unwrap_or(false),
+                dispatch_id: row.get(8)?,
+                activity_status: row.get(9)?,
+            });
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod session_task_work_tests {
+    use super::*;
+
+    #[test]
+    fn lists_current_lead_tasks_and_live_assignments_only() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("tasks.db")).unwrap();
+        db.write()
+            .execute_batch(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES
+                   ('lead','codex','lead-native','test','test'),
+                   ('other','codex','other-native','test','test'),
+                   ('worker','codex','worker-native','test','test');
+                 INSERT INTO workstreams(id,title,lead_session_id,visibility,status,created_at,updated_at) VALUES
+                   ('lead-task','负责工作','lead','normal','active','1','3'),
+                   ('run-task','执行工作','other','normal','active','1','2'),
+                   ('closed-task','结束工作','other','normal','completed','1','4');
+                 INSERT INTO task_items(id,task_id,title,status,created_at,updated_at) VALUES
+                   ('lead-item','lead-task','待办事项','pending','1','1'),
+                   ('run-item','run-task','执行事项','active','1','1'),
+                   ('help-item','run-task','受阻事项','active','1','1'),
+                   ('review-item','run-task','验收事项','active','1','1'),
+                   ('closed-item','closed-task','已结束事项','active','1','1');
+                 INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+                   project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at) VALUES
+                   ('run-dispatch','run-task','run-item',1,'workspace','other','worker','','native','codex','path','letter','delivered',1,'1','1'),
+                   ('help-dispatch','run-task','help-item',1,'workspace','other','worker','','native','codex','path','00000000-0000-4000-8000-000000000011','delivered',1,'1','1'),
+                   ('review-dispatch','run-task','review-item',1,'workspace','other','worker','','native','codex','path','00000000-0000-4000-8000-000000000012','delivered',1,'1','1'),
+                   ('closed-dispatch','closed-task','closed-item',1,'workspace','other','worker','','native','codex','path','closed-letter','delivered',0,'1','1');
+                 INSERT INTO mailbox_messages(id,recipient_session_id,sender_session_id,body,feedback,reply_to,dispatch_late,created_at) VALUES
+                   ('00000000-0000-4000-8000-000000000021','other','worker','需要帮助','blocked','00000000-0000-4000-8000-000000000011',0,'1'),
+                   ('00000000-0000-4000-8000-000000000022','other','worker','已完成','review','00000000-0000-4000-8000-000000000012',0,'2');
+                 UPDATE dispatch_control SET accepted_at='1' WHERE dispatch_id IN ('run-dispatch','help-dispatch','review-dispatch');",
+            )
+            .unwrap();
+
+        let worker = session_task_work_for(&db, "worker").unwrap();
+        assert_eq!(worker.len(), 1);
+        assert_eq!(worker[0].task_id, "run-task");
+        assert_eq!(worker[0].role, "worker");
+        assert_eq!(
+            worker[0]
+                .items
+                .iter()
+                .find(|item| item.id == "run-item")
+                .unwrap()
+                .activity_status
+                .as_deref(),
+            Some("已接单")
+        );
+        assert_eq!(
+            worker[0]
+                .items
+                .iter()
+                .find(|item| item.id == "help-item")
+                .unwrap()
+                .activity_status
+                .as_deref(),
+            Some("受阻")
+        );
+        assert_eq!(
+            worker[0]
+                .items
+                .iter()
+                .find(|item| item.id == "review-item")
+                .unwrap()
+                .activity_status
+                .as_deref(),
+            Some("待验收")
+        );
+
+        let lead = session_task_work_for(&db, "lead").unwrap();
+        assert_eq!(lead.len(), 1);
+        assert_eq!(lead[0].task_id, "lead-task");
+        assert_eq!(lead[0].role, "lead");
+        assert_eq!(lead[0].items[0].id, "lead-item");
+    }
+}

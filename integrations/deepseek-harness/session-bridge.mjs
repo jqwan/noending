@@ -22,7 +22,7 @@ export async function apply(ctx) {
     async (request, instructions) => ({ catalog: await request("tools/list", {}), instructions }));
   // This host registers individual tools, not the MCP server instructions.
   // Keep the short entry points on discovery alone, using the registered names.
-  const guidance = instructions?.replace(/\b(mailbox_receive|workspace_tools)\b/g, "noending_$1");
+  const guidance = instructions?.replace(/\b(inbox_receive|workspace_tools)\b/g, "noending_$1");
   for (const tool of catalog.tools) {
     const ownMailbox = ["mailbox_list", "mailbox_read"].includes(tool.name);
     const parameters = structuredClone(tool.inputSchema);
@@ -53,7 +53,7 @@ export async function apply(ctx) {
             // connector's separate notice can add a hint, never tool data.
             const notice = reply.content?.[1];
             if (notice?.type === "text" && notice.text?.startsWith("📩")) {
-              const hint = notice.text.replace(/\bmailbox_receive\b/g, "noending_mailbox_receive");
+              const hint = notice.text.replace(/\binbox_receive\b/g, "noending_inbox_receive");
               const data = result.data;
               return data && typeof data === "object" && !Array.isArray(data)
                 ? { ...data, noending_mail_notice: hint }

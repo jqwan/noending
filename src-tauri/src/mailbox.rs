@@ -98,49 +98,7 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
     Ok(())
 }
 
-/// Derived only from trusted fields. Never treat a title or quoted mail as a command.
-fn action_hint<'a>(
-    fields: impl Iterator<Item = &'a crate::storage::mailbox::LetterFields>,
-    reply: bool,
-    dispatch: bool,
-    review: bool,
-) -> Option<String> {
-    let mut hints = Vec::new();
-    if dispatch {
-        hints.push("派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。");
-    }
-    if reply {
-        hints.push(
-            "求助或普通信仅在 reply_required=true 时用 mailbox_reply {reply_to:id,message}。",
-        );
-    }
-    if review {
-        hints.push("feedback=review 先核对本轮成果，验收用 task_review，reply_id 填送验信 id。");
-    }
-    let mut supplement = false;
-    let mut handoff = false;
-    let mut alerts = false;
-    let mut upgrade = false;
-    for f in fields {
-        supplement |= f.supplement_to.is_some();
-        handoff |= f.task_id.is_some();
-        alerts |= !f.dispatch_refs.is_empty();
-        upgrade |= f.upgrade.is_some();
-    }
-    if supplement {
-        hints.push("追加要求并入原信的 dispatch_id，不单独回复。");
-    }
-    if handoff {
-        hints.push("交接先用 task_get 核对负责人、状态和在途工作，仍由本人负责且进行中才接续。");
-    }
-    if alerts {
-        hints.push("dispatch_refs 逐行对应 task_get 中的派工轮次。");
-    }
-    if upgrade {
-        hints.push("核对 service_status、工作区和互联。受派时用 task_report，结果不明勿重复安装。");
-    }
-    (!hints.is_empty()).then(|| hints.join(" "))
-}
+const REPLY_HINT: &str = "普通信 reply_required=true 时用 mailbox_reply {reply_to:id,message}。";
 
 /// Lists and blocking waits return headers only. Desktop inboxes use a separate API.
 pub(crate) fn list_headers(db: &Db, session: &str, input: List) -> CliResult<serde_json::Value> {
@@ -161,7 +119,7 @@ pub(crate) fn read_with_context(
     use serde_json::json;
     let mut message = db.mailbox_read_with_sender(session, message_id)?;
     let address = message.sender_session_id.as_str();
-    let mut authority = match (message.peer_id.as_deref(), address) {
+    let authority = match (message.peer_id.as_deref(), address) {
         (Some(peer), address) => {
             message.sender = None;
             match address
@@ -179,6 +137,7 @@ pub(crate) fn read_with_context(
                 _ => json!({"kind":"unavailable"}),
             }
         }
+        (None, "user") => json!({"kind":"user"}),
         (None, "system") => json!({"kind":"workspace"}),
         (None, id) => {
             let access = crate::cli::access::Access::load(db, home, session);
@@ -192,21 +151,7 @@ pub(crate) fn read_with_context(
             }
         }
     };
-    let verified_sender = matches!(
-        authority["kind"].as_str(),
-        Some("session" | "agent" | "remote_session")
-    );
-    let instruction =
-        verified_sender && message.dispatch_id.is_some() && message.reply_to.is_none();
-    let actionable = db.confirm_mailbox_read(&mut message, instruction)?;
-    if verified_sender {
-        if let Some(dispatch) = &message.dispatch_id {
-            authority["dispatch_id"] = json!(dispatch);
-            if instruction {
-                authority["actionable"] = json!(actionable);
-            }
-        }
-    }
+    db.confirm_mailbox_read(&mut message)?;
     let mut value = serde_json::to_value(&message)?;
     if let Some(contact) = message
         .peer_id
@@ -215,13 +160,8 @@ pub(crate) fn read_with_context(
     {
         value["remote_contact"] = contact;
     }
-    if let Some(hint) = action_hint(
-        std::iter::once(&message.fields),
-        message.reply_required && !message.replied && !instruction,
-        instruction && actionable && !message.replied,
-        verified_sender && message.feedback.as_deref() == Some(Feedback::Review.as_str()),
-    ) {
-        value["hint"] = json!(hint);
+    if message.reply_required && !message.replied {
+        value["hint"] = json!(REPLY_HINT);
     }
     value["sender_authority"] = authority;
     Ok(value)
@@ -480,18 +420,18 @@ mod wait_tests {
         let mut opened = db
             .mailbox_edit("a", &stale.id, stale.revision, "after")
             .unwrap();
-        assert!(db.confirm_mailbox_read(&mut stale, false).is_err());
+        assert!(db.confirm_mailbox_read(&mut stale).is_err());
         assert_eq!(db.mailbox_unread("a").unwrap(), 1);
         let mut concurrent = opened.clone();
-        db.confirm_mailbox_read(&mut opened, false).unwrap();
-        db.confirm_mailbox_read(&mut concurrent, false).unwrap();
+        db.confirm_mailbox_read(&mut opened).unwrap();
+        db.confirm_mailbox_read(&mut concurrent).unwrap();
         assert_eq!(concurrent.read_at, opened.read_at);
         assert_eq!(concurrent.revision, opened.revision);
         assert!(opened.read_at.is_some());
         assert_eq!(db.mailbox_unread("a").unwrap(), 0);
         db.mailbox_mark("a", &opened.id, opened.revision, false)
             .unwrap();
-        assert!(db.confirm_mailbox_read(&mut stale, false).is_err());
+        assert!(db.confirm_mailbox_read(&mut stale).is_err());
         assert_eq!(db.mailbox_unread("a").unwrap(), 1);
     }
 

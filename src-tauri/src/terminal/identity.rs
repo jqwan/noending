@@ -201,7 +201,7 @@ impl PreparedIdentityBridge {
                 let mut config = server;
                 config["exposure"] = serde_json::json!("deferred");
                 config["toolExposure"] = serde_json::json!({
-                    "mailbox_receive":"direct", "workspace_tools":"direct"
+                    "inbox_receive":"direct", "workspace_tools":"direct"
                 });
                 let script = format!(
                     "export default function(pi) {{ pi.registerMcpServer({}, {}); }}\n",

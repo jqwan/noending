@@ -8,7 +8,7 @@ Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEn
 
 连接器的操作入口指引只在 `noending_workspace_tools` 说明中显示一次。外层工具名带 `noending_` 前缀，指南名和内部操作名不变。
 
-当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示为 `📩`，请用 `noending_mailbox_receive` 和新的 `request_id` 查收。提示本身不含正文，查收后返回正文并标读。
+当前会话有新来信时，部分只读查询的结果会附带 `noending_mail_notice`。同一桌面进程内，该会话再次查询不会重复提示同一批来信。提示为 `📩`，请用 `noending_inbox_receive` 和新的 `request_id` 查收。提示本身不含正文，查收后返回正文并标读。
 
 | 工具 | 用法 |
 | --- | --- |
@@ -16,7 +16,7 @@ Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEn
 | `noending_mailbox_list` | 列出当前会话的信头 |
 | `noending_mailbox_read` | 打开正文并自动标读 |
 | `noending_mailbox_reply` | 使用原信 ID 回信 |
-| `noending_mailbox_receive` | 批量查收信件并标读 |
+| `noending_inbox_receive` | 批量查收信件并标读 |
 | `noending_mailbox_send` | 向 NoEnding 会话发信 |
 | `noending_request_get` | 查看本会话的写入回执 |
 | `noending_workspace_tools` | 查询按需工具和参数 |

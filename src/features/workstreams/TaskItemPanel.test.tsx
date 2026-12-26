@@ -107,3 +107,40 @@ it("keeps legacy instructions and IDs intact across renaming, reopening and self
   history.getByText("已核对 " + id);
   expect(history.getByText(/【NoEnding 工作指令】/).textContent).toBe(instruction);
 });
+
+it("orders rounds and interleaves attached supplements, answers and verdicts by time", () => {
+  const at = (minute: number) => `2026-12-26T10:${String(minute).padStart(2, "0")}:00Z`;
+  const item: FlowItem = { id: "one", title: "往来", revision: 1, status: "active", blocked: false, self_completed: false };
+  const old: Dispatch = {
+    id: "old", item_id: item.id, round: 1, sender_session_id: "lead", target_session_id: "worker",
+    active: false, delivery: "delivered", feedback: "ended", approved: false,
+    created_at: at(0), instruction: "第一轮原信", message_id: "original", reviewed_at: at(5),
+    supplements: [
+      { message_id: "old-remote", body: null, created_at: at(3), answer_to: "help" },
+      { message_id: "undated", body: "旧答复", created_at: null, answer_to: "help" },
+      { message_id: "answer", body: "答复要求", created_at: at(3), answer_to: "help" },
+      { message_id: "append", body: "补充要求", created_at: at(1) },
+    ],
+    replies: [
+      { message_id: "submit", body: "交付证据", created_at: at(4), feedback: "review", late: false },
+      { message_id: "help", body: "需要决定", created_at: at(2), feedback: "blocked", late: false },
+      { message_id: "late", body: "迟到补充", created_at: at(7), late: true },
+    ],
+  };
+  const next: Dispatch = { ...old, id: "next", message_id: "next-original", round: 2, instruction: "补做要求", approved: null,
+    active: true, feedback: "none", created_at: at(6), reviewed_at: null, replies: [], supplements: [] };
+  const task: Overview = { id: "task", title: "任务", description: "", version: 1, visibility: "normal", created_at: at(0), updated_at: at(7),
+    last_activity_at: null, projects: [], priority: "normal", status: "active", can_manage: true, items: [item], dispatches: [next, old], activities: [] };
+  render(<TaskItemPanel task={task} item={item} rounds={[next, old]} navigate={vi.fn()} focused={{ dispatchId: "old" }} />);
+  const history = within(screen.getByRole("region", { name: "执行轮次" }));
+  expect(history.getAllByRole("listitem").map(el => el.getAttribute("data-round"))).toEqual(["old", "next"]);
+  const first = within(history.getAllByRole("listitem")[0]);
+  expect(first.getAllByText(/^(第一轮原信|补充要求|需要决定|旧答复|答复要求|交付证据|迟到补充)$/).map(el => el.textContent))
+    .toEqual(["第一轮原信", "补充要求", "需要决定", "旧答复", "答复要求", "交付证据", "迟到补充"]);
+  expect(first.getAllByText("负责人答复")).toHaveLength(3);
+  first.getByText("答复正文未保留");
+  first.getByText("时间未记录");
+  expect(first.getByText("打回补做").compareDocumentPosition(first.getByText("迟到补充")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(history.getByRole("button", { name: /第 2 轮.*执行详情/ }));
+  history.getByText("补做要求");
+});

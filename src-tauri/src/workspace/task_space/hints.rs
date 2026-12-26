@@ -53,7 +53,7 @@ pub(super) fn next(task: &Value) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "受阻事项用 mailbox_reply 答复求助。";
+        return "受阻时用 task_append 的 reply_to 答复求助，已答复则等对方查收。";
     }
     if count("review") > 0 {
         return "用 task_review 验收，reply_id 填送验信 id。";

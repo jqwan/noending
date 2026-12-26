@@ -13,7 +13,7 @@ import PageHeader from "../../layout/PageHeader";
 import { AccessView, useWorkspaceConnection } from "../../mobile/MobileApp";
 import { useRead } from "../../mobile/hooks";
 import { useIntent } from "../../mobile/intent";
-import type { Session } from "../../mobile/contracts";
+import type { MobileApi, Session } from "../../mobile/contracts";
 import type { AgentTool } from "../../types";
 import { SessionProperties } from "../sessions/SessionDetailPanel";
 import TerminalActivityIndicator from "../sessions/TerminalActivityIndicator";
@@ -26,6 +26,7 @@ import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
 import LinkedConversation from "./LinkedConversation";
 import { LinkedComposer, LinkedMailbox } from "./LinkedMailbox";
+import { SessionTaskWorkList } from "../sessions/SessionTaskWorkPanel";
 
 type Props = { source: LinkedSource; id: string; target: Destination; navigate: (route: Route) => void };
 type Connection = ReturnType<typeof useWorkspaceConnection>;
@@ -48,6 +49,18 @@ function Properties({ session, source, open }: {
       <Field label="会话 ID" copyValue={`NoEnding ID：${session.id}`} copyTitle="复制会话 ID"><span className="mono">{session.id}</span></Field>
     </DetailIdentifiers>
   </>;
+}
+
+function LinkedSessionTasks({ id, api, online, epoch, onError, open }: {
+  id: string; api: MobileApi; online: boolean; epoch: number;
+  onError: (e: unknown) => void; open: (next: Destination) => void;
+}) {
+  const [revision, setRevision] = useState(0);
+  const { data, error } = useRead(() => api.sessionTaskWork(id), epoch + revision, onError);
+  if (!online || !data?.length && !error) return null;
+  if (error) return <Notice>{error} <button type="button" className="btn small" onClick={() => setRevision(n => n + 1)}>重试</button></Notice>;
+  return data ? <SessionTaskWorkList rows={data}
+    open={task => open({ kind: "task", id: task.task_id, title: task.title })} /> : null;
 }
 
 function OperationStatus({ intents, online }: { intents: ReturnType<typeof useIntent>; online: boolean }) {
@@ -121,9 +134,9 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
     if (completed.action === "resume") {
       showToast("原会话接续请求已确认");
     } else {
-      const key = "message:" + completed.target;
+      const key = (completed.action === "send" ? "mail:" : "message:") + completed.target;
       const text = memory.sent.get(key);
-      if (text && completed.target === id) {
+      if (completed.action === "message" && text && completed.target === id) {
         const history = memory.readings.get(id)?.page;
         const echo = { text, after: sentAt.current ?? history?.tail_ordinal ?? 0, time: Date.now() };
         // History can arrive before a delayed acknowledgement.
@@ -133,7 +146,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
       }
       if (memory.drafts.get(key) === text) memory.drafts.delete(key);
       memory.sent.delete(key);
-      showToast("消息已提交");
+      showToast(completed.action === "send" ? "信件已送达会话信箱" : "消息已提交");
     }
     intents.dismissNotice();
   }, [completed]);
@@ -161,7 +174,11 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         </>} />
       <DetailLayout
         mainClassName={detail ? "" : "detail-main-conversation"}
-        panel={session ? <Properties session={session} source={source} open={open} /> : null}>
+        panel={session ? <>
+          <Properties session={session} source={source} open={open} />
+          <LinkedSessionTasks id={id} api={api}
+            online={online} epoch={epoch + revision} onError={onError} open={open} />
+        </> : null}>
         {connection === "offline" && <Notice tone="warning" role="status"><span>暂时无法连接电脑</span>
           <button className="btn small ghost" onClick={reconnect}>重新连接</button></Notice>}
         {error && online && <Notice>{error} <button className="btn small ghost" onClick={update}>重试</button></Notice>}

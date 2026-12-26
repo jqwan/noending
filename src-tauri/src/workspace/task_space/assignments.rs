@@ -88,6 +88,37 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
     )
 }
 
+pub(super) fn resolve_help(c: &Connection, lead: &str, args: &Value) -> Result<Value> {
+    if !args["task_id"].is_null() || !args["dispatch_id"].is_null() {
+        return Err(other(
+            "invalid_arguments: 答复传 reply_to，主动追加传 task_id 和 dispatch_id",
+        ));
+    }
+    let question = field(args, "reply_to")?;
+    crate::storage::mailbox::require_id(question)?;
+    let (task,round):(String,String)=c.query_row(
+        "SELECT d.task_id,d.id FROM mailbox_messages q
+         JOIN dispatches d ON d.message_id=q.reply_to
+         JOIN mailbox_messages o ON o.id=d.message_id
+         WHERE q.id=?1 AND q.recipient_session_id=?2 AND q.feedback='blocked'
+           AND d.task_id IS NOT NULL AND d.active=1 AND d.sender_session_id=?2
+           AND d.target_session_id=q.sender_session_id AND q.dispatch_late=0
+           AND NOT EXISTS(SELECT 1 FROM mailbox_messages newer WHERE newer.reply_to=d.message_id
+                AND newer.dispatch_late=0 AND newer.feedback IS NOT NULL AND newer.seq>q.seq)
+           AND NOT EXISTS(SELECT 1 FROM mailbox_messages a WHERE a.sender_session_id=?2
+                AND a.recipient_session_id=q.sender_session_id AND (a.reply_to=q.id OR
+                (json_extract(a.headers,'$.supplement_to')=d.message_id AND json_extract(a.headers,'$.answer_to')=q.id)))
+           AND q.remote_reply_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM json_each(o.headers,'$.supplements') s
+                WHERE json_extract(s.value,'$.answer_to')=q.id)",
+        params![question,lead], |r|Ok((r.get(0)?,r.get(1)?))
+    ).optional()?.ok_or_else(||other("invalid_state: 请核对本轮最新待答复的求助信"))?;
+    let mut result = args.clone();
+    result["task_id"] = task.into();
+    result["dispatch_id"] = round.into();
+    Ok(result)
+}
+
 pub(super) fn append(c: &Connection, task: &str, lead: &str, a: &Value) -> Result<Value> {
     let id = field(a, "dispatch_id")?;
     let body = field(a, "instruction")?;
@@ -112,13 +143,16 @@ pub(super) fn append(c: &Connection, task: &str, lead: &str, a: &Value) -> Resul
         .ok_or_else(|| other("invalid_state: 仅可向已接单且尚未送验的当前轮次追加工作信"))?;
     let mid = new_id();
     let remote = to.starts_with("peer:");
+    let answer = a["reply_to"].as_str();
     if remote {
-        crate::workspace::linked_tasks::append(c, &original, &to, &mid, body)?;
+        crate::workspace::linked_tasks::append(c, &original, &to, &mid, body, answer)?;
     } else {
         if !dispatch::can_report(c, &to, &original)? {
             return Err(stale());
         }
-        crate::storage::mailbox::insert_supplement(c, &mid, &to, lead, body, None, &original)?;
+        crate::storage::mailbox::insert_supplement(
+            c, &mid, &to, lead, body, None, &original, answer,
+        )?;
     }
     task_flow::touch(c, task)?;
     Ok(

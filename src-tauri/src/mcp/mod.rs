@@ -248,7 +248,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                "📩用 mailbox_receive。协作、并行、持续跟进或记录想法先查 workspace_tools。",
+                "📩用 inbox_receive。协作、并行、持续跟进或记录想法先查 workspace_tools。",
             )
         } else {
             config

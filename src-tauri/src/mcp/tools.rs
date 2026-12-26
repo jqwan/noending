@@ -41,21 +41,21 @@ impl Spec {
             schema["properties"]["request_id"] = json!({
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
-                "description": if name == "mailbox_receive" {
+                "description": if name == "inbox_receive" {
                     "New per batch. Reuse on retry and process once."
                 } else {
                     "Auto if omitted. Retry with same ID and arguments."
                 }
             });
         }
-        if name == "mailbox_receive" {
+        if name == "inbox_receive" {
             schema["required"] = json!(["request_id"]);
         }
         let mut tool = Tool::new(name, description, schema.as_object().unwrap().clone());
         tool.annotations = Some(
             ToolAnnotations::new()
                 .read_only(!write)
-                .destructive(write && name != "mailbox_receive")
+                .destructive(write && name != "inbox_receive")
                 .open_world(open_world),
         );
         Self {
@@ -74,15 +74,15 @@ impl Spec {
             .ok_or_else(|| CliError::new("invalid_arguments", "参数必须是对象"))?;
         let request_id = if self.write {
             match object.remove("request_id") {
-                None if self.tool.name == "mailbox_receive"
+                None if self.tool.name == "inbox_receive"
                     || (self.tool.name == "workspace_write"
                         && object
                             .get("name")
-                            .is_some_and(|name| name == "mailbox_receive")) =>
+                            .is_some_and(|name| name == "inbox_receive")) =>
                 {
                     return Err(CliError::new(
                         "invalid_arguments",
-                        "mailbox_receive 需要 request_id",
+                        "inbox_receive 需要 request_id",
                     ));
                 }
                 None => Some(crate::storage::new_id()),
@@ -345,7 +345,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
                 | "mailbox_send"
                 | "session_permissions"
                 | "request_get"
-                | "mailbox_receive"
+                | "inbox_receive"
                 | "mailbox_reply"
         )
 }
@@ -355,7 +355,7 @@ pub(super) fn workspace_tool(spec: &Spec) -> bool {
 fn mailbox_read_spec() -> Spec {
     let mut spec = Spec::new(
         "mailbox_read",
-        "用完整信件 ID 读信并标读。仅 sender_authority.actionable=true 的派工原信可执行。",
+        "用完整信件 ID 读取普通信或系统通知并标读。",
         false,
         false,
         Command::MailboxRead,
@@ -385,7 +385,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("schedule_update","Replace an authorized prompt at its latest revision. Omitting frequency disables automatic delivery.",true,true,|p:crate::schedules::api::Update| Schedule::Update(p).command()),
         Spec::new("schedule_control","Pause, resume, trigger or delete with user authorization and current revision. Trigger preserves schedule.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "Read terminal bindings, revisions, lifecycle and queues. Requires the running desktop. No launch or input.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
-        Spec::new("upgrade_install","Install a local NoEndingReleases build from a verified local session. Follow next, then check service_status and mailbox_receive.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
+        Spec::new("upgrade_install","Install a local NoEndingReleases build from a verified local session. Follow next, then check service_status and inbox_receive.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
         Spec::new("session_resume", "Resume by NoEnding ID in an active task project you lead. Agents may also resume ordinary sessions or their own siblings.", true, true, |p: Id| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id}}),
         Spec::new("agent_session_start", "Start a sibling of your active agent in its registered archive. Nonblank first message required.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
         Spec::new("session_start", "Start with a nonblank message at a registered absolute path. Ordinary callers must lead an active task linked to it. Await binding before dispatch.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
@@ -399,14 +399,14 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("agent_session_status", "Pass the original agent_session_start request ID as id to check binding.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
         Spec::new("session_permissions", "Check leadership, dispatch, wake and launch support, optionally by project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("mailbox_receive", "查收并按 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::MailboxReceive {}),
+        Spec::new("inbox_receive", "统一查收普通信、任务和通知，按 type 和 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),
         Spec::new("mailbox_peers", "contacts 提供完整远程地址 address，sent 为本会话远程发信记录。",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "只查信头，默认未读。pending_reply 查已读待回复。",false,false,Command::MailboxList),
         mailbox_read_spec(),
         Spec::new("mailbox_send", "to 填本机会话 ID 或 mailbox_peers 的完整 address。默认需回复，仅通知设 reply_required=false。",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "reply_to 填普通信或求助信的 id。仅追问设 reply_required=true。工作信改用 task_report。远程 queued 仍待送达。",true,true,Command::MailboxReply),
+        Spec::new("mailbox_reply", "reply_to 填普通信 id，仅追问设 reply_required=true。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
-        Spec::new("mailbox_wait", "等待未读信头，用 timeout_seconds 限时。查收用 mailbox_receive。",false,false,Command::MailboxWait),
+        Spec::new("mailbox_wait", "等待未读信头，用 timeout_seconds 限时。查收用 inbox_receive。",false,false,Command::MailboxWait),
         Spec::new("session_search", "Search stored session titles and messages. Use session_messages for context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
         Spec::new("session_messages", "Read stored messages, oldest first on each page. Defaults to the latest page. Does not sync.", false, false, |p: messages::Request| Command::Messages(p)),
 

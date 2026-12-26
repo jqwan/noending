@@ -531,7 +531,7 @@ fn racing_handoffs_choose_one_session_and_retire_the_old_writer() {
     } else {
         (&third, &second)
     };
-    assert_eq!(f.db.mailbox_unread(winner).unwrap(), 1);
+    assert_eq!(f.db.mailbox_unread_ids(winner).unwrap().len(), 1);
     assert_eq!(f.db.mailbox_unread(other).unwrap(), 0);
     let mine = |s: &str| {
         read(&f.db, Some(s), "task_list", &json!({"mine":true})).unwrap()["items"].clone()
@@ -613,9 +613,9 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     // The addressed worker must open the original to accept the item.
     assert!(db.mailbox_read("design", &d.message_id).is_err());
     assert_eq!(db.mailbox_unread("technical").unwrap(), 0);
-    let letter =
-        crate::mailbox::read_with_context(db, &f.home, "technical", &d.message_id).unwrap();
-    assert_eq!(letter["sender_authority"]["actionable"], true);
+    let batch = crate::mailbox::receive::batch(db, "technical", "accept").unwrap();
+    let letter = &batch["items"][0];
+    assert_eq!(letter["type"], "assignment");
     let accepted = phase("active");
     assert!(w(
         "item_update",
@@ -626,7 +626,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert_eq!(phase("active"), accepted);
     let body = letter["body"].as_str().unwrap();
     assert_eq!(body, "  只检查重连，\r\n须保留草稿。\n");
-    let hint = letter["hint"].as_str().unwrap();
+    let hint = batch["hint"].as_str().unwrap();
     for rule in ["task_report", "progress", "help", "submit"] {
         assert!(hint.contains(rule));
         assert!(!body.contains(rule));
@@ -685,9 +685,18 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     };
     assert_eq!(blocked(), true);
     assert!(w("task_review", &review).is_err());
-    let answer = db.mailbox_reply_local(&lead, &reply.id, "已确认").unwrap();
+    assert!(db.mailbox_reply_local(&lead, &reply.id, "wrong").is_err());
+    let answer = w(
+        "task_append",
+        &json!({"reply_to":reply.id,"instruction":"已确认"}),
+    )
+    .unwrap();
     assert_eq!(blocked(), true);
-    crate::mailbox::read_with_context(db, &f.home, "technical", &answer.id).unwrap();
+    let incoming = crate::mailbox::receive::batch(db, "technical", "read-answer").unwrap();
+    assert_eq!(incoming["items"][0]["id"], ordinary.id);
+    assert_eq!(incoming["items"][0]["type"], "mail");
+    assert_eq!(incoming["items"][1]["id"], answer["message_id"]);
+    assert_eq!(incoming["items"][1]["type"], "answer");
     assert_eq!(blocked(), false);
     let more = db
         .reply_feedback(
@@ -753,7 +762,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     );
     assert!(second.fields.subject.unwrap().ends_with(" · 重连"));
     assert_eq!(second.body, "补测断网\n  保持断点。  ");
-    assert_eq!(db.mailbox_unread_ids("technical").unwrap(), [ordinary.id]);
+    assert!(db.mailbox_unread_ids("technical").unwrap().is_empty());
     assert!(db
         .reply_feedback(
             "technical",
@@ -879,10 +888,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     };
 
     let submit = || db.reply_feedback(s, mid, "已验证", Some(Feedback::Review));
-    assert!(submit()
-        .unwrap_err()
-        .to_string()
-        .contains("mailbox_receive"));
+    assert!(submit().unwrap_err().to_string().contains("inbox_receive"));
     db.reply_feedback(s, mid, "还缺资料", Some(Feedback::Blocked))
         .unwrap();
     let next = append("planning", &new_id()).unwrap();
@@ -913,7 +919,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
         json!({"task_id":t,"dispatch_id":d.id,"instruction":"补充"}),
     )
     .unwrap();
-    assert_eq!(db.mailbox_unread(s).unwrap(), 1);
+    assert_eq!(db.mailbox_unread_ids(s).unwrap().len(), 1);
     run(
         "task_stop",
         json!({"task_id":t,"dispatch_id":d.id,"verified_stop":"已核实停止"}),
@@ -1123,10 +1129,10 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
         assert_eq!(d.target_session_id, "quality");
         dispatch::claim(db, &d, false).unwrap();
         dispatch::finish(db, &d.id, "delivered", "test").unwrap();
-        let mail =
-            crate::mailbox::read_with_context(db, &f.home, "quality", &d.message_id).unwrap();
-        assert_eq!(mail["sender_authority"]["actionable"], true);
-        assert_eq!(mail["sender_authority"]["kind"], "session");
+        let page = crate::mailbox::receive::batch(db, "quality", &d.id).unwrap();
+        let mail = &page["items"][0];
+        assert_eq!(mail["type"], "assignment");
+        assert_eq!(mail["from"], alias);
         if round == 2 {
             assert!(mail["body"].as_str().unwrap().contains("retest"));
         }
@@ -1292,7 +1298,7 @@ fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_acc
     assert_eq!(sent, handoff().unwrap());
     assert_eq!(sent["version"], 3);
     assert_eq!(sent["handoff_sent"], true);
-    assert_eq!(f.db.mailbox_unread("planning").unwrap(), 1);
+    assert_eq!(f.db.mailbox_unread_ids("planning").unwrap().len(), 1);
     assert_eq!(get("planning").unwrap()["can_manage"], true);
     assert!(get("quality").is_err());
     assert!(dispatch::claim(&f.db, &d, false).is_err());
@@ -1467,8 +1473,9 @@ fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
         assert_eq!(d.target_session_id, worker);
         dispatch::claim(db, &d, false).unwrap();
         dispatch::finish(db, &d.id, "delivered", "verified").unwrap();
-        let msg = crate::mailbox::read_with_context(db, &f.home, worker, &d.message_id).unwrap();
-        assert_eq!(msg["sender_authority"]["actionable"], true);
+        let page = crate::mailbox::receive::batch(db, worker, &d.id).unwrap();
+        let msg = &page["items"][0];
+        assert_eq!(msg["type"], "assignment");
         let body = msg["body"].as_str().unwrap();
         assert!(!body.contains("not-for-worker"));
         assert!(body.contains("needed"));

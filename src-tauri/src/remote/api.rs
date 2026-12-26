@@ -14,6 +14,9 @@ use tauri::{AppHandle, Manager};
 
 use super::auth::digest;
 
+#[cfg(test)]
+mod user_mail_tests;
+
 fn err(code: &str, msg: &str) -> CliError {
     CliError::new(code, msg)
 }
@@ -40,6 +43,13 @@ struct TerminalMessage {
 #[serde(deny_unknown_fields)]
 struct Resume {
     request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mail {
+    request_id: String,
+    body: String,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> CliResult<T> {
@@ -150,8 +160,29 @@ fn visible_project(db: &Db, id: &str) -> CliResult<crate::domain::Project> {
         .filter(|p| p.visibility == "normal")
         .ok_or_else(missing)
 }
-fn safe_receipt(home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
+fn mobile_event(device: &str, request: &str) -> String {
+    format!("mobile:{device}:{request}")
+}
+
+fn mail_receipt(db: &Db, device: &str, request: &str) -> CliResult<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    db.read()
+        .query_row(
+            "SELECT message_id,created_at FROM mailbox_delivery_receipts WHERE k=?1",
+            [mobile_event(device, request)],
+            |r| Ok(json!({"message_id":r.get::<_,String>(0)?,"created_at":r.get::<_,String>(1)?})),
+        )
+        .optional()
+        .map_err(|_| rejected())
+}
+
+fn safe_receipt(db: &Db, home: &NoEndingHome, device: &str, id: &str) -> CliResult<Value> {
     let path = request_path(home, device, id)?;
+    if let Some(saved) = mail_receipt(db, device, id)? {
+        return Ok(
+            json!({"request_id":id,"status":"completed","response":{"ok":true,"data":saved}}),
+        );
+    }
     let mut receipt = match receipts::show_at(id, &path) {
         Ok(receipt) => receipt,
         Err(e) if e.code == "request_interrupted" => {
@@ -252,6 +283,53 @@ fn resume_existing(
         crate::commands::ingestion::IngestScope::RefreshSession(id.to_string()),
     );
     Ok(json!({"session_id":id,"already_live":false}))
+}
+
+fn send_session_mail(
+    db: &Db,
+    home: &NoEndingHome,
+    device: &str,
+    id: &str,
+    mail: &Mail,
+    notify: impl FnOnce(),
+) -> CliResult<Value> {
+    validate_message(&mail.body)?;
+    request_path(home, device, &mail.request_id)?;
+    let event = mobile_event(device, &mail.request_id);
+    let persist = || {
+        db.mailbox_send_remote_user(id, &mail.body, &event)
+            .map_err(|e| match &e {
+                crate::error::AppError::Other(reason)
+                    if reason.starts_with("request_conflict:") =>
+                {
+                    err("request_conflict", "此请求编号已用于其他信件")
+                }
+                _ => rejected(),
+            })
+    };
+    let result = write_once(
+        home,
+        device,
+        &mail.request_id,
+        &json!(["session_mail", id, mail.body]),
+        || {
+            let (message_id, created_at, fresh) = persist()?;
+            if fresh {
+                notify();
+            }
+            Ok(json!({"message_id":message_id,"created_at":created_at}))
+        },
+    );
+    if matches!(&result,Err(e) if matches!(e.code.as_str(),"request_interrupted"|"request_running"))
+    {
+        if let Some(saved) = mail_receipt(db, device, &mail.request_id)? {
+            let (id, _, fresh) = persist()?;
+            if !fresh && saved["message_id"] == id {
+                return Ok(saved);
+            }
+        }
+    }
+    result
 }
 
 fn send_terminal_message(
@@ -444,6 +522,10 @@ pub(super) fn dispatch(
                 "activity":terminal.map(|x|x.activity),"can_resume":available,"resume_reason":reason}),
             )
         }
+        ("GET", ["sessions", id, "task-work"]) => {
+            query_allowed(q, &[])?;
+            session_task_work(db, id)
+        }
         ("GET", ["sessions", id, "messages"]) => {
             query_allowed(q, &["before_ordinal", "after_ordinal", "limit"])?;
             let session = session_exists(db, id)?;
@@ -476,6 +558,13 @@ pub(super) fn dispatch(
             let mut value = json!(page);
             super::peers::personal::label_inbox(home, &mut value);
             Ok(value)
+        }
+        ("POST", ["sessions", id, "mailbox"]) => {
+            query_allowed(q, &[])?;
+            let mail: Mail = decode(body)?;
+            send_session_mail(db, home, device, id, &mail, || {
+                commands::notify_mailbox_changed(app);
+            })
         }
         ("POST", ["sessions", id, "terminal-message"]) => {
             query_allowed(q, &[])?;
@@ -541,7 +630,7 @@ pub(super) fn dispatch(
         }
         ("GET", ["requests", id]) => {
             query_allowed(q, &[])?;
-            safe_receipt(home, device, id)
+            safe_receipt(db, home, device, id)
         }
         _ => Err(missing()),
     }
@@ -567,6 +656,13 @@ fn tasks(db: &Db, project: Option<&str>) -> CliResult<Value> {
         tasks.push(task_projection(&tx, &id.map_err(|_| rejected())?, false)?);
     }
     Ok(Value::Array(tasks))
+}
+
+fn session_task_work(db: &Db, id: &str) -> CliResult<Value> {
+    session_exists(db, id)?;
+    crate::commands::workstream::session_task_work_for(db, id)
+        .map(|work| json!(work))
+        .map_err(|_| rejected())
 }
 
 fn select_fields(value: &Value, keys: &[&str]) -> Value {
@@ -874,6 +970,64 @@ mod tests {
         assert_eq!(visible.as_array().unwrap().len(), 1);
         assert_eq!(visible[0]["id"], other);
     }
+
+    #[test]
+    fn session_task_work_reuses_public_task_state_without_dispatch_payloads() {
+        use crate::workspace::workstream::create_workstream;
+        let root = tempfile::tempdir().unwrap();
+        let db = Db::open(&root.path().join("noending.db")).unwrap();
+        db.write()
+            .execute_batch(
+                "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+                 VALUES('lead','codex','lead-native','test','test'),('worker','codex','worker-native','test','test');",
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','1','1')",
+                [],
+            )
+            .unwrap();
+        let task = create_workstream(&db, "公开任务", "", &["p".into()])
+            .unwrap()
+            .id;
+        db.write()
+            .execute(
+                "UPDATE workstreams SET lead_session_id='lead',status='active' WHERE id=?1",
+                [&task],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO task_items(id,task_id,title,status,created_at,updated_at)
+                 VALUES('item',?1,'公开事项','active','1','1')",
+                [&task],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "INSERT INTO dispatches(id,task_id,item_id,round,workspace_id,sender_session_id,target_session_id,
+                    project_id,native_id,tool,path_id,message_id,proof,reason,delivery,created_at,updated_at)
+                 VALUES('dispatch',?1,'item',1,'workspace','lead','worker','','native','codex','path',
+                    'private-message-id','私密指令','私密原因','delivered','1','1')",
+                [&task],
+            )
+            .unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatch_control SET accepted_at='1' WHERE dispatch_id='dispatch'",
+                [],
+            )
+            .unwrap();
+
+        let summary = session_task_work(&db, "worker").unwrap();
+        assert_eq!(summary[0]["task_id"], task);
+        assert_eq!(summary[0]["items"][0]["title"], "公开事项");
+        assert_eq!(summary[0]["items"][0]["activity_status"], "已接单");
+        assert!(!summary.to_string().contains("私密"));
+        assert!(session_task_work(&db, "missing").is_err());
+    }
+
     #[test]
     fn session_pages_follow_the_same_order_as_the_full_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -1018,7 +1172,7 @@ mod tests {
             send_terminal_message(&db, &registry, &home, &device, &id, &message, || panic!());
         assert_eq!(result.unwrap_err().code, "operation_rejected");
         assert_eq!(db.mailbox_unread(&id).unwrap(), 0);
-        let receipt = safe_receipt(&home, &device, &message.request_id).unwrap();
+        let receipt = safe_receipt(&db, &home, &device, &message.request_id).unwrap();
         assert_eq!(receipt["status"], "completed");
         assert_eq!(receipt["response"]["ok"], false);
         let changed = TerminalMessage {
@@ -1071,7 +1225,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.code, "delivery_uncertain");
         assert_eq!(
-            safe_receipt(&home, &device, &first).unwrap()["status"],
+            safe_receipt(&db, &home, &device, &first).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(
@@ -1087,7 +1241,7 @@ mod tests {
         let path = request_path(&home, &device, &second).unwrap();
         std::fs::write(path, b"{").unwrap(); // synthetic interrupted receipt
         assert_eq!(
-            safe_receipt(&home, &device, &second).unwrap()["status"],
+            safe_receipt(&db, &home, &device, &second).unwrap()["status"],
             "interrupted"
         );
         assert_eq!(

@@ -10,4 +10,4 @@
 - 指定会话改传 `session_id`，不可用时不换人。用 `task_targets` 查候选。
 - 跨设备先用 `task_projects` 核对设备和 `matching_project_ids`。自动分配须关联目标项目，指定会话按 `workspace_id` 查候选。保留完整 `peer:` 地址。
 
-逐项查结果。`error` 未派出，`queued` 仅排队，存疑查 `task_get`，勿重发。接单后至送验前用 `task_append` 只写变化。
+逐项查结果。`error` 未派出，`queued` 仅排队，存疑查 `task_get`，勿重发。接单后至送验前用 `task_append {task_id,dispatch_id,instruction}` 只写变化。

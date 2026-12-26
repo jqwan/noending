@@ -19,12 +19,12 @@
 | 等待用户输入 | 接续原会话，不自动发送回答或恢复提示 |
 | 空闲、状态未知、已结束或未绑定 | 不主动接续 |
 
-恢复保留会话 ID 和托管状态。NoEnding 在工作区数据库中按会话记录接续状态和操作号，查收对应的系统信后确认该次接续。其他信件不会消除恢复记录。原生工具能否重现交互提示取决于它保存的历史，未完成的工具调用需要先核对结果。若恢复失败，请在「设置 → 后台运行」查看原因，处理后选择「重试恢复」。会话通过 [`mailbox_receive`](mcp.md#统一查收) 查收通知。
+恢复保留会话 ID 和托管状态。NoEnding 在工作区数据库中按会话记录接续状态和操作号，查收对应的系统信后确认该次接续。其他信件不会消除恢复记录。原生工具能否重现交互提示取决于它保存的历史，未完成的工具调用需要先核对结果。若恢复失败，请在「设置 → 后台运行」查看原因，处理后选择「重试恢复」。会话通过 [`inbox_receive`](mcp.md#统一查收) 查收通知。
 
 ## 由本机已核验会话发起升级
 
 1. 在 Mac 上，将签名的 `NoEnding.app` 放到安装位置旁的 `NoEndingReleases/构建名/` 下，例如 `~/Applications/NoEndingReleases/构建名/`。在 Windows 上将 `noending.exe`、`ne.exe` 和 `conpty-bundle` 放到安装目录旁的 `NoEndingReleases\构建名\` 下，例如 `%LOCALAPPDATA%\NoEndingReleases\构建名\`。发行目录仅存放可信构建。安装位置需允许当前用户写入。
-2. 本机已核验且有效的内嵌终端、外部终端或桌面会话通过 MCP 调用 `workspace_write`，指定 `name="upgrade_install"`、`arguments={"package":"构建目录的绝对路径"}` 和外层 `request_id`。未核验会话和远程请求不能发起。无需再次在桌面确认。`staged` 只表示准备交接，不代表安装成功。内嵌发起者结束本轮并等待接续；外部发起者留在原宿主，不由内嵌终端接管。升级后在原会话调用 `mailbox_receive {request_id}` 查收系统信，对照 `service_status.build_id` 核实结果。收到 `service_busy` 时等终端启动或消息写入完成后再发新请求。没有独立的升级 CLI 命令。
+2. 本机已核验且有效的内嵌终端、外部终端或桌面会话通过 MCP 调用 `workspace_write`，指定 `name="upgrade_install"`、`arguments={"package":"构建目录的绝对路径"}` 和外层 `request_id`。未核验会话和远程请求不能发起。无需再次在桌面确认。`staged` 只表示准备交接，不代表安装成功。内嵌发起者结束本轮并等待接续；外部发起者留在原宿主，不由内嵌终端接管。升级后在原会话调用 `inbox_receive {request_id}` 查收系统信，对照 `service_status.build_id` 核实结果。收到 `service_busy` 时等终端启动或消息写入完成后再发新请求。没有独立的升级 CLI 命令。
 
 开发构建可在已核验会话中[演练和核对转换方案](../development/storage.md#开发构建间的转换)。如果新构建包含与当前工作区精确匹配的开发库转换方案，受保护升级会在备份后自动执行并检查结果。没有适用方案时会拒绝打开不匹配的数据库。手动替换文件和普通启动无法执行转换。
 

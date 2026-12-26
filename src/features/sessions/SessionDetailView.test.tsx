@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SessionDetailView, { sessionDetailCache } from "./SessionDetailView";
 import { api } from "../../api";
+import { invoke } from "@tauri-apps/api/core";
 import { viewState } from "../../hooks/useViewState";
 import type {
   LocalDeletePreview,
@@ -36,11 +37,13 @@ vi.mock("../../api", () => ({
     refreshSession: vi.fn().mockResolvedValue({ queued: true }),
   },
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const originalClipboard = navigator.clipboard;
 beforeEach(() => {
   clearReadResources();
   vi.resetAllMocks();
+  vi.mocked(invoke).mockResolvedValue([] as never);
   vi.mocked(api.getOperationStatus).mockResolvedValue([]);
   vi.mocked(api.getSessionTerminalStates).mockImplementation(async ids => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }])));
   vi.mocked(api.terminalList).mockResolvedValue([]);
@@ -89,7 +92,7 @@ it("shows message statistics and access to history and mail", async () => {
     message_stats: { user_messages: 5, assistant_messages: 8 },
   }));
 
-  expect(screen.queryByRole("button", { name: "写信" })).toBeNull();
+  expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   expect(screen.getByRole("region", { name: "对话信箱" })).toBeTruthy();
   expect(screen.getByText("会话统计")).toBeTruthy();
   expect(screen.getByText("用户消息 5")).toBeTruthy();
@@ -117,6 +120,20 @@ it("shows tasks and progress independently of the collapsed permissions and hide
   tasks.getByRole("button", { name: "取消上线" });
   fireEvent.click(tasks.getByRole("button", { name: "发版计划" }));
   expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "release", initialTitle: "发版计划" });
+});
+
+it("shows assigned items in the session side panel and opens their task detail", async () => {
+  vi.mocked(invoke).mockResolvedValue([{
+    task_id: "task-worker", title: "跨设备验收", status: "active", role: "worker",
+    items: [{ id: "item-check", title: "核对结果", status: "active", activity_status: "已接单", dispatch_id: "dispatch-check" }],
+  }] as never);
+  const { navigate } = await renderDetail(detail(session("worker")));
+  expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "跨设备验收" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开事项 核对结果" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "task-worker", initialTitle: "跨设备验收",
+    itemId: "item-check", dispatchId: "dispatch-check" });
+  expect(invoke).toHaveBeenCalledWith("session_task_work", { sessionId: "worker" });
 });
 
 it("reads session permissions on demand and shows their current sources and scopes", async () => {

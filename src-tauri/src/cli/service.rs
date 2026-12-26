@@ -90,7 +90,9 @@ pub(crate) enum Command {
     },
     IdeaCreate(crate::workspace::ideas::Create),
     IdeaUpdate(crate::workspace::ideas::Update),
-    MailboxReceive {},
+    // Keep the serialized host action stable for live connectors and receipt digests.
+    #[serde(rename = "mailbox_receive", alias = "inbox_receive")]
+    InboxReceive {},
     MailboxPeers,
     MailboxList(crate::mailbox::List),
     MailboxRead(crate::mailbox::Read),
@@ -178,7 +180,7 @@ impl Command {
             self,
             Status
                 | RuntimeList
-                | MailboxReceive {}
+                | InboxReceive {}
                 | AgentList { .. }
                 | AgentGet { .. }
                 | AgentHealth { .. }
@@ -209,7 +211,7 @@ impl Command {
         }
         matches!(
             self,
-            Self::MailboxReceive {}
+            Self::InboxReceive {}
                 | Self::MailboxSend(_)
                 | Self::MailboxReply(_)
                 | Self::IdeaCreate(_)
@@ -400,7 +402,7 @@ impl Service {
                 }
                 crate::session_control::request(&self.home, command, None)
             }
-            Command::MailboxReceive {} => {
+            Command::InboxReceive {} => {
                 Err(CliError::new("invalid_arguments", "查收信件需要请求编号"))
             }
             Command::MailboxPeers => {
@@ -643,7 +645,7 @@ impl Service {
             Command::IdeaUpdate(v) => {
                 super::receipts::execute_idea(request, &payload, Change::Update(v))
             }
-            Command::MailboxReceive {} => super::receipts::execute_receive(request, &payload),
+            Command::InboxReceive {} => super::receipts::execute_receive(request, &payload),
             _ => Err(super::access::denied()),
         }
     }

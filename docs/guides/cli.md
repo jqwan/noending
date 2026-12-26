@@ -88,7 +88,7 @@ ne runtime list
 
 ## 会话信箱
 
-已核验的会话通过 [MCP 信箱](mcp.md#会话控制与信箱)收发信件。收到 📩 时直接调用 `mailbox_receive {request_id}` 查收正文。
+信箱展示普通来信和系统通知，工作往来在任务事项里查看。已核验会话通过 [MCP](mcp.md#会话控制与信箱) 收发。收到 📩 时直接调用 `inbox_receive {request_id}` 查收正文。
 
 [后台服务](background.md)运行时，来信会优先通知已经在用的会话。
 

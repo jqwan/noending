@@ -137,7 +137,7 @@ pub(super) fn trigger_prompt(app: &AppHandle, session: &str, id: &str) -> Result
     Ok(result)
 }
 
-/// The timer and mailbox_receive share this transaction boundary. Re-read
+/// The timer and inbox_receive share this transaction boundary. Re-read
 /// deadlines after acquiring the writer, so edits, pauses and a competing
 /// receiver cannot send a stale occurrence. A missed series produces one
 /// letter and advances from the current time, never from the old deadline.

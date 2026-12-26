@@ -2,6 +2,7 @@ import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import SessionSchedules from "../schedules/SessionSchedules";
 import { capsOf } from "./sessionFormats";
 import SessionDetailPanel from "./SessionDetailPanel";
+import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { MailboxHistory } from "./MailboxMessages";
 import { removedTargets } from "../../app/removedTargets";
@@ -156,8 +157,11 @@ export default function SessionDetailView({
         )}
       />
 
-      <DetailLayout panel={<SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />}>
-        <MailboxHistory sessionId={sessionId} navigate={navigate} />
+      <DetailLayout panel={<>
+        <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
+        <SessionTaskWorkPanel key={`work:${sessionId}`} sessionId={sessionId} navigate={navigate} />
+      </>}>
+        <MailboxHistory sessionId={sessionId} navigate={navigate} readOnly={archived} />
         {!archived && capsOf(session.agent, session.source_kind).terminal && (
           <SessionSchedules key={sessionId} sessionId={sessionId} />
         )}

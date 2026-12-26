@@ -632,19 +632,6 @@ button.btn.ghost.terminal-exited,
   .mailbox-history-meta { grid-template-columns: minmax(0, 1fr); }
   .mailbox-history-state { grid-column: 1; grid-row: auto; }
 }
-.mailbox-dispatch {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-xs) var(--space-sm);
-  padding: var(--space-md);
-  margin-block: var(--space-md);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.mailbox-dispatch p { margin: 0; flex-basis: 100%; }
 .mailbox-message-ids {
   display: grid;
   gap: var(--space-xs);

@@ -1,3 +1,4 @@
+import { RemoteMailboxWriteButton } from "../sessions/MailboxCompose";
 import { useLayoutEffect, useState } from "react";
 import MessageBar from "../sessions/MessageBar";
 import { useRead } from "../../mobile/hooks";
@@ -68,6 +69,6 @@ export function LinkedMailbox(props: Props & {
     <MailboxList linked sessionId={id} page={data} error={error} disabled={!online || data?.depth !== depth}
       more={() => setDepth(n => n + 1)} navigate={route => {
         if (route.view === "session") open({ kind: "session", id: route.sessionId, title: route.initialTitle });
-      }} />
+      }} actions={<RemoteMailboxWriteButton sessionId={id} disabled={props.disabled} intents={props.intents} drafts={source.memory.drafts} sent={source.memory.sent} />} />
   </>;
 }

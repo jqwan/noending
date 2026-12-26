@@ -19,7 +19,8 @@ export interface Activity {
 export interface Dispatch extends DispatchState {
   id:string; item_id:string; round:number; sender_session_id:string;
   project_id?:string|null; instruction?:string; message_id?:string;
-  reason?:string; proof?:string; confirmed_at?:string; created_at:string;
+  reason?:string; proof?:string; confirmed_at?:string; created_at:string; reviewed_at?:string | null;
+  supplements?: {message_id:string; body:string | null; created_at:string | null; answer_to?:string | null}[];
   replies?: {feedback?:import("../sessions/mailboxOrigin").MailFeedback | null; message_id:string; late:boolean; created_at:string; body?:string}[];
 }
 export function unresolved(d: Dispatch) {

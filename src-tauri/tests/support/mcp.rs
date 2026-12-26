@@ -30,7 +30,7 @@ impl Client {
             .any(|(key, value)| key == "NOENDING_EXTERNAL_HOST" && value.is_some());
         let (client, initialized) = Self::connect(command);
         if let Some(guidance) = initialized["result"]["instructions"].as_str() {
-            assert!(guidance.contains("mailbox_receive") && guidance.contains("workspace_tools"));
+            assert!(guidance.contains("inbox_receive") && guidance.contains("workspace_tools"));
             assert!(guidance.contains("并行") && guidance.contains("持续跟进"));
             assert!(guidance.contains("📩") && guidance.contains("想法"));
             assert!(guidance.chars().count() <= 60);

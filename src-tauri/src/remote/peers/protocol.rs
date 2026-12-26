@@ -430,7 +430,8 @@ impl Link {
                         let valid_reply = match &m.reply_to {
                             Some(id) if !work_reply => {
                                 let valid = |sent: &Sent| {
-                                    sent.target_epoch == epoch
+                                    sent.feedback.is_none()
+                                        && sent.target_epoch == epoch
                                         && sent.from == m.to
                                         && sent.to == m.from
                                         && sent.status != Status::Rejected

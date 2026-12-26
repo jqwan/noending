@@ -1236,7 +1236,7 @@ impl ExternalSessions {
                     Command::TaskSpaceWrite { .. }
                         | Command::IdeaCreate(_)
                         | Command::IdeaUpdate(_)
-                        | Command::MailboxReceive {}
+                        | Command::InboxReceive {}
                 );
                 let service = crate::cli::service::Service::from_verified_host(
                     home,
@@ -1510,7 +1510,7 @@ mod tests {
                 .dispatch(
                     &home,
                     agent_id.clone(),
-                    Command::MailboxReceive {},
+                    Command::InboxReceive {},
                     Some(id),
                     &mut false,
                     || {},

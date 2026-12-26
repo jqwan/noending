@@ -1,4 +1,5 @@
 //! Persistent inboxes are separate from ingested conversation history.
+mod user;
 use super::{new_id, now, Db};
 use crate::error::{other, Result};
 use crate::mailbox::Feedback;
@@ -15,6 +16,8 @@ pub struct LetterFields {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supplement_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -96,7 +99,7 @@ pub struct MailboxMessage {
 #[derive(Debug, Clone, Serialize)]
 pub struct MailboxPage<T = MailboxMessage> {
     pub items: Vec<T>,
-    /// All visible letters, including work orders already answered.
+    /// Ordinary mail and system notices, including read messages.
     pub total: i64,
     /// Letters still awaiting attention. Answering does not change read_at.
     pub unread: i64,
@@ -105,14 +108,10 @@ pub struct MailboxPage<T = MailboxMessage> {
 #[derive(Serialize)]
 pub(crate) struct MailboxHeader {
     reply_required: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dispatch_id: Option<String>,
     #[serde(flatten)]
     fields: LetterFields,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    feedback: Option<String>,
     id: String,
     sender_session_id: String,
     created_at: String,
@@ -139,7 +138,21 @@ macro_rules! current_letter {
 pub(crate) const REMINDABLE: &str = concat!("EXISTS (SELECT 1 FROM visible_mailbox_messages inbox
  WHERE inbox.id=m.id AND NOT inbox.replied AND (inbox.dispatch_id IS NULL OR inbox.reply_to IS NOT NULL) AND ",
  current_letter!(),")");
-const UNREAD: &str = concat!("read_at IS NULL AND NOT replied AND ", current_letter!());
+// User-facing mailbox queries exclude task traffic BEFORE counting or paging.
+// Wakeups and inbox_receive still see the full stream. Older answers were
+// ordinary replies to a help letter, including across personal links.
+pub(crate) const MAIL: &str = "(SELECT m.* FROM visible_mailbox_messages m
+ WHERE m.dispatch_id IS NULL AND m.feedback IS NULL AND m.dispatch_late IS NULL
+   AND json_extract(m.headers,'$.supplement_to') IS NULL
+   AND json_extract(m.headers,'$.task_id') IS NULL
+   AND json_extract(m.headers,'$.dispatch_refs') IS NULL
+   AND (m.reply_to IS NULL OR NOT EXISTS(
+       SELECT 1 FROM mailbox_messages h WHERE h.id=m.reply_to AND h.feedback IS NOT NULL))
+   AND (m.peer_id IS NULL OR m.reply_to IS NULL OR NOT EXISTS(
+       SELECT 1 FROM remote_mail_sent s WHERE s.namespace='personal-mail' AND s.peer_id=m.peer_id
+       AND s.message_id=m.reply_to AND s.actor=m.recipient_session_id
+       AND json_extract(s.payload,'$.target_epoch')=m.remote_epoch AND json_extract(s.payload,'$.feedback') IS NOT NULL)))";
+const UNREAD: &str = "read_at IS NULL AND NOT replied";
 
 struct Projection<T> {
     columns: &'static str,
@@ -154,7 +167,8 @@ const MESSAGES: Projection<MailboxMessage> = Projection {
 };
 
 const HEADERS: Projection<MailboxHeader> = Projection {
-    columns: "id,sender_session_id,created_at,read_at,revision,replied,feedback,reply_required,dispatch_id,reply_to,headers",
+    columns:
+        "id,sender_session_id,created_at,read_at,revision,replied,reply_required,reply_to,headers",
     decode: |r| {
         Ok(MailboxHeader {
             id: r.get(1)?,
@@ -163,11 +177,9 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             read_at: r.get(4)?,
             revision: r.get(5)?,
             replied: r.get(6)?,
-            feedback: r.get(7)?,
-            reply_required: r.get(8)?,
-            dispatch_id: r.get(9)?,
-            fields: LetterFields::read(r,11)?,
-            reply_to: r.get(10)?,
+            reply_required: r.get(7)?,
+            fields: LetterFields::read(r, 9)?,
+            reply_to: r.get(8)?,
         })
     },
     enrich: |_, _| Ok(()),
@@ -229,6 +241,17 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
          WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
         params![session,id],row)?)
 }
+fn ordinary_message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
+    require_id(id)?;
+    c.query_row(
+        &format!("SELECT {MESSAGE_COLUMNS} FROM {MAIL} WHERE recipient_session_id=? AND id=?"),
+        params![session, id],
+        row,
+    )
+    .optional()?
+    .ok_or_else(|| other("普通信箱中没有这封信"))
+}
+
 fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
     let ids: BTreeSet<_> = items
         .iter()
@@ -301,10 +324,16 @@ pub(crate) fn insert_supplement(
     body: &str,
     link: Option<&str>,
     original: &str,
+    answer_to: Option<&str>,
 ) -> Result<()> {
     let fields = LetterFields {
         supplement_to: Some(original.into()),
-        ..LetterFields::titled("追加工作信")
+        answer_to: answer_to.map(str::to_owned),
+        ..LetterFields::titled(if answer_to.is_some() {
+            "求助答复"
+        } else {
+            "追加工作信"
+        })
     };
     insert_work(
         c,
@@ -346,27 +375,30 @@ pub(crate) fn reply_checkpoint(
     id: &str,
     feedback: Option<Feedback>,
 ) -> Result<Option<String>> {
-    if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE id=? AND recipient_session_id=?
-      AND json_extract(headers,'$.supplement_to') IS NOT NULL)",
-        params![id, session],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Err(other(
-            "invalid_state: 追加工作信无需单独回复，请用原工作信的 dispatch_id 调用 task_report",
-        ));
+    if feedback.is_none() {
+        let kind=c.query_row(&format!("SELECT CASE
+           WHEN m.feedback='blocked' THEN 'task_append'
+           WHEN m.feedback='review' THEN 'task_review'
+           WHEN m.sender_session_id IN ('system','user') THEN 'notice'
+           ELSE 'task_report' END
+          FROM mailbox_messages m WHERE m.id=?1 AND m.recipient_session_id=?2 AND
+          (m.sender_session_id IN ('system','user') OR NOT EXISTS(SELECT 1 FROM {MAIL} v WHERE v.id=m.id))"),
+          params![id,session], |r|r.get::<_,String>(0)).optional()?;
+        if let Some(kind) = kind {
+            return Err(other(if kind == "notice" {
+                "invalid_state: 系统通知和用户来信没有可回复的会话".to_owned()
+            } else {
+                format!("invalid_state: 工作信请用 {kind}")
+            }));
+        }
+        return Ok(None);
     }
     let accepted = c.query_row("SELECT k.accepted_at IS NOT NULL FROM dispatches d
         JOIN dispatch_control k ON k.dispatch_id=d.id WHERE d.message_id=?1 AND d.target_session_id=?2",
         params![id,session],|r|r.get::<_,bool>(0)).optional()?;
     if let Some(accepted) = accepted {
-        if feedback.is_none() {
-            return Err(other(
-                "invalid_state: 工作指令请用 task_report，普通说明请用 mailbox_send",
-            ));
-        }
         if !accepted {
-            return Err(other("invalid_state: 请先用 mailbox_receive 查收本轮派工"));
+            return Err(other("invalid_state: 请先用 inbox_receive 查收本轮派工"));
         }
         if crate::workspace::dispatch::submitted(c, id)? {
             return Err(other("invalid_state: 本轮已交付，请等待验收"));
@@ -386,7 +418,7 @@ pub(crate) fn reply_checkpoint(
         .optional()?;
     match latest {
         Some((_, true)) => Err(other(
-            "invalid_state: 本轮有未读追加工作信，请用 mailbox_receive 查收后再交付",
+            "invalid_state: 本轮有未读追加工作信，请用 inbox_receive 查收后再交付",
         )),
         _ => Ok(latest.map(|(id, _)| id)),
     }
@@ -871,7 +903,7 @@ impl Db {
     ) -> Result<MailboxMessage> {
         let conn = self.read();
         let tx = conn.unchecked_transaction()?;
-        let mut item = message(&tx, session, id)?;
+        let mut item = ordinary_message(&tx, session, id)?;
         attach_senders(&conn, std::slice::from_mut(&mut item))?;
         Ok(item)
     }
@@ -936,7 +968,7 @@ impl Db {
         let (total, unread) = tx.query_row(
             &format!(
                 "SELECT count(*),count(*) FILTER (WHERE {UNREAD})
-                FROM visible_mailbox_messages AS inbox WHERE recipient_session_id=?1"
+                FROM {MAIL} AS inbox WHERE recipient_session_id=?1"
             ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -948,11 +980,10 @@ impl Db {
         };
         let columns = projection.columns;
         let mut stmt = tx.prepare(&format!(
-            "SELECT seq,{columns} FROM visible_mailbox_messages AS inbox
+            "SELECT seq,{columns} FROM {MAIL} AS inbox
              WHERE recipient_session_id=?1 AND seq{comparison}?2
              AND (?3='all' OR (?3='unread' AND {UNREAD}) OR (?3='read' AND read_at IS NOT NULL)
-               OR (?3='pending_reply' AND read_at IS NOT NULL AND reply_required AND NOT replied
-                   AND NOT EXISTS(SELECT 1 FROM dispatches d WHERE d.message_id=inbox.id AND d.active=0)))
+               OR (?3='pending_reply' AND read_at IS NOT NULL AND reply_required AND NOT replied))
              ORDER BY seq {order} LIMIT ?4"
         ))?;
         let rows = stmt
@@ -1004,28 +1035,23 @@ impl Db {
         Ok(self.read().query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1),
-                (SELECT count(*) FROM visible_mailbox_messages AS inbox WHERE recipient_session_id=?1 AND {UNREAD})"
+                (SELECT count(*) FROM {MAIL} AS inbox WHERE recipient_session_id=?1 AND {UNREAD})"
             ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
     /// Only an authenticated MCP body read consumes mail. The dashboard,
-    /// delivery checks and reply lookups must remain observational. Commit an
-    /// instruction's separate authority check and the read receipt together.
-    pub(crate) fn confirm_mailbox_read(
-        &self,
-        mail: &mut MailboxMessage,
-        instruction: bool,
-    ) -> Result<bool> {
-        if mail.read_at.is_some() && !instruction && mail.fields.supplement_to.is_none() {
-            return Ok(false);
+    /// delivery checks and reply lookups must remain observational.
+    pub(crate) fn confirm_mailbox_read(&self, mail: &mut MailboxMessage) -> Result<()> {
+        if mail.read_at.is_some() {
+            return Ok(());
         }
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let session = &mail.recipient_session_id;
         let id = &mail.id;
-        let current = message(&tx, session, id)?;
+        let current = ordinary_message(&tx, session, id)?;
         // A concurrent reader may already have opened this exact revision.
         // Never consume a replacement body or overwrite a newer unread mark.
         if current.revision != mail.revision
@@ -1036,13 +1062,6 @@ impl Db {
         {
             return Err(other("消息已变化，请重新读取"));
         }
-        if let Some(original) = &current.fields.supplement_to {
-            if !crate::workspace::dispatch::can_report(&tx, session, original)? {
-                return Err(other("invalid_state: 追加工作信对应的派工已不可执行"));
-            }
-        }
-        let actionable =
-            instruction && crate::workspace::dispatch::automatic::acknowledge_in(&tx, session, id)?;
         let (read_at, revision) = match current.read_at {
             Some(at) => (at, current.revision),
             None => {
@@ -1054,7 +1073,7 @@ impl Db {
         tx.commit()?;
         mail.read_at = Some(read_at);
         mail.revision = revision;
-        Ok(actionable)
+        Ok(())
     }
 
     pub fn mailbox_mark(
@@ -1066,17 +1085,14 @@ impl Db {
     ) -> Result<MailboxMessage> {
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let old = message(&tx, session, id)?;
-        if old.fields.supplement_to.is_some() {
-            return Err(other("追加工作信请由执行会话查收"));
-        }
+        let old = ordinary_message(&tx, session, id)?;
         if old.revision != revision {
             return Err(other("消息已变化，请重新读取"));
         }
         if old.read_at.is_some() != read {
             tx.execute("UPDATE mailbox_messages SET read_at=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,read.then(now)])?;
         }
-        let result = message(&tx, session, id)?;
+        let result = ordinary_message(&tx, session, id)?;
         tx.commit()?;
         Ok(result)
     }
@@ -1093,7 +1109,7 @@ impl Db {
         }
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let old = message(&tx, session, id)?;
+        let old = ordinary_message(&tx, session, id)?;
         if old.sender_session_id == "system"
             && tx.query_row(
                 "SELECT event_key IS NOT NULL FROM mailbox_messages WHERE id=?",
@@ -1103,21 +1119,18 @@ impl Db {
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
         }
-        if old.dispatch_id.is_some() || old.fields.supplement_to.is_some() {
-            return Err(other("工作指令及其回信不可修改或删除"));
-        }
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));
         }
         tx.execute("UPDATE mailbox_messages SET body=?3,revision=revision+1 WHERE recipient_session_id=?1 AND id=?2",params![session,id,body])?;
-        let result = message(&tx, session, id)?;
+        let result = ordinary_message(&tx, session, id)?;
         tx.commit()?;
         Ok(result)
     }
     pub fn mailbox_delete(&self, session: &str, id: &str, revision: i64) -> Result<()> {
         let mut c = self.write();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let old = message(&tx, session, id)?;
+        let old = ordinary_message(&tx, session, id)?;
         if old.sender_session_id == "system"
             && tx.query_row(
                 "SELECT event_key IS NOT NULL FROM mailbox_messages WHERE id=?",
@@ -1126,9 +1139,6 @@ impl Db {
             )?
         {
             return Err(other("系统信件和定时指令不可修改或删除"));
-        }
-        if old.dispatch_id.is_some() || old.fields.supplement_to.is_some() {
-            return Err(other("工作指令及其回信不可修改或删除"));
         }
         if old.revision != revision || old.read_at.is_some() {
             return Err(other("消息已变化或已读，请刷新"));

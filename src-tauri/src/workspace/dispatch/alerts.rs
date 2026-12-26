@@ -238,10 +238,8 @@ mod tests {
             .unwrap();
         assert!(sweep(&db).unwrap());
         let mail = db
-            .mailbox_list("s", "all", None, 10)
-            .unwrap()
-            .items
-            .remove(0);
+            .mailbox_read("s", &db.mailbox_unread_ids("s").unwrap()[0])
+            .unwrap();
         assert!(mail.body.contains("未接单"));
         assert_eq!(mail.fields.dispatch_refs.len(), 1);
         assert_eq!(mail.fields.dispatch_refs[0].dispatch_id, waiting);
@@ -261,7 +259,12 @@ mod tests {
             assert_eq!(sweep(&db).unwrap(), fresh);
         }
         assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 3);
-        let reports = db.mailbox_list("s", "all", None, 10).unwrap().items;
+        let reports: Vec<_> = db
+            .mailbox_unread_ids("s")
+            .unwrap()
+            .iter()
+            .map(|id| db.mailbox_read("s", id).unwrap())
+            .collect();
         assert!(reports
             .iter()
             .any(|m| m.body.ends_with("执行异常 · 进程退出")));

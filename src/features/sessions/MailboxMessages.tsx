@@ -1,3 +1,4 @@
+import MailboxWriteButton from "./MailboxCompose";
 import MailId from "../../components/MailId";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -62,7 +63,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
   };
   return <span className="mailbox-history-meta">
     <span className="mailbox-history-sender">
-      {notice ? <bdi className="mailbox-sender-name">{notice}</bdi> : origin && personal ? <>
+      {senderId === "user" ? <bdi className="mailbox-sender-name">用户</bdi> : notice ? <bdi className="mailbox-sender-name">{notice}</bdi> : origin && personal ? <>
         <bdi className="mailbox-sender-name" title={contactLabel(personal) + "\n" + personal.address}>
           {personal.agent_name || sessionDisplayTitle(personal.title)}
         </bdi>
@@ -83,7 +84,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
     </span>
     <span className="mailbox-history-state">
-      <span className={["未读", "待回复", "待反馈"].includes(state) ? "badge accent" : "badge"}>{state}</span>
+      <span className={["未读", "待回复"].includes(state) ? "badge accent" : "badge"}>{state}</span>
     </span>
   </span>;
 }
@@ -105,38 +106,14 @@ export function MailboxMessagePreview({ message, navigate, linked = false }: { l
   </>;
 }
 
-function DispatchLink({id,navigate}: {id:string;navigate:(route:Route)=>void}) {
-  const [busy,setBusy] = useState(false);
-  const active = useRef(true);
-  useEffect(()=>{ active.current=true; return ()=>{ active.current=false; }; },[]);
-  async function open() {
-    setBusy(true);
-    try {
-      const {items} = await api.taskRead<{items:{id:string}[]}>("task_list",{dispatch_id:id,limit:2});
-      if (items.length!==1) throw new Error("找不到可访问的关联任务");
-      const task_id = items[0].id;
-      const round = await api.taskRead<{id:string;item_id:string}>("dispatch_get",{task_id,dispatch_id:id});
-      if (round.id!==id || !round.item_id) throw new Error("无法核对调度记录");
-      if (active.current) navigate({view:"workstream",workstreamId:task_id,itemId:round.item_id});
-    } catch (e) {
-      if (active.current) showToast(String(e));
-    } finally { if (active.current) setBusy(false); }
-  }
-  return <button className="btn small" disabled={busy} onClick={open}>查看关联事项</button>;
-}
-
 export function MailboxMessageDetail({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const remote = remoteOrigin(message);
-  const address = noEndingSender(message) ? null : message.sender_session_id;
-  const original = message.supplement_to ?? message.reply_to;
+  const address = noEndingSender(message) || message.sender_session_id === "user" ? null : message.sender_session_id;
+  const original = message.reply_to;
   return <div className="mailbox-message-detail">
     <MailboxMetadata linked={linked} message={message} navigate={navigate} />
     {message.subject && <div className="mailbox-subject">{message.subject}</div>}
     <div className="mailbox-body">{message.body}</div>
-    {message.dispatch_id && <div className="mailbox-dispatch small">
-      调度 ID · {message.dispatch_id}
-      {!linked && !remote && <DispatchLink key={message.dispatch_id} id={message.dispatch_id} navigate={navigate}/>}
-    </div>}
     {address && <div className="mailbox-message-ids small muted">
       <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>
     </div>}
@@ -144,17 +121,17 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
   </div>;
 }
 
-interface MailboxHistoryProps { sessionId: string; navigate: (route: Route) => void }
+interface MailboxHistoryProps { readOnly?: boolean; sessionId: string; navigate: (route: Route) => void }
 
 export function MailboxHistory(props: MailboxHistoryProps) {
   return <MailboxHistoryContent key={props.sessionId} {...props} />;
 }
 
-function MailboxHistoryContent({ sessionId, navigate }: MailboxHistoryProps) {
-  const { page, error, more } = useMailboxMessages(sessionId, "all");
+function MailboxHistoryContent({ sessionId, navigate, readOnly }: MailboxHistoryProps) {
+  const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
   return <WorkspaceMailProvider session={sessionId} latest={page?.items[0]?.id}>
     <MailboxList sessionId={sessionId} page={page} error={error} more={more} navigate={navigate}
-      actions={<WorkspaceReceipts />} />
+      actions={<><WorkspaceReceipts /><MailboxWriteButton sessionId={sessionId} disabled={readOnly} onSent={() => void refresh()} /></>} />
   </WorkspaceMailProvider>;
 }
 
