@@ -6,6 +6,7 @@ use crate::{domain::AgentTool, terminal::TerminalRegistry};
 use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
+pub(crate) mod availability;
 mod monitor;
 pub(crate) use monitor::{follow_recovery, limited, Monitor};
 
@@ -262,6 +263,7 @@ impl Order {
         }
         let row = Db::get_session_conn(c, session)?.ok_or_else(denied)?;
         let tool = row.agent.as_str();
+        require_available(c, row.agent, model)?;
         let path = row.workspace_path_id.as_deref().ok_or_else(denied)?;
         if row.is_archived()
             || row.root_native_session_id.is_empty()
@@ -302,15 +304,52 @@ impl Order {
 fn blocked(c: &Connection, kind: &str, subject: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE kind=? AND subject=? AND scope='' AND expires>unixepoch())",params![kind,subject],|r|r.get(0))?)
 }
-fn model(db: &Db, tool: AgentTool) -> Result<String> {
+pub(crate) fn model(db: &Db, tool: AgentTool) -> Result<String> {
     let opts = crate::agent_runtime::runtime_overrides_for_launch(db, tool)
         .map_err(|e| crate::error::AppError::ToolConfiguration(e.to_string()))?;
-    Ok(format!(
-        "{}:{}:{}",
-        tool.as_str(),
-        opts.provider.unwrap_or_default(),
-        opts.model.unwrap_or_default()
+    Ok(availability::key(
+        tool,
+        opts.provider.as_deref(),
+        opts.model.as_deref(),
     ))
+}
+
+// Reuse, resume, cold launch and the final transactional bind all consult the
+// same local policy. Tool installation cooldowns remain distinct from faults.
+fn availability_reason(c: &Connection, tool: AgentTool, key: &str) -> Result<Option<&'static str>> {
+    if key.split(':').next() != Some(tool.as_str()) {
+        return Ok(Some("runtime_identity_changed"));
+    }
+    if !crate::packages::official::enabled_conn(c, tool)? {
+        return Ok(Some("plugin_disabled"));
+    }
+    let enabled: Option<String> = c
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [format!("agent_tool.launch.{}.enabled", tool.as_str())],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if enabled.as_deref() == Some("false") {
+        return Ok(Some("tool_disabled"));
+    }
+    if blocked(c, "tool", tool.as_str())? {
+        return Ok(Some("tool_blocked"));
+    }
+    Ok(availability::blocked(c, key)?.map(|fault| match fault {
+        availability::Fault::Limit => "model_blocked",
+        availability::Fault::Auth => "provider_auth_blocked",
+        availability::Fault::Network => "network_cooldown",
+    }))
+}
+
+fn require_available(c: &Connection, tool: AgentTool, key: &str) -> Result<()> {
+    if availability_reason(c, tool, key)?.is_some() {
+        return Err(crate::error::AppError::ToolUnavailable(
+            "运行工具或模型暂不可用".into(),
+        ));
+    }
+    Ok(())
 }
 
 type Check<T> = std::result::Result<T, &'static str>;
@@ -363,13 +402,27 @@ fn check_worker(
     s: &crate::domain::Session,
     writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
 ) -> Check<String> {
-    if registry.has_live(&s.id) {
+    let key = if registry.has_live(&s.id) {
         registry.automatic_readiness(&s.id)?;
+        let terminal = registry
+            .list()
+            .into_iter()
+            .find(|t| t.live && t.session_id.as_deref() == Some(s.id.as_str()))
+            .ok_or("runtime_unknown")?;
+        registry
+            .launch_runtime(&terminal.terminal_id)
+            .ok_or("runtime_unknown")?
     } else {
         check_resume(registry, s, writers)?;
         crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")?;
+        model(db, s.agent).map_err(|_| "model_unavailable")?
+    };
+    if let Some(reason) =
+        availability_reason(&db.read(), s.agent, &key).map_err(|_| "availability_unknown")?
+    {
+        return Err(reason);
     }
-    model(db, s.agent).map_err(|_| "model_unavailable")
+    Ok(key)
 }
 
 type Skipped = std::collections::BTreeMap<String, String>;
@@ -422,22 +475,11 @@ fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped)
                 continue;
             }
         };
-        {
-            let c = db.read();
-            if blocked(&c, "model", &key)? {
-                skipped.insert(id, "model_blocked".into());
-                continue;
-            }
-            if blocked(&c, "tool", s.agent.as_str())? {
-                skipped.insert(id, "tool_blocked".into());
-                continue;
-            }
-            if !crate::packages::official::enabled_conn(&c, s.agent)? {
-                skipped.insert(id, "plugin_disabled".into());
-                continue;
-            }
-        }
         if let Err(error) = db.tx(|c| order.bind(c, &id, None, &key)) {
+            if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
+                skipped.insert(id, "runtime_unavailable".into());
+                continue;
+            }
             skipped.insert(id, "binding_failed".into());
             return Err(error);
         }
@@ -457,6 +499,8 @@ fn reserve_launch(
 ) -> Result<crate::domain::WorkspacePath> {
     use crate::storage::agent_profiles::registration_for_project;
     use crate::workspace::{is_within, path_identity_of, resolver::physical_directory};
+    let agent = AgentTool::parse(tool).ok_or_else(denied)?;
+    require_available(&db.read(), agent, key)?;
     let registration = registration_for_project(&db.read(), &o.project)?;
     let lead = if o.task.is_some() {
         db.get_session(&o.lead)?.and_then(|s| s.workspace_path_id)
@@ -513,12 +557,13 @@ fn reserve_launch(
         }
         db.tx(|c| {
             o.valid(c)?;
+            require_available(c,agent,key)?;
             if registration_for_project(c, &o.project)? != registration {
                 return Err(denied());
             }
             let n = c.execute(
                 "UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,
-                 tool=?3,path_id=?4,model=?6,reason='等待启动及身份绑定'
+                 tool=?3,path_id=?4,model=?6,reason='等待启动及身份绑定',issue=''
                  WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
                  AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",
                 params![o.id, now(), tool, path.id, path.canonical_path, key],
@@ -535,7 +580,7 @@ fn reserve_launch(
     ))
 }
 
-fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
+fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
     let agent = if o.selection.tool.is_empty() {
         crate::commands::default_tool_of(db)?
     } else {
@@ -543,8 +588,26 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
     }
     .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
     .ok_or_else(|| crate::error::AppError::ToolUnavailable("无可用工具".into()))?;
+    Ok((agent, model(db, agent)?))
+}
+
+// Only an automatic, unattempted letter can wait for a cooldown. The unchanged
+// case performs no writes or task records, and never consumes a launch slot.
+fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<Option<bool>> {
+    db.tx(|c| {
+        let Some(fault)=availability::blocked(c,key)? else {return Ok(None)};
+        if !matches!(availability_reason(c,agent,key)?,Some("model_blocked"|"provider_auth_blocked"|"network_cooldown")) {return Ok(None)}
+        let pending:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND selection IS NOT NULL AND target_session_id='' AND delivery='queued' AND attempted_at IS NULL)",[&o.id],|r|r.get(0))?;
+        if !pending {return Ok(None)}
+        let reason=match fault {availability::Fault::Limit=>issue::LIMIT,availability::Fault::Auth=>issue::AUTH,availability::Fault::Network=>issue::NETWORK};
+        let changed=c.execute("UPDATE dispatches SET issue=?2,reason=?2,updated_at=?3 WHERE id=?1 AND (issue!=?2 OR reason!=?2)",params![o.id,reason,now()])?>0;
+        Ok(Some(changed))
+    })
+}
+
+fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
+    let (agent, key) = launch_model(db, o)?;
     let tool = agent.as_str();
-    let key = model(db, agent)?;
     let installed = db
         .get_installation(agent)?
         .is_some_and(|i| std::path::Path::new(&i.executable_path).is_file());
@@ -561,14 +624,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
             [tool],
         )?;
     }
-    if !crate::packages::official::enabled(db, agent)
-        || blocked(&db.read(), "tool", tool)?
-        || blocked(&db.read(), "model", &key)?
-    {
-        return Err(crate::error::AppError::ToolUnavailable(
-            "工具或模型暂不可用".into(),
-        ));
-    }
+    require_available(&db.read(), agent, &key)?;
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
     let path = reserve_launch(db, &home, o, tool, &key)?;
     let result = crate::commands::launch_embedded_new_with_origin(
@@ -735,8 +791,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
  AND NOT EXISTS (SELECT 1 FROM item_worktrees wt WHERE wt.message_id=d.message_id AND wt.state!='ready')
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND (d.delivery='sending' OR (d.delivery='queued' AND d.attempted_at IS NULL))
- ORDER BY d.delivery DESC,d.updated_at,d.rowid LIMIT 32")?;
-        let rows = stmt.query_map([], |r| {
+ ORDER BY d.delivery DESC,d.issue IN (?1,?2,?3),d.updated_at,d.rowid LIMIT 32")?;
+        let rows = stmt.query_map(params![issue::LIMIT, issue::AUTH, issue::NETWORK], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
@@ -756,10 +812,11 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
             let current = terminals.iter().find(|t| t.terminal_id == tid);
             if let Some(t) = current.filter(|t| t.live) {
                 if let Some(session) = &t.session_id {
-                    let key = model(db, t.agent).unwrap_or_default();
-                    if db.tx(|c| o.bind(c, session, Some(&tid), &key)).is_ok() {
-                        changed = true;
-                        continue;
+                    if let Some(key) = registry.launch_runtime(&tid) {
+                        if db.tx(|c| o.bind(c, session, Some(&tid), &key)).is_ok() {
+                            changed = true;
+                            continue;
+                        }
                     }
                 }
             }
@@ -780,9 +837,6 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
             }
             continue;
         }
-        if launches >= 4 {
-            continue;
-        }
         let _permit = crate::background::begin_terminal(Some(app))?;
         match select(app, db, &o) {
             Ok(true) => changed = true,
@@ -791,6 +845,15 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
                 changed = true
             }
             Ok(false) => {
+                if let Ok((agent, key)) = launch_model(db, &o) {
+                    if let Some(updated) = wait_for_cooldown(db, &o, agent, &key)? {
+                        changed |= updated;
+                        continue;
+                    }
+                }
+                if launches >= 4 {
+                    continue;
+                }
                 fallback(db, &o, || start(app, db, &o))?;
                 launches += 1;
                 changed = true;
@@ -803,6 +866,13 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
 // All project types exhaust existing candidates before launching a new session.
 fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<()> {
     if let Err(error) = launch() {
+        if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
+            if let Ok((agent, key)) = launch_model(db, o) {
+                if wait_for_cooldown(db, o, agent, &key)?.is_some() {
+                    return Ok(());
+                }
+            }
+        }
         let pending: bool = db
             .read()
             .query_row(
@@ -1671,6 +1741,121 @@ mod tests {
         );
     }
     #[test]
+    fn pending_cooldowns_are_idempotent_and_never_reassign_attempted_work() {
+        for fault in [
+            availability::Fault::Limit,
+            availability::Fault::Auth,
+            availability::Fault::Network,
+        ] {
+            let (_dir, db, _) = dispatch::tests::fixture();
+            let first = send(&db, "i");
+            let id = first["dispatch_id"].as_str().unwrap();
+            let order = Order::load(&db.read(), id).unwrap();
+            let key = "codex:provider-a:model-one";
+            availability::record(&db.write(), key, fault).unwrap();
+            assert_eq!(
+                wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
+                Some(true)
+            );
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET updated_at='unchanged' WHERE id=?1",
+                    [id],
+                )
+                .unwrap();
+            let changes = db.write().total_changes();
+            assert_eq!(
+                wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
+                Some(false)
+            );
+            assert!(changes > 0);
+            assert_eq!(db.write().total_changes(), changes);
+            assert_eq!(
+                db.read()
+                    .query_row("SELECT updated_at FROM dispatches WHERE id=?1", [id], |r| r
+                        .get::<_, String>(0))
+                    .unwrap(),
+                "unchanged"
+            );
+            let next = send(&db, "j");
+            let next = Order::load(&db.read(), next["dispatch_id"].as_str().unwrap()).unwrap();
+            db.tx(|c| next.bind(c, "x", None, "codex:provider-b:model-two"))
+                .unwrap();
+            availability::clear(&db.write(), key).unwrap();
+            assert_eq!(
+                wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
+                None
+            );
+            availability::record(&db.write(), key, fault).unwrap();
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET attempted_at='attempted',delivery='sending' WHERE id=?1",
+                    [id],
+                )
+                .unwrap();
+            assert_eq!(
+                wait_for_cooldown(&db, &order, AgentTool::Codex, key).unwrap(),
+                None
+            );
+            assert_eq!(
+                db.read()
+                    .query_row(
+                        "SELECT delivery,attempt FROM dispatches WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    )
+                    .unwrap(),
+                ("sending".into(), 1)
+            );
+        }
+    }
+
+    #[test]
+    fn availability_is_rechecked_before_binding_or_reserving_any_launch() {
+        for fresh in [false, true] {
+            for fault in [
+                availability::Fault::Limit,
+                availability::Fault::Auth,
+                availability::Fault::Network,
+            ] {
+                let (dir, db, _) = dispatch::tests::fixture();
+                let sent = send(&db, "i");
+                let id = sent["dispatch_id"].as_str().unwrap();
+                if fresh {
+                    db.write().execute("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending',terminal_id='new' WHERE id=?1",[id]).unwrap();
+                }
+                let order = Order::load(&db.read(), id).unwrap();
+                let key = "codex:provider-a:model-one";
+                availability::record(&db.write(), key, fault).unwrap();
+                let terminal = fresh.then_some("new");
+                assert!(matches!(
+                    db.tx(|c| order.bind(c, "x", terminal, key)),
+                    Err(crate::error::AppError::ToolUnavailable(_))
+                ));
+                let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
+                assert!(matches!(
+                    reserve_launch(&db, &home, &order, "codex", key),
+                    Err(crate::error::AppError::ToolUnavailable(_))
+                ));
+                assert_eq!(mails(&db, &sent), 0);
+                assert_eq!(
+                    db.read()
+                        .query_row(
+                            "SELECT target_session_id FROM dispatches WHERE id=?1",
+                            [id],
+                            |r| r.get::<_, String>(0)
+                        )
+                        .unwrap(),
+                    ""
+                );
+                availability::clear(&db.write(), key).unwrap();
+                db.tx(|c| order.bind(c, "x", terminal, key)).unwrap();
+                assert_eq!(mails(&db, &sent), 1);
+            }
+        }
+    }
+
+    #[test]
     fn new_work_requires_the_exact_terminal_and_path_before_any_read() {
         let (_dir, db, _) = dispatch::tests::fixture();
         let o = send(&db, "i");
@@ -1678,19 +1863,19 @@ mod tests {
         db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending',terminal_id='a'").unwrap();
         let order = Order::load(&db.read(), id).unwrap();
         assert!(db
-            .tx(|c| order.bind(c, "x", Some("b"), "codex:test"))
+            .tx(|c| order.bind(c, "x", Some("b"), "codex:openai:test"))
             .is_err());
         assert!(db
-            .tx(|c| order.bind(c, "y", Some("a"), "codex:test"))
+            .tx(|c| order.bind(c, "y", Some("a"), "codex:openai:test"))
             .is_err());
         assert_eq!(mails(&db, &o), 0);
-        db.tx(|c| order.bind(c, "x", Some("a"), "codex:test"))
+        db.tx(|c| order.bind(c, "x", Some("a"), "codex:openai:test"))
             .unwrap();
         assert!(acknowledge(&db, "x", mid(&o)).unwrap());
         limited(&db, "x", "another").unwrap();
-        assert!(!blocked(&db.read(), "model", "codex:test").unwrap());
+        assert!(!blocked(&db.read(), "model", "codex:openai:test").unwrap());
         limited(&db, "x", "a").unwrap();
-        assert!(blocked(&db.read(), "model", "codex:test").unwrap());
-        assert!(!blocked(&db.read(), "model", "codex:other").unwrap());
+        assert!(blocked(&db.read(), "model", "codex:openai:test").unwrap());
+        assert!(!blocked(&db.read(), "model", "codex:openai:other").unwrap());
     }
 }
