@@ -69,7 +69,7 @@ fn only_authenticated_stages_can_be_recovered_and_retries_take_a_fresh_copy() {
                 fs::write(new.root.join("vault/old"), "mine").unwrap();
                 assert!(migrate_data_root(&pending).is_err());
                 assert_eq!(fs::read(new.root.join("vault/old")).unwrap(), b"mine");
-                assert!(protected_homes(&old).unwrap().contains(&journal.target));
+                assert!(record.is_file());
             } else {
                 migrate_data_root(&pending).unwrap();
                 let db = Db::open(&new.db_path).unwrap();

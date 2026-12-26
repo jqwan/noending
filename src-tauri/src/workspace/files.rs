@@ -910,7 +910,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn project_files_cannot_list_read_or_locate_hardlinked_content() {
         let fixture = Fixture::new();
         let root = fixture.base.join("project");
@@ -1197,7 +1196,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[cfg_attr(feature = "embedded-tests", ignore = "requires junctions")]
     fn project_files_rejects_junctions_inside_registered_root() {
         let fixture = Fixture::new();
         let root = fixture.register("project", &fixture.base);
@@ -1249,7 +1247,6 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn project_files_refuses_a_registered_root_replaced_by_a_link() {
         let fixture = Fixture::new();
         let project = fixture.base.join("project");

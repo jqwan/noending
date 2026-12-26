@@ -486,7 +486,7 @@ impl TerminalRegistry {
         let _reservation = self.reserve_resume(session)?;
         crate::launcher::availability::validate_resume_session(&row)?;
         #[cfg(any(target_os = "macos", windows))]
-        super::isolation::FileScope::resolve(
+        super::launch::LaunchScope::resolve(
             db,
             home,
             std::path::Path::new(

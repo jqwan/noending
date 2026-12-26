@@ -1066,16 +1066,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
 
 [[package]]
-name = "flatbuffers"
-version = "25.12.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
-dependencies = [
- "bitflags 2.13.2",
- "rustc_version",
-]
-
-[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2386,7 +2376,6 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "ed25519-dalek",
- "flatbuffers",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2401,7 +2390,6 @@ dependencies = [
  "rmcp",
  "rrule",
  "rusqlite",
- "schannel",
  "serde",
  "serde_json",
  "serde_yaml",

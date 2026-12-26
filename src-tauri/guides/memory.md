@@ -1,6 +1,6 @@
 # 回顾历史
 
-用 `workspace_read` 查目标会话，当前 ID 用 `session_identity` 获取。
+用 `session_identity` 核对本人，`workspace_read` 查本人和所属项目的历史。无项目时仅查本人。跨项目任务不会扩大历史范围。
 
 - 近期进展用 `session_messages {id,limit}`。查具体问题先用 `{id,query}` 定位，再用 `{id,from,to}` 核对前后文。
 - 跨会话用 `session_search {query,project?}` 找线索，再查对应原文。

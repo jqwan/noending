@@ -3,8 +3,6 @@
 use crate::error::{other, Result};
 
 pub(crate) const ARG: &str = "--background";
-#[cfg(target_os = "macos")]
-pub(crate) use platform::item_path;
 
 /// AppKit may otherwise stop startup at the "reopen windows"
 /// alert left by a previous crash. NoEnding owns its own window lifecycle.

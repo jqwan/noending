@@ -1,4 +1,4 @@
-// Executed under a restricted token in a disposable Home, without a model.
+// Exercise terminal RPC in a disposable Home, without a model.
 const assert = require("node:assert/strict")
 const { spawn, spawnSync } = require("node:child_process")
 const fs = require("node:fs")
@@ -6,13 +6,6 @@ const path = require("node:path")
 const { createInterface } = require("node:readline")
 const ne = process.argv[3]
 const home = process.env.NOENDING_HOME
-
-function denied(name) {
-  const file = path.join(home, name)
-  for (const op of [() => fs.readFileSync(file), () => fs.appendFileSync(file, "x")]) {
-    assert.throws(op, err => ["EPERM", "EACCES"].includes(err.code))
-  }
-}
 
 function cli(...args) {
   const result = spawnSync(ne, args, { encoding: "utf8", timeout: 5000 })
@@ -70,7 +63,7 @@ for (const key of ["NO_COLOR", "NODE_DISABLE_COLORS", "FORCE_COLOR", "CLICOLOR",
 }
 assert.ok(process.stdout.hasColors(2 ** 24))
 const credential = "vault/data/codex-windows-desktop-mailbox.json"
-denied(credential)
+assert.ok(fs.statSync(path.join(home, credential)).isFile())
 process.stdin.setRawMode(true)
 if (process.argv[4] === "listen") {
   process.stdin.on("data", () => assert.fail("unexpected simulated user input"))
@@ -87,13 +80,13 @@ if (process.argv[4] === "listen") {
 }
 process.stdin.once("data", async bytes => {
   assert.equal(bytes.toString(), "p")
-  denied(credential)
-  denied("agents/after-start/private")
-  const nested = spawnSync(process.execPath, ["-e", "try {require('fs').readFileSync(process.argv[1]);process.exit(1)} catch(e) {if(!['EPERM','EACCES'].includes(e.code))throw e}", path.join(home, credential)])
+  assert.equal(fs.readFileSync(path.join(home, credential), "utf8"), "updated")
+  assert.equal(fs.readFileSync(path.join(home, "agents/after-start/private"), "utf8"), "archive")
+  const nested = spawnSync(process.execPath, ["-e", "require('fs').accessSync(process.argv[1])", path.join(home, credential)])
   assert.equal(nested.status, 0)
   assert.equal(cli("session","identity").session_id, "chief")
   await verifyMcp()
   fs.writeFileSync("done", "ok")
   process.exit(0)
 })
-process.stdout.write("WORKER_READY")
+process.stdout.write("RPC_READY")

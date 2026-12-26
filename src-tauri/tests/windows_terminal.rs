@@ -7,7 +7,7 @@ use noending_lib::{
     domain::AgentTool,
     session_control::{ControlCommand, DesktopHost},
     storage::Db,
-    terminal::{EmbeddedTarget, HomeFence, TerminalRegistry},
+    terminal::{EmbeddedTarget, TerminalHarness, TerminalRegistry},
     workspace::home::NoEndingHome,
 };
 use std::{
@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Use a long, ordinary drive path for both the child and the Home fence.
+// Use a long, ordinary drive path for both the child and Home.
 // TEMP can be the 8.3 alias of the profile on Windows CI.
 fn physical_tempdir() -> tempfile::TempDir {
     let parent = std::env::temp_dir().canonicalize().unwrap();
@@ -68,55 +68,22 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
-fn conpty_denies_both_retired_homes_after_two_relocations() {
+fn conpty_uses_account_permissions_for_disposable_home_files() {
     let temp = physical_tempdir();
-    let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();
-    let old = create("原 Home");
-    let intermediate = create("中转 Home");
-    let new = create("home");
-    old.ensure_dirs().unwrap();
+    let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
+    home.ensure_dirs().unwrap();
     let cwd = temp.path().join("普通项目");
     fs::create_dir(&cwd).unwrap();
-    let db = Db::open(&old.db_path).unwrap();
-    let workspace = support::register_directory(&db, &old, &cwd);
+    let db = Arc::new(Db::open(&home.db_path).unwrap());
+    let workspace = support::register_directory(&db, &home, &cwd);
     db.write().execute(
         "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
          VALUES('chief','codex','chief','jsonl','chief',?1)", [workspace.id]
     ).unwrap();
-    drop(db);
-    // Recreate the durable records left by two moves in an older release.
-    for home in [&old, &intermediate, &new] {
-        home.ensure_dirs().unwrap();
-        fs::create_dir_all(home.root.join(".access")).unwrap();
-        fs::File::create(home.root.join(".access/lock")).unwrap();
-        if home.root != old.root {
-            fs::copy(&old.db_path, &home.db_path).unwrap();
-        }
-    }
-    let grants = new.data_dir.join("project-permissions");
-    fs::create_dir_all(&grants).unwrap();
-    fs::write(
-        grants.join("previous-homes.json"),
-        serde_json::to_vec(&[&old.root, &intermediate.root]).unwrap(),
-    )
-    .unwrap();
-    let controls = [&old, &intermediate, &new].map(|home| {
-        assert!(home.db_path.is_file());
-        let file = home.data_dir.join("private");
-        fs::write(&file, "control").unwrap();
-        file
-    });
-    // Supply the exact Unicode paths as data. A batch file's "type" and
-    // redirection can both fail on a misdecoded path without hitting the ACL.
-    fs::write(
-        cwd.join("controls.json"),
-        serde_json::to_vec(&controls).unwrap(),
-    )
-    .unwrap();
-    let db = Arc::new(Db::open(&new.db_path).unwrap());
-    let (registry, _cleanup, host) = desktop(&new, &db);
-    let fence = HomeFence::new(&temp).unwrap();
+    let fixture = home.data_dir.join("ordinary-file");
+    fs::write(&fixture, "before").unwrap();
+    let (registry, _cleanup, host) = desktop(&home, &db);
+    let harness = TerminalHarness::new(&temp);
     let target = EmbeddedTarget {
         registry: &registry,
         agent: AgentTool::Codex,
@@ -128,12 +95,12 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
     };
     let cmd = AgentToolCommand {
         program: std::env::current_exe().unwrap().to_str().unwrap().into(),
-        args: ["--exact", "relocation_probe", "--ignored", "--nocapture"]
+        args: ["--exact", "file_access_probe", "--ignored", "--nocapture"]
             .map(String::from)
             .into(),
         cwd: Some(cwd.clone()),
     };
-    let result = fence
+    let result = harness
         .launch(&cmd, Path::new(env!("CARGO_BIN_EXE_ne")), &host, &target)
         .unwrap();
     let id = result.terminal_id;
@@ -148,7 +115,7 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
             assert!(
                 snapshot.summary.exit_code == Some(0)
                     && fs::read(cwd.join("verified")).is_ok_and(|bytes| bytes == b"ok"),
-                "worker exited {:?}: {log:?}",
+                "shell exited {:?}: {log:?}",
                 snapshot.summary.exit_code
             );
             break;
@@ -156,46 +123,22 @@ fn conpty_denies_both_retired_homes_after_two_relocations() {
         // Exercise the same startup path as a managed terminal without a viewer.
         assert!(
             start.elapsed() < Duration::from_secs(45),
-            "worker {:?} did not exit, lease={:?}, marker={}, output={log:?}",
+            "shell {:?} did not exit, marker={}, output={log:?}",
             result.pid,
-            worker_lease_error(&new),
             cwd.join("verified").is_file(),
         );
         std::thread::sleep(Duration::from_millis(30));
     }
-    for file in controls {
-        assert_eq!(fs::read(file).unwrap(), b"control");
-    }
-}
-
-// On timeout, a sharing violation shows the worker reached boundary
-// verification and holds its lease. Never take the owner's write lock.
-fn worker_lease_error(home: &NoEndingHome) -> Option<i32> {
-    use std::os::windows::fs::OpenOptionsExt;
-    fs::File::options()
-        .read(true)
-        .share_mode(0)
-        .open(home.root.join(".terminal-workers"))
-        .err()
-        .and_then(|err| err.raw_os_error())
+    assert_eq!(fs::read(fixture).unwrap(), b"after");
 }
 
 #[test]
-#[ignore = "subprocess fixture run by conpty_denies_both_retired_homes_after_two_relocations"]
-fn relocation_probe() {
-    use std::{io::Write, path::PathBuf};
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-    let files: [PathBuf; 3] = serde_json::from_slice(&fs::read("controls.json").unwrap()).unwrap();
-    for (index, file) in files.iter().enumerate() {
-        println!("Checking Home {index}");
-        let denied = Some(ERROR_ACCESS_DENIED as i32);
-        assert_eq!(fs::read(file).unwrap_err().raw_os_error(), denied);
-        let write = fs::OpenOptions::new()
-            .append(true)
-            .open(file)
-            .and_then(|mut file| file.write_all(b"changed"));
-        assert_eq!(write.unwrap_err().raw_os_error(), denied);
-    }
+#[ignore = "subprocess fixture run by conpty_uses_account_permissions_for_disposable_home_files"]
+fn file_access_probe() {
+    let home = NoEndingHome::new(&std::env::var("NOENDING_HOME").unwrap(), None).unwrap();
+    let fixture = home.data_dir.join("ordinary-file");
+    assert_eq!(fs::read(&fixture).unwrap(), b"before");
+    fs::write(fixture, b"after").unwrap();
     fs::write("verified", b"ok").unwrap();
 }
 
@@ -203,7 +146,7 @@ fn relocation_probe() {
 /// or a model request. A PTY id or successful version probe alone is insufficient.
 #[test]
 #[ignore = "requires NOENDING_TEST_CODEX pointing to a Windows Codex CLI with features list"]
-fn codex_loads_explicit_home_inside_the_restricted_terminal() {
+fn codex_loads_explicit_home_inside_the_embedded_terminal() {
     let output = isolated_codex("features list", Duration::from_secs(20));
     assert!(
         output
@@ -215,7 +158,7 @@ fn codex_loads_explicit_home_inside_the_restricted_terminal() {
 
 #[test]
 #[ignore = "requires NOENDING_TEST_CODEX with doctor and anonymous HTTPS access to ChatGPT"]
-fn codex_can_reach_https_inside_the_restricted_terminal() {
+fn codex_can_reach_https_inside_the_embedded_terminal() {
     let output = isolated_codex(
         "doctor --network-only --no-color --ascii",
         Duration::from_secs(60),
@@ -241,7 +184,7 @@ fn isolated_codex(subcommand: &str, timeout: Duration) -> String {
     )
     .unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
-    let fence = HomeFence::new(&temp).unwrap();
+    let harness = TerminalHarness::new(&temp);
     let target = EmbeddedTarget {
         registry: &registry,
         agent: AgentTool::Codex,
@@ -273,7 +216,7 @@ exit $LASTEXITCODE
         args: vec![],
         cwd: Some(cwd),
     };
-    let id = fence
+    let id = harness
         .launch_native(
             &cmd,
             Path::new(env!("CARGO_BIN_EXE_ne")),
@@ -301,7 +244,7 @@ exit $LASTEXITCODE
 
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
-fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
+fn conpty_keeps_session_rpc_and_reaps_descendants_on_revocation() {
     let temp = physical_tempdir();
     let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
@@ -314,22 +257,21 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     let (registry, _cleanup, host) = desktop(&home, &db);
     fs::write(
         cwd.join("check.cjs"),
-        include_str!("support/terminal_worker.cjs"),
+        include_str!("support/terminal_rpc.cjs"),
     )
     .unwrap();
     let credential = home.data_dir.join("codex-windows-desktop-mailbox.json");
     fs::write(&credential, "old").unwrap();
-    let fence = HomeFence::new(&temp).unwrap();
-    assert!(HomeFence::new(&temp).is_err());
+    let harness = TerminalHarness::new(&temp);
     let program = std::env::var("NOENDING_TEST_NODE").unwrap();
     assert!(Path::new(&program).is_absolute());
-    let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let cli = Path::new(env!("CARGO_BIN_EXE_ne"));
     let cmd = AgentToolCommand {
         program,
         args: vec![
             "check.cjs".into(),
             "终端".into(),
-            worker.to_str().unwrap().into(),
+            cli.to_str().unwrap().into(),
         ],
         cwd: Some(cwd.clone()),
     };
@@ -346,14 +288,13 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
         root_native_session_id: Some("another-native-id"),
         ..target
     };
-    assert!(fence.launch(&cmd, worker, &host, &wrong).is_err());
+    assert!(harness.launch(&cmd, cli, &host, &wrong).is_err());
     assert!(registry.list().is_empty());
-    let id = fence
-        .launch(&cmd, worker, &host, &target)
+    let id = harness
+        .launch(&cmd, cli, &host, &target)
         .unwrap()
         .terminal_id;
     take_over(&registry, &db, &id);
-    let mut owner = Some(fence);
     let start = Instant::now();
     let mut answered = false;
     let mut ready = false;
@@ -375,13 +316,10 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
             registry.write(&id, "\x1b[1;1R").unwrap();
             answered = true;
         }
-        if !ready && log.contains("WORKER_READY") {
+        if !ready && log.contains("RPC_READY") {
             ready = true;
-            drop(owner.take());
             fs::create_dir_all(&archive).unwrap();
             fs::write(archive.join("private"), "archive").unwrap();
-            // A same-volume rename from outside Home preserves the source
-            // DACL. Parent-only inheritance must not expose this replacement.
             let staged = temp.path().join("external.tmp");
             fs::write(&staged, "updated").unwrap();
             fs::rename(&staged, &credential).unwrap();
@@ -398,18 +336,15 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
     assert_eq!(fs::read(archive.join("private")).unwrap(), b"archive");
     assert_eq!(db.mailbox_unread("target").unwrap(), 1);
     assert!(!registry.has_live("chief"));
-    assert!(owner.is_none());
-    let recovered = HomeFence::new(&temp).unwrap();
-
-    // The mock worker has no native Codex event channel. It must receive
+    // The mock process has no native Codex event channel. It must receive
     // through its bound MCP client, never through simulated user input.
-    // The real Codex event path is covered by restricted_codex_resumes_and_sends_one_non_user_event.
+    // The real Codex event path is covered by embedded_codex_resumes_and_sends_one_non_user_event.
     registry.close(&id);
     registry.initialize_mailboxes(&db).unwrap();
     let mut listening = cmd.clone();
     listening.args.push("listen".into());
-    let id = recovered
-        .launch(&listening, worker, &host, &target)
+    let id = harness
+        .launch(&listening, cli, &host, &target)
         .unwrap()
         .terminal_id;
     let start = Instant::now();
@@ -465,8 +400,7 @@ fn conpty_worker_enforces_live_home_boundary_and_session_rpc() {
         WAIT_OBJECT_0
     );
     assert!(!registry.notification_state(&id).unwrap().managed);
-    assert!(recovered.launch(&cmd, worker, &host, &target).is_err());
-    drop(recovered);
+    assert!(harness.launch(&cmd, cli, &host, &target).is_err());
 }
 
 #[test]
@@ -482,7 +416,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         version: None,
     };
     let adapter = adapter_for(AgentTool::Pi);
-    let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let cli = Path::new(env!("CARGO_BIN_EXE_ne"));
     for resume in [false, true] {
         let temp = physical_tempdir();
         let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
@@ -519,8 +453,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                 .build_new_command(&installed, &opts, Some(&cwd))
                 .unwrap()
         };
-        // Probe from Pi's actual child process without requiring Git Bash
-        // to create MSYS kernel objects inside the restricted container.
+        // Check the identity from Pi’s own child process.
         let probe = cwd.join("identity-probe.mjs");
         fs::write(
             &probe,
@@ -533,7 +466,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
                         writeFileSync("identity.json", result);
                     }}}});
                 }}"#,
-                serde_json::to_string(worker).unwrap()
+                serde_json::to_string(cli).unwrap()
             ),
         )
         .unwrap();
@@ -553,7 +486,7 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
             ]
             .map(String::from),
         );
-        let fence = HomeFence::new(&temp).unwrap();
+        let harness = TerminalHarness::new(&temp);
         let target = EmbeddedTarget {
             registry: &registry,
             agent: AgentTool::Pi,
@@ -565,11 +498,11 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
         };
         if resume {
             fs::write(&path, format!("{}\n", header("unrelated"))).unwrap();
-            assert!(fence.launch(&tool, worker, &host, &target).is_err());
+            assert!(harness.launch(&tool, cli, &host, &target).is_err());
             fs::write(&path, format!("{}\n", header(&native))).unwrap();
         }
-        let id = fence
-            .launch(&tool, worker, &host, &target)
+        let id = harness
+            .launch(&tool, cli, &host, &target)
             .unwrap()
             .terminal_id;
         let start = Instant::now();
@@ -656,15 +589,15 @@ fn conpty_pi_confirms_native_session_and_revokes_on_switch() {
 }
 #[test]
 #[ignore = "requires Node.js selected by NOENDING_TEST_NODE and an interactive Windows station"]
-fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
+fn conpty_separates_identities_and_revokes_on_cwd_change() {
     use noending_lib::{agent, workspace::wiring::WorkspaceLayer};
     let tmp = physical_tempdir();
-    // Outside both the worker's temporary profile and all registered paths.
+    // Outside both the temporary profile and all registered paths.
     let external = physical_tempdir();
     fs::write(external.path().join("source.txt"), "original").unwrap();
     let home = NoEndingHome::new(tmp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
-    // An unrelated junction in a project must not grant access to the vault.
+    // Check normal filesystem access through a junction in the disposable project.
     junction::create(home.root.join("vault"), external.path().join("vault-link")).unwrap();
     fs::write(home.root.join("vault/private"), "internal").unwrap();
     let db = Arc::new(Db::open(&home.db_path).unwrap());
@@ -709,10 +642,10 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
     let credential = home.data_dir.join("codex-windows-desktop-mailbox.json");
     fs::write(&credential, "old").unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
-    let fence = HomeFence::new(&tmp).unwrap();
-    let worker = Path::new(env!("CARGO_BIN_EXE_ne"));
+    let harness = TerminalHarness::new(&tmp);
+    let cli = Path::new(env!("CARGO_BIN_EXE_ne"));
     let probe = tmp.path().join("probe.cjs");
-    fs::write(&probe, include_str!("support/terminal_grants.cjs")).unwrap();
+    fs::write(&probe, include_str!("support/terminal_accounts.cjs")).unwrap();
     let start = |name: &str, cwd: &Path| {
         let target = EmbeddedTarget {
             registry: &registry,
@@ -731,13 +664,13 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
                 owner.join("own-file").display().to_string(),
                 home.db_path.display().to_string(),
                 credential.display().to_string(),
-                worker.display().to_string(),
+                cli.display().to_string(),
                 external.path().display().to_string(),
             ],
             cwd: Some(cwd.to_owned()),
         };
-        fence
-            .launch(&cmd, worker, &host, &target)
+        harness
+            .launch(&cmd, cli, &host, &target)
             .unwrap()
             .terminal_id
     };
@@ -798,7 +731,7 @@ fn conpty_limits_archives_to_their_owner_and_revokes_on_cwd_change() {
 
 #[test]
 #[ignore = "requires NOENDING_TEST_CODEX and NOENDING_TEST_RESPONSES_PORT (loopback mock)"]
-fn restricted_codex_resumes_and_sends_one_non_user_event() {
+fn embedded_codex_resumes_and_sends_one_non_user_event() {
     let program = std::path::PathBuf::from(std::env::var_os("NOENDING_TEST_CODEX").unwrap());
     assert!(program.is_absolute() && program.is_file());
     let temp = physical_tempdir();
@@ -835,7 +768,7 @@ trust_level="trusted"
     )
     .unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
-    let fence = HomeFence::new(&temp).unwrap();
+    let harness = TerminalHarness::new(&temp);
     let target = EmbeddedTarget {
         registry: &registry,
         agent: AgentTool::Codex,
@@ -855,7 +788,7 @@ trust_level="trusted"
         ],
         cwd: Some(cwd.clone()),
     };
-    let id = fence
+    let id = harness
         .launch_native(
             &cmd,
             Path::new(env!("CARGO_BIN_EXE_ne")),
@@ -912,7 +845,7 @@ trust_level="trusted"
         root_native_session_id: Some(native),
         ..target
     };
-    let id = fence
+    let id = harness
         .launch_native(
             &cmd,
             Path::new(env!("CARGO_BIN_EXE_ne")),
@@ -962,8 +895,8 @@ trust_level="trusted"
 }
 
 #[test]
-#[ignore = "requires PSEC and rustc to build the project-local Codex startup fixture"]
-fn restricted_codex_retries_only_before_client_start() {
+#[ignore = "requires rustc to build the project-local Codex startup fixture"]
+fn embedded_codex_retries_only_before_client_start() {
     let temp = physical_tempdir();
     let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
@@ -985,7 +918,7 @@ fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let remote = args.first().map(String::as_str) == Some("--remote");
     assert_eq!(env::var_os("NOENDING_WAKE_TOKEN").is_some(), remote);
-    assert!(fs::read(cwd.parent().unwrap().join("home/private")).is_err());
+    assert_eq!(fs::read(cwd.parent().unwrap().join("home/private")).unwrap(), b"private");
     if args == ["--help"] {
         println!("--remote <URL>\n--remote-auth-token-env <ENV>");
     } else if args == ["app-server","--help"] {
@@ -1023,7 +956,7 @@ fn main() {
         .success());
     fs::write(temp.path().join("home/private"), "private").unwrap();
     let (registry, _cleanup, host) = desktop(&home, &db);
-    let fence = HomeFence::new(&temp).unwrap();
+    let harness = TerminalHarness::new(&temp);
     let target = EmbeddedTarget {
         registry: &registry,
         agent: AgentTool::Codex,
@@ -1050,7 +983,7 @@ fn main() {
             fs::write(cwd.join("recover"), []).unwrap();
         }
         fs::write(cwd.join("calls"), []).unwrap();
-        let id = fence
+        let id = harness
             .launch_native(
                 &cmd,
                 Path::new(env!("CARGO_BIN_EXE_ne")),

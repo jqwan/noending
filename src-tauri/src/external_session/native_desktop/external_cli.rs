@@ -538,7 +538,8 @@ mod tests {
             };
             let expect = |r: CliResult<Value>| {
                 let rights = r.unwrap();
-                assert_eq!(rights["project"]["read_history"], true);
+                assert_eq!(rights["project"]["read"], true);
+                assert_eq!(rights["project"]["read_history"], false);
                 assert_eq!(rights["project"]["manage"], can_manage);
             };
             expect(embedded.dispatch(show()));

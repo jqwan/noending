@@ -83,14 +83,10 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.lead_session_id,w.version,p.name AS owner_name,
  w.change_seq AS activity_cursor,w.reviewed_through
  FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id LEFT JOIN project_agents a ON a.project_id=wp.project_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
-    let mut projects=rows(c,"SELECT p.id,p.name,NULL AS workspace FROM projects p JOIN workstream_projects l ON p.id=l.project_id WHERE l.workstream_id=?1 UNION ALL SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=?1 ORDER BY 1",[id])?;
-    if let Some(internal) = agent_project_for_task(c, id)? {
-        if let Some(project) = projects.iter_mut().find(|p| p["id"] == internal) {
-            project["is_agent"] = true.into();
-        }
-    }
-    t["project_ids"] = Value::Array(projects.iter().map(|p| p["id"].clone()).collect());
-    t["projects"] = Value::Array(projects);
+    let mut projects = crate::workspace::workstream::projects_for_workstream_conn(c, id)?;
+    projects.sort_by(|left, right| left.id.cmp(&right.id));
+    t["project_ids"] = json!(projects.iter().map(|p| &p.id).collect::<Vec<_>>());
+    t["projects"] = serde_json::to_value(projects)?;
     t["overdue"] = json!(
         t["status"] == "active"
             && t["due_at"]
@@ -104,7 +100,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
     t["counts"] = counts;
     let lead = t["lead_session_id"].as_str().map(str::to_owned);
     t["needs_takeover"] = json!(match lead.as_deref() {
-        Some(s) => !valid_lead(c, id, s)?,
+        Some(s) => !valid_lead(c, s)?,
         None => true,
     });
     if let Some(lead) = lead {
@@ -261,6 +257,23 @@ pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {
     detail(c, id, false)
 }
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
+    let default_project = if let Some(who) = session {
+        if !valid_lead(c, who)? {
+            return Err(denied());
+        }
+        if args["project_id"].is_null()
+            && args["scope"] != "all"
+            && args["mine"] != true
+            && args["pending_changes"] != true
+            && args["dispatch_id"].is_null()
+        {
+            session_project(c, who)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2) OR EXISTS(SELECT 1 FROM task_peer_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
  AND (?3=0 OR lead_session_id=?4) AND (?5 IS NULL OR visibility=?5)
@@ -271,7 +284,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let ids = stmt.query_map(
         params![
             args["status"].as_str(),
-            args["project_id"].as_str(),
+            args["project_id"].as_str().or(default_project.as_deref()),
             args["mine"] == true,
             session,
             args["visibility"].as_str(),
@@ -287,11 +300,6 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let mut cursor = None;
     for id in ids {
         let id = id?;
-        if let Some(s) = session {
-            if !can_read_task_conn(c, s, &id)? {
-                continue;
-            }
-        }
         if skip > 0 {
             skip -= 1;
             continue;
@@ -314,11 +322,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
     let c = &conn.unchecked_transaction()?;
     if name == "task_projects" {
         if let Some(who) = session {
-            if !session_enabled(c, who)?
-                || agent_project_for_session(c, who)?.is_none()
-                    && ordinary_project(c, who)?.is_none()
-                    && !unbound_session(c, who)?
-            {
+            if !valid_lead(c, who)? {
                 return Err(denied());
             }
         }
@@ -349,7 +353,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 ORDER BY coalesce(s.last_activity_at,s.started_at) DESC,s.id",
                 [],
             )? {
-                if valid_lead(c, id, field(&row, "session_id")?)? {
+                if valid_lead(c, field(&row, "session_id")?)? {
                     items.push(row);
                 }
             }

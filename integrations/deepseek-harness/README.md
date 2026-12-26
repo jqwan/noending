@@ -20,4 +20,4 @@ Cordis 插件从每次工具执行的上下文读取当前原生会话 ID。NoEn
 | `noending_mailbox_send` | 向 NoEnding 会话发信 |
 | `noending_request_get` | 查看本会话的写入回执 |
 | `noending_workspace_tools` | 查询按需工具和参数 |
-| `noending_workspace_read`、`noending_workspace_write` | 按返回的 `via` 选择读写入口。内部操作名如 `agent_get`、`task_list` 不加前缀 |
+| `noending_workspace_read`、`noending_workspace_write` | 按返回的 `via` 选择读写入口。内部操作名如 `object_list`、`task_list` 不加前缀 |

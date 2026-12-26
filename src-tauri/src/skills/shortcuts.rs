@@ -106,7 +106,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn shortcuts_follow_plugin_enablement_and_home_without_touching_user_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

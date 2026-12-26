@@ -31,6 +31,7 @@ impl Kind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObjectFilters {
     pub kind: Kind,
+    pub is_agent: Option<bool>,
     pub project: Option<String>,
     pub scope: String,
     pub tool: Option<String>,
@@ -99,16 +100,6 @@ pub(crate) enum Command {
     MailboxSend(crate::mailbox::Send),
     MailboxReply(crate::mailbox::Reply),
     MailboxWait(crate::mailbox::Wait),
-    AgentList {
-        name: Option<String>,
-    },
-    AgentGet {
-        id: String,
-    },
-    AgentSelf,
-    AgentHealth {
-        id: String,
-    },
     SessionPermissions(super::authority::Permissions),
     Status,
     SessionControl {
@@ -181,9 +172,6 @@ impl Command {
             Status
                 | RuntimeList
                 | InboxReceive {}
-                | AgentList { .. }
-                | AgentGet { .. }
-                | AgentHealth { .. }
                 | SessionPermissions(_)
                 | Freshness { .. }
                 | ResolveProject { .. }
@@ -298,33 +286,6 @@ impl Service {
         super::access::Access::load(&self.db, &self.home, &self.verified_session(None)?)
     }
 
-    fn verified_profile(&self) -> CliResult<uuid::Uuid> {
-        if let Some(verify) = &self.terminal_identity {
-            let current = verify()?;
-            if current
-                .launch_agent_id
-                .is_some_and(|expected| current.agent_id != Some(expected))
-            {
-                return Err(CliError::new(
-                    "permission_denied",
-                    "当前对话与启动时的智能体档案不一致",
-                ));
-            }
-            return current.agent_id.ok_or_else(|| {
-                if current.session_id.is_none() {
-                    crate::session_control::sender_unbound()
-                } else {
-                    CliError::new("permission_denied", "当前会话没有智能体身份")
-                }
-            });
-        }
-        if let Some(session) = &self.host_session {
-            return crate::agent::session_agent_id(&self.db, session)?
-                .ok_or_else(|| CliError::new("permission_denied", "当前会话没有智能体身份"));
-        }
-        self.agent_caller.verify_profile(&self.home)
-    }
-
     fn verified_session(&self, claimed: Option<&str>) -> CliResult<String> {
         let session = match (&self.terminal_identity, &self.host_session) {
             (Some(verify), _) => verify()?
@@ -374,7 +335,16 @@ impl Service {
         };
         self.authorize(actual)?;
         actual.check_letter_id()?;
-        let snapshot = if matches!(command, Command::AgentGet { .. }) {
+        let snapshot = if matches!(
+            &command,
+            Command::List {
+                filters: ObjectFilters {
+                    kind: Kind::Session,
+                    ..
+                },
+                ..
+            }
+        ) {
             control(crate::session_control::ControlCommand::List { session: None }).ok()
         } else {
             None
@@ -431,33 +401,11 @@ impl Service {
                     self.verified_session(Some(&session)).map(|_| ())
                 })
             }
-            Command::AgentList { name } => Ok(serde_json::to_value(
-                crate::agent::list_public_agents(&self.db, name.as_deref())?,
-            )?),
-            Command::AgentGet { id } => {
-                let id = uuid::Uuid::parse_str(&id)
-                    .map_err(|_| CliError::new("invalid_arguments", "智能体 ID 无效"))?;
-                let caller = self.verified_session(None)?;
-                let card = crate::agent::public_card(&self.db, &self.home, id, &caller, terminals)?
-                    .ok_or_else(|| CliError::new("not_found", "智能体不存在"))?;
-                Ok(serde_json::to_value(card)?)
-            }
-            Command::AgentHealth { id } => {
-                crate::agent::health(&self.db, &self.home, &self.access()?, &id)
-            }
             Command::SessionPermissions(p) => {
                 super::authority::permissions(&self.db, &self.access()?, p)
             }
-            Command::AgentSelf => {
-                let agent_id = self.verified_profile()?;
-                let identity = crate::agent::agent_identity(&self.db, &self.home, agent_id)?
-                    .ok_or_else(|| {
-                        CliError::new("permission_denied", "已验证的智能体档案不存在")
-                    })?;
-                Ok(serde_json::to_value(identity)?)
-            }
             Command::Status => Ok(
-                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"connector_revision":crate::external_session::CONNECTOR_PROTOCOL,"home":self.home.root,"capabilities":["search","session","task","project","freshness","dispatch","runtime","agent","request","session_control","mailbox","schedule"]}),
+                json!({"connected":true,"version":env!("CARGO_PKG_VERSION"),"connector_revision":crate::external_session::CONNECTOR_PROTOCOL,"home":self.home.root,"capabilities":["search","session","task","project","freshness","dispatch","runtime","request","session_control","mailbox","schedule"]}),
             ),
             Command::Freshness { kind, id } => {
                 if kind.is_some() != id.is_some() {
@@ -513,7 +461,7 @@ impl Service {
                 )?;
                 let access = self.access()?;
                 if let Some(p) = &resolution.project {
-                    access.require(access.project_read(&p.id))?;
+                    access.require(access.listed_projects().contains(&p.id))?;
                 }
                 let mut result = serde_json::to_value(&resolution)?;
                 if let (Some("exact_path" | "physical_path"), Some(project), Some(path)) = (
@@ -533,7 +481,7 @@ impl Service {
                 filters,
                 cursor,
                 limit,
-            } => self.list(filters, cursor, limit),
+            } => self.list(filters, cursor, limit, terminals),
             Command::Count { filters } => self.count(filters),
             Command::Search {
                 query,
@@ -582,7 +530,16 @@ impl Service {
                                 .collect::<Vec<_>>(),
                             self.layer.projection().policy(),
                         );
-                        Ok(json!({"project":project,"kind":kind,"paths":paths}))
+                        let profile = crate::agent::project_profile(&self.db, &self.home, &id)?;
+                        let mut result =
+                            json!({"project":project,"kind":kind,"is_agent":profile.is_some()});
+                        if let Some(profile) = profile {
+                            result["agent"] = json!(profile);
+                        }
+                        if self.access()?.can_launch_in(&id) {
+                            result["paths"] = json!(paths);
+                        }
+                        Ok(result)
                     }
                 }
             }
@@ -657,8 +614,11 @@ impl Service {
         if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
             return Err(CliError::new("invalid_arguments", "无效的归档范围"));
         }
-        if filters.kind == Kind::Project && filters.path.is_some() && !access.active_agent {
-            return Err(super::access::denied());
+        if filters.kind != Kind::Project && filters.is_agent.is_some() {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "is_agent 仅用于筛选项目",
+            ));
         }
         if filters.kind == Kind::Project && (filters.project.is_some() || filters.tool.is_some())
             || filters.kind == Kind::Task && filters.tool.is_some()
@@ -669,8 +629,15 @@ impl Service {
             ));
         }
         if let Some(id) = &filters.project {
-            access.require(access.project_read(id))?;
-            self.require(Kind::Project, id)?;
+            access.require(access.listed_projects().contains(id))?;
+            if !access.project_read(id) {
+                // A contact directory must not leak titles, paths or archived sessions via filters.
+                access.require(
+                    filters.title.is_none()
+                        && filters.path.is_none()
+                        && filters.scope == "unarchived",
+                )?;
+            }
         }
         if filters.title.as_ref().is_some_and(|s| s.trim().is_empty()) {
             return Err(CliError::new("invalid_arguments", "标题筛选不能为空"));
@@ -684,7 +651,16 @@ impl Service {
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;
         let allowed = match filters.kind {
-            Kind::Session => serde_json::to_string(access.raw_sessions())?,
+            Kind::Session => match filters
+                .project
+                .as_deref()
+                .filter(|id| !access.project_read(id))
+            {
+                Some(project) => serde_json::to_string(&crate::agent::project_contacts(
+                    &self.db, &self.home, project,
+                )?)?,
+                None => serde_json::to_string(access.raw_sessions())?,
+            },
             Kind::Project => serde_json::to_string(access.listed_projects())?,
             Kind::Task => return Err(super::task_space::retired()),
         };
@@ -715,7 +691,14 @@ impl Service {
                 "COLLATE BINARY"
             },
         );
-        let sql = format!("{sql} AND s.id IN (SELECT value FROM json_each(?6))");
+        let agent_filter = match filters.is_agent {
+            Some(true) => " AND EXISTS (SELECT 1 FROM project_agents a WHERE a.project_id=s.id)",
+            Some(false) => {
+                " AND NOT EXISTS (SELECT 1 FROM project_agents a WHERE a.project_id=s.id)"
+            }
+            None => "",
+        };
+        let sql = format!("{sql}{agent_filter} AND s.id IN (SELECT value FROM json_each(?6))");
         Ok((sql, filters, allowed))
     }
 
@@ -743,6 +726,7 @@ impl Service {
         filters: ObjectFilters,
         cursor: Option<String>,
         limit: usize,
+        terminals: Option<&Value>,
     ) -> CliResult<Value> {
         if !(1..=50).contains(&limit) {
             return Err(CliError::new(
@@ -774,7 +758,20 @@ impl Service {
             match filters.kind {
                 Kind::Session => {
                     if let Some(session) = self.db.get_session(id)? {
-                        items.push(session_value(&session));
+                        let visible = access.session_read(id);
+                        let mut entry = if visible {
+                            session_value(&session)
+                        } else {
+                            json!({"id":session.id,"tool":session.agent,"last_activity_at":session.last_activity_at.as_ref().or(session.started_at.as_ref())})
+                        };
+                        entry["state"] = json!(crate::agent::contact_state(
+                            &session,
+                            terminals
+                                .and_then(|v| v["items"].as_array())
+                                .map(Vec::as_slice),
+                            visible
+                        ));
+                        items.push(entry);
                     }
                 }
                 Kind::Task => return Err(super::task_space::retired()),
@@ -782,7 +779,7 @@ impl Service {
                     if let Some(project) = self.db.get_project(id)? {
                         items.push(json!({
                             "id":project.id, "name":project.name, "visibility":project.visibility,
-                            "is_agent": access.active_agent && access.own_project.as_ref() == Some(id),
+                            "is_agent": crate::storage::agent_profiles::registration_for_project(&self.db.read(),id)?.is_some(),
                         }));
                     }
                 }

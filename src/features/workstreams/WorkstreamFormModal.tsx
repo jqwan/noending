@@ -43,8 +43,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   const projectFor = (id: string) => projects?.find(p => p.id === id) ?? remoteProjects.find(p => p.id === id)
     ?? initialProjects.find(p => p.id === id);
   const hasLocal = hasLocalTaskProject(selected);
-  const fixed = Boolean(workstream && initialProjects.some(p => p.is_agent));
-  const internal = fixed || selected.some(id => projectFor(id)?.is_agent);
 
   const save = async () => {
     if (pending.current || !title.trim() || !hasLocal) return;
@@ -97,13 +95,13 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             placeholder="记录需求、已确认的方案和验收标准"
           />
         </label>
-        {!!workstream?.pending_count && <p className="small flow-warn">变更要求或关联项目会撤销尚未投递的调度，请先核实。</p>}
+        {!!workstream?.pending_count && <p className="small flow-warn">修改标题、描述或关联项目会使在途派工失效，请先核实执行情况。</p>}
         {!workstream && <p className="small muted">先保存为草稿，在任务详情指定负责会话后开始执行。</p>}
         <div className="field workstream-projects-field">
           <div className="row between" style={{ marginBottom: 6, alignItems: "center" }}>
             <div className="row" style={{ alignItems: "center", gap: 6 }}>
               <span>关联项目</span>
-              {!internal && <button
+              <button
                 type="button"
                 className="btn ghost icon-button small"
                 title="添加关联项目"
@@ -112,9 +110,9 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                 onClick={() => setPickerModalOpen(true)}
               >
                 <Icon name="plus" />
-              </button>}
+              </button>
             </div>
-            <span className="muted small">{internal ? "仅该智能体的会话可负责" : "至少一个本地项目"}</span>
+            <span className="muted small">至少一个本地项目</span>
           </div>
 
           {selected.length > 0 ? (
@@ -127,7 +125,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                     <Icon name={project?.is_agent ? "spark" : "project"} />
                     <span className="truncate" title={name}>{name}</span>
                     {workspace && <DeviceMark name={workspace} />}
-                    {!fixed && <button
+                    <button
                       type="button"
                       className="workstream-project-chip-remove"
                       disabled={busy}
@@ -135,7 +133,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                       onClick={() => setSelected((ids) => ids.filter((p) => p !== id))}
                     >
                       <Icon name="close" />
-                    </button>}
+                    </button>
                   </div>
                 );
               })}
@@ -158,7 +156,6 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
       </form>
       {pickerModalOpen && (
         <ProjectPickerModal
-          allowAgent={!workstream}
           initialSelectedIds={selected}
           projects={projects}
           initialProjects={[...remoteProjects, ...initialProjects]}

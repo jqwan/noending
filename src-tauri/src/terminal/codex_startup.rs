@@ -1,4 +1,4 @@
-//! Bounded handoff from the restricted PowerShell launcher. The report is
+//! Bounded handoff from the PowerShell launcher. The report is
 //! untrusted: it can suggest an endpoint, never authorize a connection.
 use std::io::{Read, Seek};
 use std::path::Path;

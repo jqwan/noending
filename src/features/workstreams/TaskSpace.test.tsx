@@ -34,7 +34,7 @@ it("searches only eligible sessions and assigns a projectless session by its ful
     {session_id:"agent-session", project_name:"Mora", tool:"codex", title:"任务检查"},
     {session_id:id, project_name:null, tool:"pi", title:"任务检查"},
   ]});
-  render(<TaskFlow task={{...task, status:"draft"}} navigate={vi.fn()} />);
+  render(<TaskFlow task={{...task, status:"draft", projects:[{id:"agent",name:"Mora",is_agent:true}]}} navigate={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", {name:"指定负责会话"}));
   const dialog = within(screen.getByRole("dialog", {name:"指定负责会话"}));
   const query = dialog.getByRole("textbox", {name:"搜索负责会话"});

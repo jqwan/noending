@@ -13,29 +13,25 @@ pub(crate) mod activity;
 #[cfg(any(windows, test))]
 mod codex_startup;
 #[cfg(windows)]
-mod windows_acl;
+mod windows_launch;
 #[cfg(windows)]
-pub use windows_acl::HomeFence;
-#[cfg(any(windows, all(target_os = "macos", test)))]
-mod windows_native;
-#[cfg(windows)]
-mod windows_token;
-#[cfg(windows)]
-pub use windows_token::run_worker_if_requested;
+pub use windows_launch::TerminalHarness;
 #[cfg(any(windows, test))]
 mod flow;
 pub mod images;
+#[cfg(any(windows, all(target_os = "macos", test)))]
+mod windows_native;
 pub use activity::TerminalActivity;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod directory_confirmation;
 pub mod identity;
 mod initial_binding;
 #[cfg(any(target_os = "macos", windows))]
-mod isolation;
+mod launch;
 #[cfg(all(target_os = "macos", test))]
-pub(crate) use isolation::macos::TranscriptAdmission;
+pub(crate) use launch::macos::TranscriptAdmission;
 #[cfg(target_os = "macos")]
-pub(crate) use isolation::{
+pub(crate) use launch::{
     clean_stale_credentials, isolated_transcript, native_source_is_physical,
     native_sqlite_is_physical,
 };
@@ -220,9 +216,9 @@ struct TerminalRecord {
     root_native_session_id: Option<String>,
     identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
     #[cfg(target_os = "macos")]
-    restricted_identity: Option<isolation::macos::RestrictedIdentity>,
+    launch_identity: Option<launch::macos::LaunchIdentity>,
     #[cfg(windows)]
-    windows_binding: Option<std::sync::Weak<windows_acl::Binding>>,
+    windows_binding: Option<std::sync::Weak<windows_launch::Binding>>,
     scrollback: Scrollback,
     cols: u16,
     rows: u16,
@@ -247,8 +243,6 @@ pub struct VerifiedTerminalAccess {
 /// Managed app state; `app` is `Some` in production (events flow to the
 /// webview) and `None` in tests (emits are skipped, everything else runs).
 pub struct TerminalRegistry {
-    #[cfg(windows)]
-    windows_boundary: Mutex<std::sync::Weak<windows_acl::Boundary>>,
     records: Mutex<HashMap<String, std::sync::Arc<Mutex<TerminalRecord>>>>,
     #[cfg(windows)]
     output_flows: Mutex<HashMap<String, std::sync::Arc<flow::OutputFlow>>>,
@@ -314,8 +308,6 @@ impl TerminalRegistry {
     }
     pub fn new(app: Option<AppHandle>) -> Self {
         Self {
-            #[cfg(windows)]
-            windows_boundary: Mutex::default(),
             records: Mutex::new(HashMap::new()),
             #[cfg(windows)]
             output_flows: Mutex::new(HashMap::new()),
@@ -645,7 +637,7 @@ impl TerminalRegistry {
         {
             let records = self.records.lock().ok()?;
             let record = records.get(terminal_id)?.lock().ok()?;
-            if let Some(restricted) = &record.restricted_identity {
+            if let Some(restricted) = &record.launch_identity {
                 // Never let the generic fallback search the desktop's global stores
                 // for an ID supplied by an isolated process.
                 let path = restricted.source()?;
@@ -722,7 +714,7 @@ impl TerminalRegistry {
                 // Each isolated Pi terminal owns one transcript and one mailbox
                 // credential. A native /new, /fork or /resume ends that grant.
                 if agent == AgentTool::Pi
-                    && record.restricted_identity.is_some()
+                    && record.launch_identity.is_some()
                     && matches!(event.source.as_deref(), Some("new" | "fork" | "resume"))
                     && expected.as_deref().is_some_and(|id| id != event.native_id)
                 {
@@ -731,15 +723,11 @@ impl TerminalRegistry {
                     self.close_locked(terminal_id);
                     return None;
                 }
-                if record
-                    .restricted_identity
-                    .as_mut()
-                    .is_some_and(|restricted| {
-                        !restricted
-                            .admit(db, agent, expected.as_deref(), event)
-                            .unwrap_or(false)
-                    })
-                {
+                if record.launch_identity.as_mut().is_some_and(|restricted| {
+                    !restricted
+                        .admit(db, agent, expected.as_deref(), event)
+                        .unwrap_or(false)
+                }) {
                     return None;
                 }
             }
@@ -980,7 +968,7 @@ impl TerminalRegistry {
             }
             #[cfg(target_os = "macos")]
             if record
-                .restricted_identity
+                .launch_identity
                 .as_ref()
                 .is_some_and(|restricted| !restricted.permits_binding(&current))
             {
@@ -1428,12 +1416,10 @@ impl TerminalRegistry {
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
         reader: Box<dyn Read + Send>,
         child: Box<dyn portable_pty::Child + Send + Sync>,
-        #[cfg(windows)] binding: Option<windows_acl::Binding>,
-        #[cfg(target_os = "macos")] group: Option<isolation::macos::ProcessGroup>,
-        #[cfg(target_os = "macos")] native_state: Option<isolation::macos::NativeState>,
-        #[cfg(target_os = "macos")] restricted_identity: Option<
-            isolation::macos::RestrictedIdentity,
-        >,
+        #[cfg(windows)] binding: Option<windows_launch::Binding>,
+        #[cfg(target_os = "macos")] group: Option<launch::macos::ProcessGroup>,
+        #[cfg(target_os = "macos")] native_state: Option<launch::macos::NativeState>,
+        #[cfg(target_os = "macos")] launch_identity: Option<launch::macos::LaunchIdentity>,
     ) -> Result<TerminalSummary> {
         let terminal_id = summary.terminal_id.clone();
         #[cfg(windows)]
@@ -1472,7 +1458,7 @@ impl TerminalRegistry {
             root_native_session_id,
             identity_bridge,
             #[cfg(target_os = "macos")]
-            restricted_identity,
+            launch_identity,
             #[cfg(windows)]
             windows_binding: binding.as_ref().map(std::sync::Arc::downgrade),
             scrollback,
@@ -1605,8 +1591,7 @@ impl TerminalRegistry {
             if conflict.is_none() {
                 binding.activate();
             }
-            // Kill only the original worker via its process handle. Closing its
-            // job terminates descendants even when no RPC is in flight.
+            // Revoke the entire job even when no RPC is in flight.
             let mut killer = wait_record.lock().unwrap().killer.clone_killer();
             let (done, stopped) = std::sync::mpsc::channel::<()>();
             let startup_id = wait_id.clone();
@@ -1617,6 +1602,8 @@ impl TerminalRegistry {
                     // Also drain on exit: a failed service can exit before our first tick.
                     binding.poll_startup(&mut report, &startup_id);
                     if !matches!(status, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                        // A shell can exit while a descendant still owns a PTY handle.
+                        let _ = killer.kill();
                         break;
                     }
                     binding.retry_native();
@@ -1715,14 +1702,14 @@ fn spawn_prepared(
     cmd: &AgentToolCommand,
     target: &EmbeddedTarget,
     before_spawn: impl FnOnce() -> Result<()>,
-    #[cfg(windows)] isolated: Option<windows_acl::Prepared>,
+    #[cfg(windows)] isolated: Option<windows_launch::Prepared>,
 ) -> Result<crate::platform::launcher::LaunchOutcome> {
     let _permit = crate::background::begin_terminal(target.registry.app.as_ref())?;
     // Capture before spawning: a fast CLI can write its source before register.
     let started_at = now();
     #[cfg(windows)]
     let isolated = match (target.registry.app.as_ref(), isolated) {
-        (Some(app), None) => Some(windows_acl::desktop(app, cmd, target)?),
+        (Some(app), None) => Some(windows_launch::desktop(app, cmd, target)?),
         (Some(_), Some(_)) => return Err(other("桌面不能接收外部构造的终端权限。")),
         (None, value) => value,
     };
@@ -1748,7 +1735,7 @@ fn spawn_prepared(
     #[cfg(not(target_os = "macos"))]
     if unsupported && (app.is_some() || !cfg!(test)) {
         return Err(other(format!(
-            "此平台暂不支持 {} 的内嵌终端文件隔离，已拒绝启动。",
+            "此平台暂不支持 {} 的内嵌终端身份核验。",
             target.agent.display_name()
         )));
     }
@@ -1756,15 +1743,15 @@ fn spawn_prepared(
     let secured = if cfg!(test) && app.is_none() {
         None
     } else {
-        let app = app.ok_or_else(|| other("隔离终端缺少应用状态，已拒绝启动。"))?;
+        let app = app.ok_or_else(|| other("内嵌终端缺少应用状态，已拒绝启动。"))?;
         let home = crate::commands::noending_home(app)
-            .ok_or_else(|| other("隔离终端缺少 NoEnding Home，已拒绝启动。"))?;
+            .ok_or_else(|| other("内嵌终端缺少 NoEnding Home，已拒绝启动。"))?;
         let db = app.state::<crate::commands::AppState>().db.clone();
         let cwd = cmd
             .cwd
             .as_deref()
-            .ok_or_else(|| other("隔离终端没有工作目录。"))?;
-        let scope = isolation::FileScope::resolve(
+            .ok_or_else(|| other("内嵌终端没有工作目录。"))?;
+        let scope = launch::LaunchScope::resolve(
             &db,
             &home,
             cwd,
@@ -1774,7 +1761,7 @@ fn spawn_prepared(
         if target.session_id.is_none() && target.launch_agent_id != scope.agent {
             return Err(other("启动目录的智能体身份已变化，请重新选择工作目录。"));
         }
-        let state = isolation::macos::NativeState::prepare(
+        let state = launch::macos::NativeState::prepare(
             &db,
             &home,
             target.agent,
@@ -1817,7 +1804,7 @@ fn spawn_prepared(
         let host = app.state::<crate::session_control::DesktopHost>();
         Some(
             host.terminal_rpc_socket()
-                .ok_or_else(|| other("当前平台无法为受限终端提供经认证的会话工具"))?
+                .ok_or_else(|| other("当前平台无法为内嵌终端提供经认证的会话工具"))?
                 .to_path_buf(),
         )
     } else {
@@ -1832,12 +1819,11 @@ fn spawn_prepared(
             .find(|path| path.ends_with("bin/ne"))
             .and_then(|path| path.parent())
             .map(std::path::Path::to_path_buf);
-        let mut prepared = isolation::macos::Prepared::with_resources(
+        let mut prepared = launch::macos::Prepared::for_cli(
             runtime_cmd,
             scope,
             state,
-            prepared_identity.as_ref().map(|i| i.bridge.resource_dir()),
-            &files,
+            prepared_identity.is_some(),
         )?;
         if let Some(cli_bin) = cli_bin {
             let existing = prepared
@@ -1849,7 +1835,7 @@ fn spawn_prepared(
                 std::env::join_paths(std::iter::once(cli_bin).chain(existing)).map_err(other)?;
             prepared.command.env("PATH", path);
         }
-        // Tool preparation may take seconds. Recheck before handing the sandbox to the CLI.
+        // Tool preparation may take seconds. Recheck the launch identity before starting the CLI.
         scope.revalidate(
             db,
             home,
@@ -1895,7 +1881,7 @@ fn spawn_prepared(
         .map_err(|_| other("terminal identity lock poisoned"))?;
     let reader = pty.take_reader()?;
     let writer = pty.take_writer()?;
-    // No argv or worker script can reach a process until this point.
+    // No argv or launch script can reach a process until this point.
     // Once inside spawn_command even a failed launch may have consumed it.
     let pending_session_id = target.session_id.is_none().then(new_id);
     before_spawn()?;
@@ -1913,7 +1899,7 @@ fn spawn_prepared(
     let (child, group) = {
         let mut child = child;
         let group = if secured.is_some() {
-            match isolation::macos::ProcessGroup::start(pid) {
+            match launch::macos::ProcessGroup::start(pid) {
                 Ok(group) => Some(group),
                 Err(error) => {
                     let _ = child.kill();
@@ -1929,7 +1915,12 @@ fn spawn_prepared(
         (child, group)
     };
     #[cfg(windows)]
-    let killer = match spawn::process_tree_killer(child.as_ref(), binding.is_some()) {
+    let killer = match spawn::process_tree_killer(child.as_ref()).and_then(|killer| {
+        if let Some(binding) = &binding {
+            binding.release_shell()?;
+        }
+        Ok(killer)
+    }) {
         Ok(killer) => killer,
         Err(error) => {
             let mut child = child;
@@ -1961,10 +1952,9 @@ fn spawn_prepared(
     };
 
     #[cfg(target_os = "macos")]
-    let (policy_watch, native_state, restricted_identity) =
+    let (policy_watch, native_state, launch_identity) =
         secured.map_or((None, None, None), |(db, home, scope, state)| {
-            let restricted =
-                isolation::macos::RestrictedIdentity::new(&state, &scope, target.session_id);
+            let restricted = launch::macos::LaunchIdentity::new(&state, &scope, target.session_id);
             (Some((db, home, scope)), Some(state), Some(restricted))
         });
     let bridge = prepared_identity.map(|prepared| std::sync::Arc::new(prepared.bridge));
@@ -1991,7 +1981,7 @@ fn spawn_prepared(
             #[cfg(target_os = "macos")]
             native_state,
             #[cfg(target_os = "macos")]
-            restricted_identity,
+            launch_identity,
         )
         .map_err(|e| crate::error::AppError::AgentLaunchUncertain(e.to_string()))?;
 
@@ -2440,7 +2430,7 @@ mod tests {
             session_access: new_id(),
             identity_bridge: None,
             #[cfg(target_os = "macos")]
-            restricted_identity: None,
+            launch_identity: None,
             #[cfg(windows)]
             windows_binding: None,
             scrollback: Scrollback::default(),
@@ -2526,15 +2516,17 @@ mod tests {
             record.session_access.clone()
         };
         let verify = || {
-            let current = registry.verify_session_access(&terminal, &credential)?;
-            crate::session_control::resolve_profile_access(&db, current)
+            registry
+                .verify_session_access(&terminal, &credential)
+                .unwrap()
         };
-        assert_eq!(verify().unwrap().agent_id, agent_id);
-        assert!(verify().unwrap().session_id.is_none());
+        assert_eq!(verify().launch_agent_id, Some(agent_id));
+        assert!(verify().session_id.is_none());
         registry.report_native_identity(&db, &terminal, &native_event("initial-native"));
-        assert_eq!(verify().unwrap().agent_id, agent_id);
+        assert_eq!(verify().launch_agent_id, Some(agent_id));
         registry.report_native_identity(&db, &terminal, &native_event("other-native"));
-        assert_eq!(verify().err().unwrap().code, "sender_unbound");
+        assert!(verify().launch_agent_id.is_none());
+        assert!(verify().session_id.is_none());
         assert!(registry
             .verify_session_access(&terminal, &terminal)
             .is_err());

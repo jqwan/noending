@@ -18,23 +18,10 @@ impl AgentFile {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Agent {
-    pub id: uuid::Uuid,
-    pub name: String,
-}
-
-#[derive(Serialize)]
 pub struct AgentBoardProfile {
     pub id: uuid::Uuid,
     pub project_id: String,
     pub warning: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct AgentCard {
-    #[serde(flatten)]
-    pub agent: Agent,
-    pub contacts: Vec<super::contacts::CardContact>,
 }
 
 #[derive(Debug, Clone, Serialize)]

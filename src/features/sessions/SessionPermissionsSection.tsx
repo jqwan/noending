@@ -38,20 +38,20 @@ function PermissionFields({ permissions: p, navigate }: { permissions: SessionPe
   if (!p.plugin_enabled) return <div className="detail-empty">NoEnding 插件已停用</div>;
 
   const project = p.history_scope === "project" && p.project_id;
-  const history = { ordinary_projects: "全部普通项目与本人档案", profile: "本人档案", project: "本项目", self: "仅本会话" };
-  const tasks = { workspace: "共享任务和本人智能体项目任务", project: "本项目关联任务", self: null, none: null };
+  const projectLink = project && <button className="link truncate" title={p.project_name || "本项目"}
+    onClick={() => navigate({ view: "project", projectId: project, ...(p.agent_id && { fromAgents: true }) })}>
+    {p.project_name || "本项目"}
+  </button>;
   const automatic = [p.supports_mail_wake && "来信唤醒", p.supports_auto_resume && "续接",
     p.supports_auto_start && "新建会话"].filter(Boolean).join("、");
 
   return <DetailFields>
     {p.agent_id && <Field label="智能体" copyValue={p.agent_id} copyTitle="复制智能体 ID">
-      <div className="truncate" title={p.project_name ?? undefined}>{p.project_name || p.agent_id}</div>
+      {projectLink || <div className="truncate" title={p.project_name ?? undefined}>{p.project_name || p.agent_id}</div>}
     </Field>}
-    <Field label="历史消息">{project
-      ? <button className="link truncate" title={p.project_name || "本项目"} onClick={() => navigate({ view: "project", projectId: project })}>{p.project_name || "本项目"}</button>
-      : history[p.history_scope]}</Field>
-    {tasks[p.task_scope] && <Field label="任务查阅">{tasks[p.task_scope]}</Field>}
-    {p.supports_instruction && <Field label="接单方式">{p.supports_auto_assign ? (p.agent_id ? "指定或本智能体内自动分配" : "指定或项目自动分配") : "仅接受指定"}</Field>}
+    <Field label="历史消息">{p.history_scope === "self" ? "仅本会话" : (!p.agent_id && projectLink) || "本项目"}</Field>
+    {p.task_scope === "workspace" && <Field label="任务查阅">工作区全部任务</Field>}
+    {p.supports_instruction && <Field label="接单方式">{p.supports_auto_assign ? "指定或项目自动分配" : "仅接受指定"}</Field>}
     {automatic && <Field label="自动操作">{automatic}</Field>}
   </DetailFields>;
 }

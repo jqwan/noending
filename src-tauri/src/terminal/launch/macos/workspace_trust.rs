@@ -1,4 +1,4 @@
-//! Per-launch workspace trust. Only the cwd accepted by FileScope is projected
+//! Per-launch workspace trust. Only the cwd accepted by LaunchScope is projected
 //! into the freshly created native tool home, before any child can write there.
 use super::*;
 use serde_json::{json, Map, Value};
@@ -39,7 +39,6 @@ pub(super) fn stage_for_home(
     }
 }
 
-// Never give sandboxed children access to the external connector directory.
 // Only rewrite this Home's managed entry inside the fresh private tool root.
 fn managed(home: &NoEndingHome, command: &str) -> bool {
     let Ok(root) = home.root.canonicalize() else {
@@ -351,7 +350,7 @@ fn claude(
     let mut preferences = json!({"hasCompletedOnboarding": true, "projects": projected});
     if let Some(mut servers) = user_servers {
         // The embedded connector is injected via --mcp-config. Do not launch
-        // our external connector as a second server under the sandbox.
+        // our external connector as a second server in this terminal.
         if let Some(home) = home {
             let name = crate::external_session::MCP_SERVER;
             let server = &servers[name];

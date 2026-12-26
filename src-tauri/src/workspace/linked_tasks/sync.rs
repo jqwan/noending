@@ -144,6 +144,9 @@ fn export_conn(
     let (answers, known) = known
         .strip_prefix("answer1.")
         .map_or((false, known), |s| (true, s));
+    let (agent_labels, known) = known
+        .strip_prefix("agent1.")
+        .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
@@ -240,6 +243,11 @@ fn export_conn(
         .query_map([link], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut directory = directory(c)?;
+    if !agent_labels {
+        for project in directory.projects.values_mut() {
+            project.is_agent = false;
+        }
+    }
     directory.automatic = modern;
     directory.session_exclusions = exclusions;
     directory.supplements = supplements;

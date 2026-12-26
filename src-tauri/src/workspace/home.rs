@@ -697,7 +697,7 @@ fn join_native(base: &str, child: &str, style: PathStyle) -> String {
 }
 
 /// Sibling used for atomic pointer replacement. The desktop owns both names.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 pub(crate) fn pointer_staging_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()

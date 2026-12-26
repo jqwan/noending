@@ -86,7 +86,7 @@ pub(super) fn require_admission(
     source: &Path,
     session: &crate::domain::Session,
 ) -> Result<()> {
-    if let Some(issued) = super::isolation::isolated_transcript(root, source) {
+    if let Some(issued) = super::launch::isolated_transcript(root, source) {
         let issued = issued?;
         if !issued.accepts(
             session.agent,

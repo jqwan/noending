@@ -179,7 +179,6 @@ fn official_skips_duplicate_installations() {
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn official_rejects_redirected_content() {
     let (dir, home, db, exe) = fixture();
     let bundle = bundle::Bundle::new(&home, AgentTool::ClaudeCode, &exe);

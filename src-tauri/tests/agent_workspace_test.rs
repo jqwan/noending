@@ -18,7 +18,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("agent-workspace-{}", new_id()));
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let root = noending::platform::paths::normalize_external_path(&parent)
+            .join(format!("agent-workspace-{}", new_id()));
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
@@ -404,20 +406,20 @@ fn agent_project_uses_one_identity_for_all_registered_directories() {
         support::mcp::Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, &other_session);
     let perms = member.ok("session_permissions", serde_json::json!({}));
     assert_eq!(perms["agent_id"], archive.id.to_string(), "{perms:?}");
-    let who = member.ok("agent_get", serde_json::json!({}));
-    assert_eq!(who["id"], archive.id.to_string());
-    assert_eq!(perms["agent_id"], who["id"]);
-    assert_eq!(perms["agent_session_start"], true);
-    assert_eq!(perms["own_session_resume"], true);
+    let who = member.ok("session_identity", serde_json::json!({}));
+    assert_eq!(who["agent_id"], archive.id.to_string());
+    assert_eq!(who["project_id"], profile.project.id);
     assert_eq!(perms["supports_instruction"], true);
     assert_eq!(perms["supports_auto_assign"], true);
-    let card = client.ok("agent_get", serde_json::json!({"id":who["id"]}));
-    assert!(card["contacts"]
+    let contacts = client.ok(
+        "object_list",
+        serde_json::json!({"kind":"session","project":profile.project.id}),
+    );
+    assert!(contacts["items"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["session_id"] == other_session));
-
+        .any(|row| row["id"] == other_session && row["state"].is_string()));
     let no_cwd = f
         .db()
         .upsert_logical_session_unchecked(
@@ -627,7 +629,6 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_target() {
     let f = Fixture::new();
     let profile = create_profile(&f, "Coordinator");
@@ -744,22 +745,21 @@ fn mcp_worktree_session_uses_the_archive_identity_and_loses_access_when_detached
         caller
     );
     assert_eq!(
-        client.ok("agent_get", json!({}))["id"],
+        client.ok("session_identity", json!({}))["agent_id"],
         profile.id.to_string()
     );
     let access = client.ok("session_permissions", json!({}));
-    assert_eq!(access["agent_session_start"], true);
+    assert_eq!(access["project_id"], profile.project.id);
     assert_eq!(access["supports_instruction"], true);
     let resolved = client.ok("project_resolve", json!({"path":checkout.canonical_path}));
     assert_eq!(resolved["agent"]["archive_directory"], *root);
     git(&["worktree", "remove", external.to_str().unwrap()]);
     std::fs::create_dir(&external).unwrap();
-    assert_eq!(
-        client.call("agent_get", json!({}))["error"]["code"],
-        "permission_denied"
-    );
-    assert_eq!(
-        client.ok("session_permissions", json!({}))["agent_session_start"],
-        false
+    let identity = client.call("session_identity", json!({}));
+    assert!(identity["data"].get("agent_id").is_none(), "{identity}");
+    assert_ne!(
+        client.call("session_permissions", json!({"project":profile.project.id}))["data"]
+            ["project"]["can_launch"],
+        true
     );
 }

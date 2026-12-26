@@ -195,8 +195,7 @@ fn console_and_desktop_entries_share_json_contract_without_starting_another_app(
     assert_eq!(freshness["sessions"]["total"], 1);
     assert!(freshness.get("summary").is_none());
     let content = "literal $() `text`\n中文 ' quotes";
-    let args =
-        json!({"title":content,"description":"clear","project_ids":[],"request_id":"task-process"});
+    let args = json!({"title":content,"description":"clear","request_id":"task-process"});
     let task = client.ok("task_create", args.clone());
     let id = task["task_id"].as_str().unwrap();
     assert_eq!(desktop.ok("task_create", args)["task_id"], id);
@@ -420,7 +419,10 @@ fn workspace_launchers_use_their_explicit_home_and_literal_arguments() {
             .args(["mcp", "serve"])
             .env("NOENDING_HOME", f.root.join("wrong-home"));
         let mut c = Client::start(command);
-        let result=c.ok("task_create",json!({"title":content,"description":"","project_ids":[],"request_id":"assistant-launcher"}));
+        let result = c.ok(
+            "task_create",
+            json!({"title":content,"description":"","request_id":"assistant-launcher"}),
+        );
         assert_eq!(
             f.db.as_ref()
                 .unwrap()
@@ -463,7 +465,7 @@ fn concurrent_commands_initialize_one_home_and_replay_one_write_across_processes
     isolated.ensure_dirs().unwrap();
     support::workspace_manager(&Db::open(&isolated.db_path).unwrap(), &isolated, "manager");
     let _host = support::session_desktop(&isolated, &["manager"]);
-    let request = json!({"title":"One durable task","description":"","project_ids":[],"request_id":"parallel-task"});
+    let request = json!({"title":"One durable task","description":"","request_id":"parallel-task"});
     let attempts: Vec<_> = (0..6)
         .map(|_| {
             let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &home, "manager");
@@ -571,7 +573,7 @@ fn desktop_observer_sees_mcp_commits_and_cli_preserves_an_unsupported_database()
     assert!(receive.recv_timeout(Duration::from_millis(650)).is_err());
     Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager").ok(
         "task_create",
-        json!({"title":"Visible outside the CLI","description":"","project_ids":[]}),
+        json!({"title":"Visible outside the CLI","description":""}),
     );
     receive
         .recv_timeout(Duration::from_secs(5))
@@ -704,18 +706,17 @@ fn project_resolution_uses_explicit_directory_and_nearest_registered_path_withou
         "project_resolve",
         json!({"path":nested.to_str().unwrap()}),
     );
-    assert_eq!(archived["error"]["code"], "permission_denied");
-    assert_eq!(
-        rpc(&mut c, "object_get", json!({"kind":"project","id":pid})).1["error"]["code"],
-        "permission_denied"
-    );
+    assert_eq!(archived["data"]["project"]["id"], pid);
+    let project = c.ok("object_get", json!({"kind":"project","id":pid}));
+    assert_eq!(project["project"]["visibility"], "archived");
+    assert!(project.get("paths").is_none());
     noending::workspace::project::set_project_archived(db, pid, false).unwrap();
-    let (_, unchanged) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
-    assert_eq!(unchanged["data"]["paths"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        unchanged["data"]["paths"][0]["canonical_path"],
-        inner.to_str().unwrap()
-    );
+    let project = c.ok("object_get", json!({"kind":"project","id":pid}));
+    assert_eq!(project["project"]["visibility"], "normal");
+    assert!(project.get("paths").is_none());
+    let paths = db.list_workspace_paths_for_project(pid).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].canonical_path, inner.to_str().unwrap());
     let (_, unknown) = rpc(
         &mut c,
         "project_resolve",
@@ -827,7 +828,7 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     );
     let child = worktree.join("src");
     std::fs::create_dir_all(&child).unwrap();
-    let (_, before_lookup) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
+    let before_lookup = db.list_workspace_paths_for_project(pid).unwrap();
     let (success, resolved) = rpc(
         &mut c,
         "project_resolve",
@@ -838,18 +839,14 @@ fn project_resolution_stops_at_unknown_repositories_and_recognizes_new_worktrees
     assert_eq!(resolved["data"]["project"]["id"], pid);
     assert_eq!(resolved["data"]["matched_by"], "git_family");
     assert_eq!(resolved["data"]["matched_path"], worktree.to_str().unwrap());
-    let (_, unchanged) = rpc(&mut c, "object_get", json!({"kind":"project","id":pid}));
-    assert_eq!(unchanged["data"]["paths"], before_lookup["data"]["paths"]);
-    assert!(unchanged["data"]["paths"]
-        .as_array()
-        .unwrap()
+    let paths = db.list_workspace_paths_for_project(pid).unwrap();
+    assert_eq!(paths.len(), before_lookup.len());
+    assert!(paths
         .iter()
-        .any(|p| p["canonical_path"] == repository.to_str().unwrap()));
-    assert!(!unchanged["data"]["paths"]
-        .as_array()
-        .unwrap()
+        .any(|p| p.canonical_path == repository.to_str().unwrap()));
+    assert!(!paths
         .iter()
-        .any(|p| p["canonical_path"] == worktree.to_str().unwrap()));
+        .any(|p| p.canonical_path == worktree.to_str().unwrap()));
     // A broken .git entry is still a boundary and cannot inherit its parent.
     let broken = parent.join("broken-repo");
     std::fs::create_dir_all(&broken).unwrap();
@@ -870,11 +867,14 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
     let mut f = Fixture::new();
     f.db.as_ref().unwrap().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('bound-session','codex','bound-native','jsonl','/bound'),('other-session','codex','other-native','jsonl','/other'),('target','codex','target-native','jsonl','/target')").unwrap();
     support::workspace_manager(f.db.as_ref().unwrap(), &f.home, "bound-session");
-    support::register_directory(
-        f.db.as_ref().unwrap(),
-        &f.home,
-        &f.root.canonicalize().unwrap(),
-    );
+    let cwd =
+        f.db.as_ref()
+            .unwrap()
+            .get_session("bound-session")
+            .unwrap()
+            .unwrap()
+            .cwd
+            .unwrap();
     let exe = Path::new(env!("CARGO_BIN_EXE_ne"));
     let (ok, missing) = f.run_as(exe, &["session", "identity"], Some("bound-terminal"));
     assert!(!ok);
@@ -905,7 +905,8 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
             }),
         },
         ControlCommand::List { session } => Ok(json!({"items":[],"session":session})),
-        ControlCommand::VerifyAgentSession { access } => {
+        ControlCommand::VerifyAgentSession { access }
+        | ControlCommand::VerifyTerminalIdentity { access } => {
             match (sender_terminal.as_deref(), access.as_str()) {
                 (Some("bound-terminal"), "test-access-bound-terminal") => {
                     Ok(json!({"session_id":"bound-session","identity_revision":0,"agent_id":null}))
@@ -923,12 +924,9 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         ControlCommand::Schedule { .. }
         | ControlCommand::UpgradeInstall { .. }
         | ControlCommand::Resume { .. }
-        | ControlCommand::AgentSessionStatus { .. }
-        | ControlCommand::StartAgent(_)
+        | ControlCommand::SessionStartStatus { .. }
         | ControlCommand::Handoff { .. }
         | ControlCommand::Service { .. }
-        | ControlCommand::VerifyAgentProfile { .. }
-        | ControlCommand::VerifyTerminalIdentity { .. }
         | ControlCommand::RegisterCodexLaunch { .. }
         | ControlCommand::CallExternalSession { .. } => {
             unreachable!()
@@ -1005,7 +1003,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         "bound-session"
     );
     let literal = "中文😀\n$(echo inert) `text` 'quotes' --option";
-    let args = json!({"tool":"codex","cwd":f.root,"message":literal,"runtime":{"model":"test-model"},"request_id":"start-once"});
+    let args = json!({"tool":"codex","cwd":cwd,"message":literal,"runtime":{"model":"test-model"},"request_id":"start-once"});
     let first = c.ok("session_start", args.clone());
     assert_eq!(first["options"]["message"], literal);
     assert_eq!(first["options"]["runtime"]["model"], "test-model");
@@ -1022,7 +1020,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
         c.ok("request_get", json!({"id":"start-once"}))["response"]["data"]["terminal_id"],
         first["terminal_id"]
     );
-    let params = json!({"tool":"codex","cwd":f.root,"message":"disconnect fixture"});
+    let params = json!({"tool":"codex","cwd":cwd,"message":"disconnect fixture"});
     again.begin("tools/call",json!({"name":"workspace_write","arguments":{"name":"session_start","arguments":params,"request_id":"disconnected-launch"}}));
     let launched_id = submitted_rx
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -1044,8 +1042,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
-fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
+fn embedded_terminal_cli_runs_through_desktop_without_opening_home() {
     let f = Fixture::new();
     let db = f.db.as_ref().unwrap();
     support::workspace_manager(db, &f.home, "manager");
@@ -1058,28 +1055,8 @@ fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     let host = support::session_desktop(&f.home, &["manager", "target"]);
     let exe = env!("CARGO_BIN_EXE_ne");
 
-    #[cfg(target_os = "macos")]
-    {
-        let credential = f.home.root.join("credentials").join("test-secret");
-        std::fs::create_dir(credential.parent().unwrap()).unwrap();
-        std::fs::write(&credential, "fixture-value").unwrap();
-        for file in [
-            &f.home.db_path,
-            &f.home.runtime_dir.join("desktop-control.json"),
-            &credential,
-        ] {
-            assert!(file.is_file());
-            let probe = support::deny_home_file_access(&f.home, "/bin/cat")
-                .arg(file)
-                .output()
-                .unwrap();
-            assert!(!probe.status.success());
-            assert!(probe.stdout.is_empty());
-        }
-    }
-
     let run = |args: &[&str], session: &str| {
-        let output = support::restricted_session_command(&f.home, &host, exe, session)
+        let output = support::terminal_rpc_command(&f.home, &host, exe, session)
             .args(args)
             .output()
             .unwrap();
@@ -1149,32 +1126,24 @@ fn service_commands_leave_a_stopped_home_untouched_and_only_start_can_launch() {
 }
 
 #[test]
-fn agent_session_start_rejects_other_agents_and_forged_launch_context() {
+fn session_start_rejects_forged_launch_context() {
     let f = Fixture::managed();
     let mut c = Client::for_session(env!("CARGO_BIN_EXE_ne"), &f.home.root, "manager");
-    let member = support::session_agent(f.db.as_ref().unwrap(), "manager");
-    let valid = json!({"tool":"codex","message":"验证会话启动","agent_id":member});
-    let mut reject = |patch: Value, code: &str| {
-        let mut args = valid.clone();
-        for (k, v) in patch.as_object().unwrap() {
-            args[k] = v.clone()
-        }
-        let result = c.call("agent_session_start", args);
-        assert_eq!(result["error"]["code"], code, "{patch}: {result}");
-    };
-    reject(
-        json!({"agent_id":noending::storage::new_id()}),
-        "permission_denied",
-    );
     for extra in [
         json!({"agent_id":"not-an-id"}),
         json!({"message":""}),
-        json!({"tool":"unknown"}),
-        json!({"cwd":f.root}),
-        json!({"runtime":{}}),
+        json!({"target":"arbitrary"}),
+        json!({"verified_sender":"manager"}),
         json!({"from_session_id":"manager"}),
-        json!({"sender_agent_id":member}),
     ] {
-        reject(extra, "invalid_arguments");
+        let mut args = json!({"tool":"codex","message":"启动"});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        let result = c.call("session_start", args);
+        assert_eq!(
+            result["error"]["code"], "invalid_arguments",
+            "{extra}: {result}"
+        );
     }
 }

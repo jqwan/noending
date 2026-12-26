@@ -118,20 +118,6 @@ pub(crate) fn historical_cwd(
     Ok(session.cwd)
 }
 
-fn protection(home: &NoEndingHome) -> PathBuf {
-    home.data_dir
-        .join("project-permissions")
-        .join("previous-homes.json")
-}
-pub(crate) fn previous_homes(home: &NoEndingHome) -> Result<BTreeSet<PathBuf>> {
-    let path = protection(home);
-    if !exists(&path)? {
-        return Ok(BTreeSet::new());
-    }
-    real(&path, false)?;
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
-}
-
 #[cfg(test)]
 struct Mapping<'a> {
     from: &'a NoEndingHome,
@@ -341,18 +327,11 @@ pub(super) fn rebind(
     to: &NoEndingHome,
     _snapshot: &mut files::Snapshot,
 ) -> Result<()> {
-    let mut previous = protected_homes(from)?;
     let source = resolved(&from.root)?;
     let target = resolved(&to.root)?;
-    previous.insert(source.clone());
-    previous.remove(&target);
-    let protected = protection(staged);
-    fs::create_dir_all(protected.parent().unwrap())?;
-    fs::write(protected, serde_json::to_vec(&previous)?)?;
-
     let mut conn = database(staged)?;
     let tx = conn.transaction()?;
-    let archives = storage::agent_profiles::registered_agents(&tx, true)?
+    let archives = storage::agent_profiles::registered_agents(&tx)?
         .into_iter()
         .map(|row| {
             (

@@ -358,7 +358,10 @@ mod tests {
     use super::*;
 
     fn fixture() -> (tempfile::TempDir, Db, NoEndingHome) {
-        let temp = tempfile::tempdir().unwrap();
+        // GitHub's Windows TEMP may use an 8.3 alias, unlike registered paths.
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let temp =
+            tempfile::tempdir_in(crate::platform::paths::normalize_external_path(&parent)).unwrap();
         let home = NoEndingHome::new(temp.path().join("home").to_str().unwrap(), None).unwrap();
         home.ensure_dirs().unwrap();
         let db = Db::open(&home.db_path).unwrap();
@@ -402,7 +405,7 @@ mod tests {
         let ApplyResult::Applied { file: created } = create(path).unwrap() else {
             panic!()
         };
-        assert_eq!(created.file.content, PROJECT);
+        assert_eq!(created.file.content, PROJECT.replace("\r\n", "\n"));
         assert!(!root.join("AGENTS.md").exists());
         assert_eq!(
             fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
@@ -433,7 +436,10 @@ mod tests {
             replace(latest.file.revision.as_deref()).unwrap(),
             ApplyResult::Applied { .. }
         ));
-        assert_eq!(fs::read_to_string(path).unwrap(), PROJECT);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            PROJECT.replace("\r\n", "\n")
+        );
         db.write()
             .execute("UPDATE projects SET visibility='archived' WHERE id='p'", [])
             .unwrap();
@@ -531,7 +537,10 @@ mod tests {
             )
         };
         assert!(matches!(add().unwrap(), ApplyResult::Applied { .. }));
-        assert_eq!(fs::read_to_string(&guide.path).unwrap(), guide.preset);
+        assert_eq!(
+            fs::read_to_string(&guide.path).unwrap(),
+            guide.preset.replace("\r\n", "\n")
+        );
         assert!(matches!(add().unwrap(), ApplyResult::Unchanged { .. }));
         db.write()
             .execute("UPDATE projects SET visibility='archived' WHERE id='a'", [])
@@ -574,7 +583,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn global_guide_rejects_hardlinked_file() {
         let (temp, _db, home) = fixture();
         let root = temp.path().join("config").join("tool");

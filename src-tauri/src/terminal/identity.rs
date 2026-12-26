@@ -96,11 +96,6 @@ pub struct IdentityBridge {
 }
 
 impl IdentityBridge {
-    #[cfg(any(target_os = "macos", windows))]
-    pub(in crate::terminal) fn resource_dir(&self) -> &Path {
-        &self.resource_dir
-    }
-
     fn new(state: Arc<Mutex<BridgeState>>) -> Result<Self> {
         // The temporary root can be listed by another project. Never put
         // the identity broker's bearer credential in its directory name.
@@ -113,7 +108,7 @@ impl IdentityBridge {
         let (resource_dir, root_pin) = {
             let root = windows_resource_root();
             std::fs::create_dir_all(&root)?;
-            let pin = super::windows_acl::pin(&root, true)?;
+            let pin = super::windows_launch::pin(&root, true)?;
             (root.join(crate::storage::new_id()), pin)
         };
         create_private_dir(&resource_dir)?;

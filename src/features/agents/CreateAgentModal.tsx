@@ -70,7 +70,7 @@ export default function CreateAgentModal({
             placeholder="可留空，创建后也可以在详情页应用指南" value={guide} onChange={event => setGuide(event.target.value)} />
         </div>
 
-        <p className="small muted">智能体可查阅普通项目会话和共享任务，并读写普通项目目录。其他智能体的档案和内部任务不开放。</p>
+        <p className="small muted">智能体的会话可查阅所属项目的历史消息和工作区的全部任务。每个会话有独立的信箱。</p>
         <DialogActions>
           <button
             type="button"

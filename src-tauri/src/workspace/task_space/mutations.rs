@@ -19,8 +19,8 @@ fn projects(c: &Connection, a: &Value) -> Result<Vec<String>> {
     Ok(ids)
 }
 
-fn check_lead(c: &Connection, task: &str, lead: Option<&str>) -> Result<()> {
-    if !valid_lead(c, task, lead.ok_or_else(denied)?)? {
+fn check_lead(c: &Connection, lead: Option<&str>) -> Result<()> {
+    if !valid_lead(c, lead.ok_or_else(denied)?)? {
         return Err(denied());
     }
     Ok(())
@@ -38,18 +38,14 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
  VALUES(?1,?2,?3,?4,?5,?6,?6)",
         params![id, title, description, lead, status, now()],
     )?;
-    let mut ids = projects(c, a)?;
-    if let Some(who) = lead {
-        if let Some(project) = ordinary_project(c, who)? {
-            ids.push(project);
-        } else if ids.is_empty() {
-            ids.extend(agent_project_for_session(c, who)?);
-        }
-    }
-    crate::storage::workstream_projects::initial_projects_conn(c, id, &ids)?;
     if lead.is_some() {
-        check_lead(c, id, lead)?;
+        check_lead(c, lead)?;
     }
+    let ids = match (a.get("project_ids"), lead) {
+        (None, Some(who)) => session_project(c, who)?.into_iter().collect(),
+        _ => projects(c, a)?,
+    };
+    set_projects_conn(c, id, &ids)?;
     task_flow::record(c, id, s, "task_create")?;
     let mut result = json!({"id":id,"version":1,"status":status});
     if let Some(items) = a["items"].as_array() {
@@ -63,13 +59,6 @@ fn create(c: &Connection, id: &str, s: Option<&str>, a: &Value) -> Result<Value>
         result["items"] = created.into();
     }
     Ok(result)
-}
-// A queued native submission may already have crossed the process boundary.
-fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
-    c.execute("UPDATE dispatches SET active=0,reason=?2,updated_at=?3,
- delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
- closure='superseded' WHERE task_id=?1 AND active=1",params![id,reason,now()])?;
-    Ok(())
 }
 struct Task {
     lead: Option<String>,
@@ -102,7 +91,7 @@ impl Task {
         {
             return Err(invalid());
         }
-        check_lead(c, id, Some(next))?;
+        check_lead(c, Some(next))?;
         let title: String = c.query_row("SELECT title FROM workstreams WHERE id=?", [id], |r| {
             r.get(0)
         })?;
@@ -118,7 +107,7 @@ impl Task {
         };
         // Revocation, reassignment, notification, activity and receipt all
         // share the same transaction. No recipient confirmation is needed.
-        revoke(c, id, "负责会话变更，请核实原会话")?;
+        task_flow::revoke(c, id, "负责会话变更，请核实原会话")?;
         c.execute(
             "UPDATE workstreams SET lead_session_id=?,reviewed_through=0 WHERE id=?",
             params![next, id],
@@ -154,7 +143,7 @@ impl Task {
             return Err(invalid());
         }
         if status == "active" && visibility == "normal" {
-            check_lead(c, id, self.lead.as_deref())?
+            check_lead(c, self.lead.as_deref())?
         }
         if matches!(self.status.as_str(), "completed" | "cancelled")
             && status == self.status
@@ -175,20 +164,10 @@ impl Task {
             params![id, a.to_string()],
             |r| r.get::<_, bool>(0),
         )?;
-        let mut projects_changed = false;
-        if a.get("project_ids").is_some() {
-            let current = || crate::storage::workstream_projects::project_ids_for_workstream(c, id);
-            let before = current()?;
-            set_projects_conn(c, id, &projects(c, a)?)?;
-            let after = current()?;
-            if self.lead.is_some() {
-                check_lead(c, id, self.lead.as_deref())
-                    .map_err(|_| other("请保留负责会话所属项目，或先变更负责会话。"))?;
-            }
-            projects_changed = before != after;
-        }
+        let projects_changed =
+            a.get("project_ids").is_some() && set_projects_conn(c, id, &projects(c, a)?)?;
         if status != "active" || visibility != "normal" || fields_changed || projects_changed {
-            revoke(c, id, "任务状态或项目关联已变化")?
+            task_flow::revoke(c, id, "任务状态或项目关联已变化")?
         }
         c.execute("UPDATE workstreams SET status=?2,visibility=?3,
    title=coalesce(json_extract(?4,'$.title'),title),description=coalesce(json_extract(?4,'$.description'),description),

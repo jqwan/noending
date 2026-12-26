@@ -255,7 +255,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn linked_device_store_is_never_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("devices.json");

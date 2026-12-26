@@ -46,11 +46,16 @@ pub(crate) fn authorized_launch_directory(
     if !matches!(resolved.matched_by, Some("physical_path" | "exact_path")) {
         return Err(CliError::new(
             "permission_denied",
-            "会话只能启动在已登记的普通项目目录",
+            "会话只能启动在已登记的项目目录",
         ));
     }
     let project = resolved.project.ok_or_else(super::access::denied)?;
     require(access.can_launch_in(&project.id))?;
+    let registered =
+        crate::storage::agent_profiles::registration_for_project(&db.read(), &project.id)?;
+    if let Some((agent, _)) = registered {
+        require(crate::agent::resolve_archive(db, home, &project.id, &physical)? == Some(agent))?;
+    }
     Ok(physical)
 }
 
@@ -67,19 +72,17 @@ pub(crate) fn check_resume(
     let project = target
         .project_id
         .ok_or_else(|| CliError::new("permission_denied", "会话没有归属项目"))?;
-    if access.active_agent && access.own_project.as_ref() == Some(&project) {
-        let actor = access.agent_id.ok_or_else(super::access::denied)?;
-        require(crate::agent::session_agent_id(db, session)? == Some(actor))?;
-        // Both ends must still belong to the same active profile. Their
-        // registered working directories can be different Git checkouts.
-        let conn = db.read();
-        require(
-            crate::agent::valid_contact_directory(&conn, home, session)?
-                && crate::agent::valid_contact_directory(&conn, home, &access.session)?,
-        )?;
-        return Ok(());
-    }
     require(access.can_launch_in(&project))?;
+    let registered =
+        crate::storage::agent_profiles::registration_for_project(&db.read(), &project)?;
+    if let Some((agent, _)) = registered {
+        require(crate::agent::session_agent_id(db, session)? == Some(agent))?;
+        return require(crate::agent::valid_contact_directory(
+            &db.read(),
+            home,
+            session,
+        )?);
+    }
     // The launcher uses the recorded directory.
     // A moved directory must still belong to the session's authorized project.
     let cwd = target
@@ -112,7 +115,6 @@ impl Service {
         match command {
             Status
             | RuntimeList
-            | AgentSelf
             | SessionControl {
                 command: ControlCommand::Identity { .. },
             } => return Ok(()),
@@ -132,9 +134,6 @@ impl Service {
         let access = self.access()?;
         access.check_read(command)?;
         match command {
-            AgentHealth { id } => {
-                require(access.active_agent && uuid::Uuid::parse_str(id).ok() == access.agent_id)
-            }
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
             IdeaList(_)
             | IdeaGet { .. }
@@ -145,24 +144,22 @@ impl Service {
                 command: ControlCommand::Schedule { .. } | ControlCommand::UpgradeInstall { .. },
             } => require(access.active_session),
             SessionControl {
-                command: ControlCommand::Resume { session },
+                command: ControlCommand::Resume { session, .. },
             } => check_resume(&self.db, &self.home, &access, session),
             SessionControl {
-                command: ControlCommand::AgentSessionStatus { .. },
-            } => require(access.active_agent),
-            SessionControl {
-                command: ControlCommand::StartAgent(start),
-            } => {
-                require(access.active_agent)?;
-                start
-                    .prepare(&self.db, &self.home, &access.session)
-                    .map(|_| ())
-            }
+                command: ControlCommand::SessionStartStatus { .. },
+            } => require(access.active_session),
             SessionControl {
                 command: ControlCommand::Start(start),
             } => {
                 crate::session_control::require_initial_message(&start.message)?;
-                authorized_launch_directory(&self.db, &self.home, &access, &start.cwd).map(|_| ())
+                crate::session_control::resolve_start_directory(
+                    &self.db,
+                    &self.home,
+                    &access.session,
+                    start,
+                )
+                .map(|_| ())
             }
             SessionControl {
                 command: ControlCommand::List { session },
@@ -172,9 +169,7 @@ impl Service {
                     .is_none_or(|id| access.base_session_access(id)),
             ),
             SessionControl { .. } => require(false),
-            AgentList { .. }
-            | AgentGet { .. }
-            | Freshness { .. }
+            Freshness { .. }
             | ResolveProject { .. }
             | ResolveSession { .. }
             | List { .. }
@@ -238,8 +233,7 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
     info["session_id"] = json!(a.session);
     info["agent_id"] = json!(a.agent_id);
     info["own_schedules"] = json!(a.active_session);
-    info["agent_session_start"] = json!(a.active_agent);
-    info["own_session_resume"] = json!(a.active_agent);
+    info["project_id"] = json!(a.own_project);
     info["mailbox_scope"] = json!("self");
     info["requires_user_authorization"] = json!(["schedule_changes"]);
     match (p.task, p.project) {

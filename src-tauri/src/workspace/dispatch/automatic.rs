@@ -1,7 +1,7 @@
 //! The receiving workspace alone resolves project orders to local sessions.
 //! An unbound order has no mailbox recipient and cannot be claimed by guessing its ID.
 use super::*;
-use crate::workspace::{linked_tasks, task_space};
+use crate::workspace::{home::NoEndingHome, linked_tasks, task_space};
 use crate::{domain::AgentTool, terminal::TerminalRegistry};
 use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
@@ -12,36 +12,26 @@ pub(crate) use monitor::{follow_recovery, limited, Monitor};
 fn denied() -> crate::error::AppError {
     other("permission_denied: 项目未关联、设备离线或会话已变化")
 }
-fn ordinary(c: &Connection, project: &str) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=? AND p.visibility='normal' AND p.id!='noending-system'
- AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id))",[project],|r|r.get(0))?)
-}
-// Only a local agent task may use an agent project. A peer order has no
-// local task and must continue to resolve an ordinary project on this device.
+// Local orders require a current association. A peer order has no local
+// task row and is validated against this device's project and identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Ordinary,
     Agent,
 }
 fn project_scope(c: &Connection, task: Option<&str>, project: &str) -> Result<Scope> {
-    if let Some(task) = task {
-        if let Some(owner) = task_space::agent_project_for_task(c, task)? {
-            return if owner == project {
-                Ok(Scope::Agent)
-            } else {
-                Err(denied())
-            };
-        }
-        if !c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
-            params![task, project], |r| r.get::<_,bool>(0),
-        )? {
-            return Err(denied());
-        }
-    }
-    ordinary(c, project)?
-        .then_some(Scope::Ordinary)
-        .ok_or_else(denied)
+    let agent = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id)
+         FROM projects p WHERE p.id=?1 AND p.visibility='normal' AND p.id!='noending-system'
+         AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects
+              WHERE workstream_id=?2 AND project_id=p.id))",
+            params![project, task],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .ok_or_else(denied)?;
+    Ok(if agent { Scope::Agent } else { Scope::Ordinary })
 }
 
 pub(super) fn check_bound_session(
@@ -125,9 +115,6 @@ pub(super) fn selection(
         Default::default()
     };
     if project.starts_with("peer:") {
-        if task_space::agent_project_for_task(c, task)?.is_some() {
-            return Err(denied());
-        }
         linked_tasks::automatic_project(c, task, project, !exclude_session_ids.is_empty())?;
     } else {
         project_scope(c, Some(task), project)?;
@@ -185,14 +172,14 @@ impl Order {
  [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
+        project_scope(c, self.task.as_deref(), &self.project)?;
         if let (Some(task), Some(item)) = (&self.task, &self.item) {
             validate(c, task, item, &self.lead)?;
-            project_scope(c, self.task.as_deref(), &self.project)?;
             let row = Db::get_session_conn(c, &self.lead)?.ok_or_else(denied)?;
             if !crate::packages::official::enabled_conn(c, row.agent)? {
                 return Err(denied());
             }
-        } else if !ordinary(c, &self.project)? || !c.query_row(
+        } else if !c.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",
             [&self.link], |r| r.get::<_,bool>(0),
         )? {
@@ -265,8 +252,10 @@ impl Order {
     ) -> Result<()> {
         self.valid(c)?;
         let fresh = terminal.is_some();
-        if (fresh && !ordinary(c, &self.project)?)
-            || self.selection.exclude_session_ids.contains(session)
+        if fresh {
+            check_bound_session(c, self.task.as_deref(), &self.project, session)?;
+        }
+        if self.selection.exclude_session_ids.contains(session)
             || (!fresh && !self.candidates(c)?.iter().any(|s| s == session))
         {
             return Err(denied());
@@ -461,6 +450,96 @@ fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped)
     Ok(false)
 }
 
+// Resolve the registered physical directory before reserving the launch. Do not
+// hold a database guard across resolve_archive, which reads the profile itself.
+fn reserve_launch(
+    db: &Db,
+    home: &NoEndingHome,
+    o: &Order,
+    tool: &str,
+    key: &str,
+) -> Result<crate::domain::WorkspacePath> {
+    use crate::storage::agent_profiles::registration_for_project;
+    use crate::workspace::{is_within, path_identity_of, resolver::physical_directory};
+    let registration = registration_for_project(&db.read(), &o.project)?;
+    let lead = if o.task.is_some() {
+        db.get_session(&o.lead)?.and_then(|s| s.workspace_path_id)
+    } else {
+        None
+    };
+    let mut paths = db.list_workspace_paths_for_project(&o.project)?;
+    paths.sort_by_key(|p| {
+        (
+            Some(&p.id) != lead.as_ref(),
+            registration.as_ref().is_some_and(|(_, root)| root != &p.id),
+            p.canonical_path.len(),
+            p.id.clone(),
+        )
+    });
+    let archives = crate::agent::directory(home);
+    let archives = archives.to_string_lossy();
+    let physical_archives = physical_directory(&archives);
+    for path in paths {
+        let dir = std::path::Path::new(&path.canonical_path);
+        if !dir.is_absolute() || !dir.is_dir() {
+            continue;
+        }
+        let Some(actual) = physical_directory(&path.canonical_path) else {
+            continue;
+        };
+        if path_identity_of(&actual).as_ref() != Some(&path.id) {
+            continue;
+        }
+        if let Some((owner, root_id)) = &registration {
+            if crate::agent::resolve_archive(db, home, &o.project, &actual)? != Some(*owner) {
+                continue;
+            }
+            // A registered contact directory need not be a Git worktree.
+            // Only the archive and its verified checkouts can start a new agent.
+            if &path.id != root_id {
+                let root = crate::agent::directory(home).join(owner.to_string());
+                if !dir
+                    .canonicalize()
+                    .is_ok_and(|checkout| crate::workspace::archive_git::linked(&root, &checkout))
+                {
+                    continue;
+                }
+            }
+        } else if is_within(&path.canonical_path, &archives)
+            || physical_archives
+                .as_ref()
+                .is_some_and(|root| is_within(&actual, root))
+        {
+            continue;
+        }
+        db.tx(|c| {
+            o.valid(c)?;
+            if registration_for_project(c, &o.project)? != registration {
+                return Err(denied());
+            }
+            let n = c.execute(
+                "UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,
+                 tool=?3,path_id=?4,reason='等待启动及身份绑定'
+                 WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
+                 AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",
+                params![o.id, now(), tool, path.id, path.canonical_path],
+            )?;
+            if n != 1 {
+                return Err(denied());
+            }
+            c.execute(
+                "UPDATE dispatch_control SET model=?2 WHERE dispatch_id=?1",
+                params![o.id, key],
+            )?;
+            Ok(())
+        })?;
+        return Ok(path);
+    }
+    Err(crate::error::AppError::DirectoryUnavailable(
+        "没有可用项目目录".into(),
+    ))
+}
+
 fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
     let agent = if o.selection.tool.is_empty() {
         crate::commands::default_tool_of(db)?
@@ -495,46 +574,14 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
             "工具或模型暂不可用".into(),
         ));
     }
-    let paths = db.list_workspace_paths_for_project(&o.project)?;
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
-    let lead = if o.task.is_some() {
-        db.get_session(&o.lead)?.and_then(|s| s.workspace_path_id)
-    } else {
-        None
-    };
-    let mut usable: Vec<_> = paths
-        .into_iter()
-        .filter(|p| {
-            std::path::Path::new(&p.canonical_path).is_dir()
-                && crate::session_control::require_ordinary_launch(&home, &p.canonical_path).is_ok()
-        })
-        .collect();
-    usable.sort_by_key(|p| {
-        (
-            Some(&p.id) != lead.as_ref(),
-            p.canonical_path.len(),
-            p.id.clone(),
-        )
-    });
-    let path = usable
-        .first()
-        .ok_or_else(|| crate::error::AppError::DirectoryUnavailable("没有可用项目目录".into()))?;
-    db.tx(|c|{
- o.valid(c)?;
- if !ordinary(c,&o.project)? {return Err(denied())}
- let n=c.execute("UPDATE dispatches SET delivery='sending',attempted_at=?2,updated_at=?2,tool=?3,path_id=?4,
- reason='等待启动及身份绑定' WHERE active=1 AND id=?1 AND delivery='queued' AND attempted_at IS NULL AND target_session_id=''
- AND EXISTS(SELECT 1 FROM workspace_paths WHERE id=?4 AND project_id=dispatches.project_id AND canonical_path=?5)",params![o.id,now(),tool,path.id,path.canonical_path])?;
- if n!=1{return Err(denied())}
- c.execute("UPDATE dispatch_control SET model=?2 WHERE dispatch_id=?1",params![o.id,key])?;
- Ok(())
- })?;
+    let path = reserve_launch(db, &home, o, tool, &key)?;
     let result = crate::commands::launch_embedded_new_with_origin(
         app.clone(),
         app.state(),
         app.state(),
         tool.into(),
-        Some(path.canonical_path.clone()),
+        Some(path.canonical_path),
         Some(prompt()),
         None,
         false,
@@ -748,9 +795,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
                 changed = true
             }
             Ok(false) => {
-                if fallback(db, &o, || start(app, db, &o))? {
-                    launches += 1;
-                }
+                fallback(db, &o, || start(app, db, &o))?;
+                launches += 1;
                 changed = true;
             }
         }
@@ -758,14 +804,8 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
     Ok(changed)
 }
 
-// Return whether a launch was attempted. Creating a new agent session
-// requires an explicit request. The single pre-submit retry may only search
-// for another existing session of the same agent.
-fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<bool> {
-    if !ordinary(&db.read(), &o.project)? {
-        blocked_launch(db, &o.id, "暂无可用会话", false)?;
-        return Ok(false);
-    }
+// All project types exhaust existing candidates before launching a new session.
+fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<()> {
     if let Err(error) = launch() {
         let pending: bool = db
             .read()
@@ -787,7 +827,7 @@ fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<b
             )?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 fn dispatch_uncertain(db: &Db, id: &str) -> Result<()> {
@@ -881,7 +921,7 @@ mod tests {
         };
         assert!(send("p")["error"].is_string());
         assert!(send("peer:external:p")["error"].is_string());
-        assert!(project_scope(&db.read(), None, "a").is_err());
+        assert_eq!(project_scope(&db.read(), None, "a").unwrap(), Scope::Agent);
         let o = send("a");
         assert_eq!(o["automatic"], true, "{o}");
         let id = o["dispatch_id"].as_str().unwrap();
@@ -929,8 +969,10 @@ mod tests {
     }
 
     #[test]
-    fn no_agent_sibling_does_not_create_a_new_session_or_leave_an_order_queued() {
-        let (_dir, db, _) = dispatch::tests::fixture();
+    fn agent_fallback_requires_a_registered_archive_and_rechecks_the_new_session() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let home =
+            NoEndingHome::new(dir.path().canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         db.write()
             .execute("UPDATE sessions SET archived_at='x' WHERE id='s2'", [])
             .unwrap();
@@ -942,31 +984,129 @@ mod tests {
         let sent = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
         let order = &sent["assignments"][0];
         let id = order["dispatch_id"].as_str().unwrap();
-        {
-            let o = Order::load(&db.read(), id).unwrap();
-            assert!(o.candidates(&db.read()).unwrap().is_empty());
-            assert!(
-                !fallback(&db, &o, || panic!("must not create another agent session")).unwrap()
-            );
-        }
+        let o = Order::load(&db.read(), id).unwrap();
+        assert!(o.candidates(&db.read()).unwrap().is_empty());
+        let archive = db.get_session("s").unwrap().unwrap().cwd.unwrap();
+        let stray = dir.path().canonicalize().unwrap().join("stray");
+        std::fs::create_dir(&stray).unwrap();
+        crate::storage::workspace::insert_workspace_path_conn(
+            &db.write(),
+            stray.to_str().unwrap(),
+            "a",
+        )
+        .unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&archive, &moved).unwrap();
+        assert!(matches!(
+            reserve_launch(&db, &home, &o, "codex", "codex:test"),
+            Err(crate::error::AppError::DirectoryUnavailable(_))
+        ));
+        std::fs::rename(&moved, &archive).unwrap();
+        fallback(&db, &o, || {
+            let path = reserve_launch(&db, &home, &o, "codex", "codex:test")?;
+            assert_eq!(path.canonical_path, archive);
+            Ok(())
+        })
+        .unwrap();
+        assert!(reserve_launch(&db, &home, &o, "codex", "codex:test").is_err());
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,cwd,source_kind,source_path)
+            SELECT 'fresh','codex','fresh',workspace_path_id,'/wrong','test','/new' FROM sessions WHERE id='s'",[]).unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatch_control SET terminal_id='mock' WHERE dispatch_id=?",
+                [id],
+            )
+            .unwrap();
+        let bind = |terminal| db.tx(|c| o.bind(c, "fresh", Some(terminal), "codex:test"));
+        assert!(bind("mock").is_err());
+        db.write()
+            .execute("UPDATE sessions SET cwd=? WHERE id='fresh'", [archive])
+            .unwrap();
+        assert!(bind("wrong").is_err());
         assert_eq!(mails(&db, order), 0);
-        let view =
-            task_space::read(&db, Some("s"), "task_get", &json!({"task_id":task["id"]})).unwrap();
-        assert_eq!(view["dispatches"][0]["delivery"], "failed");
-        assert_eq!(view["dispatches"][0]["active"], false);
-        assert_eq!(view["dispatches"][0]["issue"], "暂无可用会话");
-        assert_eq!(view["dispatches"][0]["attempt"], 1);
+        bind("mock").unwrap();
+        assert_eq!(mails(&db, order), 1);
+        assert!(acknowledge(&db, "fresh", mid(order)).unwrap());
     }
 
     #[test]
-    fn named_workers_outside_the_agent_receive_only_the_instruction() {
+    fn agent_fallback_prefers_the_leads_checkout_only_with_reciprocal_git_evidence() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let home =
+            NoEndingHome::new(dir.path().canonicalize().unwrap().to_str().unwrap(), None).unwrap();
+        let archive = db.get_session("s").unwrap().unwrap().cwd.unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let tree = external.path().canonicalize().unwrap();
+        let admin = std::path::Path::new(&archive).join(".git/worktrees/test");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}", admin.display())).unwrap();
+        std::fs::write(admin.join("commondir"), "../..").unwrap();
+        let member = crate::storage::workspace::insert_workspace_path_conn(
+            &db.write(),
+            tree.to_str().unwrap(),
+            "a",
+        )
+        .unwrap();
+        db.write()
+            .execute(
+                "UPDATE sessions SET workspace_path_id=?,cwd=? WHERE id='s'",
+                params![member, tree.to_str()],
+            )
+            .unwrap();
+        db.write()
+            .execute("UPDATE sessions SET archived_at='x' WHERE id='s2'", [])
+            .unwrap();
+        let create = json!({"title":"Review","items":[{"title":"first"},{"title":"second"}]});
+        let task = task_space::write(&db, Some("s"), "task_create", &create, &new_id()).unwrap();
+        let reserve = |index: usize| {
+            let args = json!({"task_id":task["id"],"assignments":[{
+                "item_id":task["items"][index]["id"],"project_id":"a","instruction":"verify"
+            }]});
+            let sent = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
+            let id = sent["assignments"][0]["dispatch_id"].as_str().unwrap();
+            let o = Order::load(&db.read(), id).unwrap();
+            reserve_launch(&db, &home, &o, "codex", "codex:test")
+                .unwrap()
+                .canonical_path
+        };
+        assert_eq!(reserve(0), archive);
+        std::fs::write(admin.join("gitdir"), tree.join(".git").to_str().unwrap()).unwrap();
+        assert_eq!(reserve(1), tree.to_str().unwrap());
+    }
+
+    #[test]
+    fn ordinary_fallback_needs_a_real_project_directory_outside_archives() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
+        let sent = send(&db, "i");
+        let o = Order::load(&db.read(), sent["dispatch_id"].as_str().unwrap()).unwrap();
+        let reserved = crate::agent::directory(&home).join("unregistered");
+        let project = root.join("project");
+        std::fs::create_dir(&reserved).unwrap();
+        for path in [&reserved, &project] {
+            crate::storage::workspace::insert_workspace_path_conn(
+                &db.write(),
+                path.to_str().unwrap(),
+                "p",
+            )
+            .unwrap();
+        }
+        assert!(reserve_launch(&db, &home, &o, "codex", "codex:test").is_err());
+        std::fs::create_dir(&project).unwrap();
+        let path = reserve_launch(&db, &home, &o, "codex", "codex:test").unwrap();
+        assert_eq!(path.canonical_path, project.to_str().unwrap());
+    }
+
+    #[test]
+    fn named_workers_receive_the_same_subject_across_projects_and_devices() {
         let (_dir, db, _) = dispatch::tests::fixture();
         let task = task_space::write(
             &db,
             Some("s"),
             "task_create",
             &json!({
-                "title":"私有任务","items":[{"title":"外部"},{"title":"内部"},{"title":"远程"}]
+                "title":"协作任务","items":[{"title":"外部"},{"title":"内部"},{"title":"远程"}]
             }),
             &new_id(),
         )
@@ -989,7 +1129,8 @@ mod tests {
         let external = assign(0, "x");
         let internal = assign(1, "s2");
         let peer = assign(2, &format!("peer:{link}:{remote}"));
-        for o in [&external, &peer] {
+        for (o, subject) in [(&external, "协作任务 · 外部"), (&peer, "协作任务 · 远程")]
+        {
             let (body, fields): (String, Option<String>) = db
                 .read()
                 .query_row(
@@ -999,7 +1140,10 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(body, "只检查版本");
-            assert!(fields.is_none());
+            assert_eq!(
+                serde_json::from_str::<Value>(&fields.unwrap()).unwrap()["subject"],
+                subject
+            );
         }
         for delivery in dispatch::pending(&db).unwrap() {
             dispatch::claim(&db, &delivery, false).unwrap();
@@ -1008,9 +1152,11 @@ mod tests {
         assert!(acknowledge(&db, "x", mid(&external)).unwrap());
         let mail = db.mailbox_read("x", mid(&external)).unwrap();
         assert_eq!(mail.body, "只检查版本");
-        assert!(mail.fields.subject.is_none());
-        assert!(
-            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).is_err()
+        assert_eq!(mail.fields.subject.as_deref(), Some("协作任务 · 外部"));
+        assert_eq!(
+            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).unwrap()
+                ["can_manage"],
+            false
         );
         let reply = db
             .reply_feedback(
@@ -1021,11 +1167,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reply.recipient_session_id, "s");
-        assert!(
-            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).is_err()
+        assert_eq!(
+            task_space::read(&db, Some("x"), "task_get", &json!({"task_id":task["id"]})).unwrap()
+                ["can_manage"],
+            false
         );
         let mail = db.mailbox_read("s2", mid(&internal)).unwrap();
-        assert_eq!(mail.fields.subject.as_deref(), Some("私有任务 · 内部"));
+        assert_eq!(mail.fields.subject.as_deref(), Some("协作任务 · 内部"));
     }
 
     #[test]

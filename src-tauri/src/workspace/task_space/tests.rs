@@ -108,12 +108,15 @@ fn start(f: &Space) -> (String, String, String, Value) {
     (first, second, task, order)
 }
 #[test]
-fn revocation_removes_task_access() {
+fn project_changes_affect_discovery_but_not_shared_reads_or_private_mail() {
     let f = Space::new();
     let (lead, peer, id, order) = start(&f);
     let w = |s: &str, name: &str, a: &Value| write(&f.db, Some(s), name, a, &new_id());
     let q = json!({"task_id":id});
-    assert!(read(&f.db, Some("quality"), "task_get", &q).is_err());
+    assert_eq!(
+        read(&f.db, Some("quality"), "task_get", &q).unwrap()["can_manage"],
+        false
+    );
     assert!(w("technical", "dispatch_create", &order).is_err());
     assert!(w(&peer, "dispatch_create", &order).is_err());
     let result = w(&lead, "dispatch_create", &order).unwrap();
@@ -172,13 +175,23 @@ fn revocation_removes_task_access() {
         &json!({"task_id":id,"version":1,"project_ids":["spare"]}),
     )
     .unwrap();
-    assert!(read(&f.db, Some("design"), "task_get", &q).is_err());
+    assert!(!read(&f.db, Some("design"), "task_get", &q)
+        .unwrap()
+        .to_string()
+        .contains("secret-"));
     let l = read(&f.db, Some("design"), "task_list", &json!({})).unwrap();
     assert!(!l["items"].as_array().unwrap().iter().any(|v| v["id"] == id));
 }
 #[test]
 fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
-    for change in ["pause", "handoff", "item", "scope"] {
+    for change in [
+        "pause",
+        "handoff",
+        "item",
+        "scope",
+        "project_edit",
+        "archive",
+    ] {
         let f = Space::new();
         let (lead, peer, id, a) = start(&f);
         let w = |s: &str, name: &str, v: Value| write(&f.db, Some(s), name, &v, &new_id());
@@ -213,6 +226,17 @@ fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
                 )
                 .is_err());
                 request(&peer, &lead, 2).unwrap();
+            }
+            "project_edit" => {
+                use crate::workspace::workstream::set_workstream_projects;
+                set_workstream_projects(&f.db, &id, &["p".into(), "p".into()]).unwrap();
+                assert!(dispatch::eligible(&f.db, &d).unwrap());
+                set_workstream_projects(&f.db, &id, &["spare".into()]).unwrap();
+                set_workstream_projects(&f.db, &id, &["p".into()]).unwrap();
+            }
+            "archive" => {
+                crate::workspace::workstream::archive_workstream(&f.db, &id).unwrap();
+                crate::workspace::workstream::restore_workstream(&f.db, &id).unwrap();
             }
             "item" => {
                 w(&lead,"item_update",json!({"task_id":id,"item_id":a["item_id"],"revision":order["revision"],"title":"新标题"})).unwrap();
@@ -1028,7 +1052,7 @@ fn reopening_and_self_completion_preserve_earlier_verdicts_until_task_purge() {
 
 #[test]
 fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
-    use crate::cli::{access::Access, authority};
+    use crate::cli::access::Access;
     let f = Space::new();
     let db = &f.db;
     let (agent, _, agent_id) = f.leads();
@@ -1047,9 +1071,7 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     let path =
         crate::storage::workspace::insert_workspace_path_conn(&db.write(), cwd, "q").unwrap();
     db.write().execute("UPDATE sessions SET workspace_path_id=?,cwd=?,title='private-title' WHERE id='quality'",params![path,cwd]).unwrap();
-    let launch = || authority::authorized_launch_directory(db, &f.home, &rights(alias), cwd);
-    let resume = || authority::check_resume(db, &f.home, &rights(alias), "quality");
-    assert!(launch().is_err() && resume().is_err());
+    assert!(!rights(alias).can_launch_in("q"));
     for forged in [
         json!({"owner_agent_id":agent_id}),
         json!({"lead_session_id":"engineering"}),
@@ -1071,7 +1093,7 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     let own = get(alias).unwrap();
     assert_eq!(own["lead_session_id"], alias);
     assert!(own.get("owner_agent_id").is_none());
-    assert_eq!(own["project_ids"], json!(["p", "q"]));
+    assert_eq!(own["project_ids"], json!(["q"]));
     assert_eq!(own["can_manage"], true);
     assert_eq!(own["needs_takeover"], false);
     assert_eq!(get("engineering").unwrap()["can_manage"], false);
@@ -1098,15 +1120,8 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     assert!(list("engineering").is_err() && list(&agent).is_err());
     assert!(rights(alias).manages_task(id.as_str().unwrap()));
     assert!(!rights(alias).session_read("quality"));
-    assert!(launch().is_ok() && resume().is_ok());
-    assert!(authority::check_resume(db, &f.home, &rights("engineering"), "quality").is_err());
-    assert!(authority::check_resume(db, &f.home, &rights(alias), &agent).is_err());
-    assert!(w(
-        alias,
-        "task_update",
-        json!({"task_id":id,"version":1,"project_ids":["q"]})
-    )
-    .is_err());
+    assert!(rights(alias).can_launch_in("q"));
+    assert!(!rights("engineering").can_launch_in("q"));
     for action in ["takeover", "accept", "force"] {
         assert!(w(
             "engineering",
@@ -1159,16 +1174,16 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
         json!({"task_id":id,"version":1,"project_ids":["p"]}),
     )
     .unwrap();
-    assert!(get("quality").is_err());
+    assert_eq!(get("quality").unwrap()["can_manage"], false);
     assert_eq!(list(alias).unwrap()["items"][0]["session_id"], "quality");
-    assert!(launch().is_err() && resume().is_err());
+    assert!(!rights(alias).can_launch_in("q"));
     w(
         alias,
         "task_close",
         json!({"task_id":id,"version":2,"conclusion":"ok"}),
     )
     .unwrap();
-    assert!(!rights(alias).can_launch_in("p"));
+    assert!(rights(alias).can_launch_in("p"));
 }
 
 #[test]
@@ -1236,7 +1251,7 @@ fn ordinary_lead_default_project_and_revocation_are_checked_at_delivery() {
 }
 
 #[test]
-fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_access() {
+fn unbound_lead_can_dispatch_and_transfer_to_an_unrelated_project() {
     let f = Space::new();
     let call = |s: &str, name: &str, args: Value| write(&f.db, Some(s), name, &args, &new_id());
     let create = call(
@@ -1258,22 +1273,10 @@ fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_acc
             .collect::<Vec<_>>()
     };
     assert_eq!(get("quality").unwrap()["project_ids"], json!(["spare"]));
-    assert_eq!(candidates(), ["quality"]);
-    assert!(read(&f.db, Some("quality"), "task_leads", &query).is_err());
-    assert!(get("planning").is_err());
-    assert!(call(
-        "quality",
-        "task_transfer",
-        json!({"task_id":id,"lead_session_id":"planning","version":1,"text":"no link"})
-    )
-    .is_err());
-    call(
-        "quality",
-        "task_update",
-        json!({"task_id":id,"version":1,"project_ids":["p"]}),
-    )
-    .unwrap();
+    assert!(candidates().iter().any(|s| s == "quality"));
     assert!(candidates().iter().any(|s| s == "planning"));
+    assert!(read(&f.db, Some("quality"), "task_leads", &query).is_err());
+    assert_eq!(get("planning").unwrap()["can_manage"], false);
     let order = call(
         "quality",
         "task_assign",
@@ -1283,12 +1286,12 @@ fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_acc
     assert_eq!(order["assignments"][0]["round"], 1);
     let d = dispatch::next(&f.db).unwrap().unwrap();
     assert!(dispatch::eligible(&f.db, &d).unwrap());
-    let args = json!({"task_id":id,"lead_session_id":"planning","version":2,"text":"交接"});
+    let args = json!({"task_id":id,"lead_session_id":"planning","version":1,"text":"交接"});
     let handoff = || write(&f.db, Some("quality"), "task_transfer", &args, "transfer");
     f.db.write().execute_batch("CREATE TRIGGER reject_handoff BEFORE INSERT ON mailbox_messages BEGIN SELECT RAISE(ABORT,'refuse'); END;").unwrap();
     assert!(handoff().is_err());
     assert_eq!(get("quality").unwrap()["can_manage"], true);
-    assert_eq!(get("quality").unwrap()["version"], 2);
+    assert_eq!(get("quality").unwrap()["version"], 1);
     assert_eq!(f.db.mailbox_unread("planning").unwrap(), 0);
     assert!(dispatch::eligible(&f.db, &d).unwrap());
     f.db.write()
@@ -1296,19 +1299,19 @@ fn unbound_lead_can_dispatch_and_transfer_without_granting_unrelated_project_acc
         .unwrap();
     let sent = handoff().unwrap();
     assert_eq!(sent, handoff().unwrap());
-    assert_eq!(sent["version"], 3);
+    assert_eq!(sent["version"], 2);
     assert_eq!(sent["handoff_sent"], true);
     assert_eq!(f.db.mailbox_unread_ids("planning").unwrap().len(), 1);
     assert_eq!(get("planning").unwrap()["can_manage"], true);
-    assert!(get("quality").is_err());
+    assert_eq!(get("quality").unwrap()["can_manage"], false);
     assert!(dispatch::claim(&f.db, &d, false).is_err());
     assert!(call(
         "planning",
         "task_transfer",
-        json!({"task_id":id,"lead_session_id":"planning","version":3,"text":"same"})
+        json!({"task_id":id,"lead_session_id":"planning","version":2,"text":"same"})
     )
     .is_err());
-    let assign = json!({"task_id":id,"lead_session_id":"quality","version":3,"text":"请复核"});
+    let assign = json!({"task_id":id,"lead_session_id":"quality","version":2,"text":"请复核"});
     for _ in 0..2 {
         write(&f.db, None, "task_transfer", &assign, "desktop-transfer").unwrap();
     }
@@ -1426,15 +1429,15 @@ fn local_candidates_and_creation_hint_exclude_disabled_workers_before_paging() {
 }
 
 #[test]
-fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
+fn explicit_workers_receive_only_their_brief_without_acquiring_management_rights() {
     let f = Space::new();
     let db = &f.db;
     let (agent, _, _) = f.leads();
     let w = |caller: &str, op: &str, args: Value| write(db, Some(caller), op, &args, &new_id());
-    for (lead, worker, shared) in [
-        ("quality", "planning", false),
-        ("planning", "quality", false),
-        ("planning", agent.as_str(), true),
+    for (lead, worker) in [
+        ("quality", "planning"),
+        ("planning", "quality"),
+        ("planning", agent.as_str()),
     ] {
         let task = w(
             lead,
@@ -1446,8 +1449,7 @@ fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
         let item = &task["items"][0]["item_id"];
         let query = json!({"task_id":id});
         let view = || read(db, Some(worker), "task_get", &query);
-        let before = view().is_ok();
-        assert_eq!(before, shared);
+        assert_eq!(view().unwrap()["can_manage"], false);
         let options = read(db, Some(lead), "task_targets", &query).unwrap();
         let targets = options["items"].as_array().unwrap();
         assert!(targets.iter().any(|t| t["session_id"] == worker));
@@ -1479,7 +1481,7 @@ fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
         let body = msg["body"].as_str().unwrap();
         assert!(!body.contains("not-for-worker"));
         assert!(body.contains("needed"));
-        assert_eq!(view().is_ok(), before);
+        assert_eq!(view().unwrap()["can_manage"], false);
         assert!(w(
             worker,
             "item_create",
@@ -1505,140 +1507,133 @@ fn explicit_workers_receive_only_their_brief_without_acquiring_task_rights() {
 }
 
 #[test]
-fn internal_tasks_stay_in_the_original_agent_project_and_transfer_only_to_its_sessions() {
+fn mixed_projects_can_be_edited_and_handed_off_to_any_valid_session() {
     let f = Space::new();
     let db = &f.db;
     let (lead, sibling, _) = f.leads();
-    let (stranger, _, _) = f.named_leads("另一位", "third", "fourth");
-    let owner = agent_project_for_session(&db.read(), &lead)
+    let (other, _, _) = f.named_leads("另一位", "third", "fourth");
+    let first = agent_project_for_session(&db.read(), &lead)
         .unwrap()
         .unwrap();
-    let other = agent_project_for_session(&db.read(), &stranger)
+    let second = agent_project_for_session(&db.read(), &other)
         .unwrap()
         .unwrap();
-    let op = |s: Option<&str>, name: &str, args: Value| write(db, s, name, &args, &new_id());
-    let create = |s: Option<&str>, ps: Value| {
-        let mut a = json!({"title":"内部工作"});
-        if !ps.is_null() {
-            a["project_ids"] = ps;
-        }
-        op(s, "task_create", a)
-    };
-    for forbidden in [
-        json!([owner, "p"]),
-        json!([owner, other]),
-        json!([owner, "peer:device:project"]),
-    ] {
-        assert!(create(None, forbidden.clone()).is_err());
-        assert!(create(Some(&lead), forbidden).is_err());
-    }
-    for outsider in ["planning", "quality", stranger.as_str()] {
-        assert!(create(Some(outsider), json!([owner])).is_err());
-    }
-    assert!(db.list_workstreams(None).unwrap().is_empty());
-    let t = create(Some(&lead), Value::Null).unwrap();
-    let id = t["id"].as_str().unwrap();
-    let q = json!({"task_id":id});
-    let get = |s: &str| read(db, Some(s), "task_get", &q);
-    let list = |s: &str| read(db, Some(s), "task_list", &json!({"project_id":owner})).unwrap();
-    let detail = get(&lead).unwrap();
-    assert_eq!(detail["project_ids"], json!([owner]));
-    assert_eq!(detail["projects"][0]["is_agent"], true);
-    assert_eq!(detail["can_manage"], true);
-    assert_eq!(get(&sibling).unwrap()["can_manage"], false);
-    assert_eq!(list(&sibling)["items"].as_array().unwrap().len(), 1);
-    assert!(op(
-        Some(&sibling),
-        "item_create",
-        json!({"task_id":id,"title":"no"})
-    )
-    .is_err());
-    let candidates = read(db, None, "task_leads", &q).unwrap();
-    let leads = candidates["items"].as_array().unwrap();
-    assert_eq!(leads.len(), 2);
-    assert!(leads.iter().any(|s| s["session_id"] == sibling));
-    let transfer = |s: Option<&str>, who: &str| {
+    let op = |who: &str, name: &str, args: Value| write(db, Some(who), name, &args, &new_id());
+    let task = op(&lead, "task_create", json!({"title":"跨项目"})).unwrap();
+    let id = &task["id"];
+    let get = |who: &str| read(db, Some(who), "task_get", &json!({"task_id":id}));
+    assert_eq!(get("planning").unwrap()["project_ids"], json!([first]));
+    assert_eq!(get(&other).unwrap()["can_manage"], false);
+    let edit = |version, ids: Value| {
         op(
-            s,
-            "task_transfer",
-            json!({"task_id":id,"version":1,"lead_session_id":who,"text":"核对"}),
+            &lead,
+            "task_update",
+            json!({"task_id":id,"version":version,"project_ids":ids}),
         )
     };
-    for outsider in ["planning", "quality", stranger.as_str()] {
-        assert!(get(outsider).is_err());
-        assert_eq!(list(outsider)["items"], json!([]));
-        assert!(transfer(Some(&lead), outsider).is_err());
-        assert!(transfer(None, outsider).is_err());
-        assert!(db.mailbox_unread_ids(outsider).unwrap().is_empty());
-    }
-    for projects in [json!([]), json!(["p"]), json!([owner, "p"]), json!([other])] {
-        assert!(op(
-            None,
-            "task_update",
-            json!({"task_id":id,"version":1,"project_ids":projects})
-        )
-        .is_err());
-    }
-    assert_eq!(get(&lead).unwrap()["version"], 1);
-    transfer(Some(&lead), &sibling).unwrap();
-    assert_eq!(get(&lead).unwrap()["can_manage"], false);
-    assert_eq!(get(&sibling).unwrap()["can_manage"], true);
-    assert_eq!(db.mailbox_unread_ids(&sibling).unwrap().len(), 1);
-    for ps in [json!([]), json!([owner])] {
-        let item = create(Some(&lead), ps).unwrap();
-        assert_eq!(
-            agent_project_for_task(&db.read(), item["id"].as_str().unwrap()).unwrap(),
-            Some(owner.clone())
-        );
-    }
-    let ordinary = create(Some(&lead), json!(["p"])).unwrap();
-    let shared = json!({"task_id":ordinary["id"]});
+    edit(1, json!([first, "p", second, first])).unwrap();
+    let detail = get(&sibling).unwrap();
+    assert_eq!(detail["projects"].as_array().unwrap().len(), 3);
     assert_eq!(
-        read(db, Some(&stranger), "task_get", &shared).unwrap()["project_ids"],
-        json!(["p"])
+        detail["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["is_agent"] == true)
+            .count(),
+        2
     );
-    assert!(op(
-        Some(&lead),
-        "task_update",
-        json!({"task_id":ordinary["id"],"version":1,"project_ids":[owner]})
-    )
-    .is_err());
-    assert_eq!(
-        read(db, Some("planning"), "task_get", &shared).unwrap()["project_ids"],
-        json!(["p"])
-    );
-    let draft = create(None, json!([owner])).unwrap();
-    assert_eq!(draft["status"], "draft");
-    assert!(op(
-        None,
-        "task_transfer",
-        json!({"task_id":draft["id"],"version":1,"lead_session_id":stranger,"text":"拒绝"})
-    )
-    .is_err());
-    op(
-        None,
-        "task_transfer",
-        json!({"task_id":draft["id"],"version":1,"lead_session_id":lead,"text":"执行"}),
-    )
-    .unwrap();
-    // An old lead no longer has access after losing its verified agent binding.
-    db.write()
-        .execute(
-            "UPDATE sessions SET workspace_path_id=NULL WHERE id=?",
-            [&sibling],
+    edit(2, json!([second])).unwrap();
+    assert_eq!(get(&lead).unwrap()["can_manage"], true);
+    assert_eq!(get(&other).unwrap()["project_ids"], json!([second]));
+    let transfer = |from: &str, to: &str, version| {
+        op(
+            from,
+            "task_transfer",
+            json!({"task_id":id,"version":version,"lead_session_id":to,"text":"接续"}),
         )
-        .unwrap();
-    assert!(get(&sibling).is_err());
+    };
+    transfer(&lead, "planning", 3).unwrap();
+    assert!(transfer(&lead, &sibling, 4).is_err());
+    transfer("planning", &sibling, 4).unwrap();
+    transfer(&sibling, &other, 5).unwrap();
+    assert_eq!(get(&other).unwrap()["can_manage"], true);
+    crate::workspace::project::set_project_archived(db, &second, true).unwrap();
+    assert!(get(&other).is_err());
     assert_eq!(get(&lead).unwrap()["needs_takeover"], true);
-    crate::workspace::project::set_project_archived(db, &owner, true).unwrap();
-    assert!(get(&lead).is_err());
-    assert!(get(&stranger).is_err());
-    crate::workspace::project::set_project_archived(db, &owner, false).unwrap();
-    assert!(get(&lead).is_ok());
+    assert!(op(
+        "planning",
+        "task_create",
+        json!({"title":"不可用","project_ids":[second]})
+    )
+    .is_err());
 }
 
 #[test]
-fn internal_tasks_block_project_deletion_until_finished_and_then_follow_the_project() {
+fn list_defaults_to_the_callers_project_but_explicit_and_followup_filters_cross_projects() {
+    let f = Space::new();
+    let db = &f.db;
+    let (agent, _, _) = f.leads();
+    let create = |args| write(db, Some("planning"), "task_create", &args, &new_id()).unwrap();
+    let own = create(json!({"title":"default"}));
+    let external =
+        create(json!({"title":"outside","project_ids":["spare"],"items":[{"title":"test"}]}));
+    let other = write(
+        db,
+        Some(&agent),
+        "task_create",
+        &json!({"title":"agent"}),
+        &new_id(),
+    )
+    .unwrap();
+    let page = |who: &str, args| read(db, Some(who), "task_list", &args).unwrap();
+    let ids = |who: &str, args| {
+        page(who, args)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids("planning", json!({})), [own["id"].clone()]);
+    assert_eq!(ids(&agent, json!({})), [other["id"].clone()]);
+    assert_eq!(ids("quality", json!({})).len(), 3);
+    assert_eq!(ids("planning", json!({"mine":true})).len(), 2);
+    assert_eq!(ids("planning", json!({"scope":"all"})).len(), 3);
+    assert_eq!(
+        ids("planning", json!({"project_id":"spare","mine":true})),
+        [external["id"].clone()]
+    );
+    assert!(ids("planning", json!({"pending_changes":true})).contains(&other["id"]));
+    let first = page("planning", json!({"scope":"all","limit":2}));
+    let next = page(
+        "planning",
+        json!({"scope":"all","after":first["next_cursor"],"limit":2}),
+    );
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert!(next["next_cursor"].is_null());
+    let assignment = write(
+        db,
+        Some("planning"),
+        "task_assign",
+        &json!({"task_id":external["id"],"assignments":[{
+            "item_id":external["items"][0]["id"],"instruction":"check","session_id":"design"
+        }]}),
+        &new_id(),
+    )
+    .unwrap();
+    let dispatch = assignment["assignments"][0]["dispatch_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        ids("design", json!({"dispatch_id":dispatch})),
+        [external["id"].clone()]
+    );
+}
+
+#[test]
+fn agent_project_deletion_blocks_unfinished_tasks_and_removes_finished_orphans() {
     use crate::workspace::{project, wiring::WorkspaceLayer, workstream};
     let f = Space::new();
     let layer = WorkspaceLayer::new(&f.home);
@@ -1664,10 +1659,8 @@ fn internal_tasks_block_project_deletion_until_finished_and_then_follow_the_proj
     let preview = || project::project_deletion_impact(&f.db, ids, projection.policy());
     assert!(preview().is_err());
     assert_eq!(
-        agent_project_for_task(&f.db.read(), &task.id)
-            .unwrap()
-            .as_ref(),
-        Some(project)
+        workstream::projects_for_workstream(&f.db, &task.id).unwrap()[0].id,
+        *project
     );
     f.db.write()
         .execute(
@@ -1697,6 +1690,14 @@ fn all_task_writers_require_a_project_after_applying_session_defaults() {
                 .to_string()
                 .contains("至少"));
         }
+    }
+    for projects in [json!([]), json!(["peer:other:project"])] {
+        assert!(save(
+            Some("planning"),
+            "task_create",
+            json!({"title":"explicit","project_ids":projects})
+        )
+        .is_err());
     }
     let draft = save(
         None,

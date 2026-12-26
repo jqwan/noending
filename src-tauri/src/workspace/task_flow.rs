@@ -90,6 +90,14 @@ pub(super) fn record_at(
     Ok(())
 }
 
+// A queued native submission may already have crossed the process boundary.
+pub(super) fn revoke(c: &Connection, id: &str, reason: &str) -> Result<()> {
+    c.execute("UPDATE dispatches SET active=0,reason=?2,updated_at=?3,
+ delivery=CASE WHEN delivery='delivered' THEN delivery WHEN delivery='sending' OR attempted_at IS NOT NULL THEN 'uncertain' ELSE 'revoked' END,
+ closure='superseded' WHERE task_id=?1 AND active=1",params![id,reason,now()])?;
+    Ok(())
+}
+
 pub(super) fn writable(conn: &Connection, task: &str) -> Result<()> {
     match conn
         .query_row(

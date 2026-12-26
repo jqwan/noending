@@ -51,15 +51,15 @@ pub(super) struct Admission {
 impl Admission {
     pub(super) fn prepare(
         tool: &AgentToolCommand,
-        worker: &Path,
+        cli: &Path,
         terminal_id: &str,
         binding: &Binding,
-        sandbox: Option<&Path>,
+        test_root: Option<&Path>,
         app: Option<tauri::AppHandle>,
         harness: Option<Weak<TerminalRegistry>>,
     ) -> Result<(Self, AgentToolCommand, Vec<(String, String)>)> {
         let agent = binding.agent;
-        let root = match (sandbox, agent) {
+        let root = match (test_root, agent) {
             (Some(root), AgentTool::Antigravity) => root.join(".gemini/antigravity-cli"),
             (Some(root), _) => root.join(crate::platform::paths::agent_default_dir(agent)),
             (None, AgentTool::Antigravity) => crate::platform::paths::resolve_antigravity_cli_dir()
@@ -109,11 +109,11 @@ impl Admission {
             proof.get_or_init(|| selected);
         }
         let mut prepared =
-            identity::prepare_at(tool, agent, terminal_id, Some(&selection.root), worker)?
+            identity::prepare_at(tool, agent, terminal_id, Some(&selection.root), cli)?
                 .ok_or_else(|| other("当前工具没有可核验的会话事件。"))?;
         if agent == AgentTool::ClaudeCode && crate::packages::official::enabled(&binding.db, agent)
         {
-            prepared.attach_mcp(agent, worker)?;
+            prepared.attach_mcp(agent, cli)?;
         }
         let mut environment = prepared.environment;
         if matches!(agent, AgentTool::Codex | AgentTool::ClaudeCode) {

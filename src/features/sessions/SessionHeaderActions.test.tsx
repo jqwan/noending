@@ -7,7 +7,7 @@ import { clearReadResources } from "../../hooks/readResource";
 import ToastHost from "../../components/Toast";
 vi.mock("../../api", () => ({ api: {
   getOperationStatus: vi.fn(), refreshSession: vi.fn(), getToolStatus: vi.fn().mockResolvedValue({}),
-  continueSessionDesktop: vi.fn(),
+  continueSessionDesktop: vi.fn(), launchExternalResume: vi.fn(),
 } }));
 afterEach(() => { cleanup(); clearReadResources(); vi.clearAllMocks(); });
 const View = () => <SessionHeaderActions sessionId="one" agent="pi" sourceKind="jsonl" title="测试" archived={false} onChanged={vi.fn()} />;
@@ -83,6 +83,24 @@ it("runs the desktop action before dismissing its menu and returning focus", asy
   expect(order).toEqual(["open", "focus"]);
   expect(api.continueSessionDesktop).toHaveBeenCalledWith("one");
   expect(screen.queryByRole("menu")).toBeNull();
+});
+
+it("keeps external resume locked across menu reopen and allows retry after failure", async () => {
+  vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  let fail!: (error: Error) => void;
+  vi.mocked(api.launchExternalResume).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  render(<><View /><ToastHost /></>);
+  const more = screen.getByRole("button", { name: "更多操作" });
+  const external = () => screen.getByRole("menuitem", { name: "在外部终端中继续" });
+  fireEvent.click(more);
+  fireEvent.click(external());
+  fireEvent.click(more);
+  expect(external()).toHaveProperty("disabled", true);
+  fireEvent.click(external());
+  expect(api.launchExternalResume).toHaveBeenCalledTimes(1);
+  await act(async () => { fail(new Error("会话已占用")); });
+  screen.getByText(/会话已占用/);
+  expect(external()).toHaveProperty("disabled", false);
 });
 
 it("keeps a queued synchronization disabled after acceptance and remount, then restores it when the worker finishes", async () => {

@@ -51,13 +51,14 @@ it("opens project multi-select list and allows toggling projects", async () => {
   expect(checkbox).toHaveProperty("checked", false);
   fireEvent.click(checkbox);
   expect(checkbox).toHaveProperty("checked", true);
-  expect(agent).toHaveProperty("disabled", true);
+  fireEvent.click(agent);
+  expect(agent).toHaveProperty("checked", true);
   fireEvent.click(screen.getByRole("button", { name: "确定" }));
   expect(screen.getByRole("button", { name: "移除项目 后端服务" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "选择关注者" })).toBeNull();
   expect(api.taskWrite).not.toHaveBeenCalled();
   fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
-  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"多项目任务",project_ids:["p2"]}),expect.any(String)));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"多项目任务",project_ids:["p2","mom-project"]}),expect.any(String)));
 });
 
 it("keeps same-name projects separate and saves only explicitly chosen personal addresses", async () => {
@@ -105,10 +106,10 @@ it("preserves an unavailable address while editing local associations after a fa
     { task_id: "t", version: 4, project_ids: ["peer:old:p", "p"] }, expect.any(String)));
 });
 
-it("selects one agent exclusively across local and linked projects, and sends only that ID", async () => {
+it("mixes agent, ordinary and linked projects while requiring a local selection", async () => {
   const agent = { ...project, id:"agent", name:"Mora", is_agent:true };
   vi.mocked(api.listProjectCards).mockResolvedValue([project, agent, { ...agent, id:"other", name:"Ned" }]);
-  vi.mocked(api.taskProjects).mockResolvedValueOnce([{ id:"peer:east:p", name:"远程代码", workspace:"东侧", matching_project_ids:[] }]);
+  vi.mocked(api.taskProjects).mockResolvedValueOnce([{ id:"peer:east:p", name:"远程代码", workspace:"东侧", is_agent:true, matching_project_ids:[] }]);
   render(<WorkstreamFormModal onClose={vi.fn()} />);
   fireEvent.change(screen.getByRole("textbox",{name:"标题"}), {target:{value:"自检"}});
   expect(screen.getByRole("button",{name:"创建"})).toHaveProperty("disabled",true);
@@ -120,22 +121,21 @@ it("selects one agent exclusively across local and linked projects, and sends on
   fireEvent.click(remote);
   expect(confirm).toHaveProperty("disabled",true);
   expect(screen.getByText(/至少选择一个本地项目/)).toBeTruthy();
-  expect(mora).toHaveProperty("disabled",true);
-  fireEvent.click(remote);
   fireEvent.click(mora);
-  expect(remote).toHaveProperty("disabled",true);
-  expect(screen.getByRole("checkbox",{name:"聊天项目"})).toHaveProperty("disabled",true);
-  expect(screen.getByRole("checkbox",{name:"Ned"})).toHaveProperty("disabled",true);
-  expect(screen.getByRole("button",{name:"新增项目"})).toHaveProperty("disabled",true);
+  expect(confirm).toHaveProperty("disabled",false);
+  fireEvent.click(screen.getByRole("checkbox",{name:"聊天项目"}));
+  fireEvent.click(screen.getByRole("checkbox",{name:"Ned"}));
+  expect(screen.getByRole("button",{name:"新增项目"})).toHaveProperty("disabled",false);
   fireEvent.click(confirm);
-  expect(await screen.findByText("仅该智能体的会话可负责")).toBeTruthy();
-  expect(screen.queryByRole("button",{name:"添加关联项目"})).toBeNull();
+  await screen.findByRole("button",{name:"移除项目 远程代码 · 东侧"});
+  fireEvent.click(screen.getByRole("button",{name:"移除项目 Mora"}));
+  expect(screen.getByRole("button",{name:"添加关联项目"})).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"创建"}));
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_create",
-    {title:"自检",description:"",project_ids:["agent"]},expect.any(String)));
+    {title:"自检",description:"",project_ids:["peer:east:p","p","other"]},expect.any(String)));
 });
 
-it("lets a legacy task choose ordinary projects but never save empty or convert to an agent task", async () => {
+it("lets a legacy task choose an agent project but never save empty", async () => {
   vi.mocked(api.listProjectCards).mockResolvedValue([project,{...project,id:"agent",name:"Mora",is_agent:true}]);
   render(<WorkstreamFormModal onClose={vi.fn()} workstream={{...task,version:2}} />);
   const save = screen.getByRole("button",{name:"保存"});
@@ -144,11 +144,11 @@ it("lets a legacy task choose ordinary projects but never save empty or convert 
   expect(api.taskWrite).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button",{name:"添加关联项目"}));
   const ordinary=await screen.findByRole("checkbox",{name:"聊天项目"});
-  expect(screen.queryByRole("checkbox",{name:"Mora"})).toBeNull();
-  fireEvent.click(ordinary);
+  expect(ordinary).toHaveProperty("checked",false);
+  fireEvent.click(screen.getByRole("checkbox",{name:"Mora"}));
   fireEvent.click(screen.getByRole("button",{name:"确定"}));
-  await screen.findByRole("button",{name:"移除项目 聊天项目"});
+  await screen.findByRole("button",{name:"移除项目 Mora"});
   fireEvent.click(save);
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_update",
-    {task_id:"t",version:2,project_ids:["p"]},expect.any(String)));
+    {task_id:"t",version:2,project_ids:["agent"]},expect.any(String)));
 });

@@ -486,14 +486,8 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let input = letter(args)?;
     // An unassigned order or an outgoing peer order has no local inbox yet.
     let recipient = (auto.is_none() && !to.starts_with("peer:")).then_some(to);
-    // A named external worker gets the instruction, not the agent's private
-    // task and item titles. Automatic selection is constrained to the owner.
-    let include_titles = match super::task_space::agent_project_for_task(tx, task)? {
-        None => true,
-        Some(owner) => owner == project && !to.starts_with("peer:"),
-    };
-    let header = include_titles.then(|| subject(&task_title, &item_title));
-    insert_instruction(tx, &mid, recipient, session, input, None, header.as_deref())?;
+    let header = subject(&task_title, &item_title);
+    insert_instruction(tx, &mid, recipient, session, input, None, Some(&header))?;
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13)",
  params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path])?;

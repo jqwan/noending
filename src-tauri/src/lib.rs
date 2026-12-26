@@ -337,6 +337,8 @@ pub fn run() {
             commands::add_ingest_source,
             commands::remove_ingest_source,
             commands::preview_new_session,
+            launcher::launch_external_new,
+            launcher::launch_external_resume,
             commands::launch_embedded_resume,
             commands::launch_embedded_new,
             commands::continue_session_desktop,

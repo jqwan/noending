@@ -11,4 +11,4 @@
 
 ## 统计与进展
 
-`object_list {kind:"project",count_only:true}` 返回可见项目数，智能体可见项目包含本人智能体项目。统计会话改用 `kind:"session"`，可带 `project`。默认不计归档，计数不分页。任务用 `task_list`，按 `next_cursor` 续页。进展查 `task_get`。
+`object_list {kind:"project",count_only:true}` 统计普通项目和智能体项目。加 `is_agent:true` 只统计智能体项目。统计会话改用 `kind:"session"`，可带 `project`。默认不计归档，计数不分页。任务用 `task_list`，默认查当前项目，传 `scope:"all"` 查全部项目。按 `next_cursor` 续页。进展查 `task_get`。

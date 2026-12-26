@@ -50,27 +50,21 @@ pub(crate) struct RegisteredAgent {
     pub project_id: String,
     pub name: String,
     pub path: String,
-    pub archived: bool,
 }
 
-pub(crate) fn registered_agents(
-    conn: &Connection,
-    include_archived: bool,
-) -> Result<Vec<RegisteredAgent>> {
+pub(crate) fn registered_agents(conn: &Connection) -> Result<Vec<RegisteredAgent>> {
     let mut statement = conn.prepare(
-        "SELECT p.id, p.name, wp.canonical_path, p.visibility='archived', a.agent_id FROM project_agents a
+        "SELECT p.id, p.name, wp.canonical_path, a.agent_id FROM project_agents a
          JOIN projects p ON p.id=a.project_id
          JOIN workspace_paths wp ON wp.id=a.workspace_path_id
-         WHERE ?1 OR p.visibility='normal'
          ORDER BY p.name COLLATE NOCASE, wp.canonical_path",
     )?;
-    let rows = statement.query_map([include_archived], |row| {
+    let rows = statement.query_map([], |row| {
         Ok(RegisteredAgent {
-            id: read_agent_id(row, 4)?,
+            id: read_agent_id(row, 3)?,
             project_id: row.get(0)?,
             name: row.get(1)?,
             path: row.get(2)?,
-            archived: row.get(3)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -89,7 +83,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registered_agent_routes_include_archived_only_when_requested() {
+    fn registered_agent_routes_include_archived_profiles_and_omit_ordinary_projects() {
         let conn = Connection::open_in_memory().unwrap();
         crate::storage::schema::open_or_create(&conn).unwrap();
         conn.execute_batch(
@@ -105,16 +99,11 @@ mod tests {
         )
         .unwrap();
 
-        let active = registered_agents(&conn, false).unwrap();
-        assert_eq!(active.len(), 1);
-        assert_eq!(active[0].project_id, "project-1");
-        assert!(!active[0].archived);
-
-        let all = registered_agents(&conn, true).unwrap();
+        let all = registered_agents(&conn).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[1].project_id, "project-2");
         assert_eq!(all[1].name, "Archived");
         assert_eq!(all[1].path, "/archived-archive");
-        assert!(all[1].archived);
+        assert_eq!(all[0].project_id, "project-1");
     }
 }

@@ -214,6 +214,8 @@ export const api = {
 
   /** AgentTool 图标「继续」按钮：在会话对应的桌面应用里打开。取消确认时返回 null。 */
   continueSessionDesktop: openDesktopSession,
+  launchExternalResume: (sessionId: string) =>
+    invoke<LaunchResult>("launch_external_resume", { sessionId }),
 
   /** 新建会话的内嵌直启：prepare + 起一个未绑定会话的内嵌终端（会话身份由
    *  AgentTool 通知或预设原生 ID 与摄入记录精确匹配后绑定）。返回携带 terminal_id。 */
@@ -223,6 +225,10 @@ export const api = {
       runtime: runtime ?? null,
       cwd: cwd ?? null,
       initialMessage: initialMessage ?? null,
+    }),
+  launchExternalNew: (agent: AgentTool, cwd?: string, initialMessage?: string, runtime?: AgentRuntimeOverrides) =>
+    invoke<LaunchResult>("launch_external_new", {
+      agent, runtime: runtime ?? null, cwd: cwd ?? null, initialMessage: initialMessage ?? null,
     }),
   /** 保留的内嵌终端（含已退出，新→旧）：侧边栏读这里；手动关闭才移除。 */
   terminalList: () =>

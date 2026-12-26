@@ -1,4 +1,4 @@
-//! Keep both Codex processes under the original sandbox and process group.
+//! Keep both Codex processes in the same process group.
 //! The private CLI server gets the same hook, trust and MCP configuration as
 //! the foreground CLI. No shared daemon, shell interpolation or TCP listener.
 use super::*;
@@ -36,7 +36,6 @@ done
 pub(super) fn launch_args(
     cmd: &AgentToolCommand,
     state: &NativeState,
-    profile: &mut String,
     exe: &Path,
 ) -> Result<Vec<OsString>> {
     let mut server = state
@@ -93,8 +92,7 @@ pub(super) fn launch_args(
     let link = state.base.join("tmp/events.sock");
     let socket = endpoint(&link);
     let dir = socket.parent().unwrap();
-    // CLI resolves its long socket name to a per-user hash. Permit just
-    // this launch's two nodes, never the user's normal control socket.
+    // Codex maps long socket names to a per-user directory.
     if !dir.exists() {
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
@@ -103,14 +101,6 @@ pub(super) fn launch_args(
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(other("Codex 本地事件服务的套接字目录不安全，已停止启动。"));
     }
-    rule(profile, "allow file-read-metadata", "literal", dir)?;
-    for path in [&socket, &socket.with_extension("lock")] {
-        rule(profile, "allow file-read* file-write*", "literal", path)?;
-    }
-    profile.push_str(&format!(
-        "(allow network-outbound (remote unix-socket (literal {})))\n",
-        serde_json::to_string(&socket)?
-    ));
     // Keep user data as positional arguments, including strings beginning
     // with '-' and multiline prompts. Only a numeric count enters the script.
     let positional = (1..=server.len())

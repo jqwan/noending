@@ -234,19 +234,6 @@ impl Request<'_> {
                     subject.ok_or_else(interrupted)?,
                 )?;
             }
-            "start_agent" => {
-                let target = member_id(subject)?;
-                access.require(
-                    access.active_agent
-                        && crate::agent::own_launch_target(
-                            self.db,
-                            self.home,
-                            self.session,
-                            target,
-                        )?
-                        .is_some(),
-                )?;
-            }
             "peer_send" | "peer_reply" => {
                 if matches!(stored, Some(Err(_))) {
                     return Ok(stored);
@@ -431,15 +418,22 @@ pub(crate) fn execute_launch(
     id: &str,
     session: &str,
     command: &[u8],
-    member: Option<uuid::Uuid>,
     run: impl FnOnce() -> CliResult<Value>,
 ) -> CliResult<Value> {
     let payload: Value = serde_json::from_slice(command)?;
     let control = &payload["command"];
-    let member = member.map(|m| m.to_string());
+    let directory = if control["action"] == "start" {
+        let mut fields = control.clone();
+        fields.as_object_mut().unwrap().remove("action");
+        let start: crate::session_control::StartSession = serde_json::from_value(fields)?;
+        Some(crate::session_control::resolve_start_directory(
+            db, home, session, &start,
+        )?)
+    } else {
+        None
+    };
     let (operation, subject) = match control["action"].as_str() {
-        Some("start_agent") => ("start_agent", member.as_deref()),
-        Some("start") => ("start", control["cwd"].as_str()),
+        Some("start") => ("start", directory.as_deref()),
         Some("resume") => ("resume", control["session"].as_str()),
         _ => return Err(interrupted()),
     };
@@ -452,18 +446,12 @@ pub(crate) fn execute_launch(
     .execute(operation, &Sha256::digest(command), subject, run)
 }
 
-fn member_id(subject: Option<&str>) -> CliResult<uuid::Uuid> {
-    subject
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| CliError::new("not_found", "没有匹配的分身启动记录"))
-}
-
-pub(crate) fn member_launch(
+pub(crate) fn session_launch(
     db: &Db,
     home: &NoEndingHome,
     id: &str,
     session: &str,
-) -> CliResult<(uuid::Uuid, Option<CliResult<Value>>)> {
+) -> CliResult<Option<CliResult<Value>>> {
     let request = Request {
         db,
         home,
@@ -471,10 +459,8 @@ pub(crate) fn member_launch(
         session,
     };
     let record = request.record()?;
-    let member = member_id(if record.operation == "start_agent" {
-        record.subject.as_deref()
-    } else {
-        None
-    })?;
-    Ok((member, request.replay(record)?))
+    if record.operation != "start" {
+        return Err(CliError::new("not_found", "没有匹配的会话启动记录"));
+    }
+    request.replay(record)
 }

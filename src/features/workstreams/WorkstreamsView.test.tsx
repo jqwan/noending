@@ -76,11 +76,18 @@ it("keeps card and list views available in both archive scopes", async () => {
 });
 
 it("shows and filters every related project in both board views", () => {
-  const multiple = { ...card("跨项目任务"), projects: [{ id: "p-a", name: "项目甲" }, { id: "p-b", name: "项目乙" }] };
+  const multiple = { ...card("跨项目任务"), projects: [{ id: "p-a", name: "项目甲", is_agent: true }, { id: "p-b", name: "项目乙" }] };
   state.cards = [multiple, card("无项目任务")];
   render(<WorkstreamsView navigate={() => {}} actionSeq={0} />);
+  expect(screen.getAllByRole("article")).toHaveLength(2);
   const projectFilter = screen.getByRole("button", { name: "筛选" });
   fireEvent.click(projectFilter);
+  const agent = screen.getByRole("menuitemcheckbox", { name: "项目甲" });
+  fireEvent.click(agent);
+  screen.getByRole("button", { name: "跨项目任务" });
+  expect(screen.queryByText("无项目任务")).toBeNull();
+  fireEvent.click(agent);
+  expect(screen.getAllByRole("article")).toHaveLength(2);
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "项目乙" }));
   screen.getByRole("button", { name: "跨项目任务" });
   expect(screen.queryByRole("button", { name: "新建会话" })).toBeNull();
@@ -191,12 +198,14 @@ it("keeps linked owners distinct when the same session ID has blocked tasks on b
   state.cards = [{ ...card("本机任务"), ...shared }];
   const peer = createMobileApi(<T,>(path: string) => Promise.resolve((path === "/status"
     ? { authorized: true, device_id: "peer" }
-    : path === "/tasks" ? [{ ...shared, id: "t", title: "互联任务", description: "" }] : []) as T), origin);
+    : path === "/projects" ? [{ id: "p", name: "代码" }, { id: "a", name: "设计", is_agent: true }]
+    : path === "/tasks" ? [{ ...shared, id: "t", title: "互联任务", description: "", agent_project_name: "设计", project_ids: ["p", "a"] }] : []) as T), origin);
   const navigate = vi.fn();
   render(<LinkedProvider sources={[{ name: "工作站", origin, api: peer, memory: createMemory() }]}>
     <WorkstreamsView navigate={navigate} actionSeq={0} />
   </LinkedProvider>);
   await screen.findByText("互联任务");
+  await screen.findByTitle("代码、设计");
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "受阻" }));
   screen.getByText("显示 2 / 共 2 项");
@@ -204,6 +213,7 @@ it("keeps linked owners distinct when the same session ID has blocked tasks on b
   screen.getByText("显示 1 / 共 2 项");
   expect(screen.queryByText("本机任务")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+  screen.getByRole("button", { name: /互联任务.*代码.*设计/ });
   fireEvent.click(within(screen.getByRole("article")).getByRole("img", { name: "来自 工作站" }));
   expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "task", id: "t", title: "互联任务" } });
 });

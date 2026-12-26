@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 #[ignore = "requires NE_TEST_NODE pointing to an installed Node executable"]
-fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
+fn node_entry_in_migrated_archive_uses_normal_user_access() {
     use crate::{agent, workspace::wiring::WorkspaceLayer};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -30,7 +30,7 @@ fn node_entry_in_own_migrated_archive_resolves_without_granting_vault_access() {
         .join("AGENTS.md");
     assert!(peer.is_file() && home.db_path.is_file());
     fs::write(home.remote_dir.join("devices.json"), b"{}").unwrap();
-    let scope = FileScope::resolve(&db, &home, &own, None, true).unwrap();
+    let scope = LaunchScope::resolve(&db, &home, &own, None, true).unwrap();
     assert_eq!(scope.agent, Some(id));
     assert_eq!(scope.cwd, own);
     assert!(!home.root.join("agents").is_symlink());
@@ -50,15 +50,8 @@ assert.equal(fs.realpathSync('.'), __dirname);
 assert.equal(fs.lstatSync(require("node:path").dirname(__dirname)).isDirectory(), true);
 fs.writeFileSync('self.txt', 'ok');
 assert.equal(fs.readFileSync('self.txt', 'utf8'), 'ok');
-const denied = action => assert.throws(action, err => ['EPERM', 'EACCES'].includes(err.code));
-denied(() => fs.readdirSync(require("node:path").dirname(__dirname)));
-denied(() => fs.lstatSync(vault));
-denied(() => fs.readdirSync(vault));
-denied(() => fs.writeFileSync(vault + '/new', 'blocked'));
 for (const file of [vault + '/remote/devices.json', db, peer]) {
-  denied(() => fs.lstatSync(file));
-  denied(() => fs.readFileSync(file));
-  denied(() => fs.openSync(file, 'r+'));
+  assert.equal(fs.statSync(file).isFile(), true);
 }
 console.log('own archive resolved');
 "#;
@@ -75,14 +68,7 @@ console.log('own archive resolved');
         crate::terminal::identity::prepare_isolated(&cmd, AgentTool::Pi, &terminal, state.home())
             .unwrap()
             .unwrap();
-    let prepared = Prepared::with_resources(
-        &identity.command,
-        &scope,
-        &state,
-        Some(identity.bridge.resource_dir()),
-        &[],
-    )
-    .unwrap();
+    let prepared = Prepared::for_cli(&identity.command, &scope, &state, true).unwrap();
     let output = execute(prepared, &own);
     assert!(
         output.status.success(),
@@ -120,14 +106,11 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             executable_path: std::env::var("NE_TEST_PI").unwrap(),
             version: None,
         };
-        let mut scope = FileScope {
+        let mut scope = LaunchScope {
             project: "fixture".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::from([home.root.join("vault")]),
-            archive_root: Some(home.root.join("agents")),
-            own_archives: BTreeSet::new(),
         };
 
         let id = crate::storage::new_id();
@@ -159,7 +142,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 .unwrap();
                 project = home.root.join("agents").join(owner.to_string());
                 path_id = Some(crate::workspace::path_identity(project.to_str().unwrap()));
-                scope = FileScope::resolve(&db, &home, &project, None, true).unwrap();
+                scope = LaunchScope::resolve(&db, &home, &project, None, true).unwrap();
                 fs::File::create_new(state.base.join(ACTIVE_FILE)).unwrap();
                 if !interrupted {
                     original = state.tool_home.join("sessions").join(format!("{id}.jsonl"));
@@ -173,7 +156,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             ];
             fs::write(&original, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
             if relocate && !interrupted {
-                let mut identity = RestrictedIdentity::new(&state, &scope, None);
+                let mut identity = LaunchIdentity::new(&state, &scope, None);
                 let event = crate::terminal::identity::NativeIdentityEvent {
                     native_id: id.clone(),
                     cwd: project.to_str().map(str::to_owned),
@@ -241,7 +224,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
                 }
                 project = PathBuf::from(session.cwd.unwrap());
                 original = PathBuf::from(session.source_path);
-                scope = FileScope::resolve(&db, &home, &project, Some(&stored), true).unwrap();
+                scope = LaunchScope::resolve(&db, &home, &project, Some(&stored), true).unwrap();
                 assert!(scope.agent.is_some());
                 state = stage_at(
                     home.root
@@ -335,14 +318,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
             let auth_check = execute(prepared, &project);
             assert!(auth_check.status.success(), "{auth_check:?}");
         }
-        let mut prepared = Prepared::with_resources(
-            &identity.command,
-            &scope,
-            &state,
-            Some(identity.bridge.resource_dir()),
-            &[],
-        )
-        .unwrap();
+        let mut prepared = Prepared::for_cli(&identity.command, &scope, &state, true).unwrap();
         prepared.command.env(
             crate::session_control::TERMINAL_RPC_SOCKET_ENV,
             host.socket(),
@@ -418,7 +394,7 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let event = received.recv_timeout(Duration::from_secs(6)).unwrap();
         assert_eq!(event.native_id, id);
         assert_eq!(event.source_path.as_deref(), source.to_str());
-        let mut admission = RestrictedIdentity::new(&state, &scope, existing_session.as_deref());
+        let mut admission = LaunchIdentity::new(&state, &scope, existing_session.as_deref());
         assert!(admission
             .admit(&db, AgentTool::Pi, Some(&id), &event)
             .unwrap());
@@ -481,19 +457,16 @@ fn switching_pi_conversations_retires_the_previous_terminal_credential() {
     let id = crate::storage::new_id();
     let terminal = identity_terminal(&registry, AgentTool::Pi, Some(&id), Some("session"));
     let state = state_under(&base, AgentTool::Pi);
-    let scope = FileScope {
+    let scope = LaunchScope {
         project: "fixture".into(),
         agent: None,
         cwd: base.clone(),
         cwd_identity: (0, 0),
-        excluded: BTreeSet::new(),
-        archive_root: None,
-        own_archives: BTreeSet::new(),
     };
     let token = {
         let records = registry.records.lock().unwrap();
         let mut record = records.get(&terminal).unwrap().lock().unwrap();
-        record.restricted_identity = Some(RestrictedIdentity::new(&state, &scope, Some("session")));
+        record.launch_identity = Some(LaunchIdentity::new(&state, &scope, Some("session")));
         record.session_access.clone()
     };
     assert!(registry.verify_session_access(&terminal, &token).is_ok());

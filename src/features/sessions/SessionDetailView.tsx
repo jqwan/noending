@@ -1,3 +1,4 @@
+import { useSessionTerminals } from "./useSessionTerminals";
 import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import SessionSchedules from "../schedules/SessionSchedules";
 import { capsOf } from "./sessionFormats";
@@ -39,6 +40,7 @@ export default function SessionDetailView({
   navigate: (r: Route) => void;
 }) {
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
+  const { terminals } = useSessionTerminals();
   const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
   const [failed, setFailed] = useState(false);
   const showSkeleton = useLoadingDelay(!detail && !failed);
@@ -143,7 +145,8 @@ export default function SessionDetailView({
           <>
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             <SessionHeaderActions key={`actions:${sessionId}`}
-              sessionId={sessionId}
+              sessionId={sessionId} projectId={sessionFilesProjectId(detail)} navigate={navigate}
+              live={terminals.some(t => t.live && t.session_id === sessionId)}
               agent={session.agent}
               sourceKind={session.source_kind}
               title={title}

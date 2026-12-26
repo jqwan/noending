@@ -85,7 +85,7 @@ pub(super) fn hook_event(
     let transcript = Path::new(value.get("transcriptPath")?.as_str()?);
     // macOS can link a private config home to the native store. On Windows
     // the host has already pinned and checked the physical store before
-    // launch. The restricted hook cannot canonicalize it (access denied).
+    // launch. Preserve its Win32 path spelling when matching hook events.
     #[cfg(not(windows))]
     let physical = store_root.canonicalize().ok()?;
     #[cfg(windows)]
@@ -343,33 +343,12 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[cfg_attr(
-        all(windows, feature = "embedded-tests"),
-        ignore = "unrestricted token"
-    )]
-    fn restricted_hook_recognizes_only_the_pinned_cli_root() {
-        use crate::terminal::windows_token::{Job, Marker};
+    fn hook_recognizes_only_the_pinned_cli_root() {
         let store = Store::new();
-        let child = Job::start(
-            &Marker::from_id(uuid::Uuid::new_v4()).unwrap(),
-            &std::env::current_exe().unwrap(),
-            "--exact terminal::identity::antigravity::tests::restricted_hook_probe --ignored",
-            &store.0,
-        )
-        .unwrap();
-        assert_eq!(child.wait().unwrap(), 0);
-        assert_eq!(std::fs::read(store.0.join("verified")).unwrap(), b"ok");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "launched under the terminal token by restricted_hook_recognizes_only_the_pinned_cli_root"]
-    fn restricted_hook_probe() {
-        let store = std::env::current_dir().unwrap();
-        assert!(hook_event(input(&store, ROOT_A), "Stop", &store).is_some());
-        assert!(hook_event(input(&store, CHILD), "Stop", &store).is_none());
-        assert!(hook_event(input(&store.join("ide"), ROOT_A), "Stop", &store).is_none());
-        std::fs::write(store.join("verified"), b"ok").unwrap();
+        let root = &store.0;
+        assert!(hook_event(input(root, ROOT_A), "Stop", root).is_some());
+        assert!(hook_event(input(root, CHILD), "Stop", root).is_none());
+        assert!(hook_event(input(&root.join("ide"), ROOT_A), "Stop", root).is_none());
     }
 
     #[cfg(target_os = "macos")]

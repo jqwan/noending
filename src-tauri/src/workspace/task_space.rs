@@ -12,7 +12,6 @@ mod assignments;
 mod hints;
 mod mutations;
 mod projection;
-pub(crate) use crate::storage::workstream_projects::agent_project_for_task;
 pub(crate) use projection::{card, overview, shared_conn, Card};
 #[cfg(test)]
 mod tests;
@@ -62,12 +61,19 @@ pub(crate) fn unbound_session(c: &Connection, s: &str) -> Result<bool> {
 }
 
 pub(crate) fn can_read_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
-    let visible: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?1 AND (NOT ?2 OR lead_session_id=?3))",
-        params![id, unbound_session(c, s)?, s],
-        |r| r.get(0),
-    )?;
-    Ok(visible && valid_lead(c, id, s)?)
+    Ok(valid_lead(c, s)?
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?)
+}
+
+fn session_project(c: &Connection, session: &str) -> Result<Option<String>> {
+    match ordinary_project(c, session)? {
+        Some(project) => Ok(Some(project)),
+        None => agent_project_for_session(c, session),
+    }
 }
 
 // An ordinary lead is a specific live session, never an agent with a missing identity.
@@ -98,28 +104,16 @@ pub(crate) fn session_enabled(c: &Connection, s: &str) -> Result<bool> {
     }
 }
 
-/// Eligibility is shared by assignment, handoff and the desktop picker.
-pub(crate) fn valid_lead(c: &Connection, task: &str, lead: &str) -> Result<bool> {
-    if !session_enabled(c, lead)? {
-        return Ok(false);
-    }
-    if let Some(internal) = agent_project_for_task(c, task)? {
-        return Ok(agent_project_for_session(c, lead)?.as_ref() == Some(&internal));
-    }
-    if let Some(project) = ordinary_project(c, lead)? {
-        return Ok(c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workstream_projects WHERE workstream_id=? AND project_id=?)",
-            params![task, project],
-            |r| r.get(0),
-        )?);
-    }
-    Ok(unbound_session(c, lead)? || agent_project_for_session(c, lead)?.is_some())
+/// Task membership controls discovery and automatic dispatch, not who can lead.
+fn valid_lead(c: &Connection, lead: &str) -> Result<bool> {
+    Ok(session_enabled(c, lead)?
+        && (unbound_session(c, lead)? || session_project(c, lead)?.is_some()))
 }
 
 pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<bool> {
     let current: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=? AND lead_session_id=? AND visibility='normal')",
         params![id,s], |r| r.get(0))?;
-    Ok(current && valid_lead(c, id, s)?)
+    Ok(current && valid_lead(c, s)?)
 }
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let mut result = projection::read(db, session, name, args)?;
@@ -173,11 +167,7 @@ pub(crate) fn write(
         if let Some(body) = body {
             let task = task.ok_or_else(denied)?;
             if let Some(s) = session {
-                if !can_read_task_conn(&tx, s, &task)?
-                    && !(name == "task_transfer"
-                        && session_enabled(&tx, s)?
-                        && agent_project_for_task(&tx, &task)?.is_none())
-                {
+                if !can_read_task_conn(&tx, s, &task)? {
                     return Err(denied());
                 }
             }

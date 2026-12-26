@@ -1,4 +1,3 @@
-import PageActionMenu from "../../components/PageActionMenu";
 import { PopupMenuItem } from "../../components/PopupMenu";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { invalidateTargets } from "../../app/removedTargets";
@@ -14,7 +13,7 @@ import SessionSubpageTabs from "./SessionSubpageTabs";
 import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
 import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
 import { useMailbox, isTerminalReply } from "./useMailbox";
-import { DesktopContinueButton } from "./SessionHeaderActions";
+import { DesktopContinueButton, SessionActionMenu } from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
 import TerminalManagementControl from "./TerminalManagementControl";
 import { openSessionTerminal, useToolStatus } from "./continueDesktop";
@@ -469,7 +468,10 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
               aria-busy={operation === "continue"} disabled={busy || !!recoveryUnavailable} onClick={() => void recoverTerminal("continue")}>
               <Icon name={operation === null ? "play" : "refresh"} />
             </button>}
-            <PageActionMenu busy={operation === "restart"}>
+            <SessionActionMenu busy={busy || state.kind !== "ready"} session={boundSessionId && headerAgent && meta ? {
+              sessionId: boundSessionId, agent: headerAgent, sourceKind: meta.sourceKind, archived: meta.archived,
+              projectId: meta.projectId, navigate, live: !exited,
+            } : undefined}>
               {boundSessionId && headerAgent && <DesktopContinueButton menu toolStatus={toolStatus} sessionId={boundSessionId} agent={headerAgent}
                 sourceKind={meta?.sourceKind} archived={meta?.archived ?? false} />}
               {!exited && <PopupMenuItem role="menuitem" title={recoveryUnavailable ?? recoveryLabel}
@@ -479,7 +481,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
               <PopupMenuItem role="menuitem" disabled={busy || state.kind === "loading"} onClick={() => void closeTerminal()}>
                 <Icon name="close" />{exited ? "移除终端" : "关闭终端"}
               </PopupMenuItem>
-            </PageActionMenu>
+            </SessionActionMenu>
           </>
         }
       />

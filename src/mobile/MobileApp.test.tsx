@@ -430,7 +430,7 @@ it.each([false, true, undefined])("flags a superseded delivery before opening th
 it("combines task search with attention filters and matches the lead", async () => {
   const { api } = mock();
   vi.mocked(api.tasks).mockResolvedValue([
-    { id: "one", title: "检查布局", description: "跨端验证", lead_session_id: "s", owner_name: "Mora · s" },
+    { id: "one", title: "检查布局", description: "跨端验证", project_ids: ["a", "p"], agent_project_name: "设计", lead_session_id: "s", owner_name: "Mora · s" },
     { id: "two", title: "检查同步", description: "同步验证", counts: { total: 1, completed: 0, blocked: 1, review: 0 } },
   ]);
   render(<MobileApp api={api} />);
@@ -439,6 +439,7 @@ it("combines task search with attention filters and matches the lead", async () 
   await screen.findByText("检查同步");
   fireEvent.change(search, { target: { value:"mora" } });
   screen.getByText("检查布局");
+  screen.getByText("2 个项目");
   expect(screen.queryByText("检查同步")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"需关注"}));
   screen.getByText("没有符合条件的任务");

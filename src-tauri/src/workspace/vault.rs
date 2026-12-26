@@ -223,7 +223,6 @@ mod tests {
         }
     }
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn direct_layout_and_retirement_keep_the_same_storage_and_grants() {
         let temp = tempfile::tempdir().unwrap();
         let h = home(temp.path());
@@ -291,7 +290,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn cleanup_retries_partial_removal_and_keeps_custom_files() {
         let temp = tempfile::tempdir().unwrap();
         let h = home(temp.path());
@@ -313,7 +311,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn cleanup_rejects_a_foreign_link_before_unlinking_anything() {
         let root = tempfile::tempdir().unwrap();
         let h = home(root.path());
@@ -356,7 +353,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn never_follow_redirected_vault() {
         let dst = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();

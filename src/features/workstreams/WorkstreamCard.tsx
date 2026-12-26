@@ -6,7 +6,7 @@ import { taskDate } from "../../taskDate";
 import Icon from "../../components/Icon";
 import { timeAgo } from "../../components/common";
 import type { Route } from "../../app/routes";
-import type { WorkstreamCardData } from "../../types";
+import type { WorkstreamCardData, WorkstreamProject } from "../../types";
 import type { Task } from "../../mobile/contracts";
 import { DeviceMark } from "../workspaces/linked";
 import "./workstreams.css";
@@ -34,34 +34,36 @@ export function TaskStats({ card, compact }: { card: BoardTask; compact?: boolea
   </>;
 }
 
-function Projects({ card, list }: { card: BoardTask; list: boolean }) {
-  const projects = "projects" in card ? card.projects : undefined;
-  const agent = "projects" in card ? projects?.find(p => p.is_agent)?.name : card.agent_project_name;
+function Projects({ card, list, projects }: { card: BoardTask; list: boolean; projects?: WorkstreamProject[] }) {
+  const count = "projects" in card ? card.projects.length : card.project_ids?.length;
+  if (!count) return null;
+  const agent = count === 1 && (projects?.[0]?.is_agent ? projects[0].name
+    : "agent_project_name" in card && card.agent_project_name);
   if (agent) return <span className="task-project" title={"智能体项目 · " + agent}>
     <Icon name="spark" /><span className="truncate">{agent}</span>
   </span>;
-  const count = "projects" in card ? card.projects.length : card.project_ids?.length;
-  if (!count) return null;
-  if (!list || !projects) return <span className="task-project" title={projects?.map(p => projectLabel(p).label).join("、")}>
+  if (!list || projects?.length !== count) return <span className="task-project" title={projects?.map(p => projectLabel(p).label).join("、")}>
     <Icon name="project" />{count} 个项目
   </span>;
   return <>{projects.map(p => {
     const { name, workspace, label } = projectLabel(p);
     return <span key={p.id} title={label} className="task-project">
-      {workspace ? <DeviceMark name={workspace} /> : <Icon name="project" />}
+      {workspace ? <DeviceMark name={workspace} /> : <Icon name={p.is_agent ? "spark" : "project"} />}
       <span className="truncate">{name}</span>
     </span>;
   })}</>;
 }
 
 // Local and linked tasks share the same layout. Only the local caller supplies actions.
-export function TaskBoardEntry({ card, mode, open, source, actions }: {
+export function TaskBoardEntry({ card, mode, open, source, actions, taskProjects }: {
+  taskProjects?: WorkstreamProject[];
   card: BoardTask;
   mode: "compact" | "full" | "list";
   open: () => void;
   source?: ReactNode;
   actions?: ReactNode;
 }) {
+  const projects = "projects" in card ? card.projects : taskProjects;
   const body = card.conclusion || card.description;
   const flags = attention(card.counts);
   const archived = "visibility" in card && card.visibility === "archived";
@@ -80,7 +82,7 @@ export function TaskBoardEntry({ card, mode, open, source, actions }: {
       {body && <span className="task-list-summary" title={body}>{body}</span>}
       <span className="task-list-meta">
         <TaskStats card={card} />
-        <Projects card={card} list />
+        <Projects card={card} projects={projects} list />
       </span>
       <span className="task-entry-progress">{progress}{time}</span>
     </button>
@@ -103,7 +105,7 @@ export function TaskBoardEntry({ card, mode, open, source, actions }: {
       {body && <p className="ws-card-desc" title={body}>{body}</p>}
       <div className="board-list-meta">
         <TaskStats card={card} compact />
-        <Projects card={card} list={false} />
+        <Projects card={card} projects={projects} list={false} />
         {card.due_at && !archived && <Due date={card.due_at} />}
       </div>
       {progress}

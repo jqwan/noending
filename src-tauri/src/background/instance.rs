@@ -533,7 +533,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn redirected_or_linked_transition_file_never_authorizes_a_switch() {
         let temp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(temp.path().to_str().unwrap(), None).unwrap();

@@ -396,8 +396,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Windows desktop terminal with directory junction and hard link support"]
-    fn windows_terminal_integration_claude_keeps_preferences_private_and_history_native() {
+    fn claude_keeps_preferences_private_and_history_native() {
         let t = physical_tempdir();
         let r = roots(t.path());
         let db = crate::storage::Db::open(&r.home.join("test.sqlite")).unwrap();

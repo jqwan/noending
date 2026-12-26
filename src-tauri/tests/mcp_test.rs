@@ -76,7 +76,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
     let program = std::env::var_os("NOENDING_TEST_V1_NE").unwrap();
     let f = Fixture::new();
     let host = f.manager();
-    let mut command = support::restricted_session_command(&f.home, &host, program, "manager");
+    let mut command = support::terminal_rpc_command(&f.home, &host, program, "manager");
     command.args(["--home", f.home.root.to_str().unwrap(), "mcp", "serve"]);
     // The published v1 binary supplies its own initialization text.
     let (mut client, initialized) = Client::connect(command);
@@ -103,7 +103,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
     );
     let schema = client.ok("workspace_tools", json!({"name":"task_create"}));
     assert_eq!(schema["tool"]["via"], "workspace_write");
-    let args = json!({"name":"task_create","arguments":{"title":"首次投递","description":"","project_ids":[]},"request_id":"legacy-request"});
+    let args = json!({"name":"task_create","arguments":{"title":"首次投递","description":""},"request_id":"legacy-request"});
     let task = client.ok("workspace_write", args.clone());
     assert!(task["task_id"].is_string());
     let refreshed = client.ok("workspace_tools", json!({}));
@@ -130,8 +130,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
-fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
+fn embedded_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let program = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_ne"));
     let fixture = Fixture::new();
     let db = Db::open(&fixture.home.db_path).unwrap();
@@ -144,8 +143,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
         .unwrap();
     let host = support::session_desktop(&fixture.home, &["manager", "reply"]);
     let command = |session| {
-        let mut command =
-            support::restricted_session_command(&fixture.home, &host, program, session);
+        let mut command = support::terminal_rpc_command(&fixture.home, &host, program, session);
         command.args([
             "--home",
             fixture.home.root.to_str().unwrap(),
@@ -255,8 +253,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     {
         let deferred = additional["tools"].as_array().unwrap();
         for name in [
-            "agent_get",
-            "agent_list",
+            "session_start_status",
             "freshness",
             "object_list",
             "object_get",
@@ -360,7 +357,7 @@ fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     );
     let task = manager.ok(
         "workspace_write",
-        json!({"name":"task_create","arguments":{"title":"代理任务","description":"","project_ids":[]}}),
+        json!({"name":"task_create","arguments":{"title":"代理任务","description":""}}),
     );
     let pending = manager.begin(
         "tools/call",
@@ -690,11 +687,11 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
     let _host=DesktopHost::start(&f.home,move|command,sender_terminal|match command {
         ControlCommand::List{session}=>Ok(json!({"items":[],"session":session})),
         ControlCommand::VerifyAgentSession{access} if sender_terminal.as_deref()==Some("caller-terminal") && access=="test-access-caller-terminal" => Ok(json!({"session_id":"sender","identity_revision":0,"agent_id":null})),
-        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyAgentProfile{..}|ControlCommand::VerifyTerminalIdentity{..}
-        |ControlCommand::AgentSessionStatus{..}|ControlCommand::StartAgent(_)|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
+        ControlCommand::VerifyAgentSession{..}|ControlCommand::VerifyTerminalIdentity{..}
+        |ControlCommand::SessionStartStatus{..}|ControlCommand::Handoff{..}|ControlCommand::Service{..}|ControlCommand::RegisterCodexLaunch{..}|ControlCommand::CallExternalSession{..}=>unreachable!(),
         ControlCommand::UpgradeInstall{verified_session,package}=>Ok(json!({"owner":verified_session,"terminal":sender_terminal,"package":package,"run":noending_lib::storage::new_id()})),
         ControlCommand::Schedule{verified_session,operation}=>Ok(json!({"owner":verified_session,"operation":operation,"run":noending_lib::storage::new_id()})),
-        ControlCommand::Resume{session}=>Ok(json!({"session":session,"terminal_id":noending_lib::storage::new_id()})),
+        ControlCommand::Resume{session,target}=>Ok(json!({"session":session,"target":target,"terminal_id":noending_lib::storage::new_id()})),
         ControlCommand::Start(p)=>Ok(json!({"terminal_id":noending_lib::storage::new_id(),"options":p,"caller_terminal":sender_terminal})),
         ControlCommand::Identity{claimed}=>if claimed.as_deref().is_none_or(|id|id=="sender") {
             Ok(json!({"session_id":"sender"}))
@@ -770,6 +767,10 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
         assert_eq!(message["minLength"], 1);
         assert!(message["pattern"].is_string());
     };
+    client.ok(
+        "task_create",
+        json!({"title":"Launch","description":"","project_ids":[own.project_id]}),
+    );
     let cwd = f.root.to_str().unwrap();
     let arguments = json!({
         "cwd": cwd,
@@ -802,22 +803,23 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
     let profile = support::session_agent(&db, "sender");
     let archive = noending_lib::agent::directory(&f.home).join(&profile);
     assert!(!archive.join("IDENTITY.md").exists());
-    let health = |client: &mut Client| client.ok("agent_health", json!({"id":profile}));
-    assert_eq!(health(&mut client)["missing"], json!([]));
-    std::fs::remove_file(archive.join("AGENTS.md")).unwrap();
-    assert_eq!(health(&mut client)["missing"], json!(["AGENTS.md"]));
-    let card = client.ok("agent_get", json!({"id":profile}));
-    assert_eq!(card["name"], "Test agent");
-    assert!(card["contacts"]
-        .as_array()
+    let project_id = db
+        .get_session("sender")
         .unwrap()
-        .iter()
-        .any(|c| c["session_id"] == "sender" && c.get("tasks").is_none()));
-    // Health and contact lookups are read-only. Simulate the next startup's file.
+        .unwrap()
+        .project_id
+        .unwrap();
+    let project =
+        |client: &mut Client| client.ok("object_get", json!({"kind":"project","id":project_id}));
+    let info = project(&mut client);
+    assert_eq!(info["is_agent"], true);
+    assert_eq!(info["agent"]["id"], profile);
+    assert!(info["agent"]["warning"].is_null());
+    std::fs::remove_file(archive.join("AGENTS.md")).unwrap();
+    assert!(project(&mut client)["agent"]["warning"].is_string());
     assert!(!archive.join("AGENTS.md").exists());
     std::fs::write(archive.join("AGENTS.md"), "").unwrap();
-    assert_eq!(health(&mut client)["missing"], json!([]));
-    assert!(!archive.join("IDENTITY.md").exists());
+    assert!(project(&mut client)["agent"]["warning"].is_null());
     let cwd = archive.to_str().unwrap();
     let own_session = db
         .upsert_logical_session_unchecked(
@@ -832,22 +834,31 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
         )
         .unwrap()
         .0;
-    let perms = client.ok("session_permissions", json!({}));
-    assert_eq!(perms["agent_session_start"], true);
-
-    assert_eq!(perms["own_session_resume"], true);
-    let prompt = "继续我的工作";
-    let args = json!({
-        "agent_id":profile,"tool":"codex","message":prompt,"request_id":"own-start"
-    });
-    check_prompt(&mut client, "agent_session_start", &args);
-    let self_start = client.ok("agent_session_start", args);
-    assert_eq!(self_start["options"]["message"], prompt);
+    let perms = client.ok("session_permissions", json!({"project":project_id}));
+    assert_eq!(perms["project"]["can_launch"], true);
+    let args = json!({"project_id":project_id,"tool":"codex","message":"继续我的工作","target":"terminal","request_id":"own-start"});
+    let started = client.ok("session_start", args);
+    assert_eq!(started["options"]["target"], "terminal");
+    assert_eq!(
+        std::path::Path::new(started["options"]["cwd"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        archive.canonicalize().unwrap()
+    );
+    assert_eq!(client.call("session_start",json!({"project_id":project_id,"cwd":cwd.to_owned()+"/missing","tool":"codex","message":"x"}))["ok"],false);
     let resumed = client.ok(
         "session_resume",
         json!({"id":own_session,"request_id":"own-resume"}),
     );
     assert_eq!(resumed["session"], own_session);
+    assert_eq!(resumed["target"], "embedded");
+    assert_eq!(
+        client.ok(
+            "session_resume",
+            json!({"id":own_session,"target":"desktop"})
+        )["target"],
+        "desktop"
+    );
     let reply = reconnected.call(
         "session_resume",
         json!({"id":own_session,"request_id":"own-resume"}),
@@ -1332,7 +1343,7 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
 }
 
 #[test]
-fn agent_directory_finds_active_recipients_with_a_verified_session() {
+fn project_directory_filters_agents_without_granting_history_access() {
     use noending_lib::{agent, workspace};
 
     let f = Fixture::new();
@@ -1376,21 +1387,14 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
         }
     }
 
-    let matches = json!([
-        {"id":first,"name":duplicate_name},
-        {"id":second,"name":duplicate_name}
-    ]);
     let mut public = f.start();
-    for (tool, args) in [
-        ("agent_list", json!({})),
-        ("agent_get", json!({"id":first})),
-        ("object_list", json!({"count_only":true,"kind":"project"})),
-    ] {
-        assert_eq!(
-            public.request("tools/call", json!({"name":tool,"arguments":args}))["error"]["code"],
-            -32602
-        );
-    }
+    assert_eq!(
+        public.request(
+            "tools/call",
+            json!({"name":"object_list","arguments":{"kind":"project"}})
+        )["error"]["code"],
+        -32602
+    );
     let session = db
         .upsert_logical_session_unchecked(
             AgentTool::Codex,
@@ -1406,29 +1410,45 @@ fn agent_directory_finds_active_recipients_with_a_verified_session() {
         .0;
     let _host = support::session_desktop(&f.home, &[&session]);
     let mut client = f.start_as(&session);
-    assert_eq!(
-        client.ok("agent_list", json!({})),
-        json!([
-            {"id":other,"name":"A 发布顾问"},
-            matches[0],
-            matches[1]
-        ])
+    let directory = client.ok("workspace_tools", json!({}));
+    assert!(directory["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| !t["name"].as_str().unwrap().starts_with("agent_")));
+    let agents = client.ok(
+        "object_list",
+        json!({"kind":"project","is_agent":true,"title":"交付"}),
     );
-    assert_eq!(client.ok("agent_list", json!({"name":" édit "})), matches);
+    assert_eq!(agents["items"].as_array().unwrap().len(), 2);
+    assert_eq!(agents["items"][0]["id"], "first");
+    assert_eq!(agents["items"][1]["id"], "second");
     assert_eq!(
-        client.ok("agent_list", json!({"name":"没有匹配"})),
+        client.ok(
+            "object_list",
+            json!({"kind":"project","is_agent":false,"count_only":true})
+        )["count"],
+        1
+    );
+    assert_eq!(
+        client.ok(
+            "object_list",
+            json!({"kind":"project","is_agent":true,"count_only":true})
+        )["count"],
+        3
+    );
+    assert_eq!(
+        client.ok("object_list", json!({"kind":"session","project":"first"}))["items"],
         json!([])
     );
-    let card = client.ok("agent_get", json!({"id":matches[0]["id"]}));
-    assert_eq!(card["id"], first);
-    assert_eq!(card["name"], duplicate_name);
-    assert!(card.get("intro").is_none());
-    assert!(card.get("revision").is_none());
-    assert_eq!(card["contacts"], json!([]));
-    client.finish();
-
-    let mut again = f.start_as(&session);
-    assert_eq!(again.ok("agent_list", json!({"name":"交付"})), matches);
+    assert!(client
+        .ok("object_get", json!({"kind":"project","id":"first"}))
+        .get("paths")
+        .is_none());
+    assert_eq!(
+        client.call("object_list", json!({"kind":"session","is_agent":true}))["ok"],
+        false
+    );
 }
 
 // This starts a real desktop service. Keep its binaries and all tool roots in
@@ -1674,10 +1694,7 @@ fn codex_metadata_without_a_trusted_launch_cannot_use_the_mailbox() {
     }
     for (tool, arguments) in [
         ("session_identity", json!({})),
-        (
-            "task_create",
-            json!({"title":"未核验","description":"","project_ids":[]}),
-        ),
+        ("task_create", json!({"title":"未核验","description":""})),
         ("mailbox_list", json!({"session":session})),
         ("mailbox_send", json!({"to":session,"message":"untrusted"})),
     ] {
@@ -2049,11 +2066,11 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
         )["error"]["code"],
         "invalid_arguments"
     );
-    assert_eq!(next.ok("task_list", json!({}))["items"], json!([]));
+    assert_eq!(next.ok("task_list", json!({}))["items"][0]["id"], id);
 
     assert_eq!(
         next.ok("session_permissions", task.clone())["task"]["read"],
-        false
+        true
     );
     let transfer = lead.ok("workspace_tools", json!({"name":"task_transfer"}));
     let schema = &transfer["tool"]["arguments_schema"]["properties"];
@@ -2085,14 +2102,17 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
         next.ok("task_list", json!({"mine":true}))["items"][0]["id"],
         id
     );
-    assert_eq!(lead.ok("task_list", json!({}))["items"], json!([]));
+    assert_eq!(
+        lead.ok("task_list", json!({}))["items"][0]["can_manage"],
+        false
+    );
     assert_eq!(
         lead.ok("session_permissions", project)["project"]["can_launch"],
         false
     );
     assert_eq!(
-        lead.call("request_get", json!({"id":"create-standalone"}))["error"]["code"],
-        "permission_denied"
+        lead.ok("request_get", json!({"id":"create-standalone"}))["response"]["data"]["task_id"],
+        id
     );
     let pull = |recipient: &mut Client, request: &str| {
         recipient.ok("inbox_receive", json!({"request_id":request}))["items"].clone()
@@ -2122,7 +2142,7 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     assert_eq!(letter["from"], "next");
     assert!(letter["body"].as_str().unwrap().contains("back to project"));
     assert_eq!(worker.ok("task_get", by_id)["can_manage"], true);
-    assert_eq!(next.ok("task_list", json!({}))["items"], json!([]));
+    assert_eq!(next.ok("task_list", json!({}))["items"][0]["id"], id);
     lead.finish();
     next.finish();
     worker.finish();
@@ -2141,9 +2161,6 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     }
     let host = support::session_desktop(&f.home, &["developer", "reviewer"]);
     let start = |session| {
-        if cfg!(all(windows, feature = "embedded-tests")) {
-            return f.start_as(session);
-        }
         let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
         support::session_credentials(&mut command, session);
         command.env(
@@ -2202,21 +2219,11 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     assert!(!hint.contains("mailbox_reply"));
     let details = || json!({"task_id":task["task_id"]});
     let report = |action: &str, key: &str| json!({"dispatch_id":round,"action":action,"message":"验证中","request_id":key});
-    // Volatile progress belongs to the host process. Desktop runs check the
-    // lead's view across two RPC clients. Standalone stdio has no shared host.
-    let progress_view = |lead: &mut Client, peer: &mut Client| {
-        let reader = if cfg!(all(windows, feature = "embedded-tests")) {
-            peer
-        } else {
-            lead
-        };
-        reader.ok("task_get", details())
-    };
     let progress = report("progress", "temp-progress");
     assert_eq!(lead.call("task_report", progress.clone())["ok"], false);
     peer.ok("task_report", progress.clone());
     assert_eq!(db.read().query_row("SELECT count(*) FROM cli_requests WHERE actor='reviewer' AND request_id='temp-progress'",[],|row|row.get::<_,i64>(0)).unwrap(),0);
-    assert!(progress_view(&mut lead, &mut peer)["items"]
+    assert!(lead.ok("task_get", details())["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2273,7 +2280,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         assert_eq!(e["error"]["details"]["status"], "review", "{e}");
         assert_eq!(e["error"]["details"]["next"], "mailbox_send");
     }
-    assert!(progress_view(&mut lead, &mut peer)["items"]
+    assert!(lead.ok("task_get", details())["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2299,7 +2306,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
 }
 
 #[test]
-fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
+fn project_unlink_changes_default_listing_but_grants_no_management_or_history() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     support::workspace_manager(&db, &f.home, "manager");
@@ -2432,13 +2439,24 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
         "task_update",
         json!({"task_id":task,"version":manager_task["version"],"project_ids":["remaining"]}),
     );
-    assert!(!visible(&mut worker, "task_get"));
-    for failure in [
-        worker.call("task_get", query),
-        worker.call("item_create", json!({"task_id":task,"title":"forged"})),
-    ] {
-        assert_eq!(failure["error"]["code"], "permission_denied", "{failure}");
-    }
+    assert!(visible(&mut worker, "task_get"));
+    assert_eq!(worker.ok("task_get", query)["can_manage"], false);
+    assert_eq!(
+        worker.call("item_create", json!({"task_id":task,"title":"forged"}))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        worker.ok("task_list", json!({"scope":"all"}))["items"][0]["id"],
+        task
+    );
+    assert_eq!(
+        worker.ok("task_list", json!({"project_id":"remaining"}))["items"][0]["id"],
+        task
+    );
+    assert_eq!(
+        worker.call("session_messages", json!({"id":"manager"}))["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(worker.ok("task_list", json!({}))["items"], json!([]));
     assert_eq!(
         manager.ok("task_get", json!({"task_id":task}))["items"]

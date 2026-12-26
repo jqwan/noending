@@ -2,13 +2,15 @@ import PageActionMenu from "../../components/PageActionMenu";
 import { PopupMenuItem } from "../../components/PopupMenu";
 import DialogActions from "../../components/DialogActions";
 import { useOperationState, refreshOperationStatus } from "../../hooks/useOperationState";
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import type { Route } from "../../app/routes";
+import WorkstreamFormModal from "../workstreams/WorkstreamFormModal";
 import { api } from "../../api";
 import { Modal } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import Icon from "../../components/Icon";
 import { capsOf } from "./sessionFormats";
-import { desktopContinueState, useDesktopOpen, useToolStatus } from "./continueDesktop";
+import { desktopContinueState, useDesktopOpen, useExternalResume, useToolStatus } from "./continueDesktop";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
 
 export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, cwdExists, toolStatus, menu, className = "btn ghost icon-button", label = "在桌面应用中继续" }: {
@@ -27,12 +29,45 @@ export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, 
     }}><Icon name="desktop" />{menu && label}</button>;
 }
 
-/** Record/detail actions. Terminal navigation lives in the shared titlebar switcher. */
-export default function SessionHeaderActions({ sessionId, agent, sourceKind, title, archived, cwdExists, onChanged, onPurge, onRestore }: {
-  sessionId: string; agent: AgentTool; sourceKind: string | undefined; title: string;
-  archived: boolean; cwdExists?: boolean; onChanged: () => void;
-  onPurge?: () => void; onRestore?: () => void;
+type SessionMenuProps = {
+  sessionId: string; agent: AgentTool; sourceKind?: string; archived: boolean; cwdExists?: boolean;
+  projectId?: string | null; live?: boolean; navigate?: (route: Route) => void;
+};
+
+export function SessionActionMenu({ session, busy, children }: {
+  session?: SessionMenuProps; busy: boolean; children: ReactNode;
 }) {
+  const [creatingFor, setCreatingFor] = useState<string>();
+  useEffect(() => { setCreatingFor(undefined); }, [session?.sessionId]);
+  const external = useExternalResume(session?.sessionId ?? "");
+  const unavailable = session?.archived ? "已归档的会话不能继续，请先取消归档"
+    : session?.live ? "请先关闭运行中的内嵌终端"
+    : session?.cwdExists === false ? "工作目录不存在，无法继续会话" : undefined;
+  return <>
+    <PageActionMenu busy={busy || external.busy}>
+      {session && capsOf(session.agent, session.sourceKind).terminal &&
+        <PopupMenuItem role="menuitem" title={unavailable} aria-busy={external.busy}
+          disabled={busy || external.busy || !!unavailable} onClick={() => void external.resume()}>
+          <Icon name="terminal" />在外部终端中继续
+        </PopupMenuItem>}
+      {session?.navigate && !session.archived &&
+        <PopupMenuItem role="menuitem" disabled={busy} onClick={() => setCreatingFor(session.sessionId)}>
+          <Icon name="tasks" />新建任务
+        </PopupMenuItem>}
+      {children}
+    </PageActionMenu>
+    {session && creatingFor === session.sessionId && <WorkstreamFormModal initialProjectId={session.projectId ?? undefined}
+      onClose={() => setCreatingFor(undefined)} onCreated={task => session.navigate?.({
+        view: "workstream", workstreamId: task.id, initialTitle: task.title,
+      })} />}
+  </>;
+}
+
+/** Record/detail actions. Terminal navigation lives in the shared titlebar switcher. */
+export default function SessionHeaderActions(props: SessionMenuProps & {
+  title: string; onChanged: () => void; onPurge?: () => void; onRestore?: () => void;
+}) {
+  const { sessionId, agent, sourceKind, title, archived, cwdExists, onChanged, onPurge, onRestore } = props;
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const toolStatus = useToolStatus(capsOf(agent, sourceKind).desktop);
@@ -70,7 +105,7 @@ export default function SessionHeaderActions({ sessionId, agent, sourceKind, tit
     }
   };
   return <>
-    <PageActionMenu busy={archiveBusy}>
+    <SessionActionMenu session={props} busy={archiveBusy}>
       <DesktopContinueButton menu toolStatus={toolStatus} sessionId={sessionId} agent={agent} sourceKind={sourceKind} archived={archived} cwdExists={cwdExists} />
       <PopupMenuItem role="menuitem" aria-label="增量同步" title={sync.error ? "无法读取同步状态" : syncStatus ?? "同步最新对话"}
         disabled={syncing || sync.busy || sync.checking} onClick={() => void handleSync()}>
@@ -83,7 +118,7 @@ export default function SessionHeaderActions({ sessionId, agent, sourceKind, tit
         <PopupMenuItem role="menuitem" disabled={archiveBusy} onClick={() => void handleRestore()}><Icon name="unarchive" />取消归档</PopupMenuItem>
         {onPurge && <PopupMenuItem role="menuitem" className="danger" disabled={archiveBusy} onClick={onPurge}><Icon name="trash" />永久删除</PopupMenuItem>}
       </>}
-    </PageActionMenu>
+    </SessionActionMenu>
     {confirmArchive && (
       <Modal title="归档" onClose={() => { if (!archiveBusy) setConfirmArchive(false); }}>
         <p style={{ margin: "0 0 10px", maxWidth: "72ch" }}>

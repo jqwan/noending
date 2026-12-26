@@ -261,7 +261,6 @@ mod tests {
             call.resolve_scoped(id, scope)
         };
         let manager = Scope {
-            agent: true,
             can_lead: true,
             manages: true,
             tasks: true,
@@ -460,19 +459,10 @@ mod tests {
             ..Default::default()
         };
         let manager = Scope {
-            agent: true,
             manages: true,
             ..ordinary
         };
-        for scope in [
-            Scope::default(),
-            ordinary,
-            Scope {
-                manages: true,
-                ..ordinary
-            },
-            manager,
-        ] {
+        for scope in [Scope::default(), ordinary, manager] {
             let Resolution::Catalog(index) = resolve("workspace_tools", json!({}), scope).unwrap()
             else {
                 panic!()
@@ -483,8 +473,8 @@ mod tests {
                 ("task_assign", scope.manages),
                 ("task_append", scope.manages),
                 ("task_transfer", scope.manages),
-                ("session_start", scope.agent || scope.manages),
-                ("agent_list", true),
+                ("session_start", true),
+                ("object_list", true),
                 ("session_messages", true),
             ] {
                 assert_eq!(

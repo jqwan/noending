@@ -446,10 +446,7 @@ describe("ProjectDetail", () => {
     fireEvent.click(await screen.findByRole("button", { name: "新建任务" }));
     expect(screen.getByRole("dialog", { name: "新建任务" })).toBeTruthy();
     await screen.findByRole("button", { name: "移除项目 Test Project" });
-    if (isAgent) {
-      expect(screen.queryByRole("button", { name: "添加关联项目" })).toBeNull();
-      expect(screen.getByText("仅该智能体的会话可负责")).toBeTruthy();
-    }
+    screen.getByRole("button", { name: "添加关联项目" });
     fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "从项目新建的任务" } });
     fireEvent.submit(screen.getByRole("textbox", { name: "标题" }).closest("form")!);
     await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",expect.objectContaining({title:"从项目新建的任务",project_ids:["p1"]}),expect.any(String)));
@@ -499,7 +496,7 @@ describe("ProjectDetail", () => {
     const continueBtn = screen.getByRole("button", { name: /在桌面应用中继续Session 1/ });
     expect(continueBtn).toBeTruthy();
 
-    fireEvent.click(continueBtn);
+    await act(async () => { fireEvent.click(continueBtn); });
     expect(api.continueSessionDesktop).toHaveBeenCalledWith("s1");
     // Row click should NOT have navigated to session detail
     expect(navigate).not.toHaveBeenCalled();

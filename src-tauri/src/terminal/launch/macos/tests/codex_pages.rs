@@ -7,7 +7,7 @@ pub(super) fn seed_paginated_session(
     db: &Db,
     home: &NoEndingHome,
     original: &Path,
-    scope: &FileScope,
+    scope: &LaunchScope,
     state: &NativeState,
 ) -> String {
     use crate::terminal::identity::NativeIdentityEvent;
@@ -77,7 +77,7 @@ pub(super) fn seed_paginated_session(
         &state.tool_home,
     )
     .unwrap();
-    let mut identity = RestrictedIdentity::new(state, scope, Some(&stored));
+    let mut identity = LaunchIdentity::new(state, scope, Some(&stored));
     for (i, path) in paths.iter().enumerate() {
         let event = NativeIdentityEvent {
             native_id: id.clone(),
@@ -102,14 +102,11 @@ fn only_current_page_can_report_a_resumed_session() {
     let original = root.join("desktop");
     let cwd = root.join("project");
     fs::create_dir(&cwd).unwrap();
-    let scope = FileScope {
+    let scope = LaunchScope {
         project: "test".into(),
         agent: None,
         cwd: cwd.clone(),
         cwd_identity: (0, 0),
-        excluded: BTreeSet::new(),
-        archive_root: None,
-        own_archives: BTreeSet::new(),
     };
     let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();

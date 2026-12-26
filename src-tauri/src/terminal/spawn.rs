@@ -238,8 +238,7 @@ fn windows_args<'a>(args: impl Iterator<Item = &'a str>) -> String {
     .join(" ")
 }
 
-// PSEC denies AF_UNIX bind. Keep both children in the same restricted
-// worker job. Only the digest enters argv. Never pass the capability to the
+// Keep the client and private server in the same PTY job. Only the digest enters argv. Never pass the capability to the
 // server or any of its tools. Wait for the exact listener before launching
 // the TUI; a failed launch must not replay the initial prompt.
 #[cfg(windows)]
@@ -275,7 +274,7 @@ pub(super) fn codex_pair(
                 tui.extend(args);
                 break;
             }
-            // The remote TUI cannot infer the verified worker directory
+            // The remote TUI cannot infer the verified working directory
             // when the user selects tui.resume_cwd = "current".
             "resume" => {
                 resuming = true;
@@ -290,7 +289,7 @@ pub(super) fn codex_pair(
     if !resuming {
         tui.insert(0, policy);
     }
-    // Same effective settings as the original embedded CLI, only inside the worker job.
+    // Same effective settings as the original embedded CLI, inside the terminal job.
     server.extend([
         "-c",
         "approval_policy='never'",
@@ -340,31 +339,30 @@ pub(crate) fn wrapped_command(
     cmd: &AgentToolCommand,
     require_cwd: bool,
 ) -> portable_pty::CommandBuilder {
-    windows_command(cmd, require_cwd, false, None)
+    windows_command(cmd, require_cwd, None, None)
 }
 
 #[cfg(windows)]
-fn windows_command(
+pub(super) fn windows_command(
     cmd: &AgentToolCommand,
     require_cwd: bool,
-    isolated_root: bool,
     pair: Option<String>,
+    job_event: Option<&str>,
 ) -> portable_pty::CommandBuilder {
     use crate::platform::launcher::ps_quote;
 
     let mut script = String::from(
         "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n",
     );
+    if let Some(event) = job_event {
+        script.push_str(&format!(
+            "try {{ $gate = [Threading.EventWaitHandle]::OpenExisting({}); if (!$gate.WaitOne(15000)) {{ exit 1 }}; $gate.Dispose() }} catch {{ exit 1 }}\n",
+            ps_quote(event)
+        ));
+    }
     if let Some(cwd) = &cmd.cwd {
         let dir = ps_quote(&cwd.to_string_lossy());
-        if isolated_root {
-            // Set-Location on an absolute path walks its parents. Root a
-            // process-local PS drive at the allowed directory instead. The
-            // native process still receives the physical working directory.
-            script.push_str(&format!(
-                "try {{ New-PSDrive -Name NeCwd -PSProvider FileSystem -Root {dir} -ErrorAction Stop | Out-Null; Set-Location -LiteralPath NeCwd:\\ -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 工作目录不可用: ' + {dir}); exit 1 }}\n",
-            ));
-        } else if require_cwd {
+        if require_cwd {
             script.push_str(&format!(
                 "try {{ Set-Location -LiteralPath {dir} -ErrorAction Stop }} catch {{ Write-Host ('NoEnding: 工作目录不可用: ' + {dir}); exit 1 }}\n",
             ));
@@ -384,34 +382,27 @@ fn windows_command(
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut wrapped = portable_pty::CommandBuilder::new(shell);
-    wrapped.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]);
-    wrapped.arg(script);
+    // Preserve embedded quotes, newlines and Unicode through ConPTY's Windows command line.
+    use base64::Engine;
+    wrapped.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+    ]);
+    let bytes = script
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    wrapped.arg(base64::engine::general_purpose::STANDARD.encode(bytes));
     wrapped
 }
 
-/// Keep the bundled ConPTY and our exact quoting / cwd policy. The console
-/// worker creates the real shell with the token matching the host's ACL lease.
-/// This only builds the command. The caller must hold the lease until exit.
-#[cfg(windows)]
-pub(super) fn windows_worker_command(
-    cmd: &AgentToolCommand,
-    worker: &std::path::Path,
-    marker: uuid::Uuid,
-    isolated_root: bool,
-    pair: Option<String>,
-) -> Result<portable_pty::CommandBuilder> {
-    let mut wrapped = windows_command(cmd, true, isolated_root, pair);
-    super::windows_token::wrap(&mut wrapped, worker, marker)?;
-    Ok(wrapped)
-}
-
-/// The desktop worker owns a kill-on-close job for all its descendants.
-/// Headless launches have no worker, so give their shell a private job here.
+/// Every shell and its descendants belong to a kill-on-close job.
 /// Keep the original process handle: a PID lookup could target a later process.
 #[cfg(windows)]
 pub(super) fn process_tree_killer(
     child: &(dyn portable_pty::Child + Send + Sync),
-    worker: bool,
 ) -> std::io::Result<Box<dyn portable_pty::ChildKiller + Send + Sync>> {
     use std::io;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
@@ -441,7 +432,7 @@ pub(super) fn process_tree_killer(
                 if ok == 0 {
                     let error = io::Error::last_os_error();
                     // A natural exit can race termination. Only the signalled
-                    // original handle establishes that the worker has exited.
+                    // original handle establishes that the shell has exited.
                     if self.job.is_none() && WaitForSingleObject(process, 0) == WAIT_OBJECT_0 {
                         return Ok(());
                     }
@@ -465,9 +456,7 @@ pub(super) fn process_tree_killer(
         .ok_or_else(|| io::Error::other("终端进程句柄不可用"))?;
     // SAFETY: the PTY child still owns raw. Duplicate it before starting the waiter.
     let process = unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned()?;
-    let job = if worker {
-        None
-    } else {
+    let job = {
         // SAFETY: the unnamed job is non-inheritable. The child can already
         // have exited if its command completed before registration.
         unsafe {

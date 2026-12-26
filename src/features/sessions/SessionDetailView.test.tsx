@@ -21,7 +21,7 @@ vi.mock("../../api", () => ({
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     terminalList: vi.fn().mockResolvedValue([]),
     getToolStatus: vi.fn().mockResolvedValue({}),
-    launchEmbeddedResume: vi.fn(),
+    launchEmbeddedResume: vi.fn(), launchExternalResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
     getSessionPermissions: vi.fn(),
@@ -30,6 +30,7 @@ vi.mock("../../api", () => ({
     revealSessionSource: vi.fn(),
     revealSessionMemberSource: vi.fn(),
     listProjects: vi.fn().mockResolvedValue([]),
+    listProjectCards: vi.fn(), taskWrite: vi.fn(),
     archiveSession: vi.fn(),
     restoreSession: vi.fn(),
     getSessionLocalDeletePreview: vi.fn(),
@@ -87,6 +88,24 @@ it("browses all roots of the session workspace's current project", async () => {
   expect(screen.getByRole("button", { name: "/src" })).toBeTruthy();
 });
 
+it("prefills the current workspace project when creating a task from a session", async () => {
+  const d = detail(session("s1", { project_id: "old" }), {
+    workspace_path: { id: "w", canonical_path: "/src", project_id: "current", project_name: "现项目", exists: true },
+  });
+  vi.mocked(api.listProjectCards).mockResolvedValue([{ id: "current", name: "现项目", is_agent: true }] as never);
+  vi.mocked(api.taskWrite).mockResolvedValue({ task_id: "created" });
+  const { navigate } = await renderDetail(d);
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "新建任务" }));
+  await screen.findByRole("button", { name: "移除项目 现项目" });
+  fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "测试任务" } });
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "created", initialTitle: "测试任务" }));
+  expect(api.taskWrite).toHaveBeenCalledWith("task_create", {
+    title: "测试任务", description: "", project_ids: ["current"],
+  }, expect.any(String));
+});
+
 it("shows message statistics and access to history and mail", async () => {
   await renderDetail(detail(session("s1", { title: "测试统计会话" }), {
     message_stats: { user_messages: 5, assistant_messages: 8 },
@@ -138,7 +157,7 @@ it("shows assigned items in the session side panel and opens their task detail",
 
 it("reads session permissions on demand and shows their current sources and scopes", async () => {
   const agent: SessionPermissions = {
-    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", project_name: "Ned", history_scope: "ordinary_projects",
+    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", project_name: "Ned", history_scope: "project",
     plugin_enabled: true, task_scope: "workspace", mailbox_scope: "self", can_lead: true, can_dispatch: true,
     supports_instruction: true, supports_auto_assign: false, supports_mail_wake: true, supports_auto_start: true,
     supports_auto_resume: false,
@@ -150,11 +169,12 @@ it("reads session permissions on demand and shows their current sources and scop
   const permissions = within(screen.getByRole("region", { name: "会话权限" }));
   expect((await permissions.findByRole("alert")).textContent).toContain("权限投影暂不可用");
   fireEvent.click(permissions.getByRole("button", { name: "重试读取" }));
-  await permissions.findByText("Ned");
+  fireEvent.click(await permissions.findByRole("button", { name: "Ned" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "agent-project", fromAgents: true });
   permissions.getByRole("button", { name: "复制智能体 ID" });
   expect(permissions.queryByText("agent-one")).toBeNull();
   permissions.getByText("历史消息");
-  permissions.getByText("共享任务和本人智能体项目任务");
+  permissions.getByText("工作区全部任务");
   permissions.getByText("仅接受指定");
   for (const label of ["信箱", "任务管理", "指定派工", "自动派工", "派工"]) {
     expect(permissions.queryByText(label)).toBeNull();
@@ -162,11 +182,11 @@ it("reads session permissions on demand and shows their current sources and scop
   const refresh = () => fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
     ...agent, agent_id: null, project_id: "p", project_name: "普通项目", history_scope: "project",
-    task_scope: "project", supports_auto_assign: true, supports_auto_resume: true,
+    task_scope: "workspace", supports_auto_assign: true, supports_auto_resume: true,
   });
   refresh();
-  await permissions.findByText("本项目关联任务");
-  permissions.getByText("指定或项目自动分配");
+  await permissions.findByText("指定或项目自动分配");
+  permissions.getByText("工作区全部任务");
   expect(permissions.queryByText("身份")).toBeNull();
   expect(screen.queryByRole("region", { name: "负责任务" })).toBeNull();
   permissions.getByText("来信唤醒、续接、新建会话");
@@ -175,12 +195,13 @@ it("reads session permissions on demand and shows their current sources and scop
 
   vi.mocked(api.getSessionPermissions).mockResolvedValue({
     ...agent, agent_id: null, project_id: null, project_name: null, history_scope: "self",
-    task_scope: "self", can_dispatch: false, supports_instruction: false, supports_auto_start: false,
+    task_scope: "workspace", can_dispatch: true, supports_instruction: false, supports_auto_start: false,
   });
   refresh();
   await permissions.findByText("来信唤醒");
   permissions.getByText("仅本会话");
-  for (const label of ["任务查阅", "派工", "接单方式", "智能体"]) {
+  permissions.getByText("工作区全部任务");
+  for (const label of ["派工", "接单方式", "智能体"]) {
     expect(permissions.queryByText(label)).toBeNull();
   }
 
@@ -198,7 +219,7 @@ it("reads session permissions on demand and shows their current sources and scop
   refresh();
   await permissions.findByText("NoEnding 插件已停用");
   expect(permissions.queryByText("历史消息")).toBeNull();
-  expect(permissions.queryByText("共享任务和本人智能体项目任务")).toBeNull();
+  expect(permissions.queryByText("工作区全部任务")).toBeNull();
 });
 
 // 执行信息
@@ -223,6 +244,7 @@ it("renders separate terminal and desktop actions for codex session even if sour
   fireEvent.click(screen.getByRole("button", { name: "标识与统计" }));
   const resume = screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement;
   expect(resume.disabled).toBe(false);
+  screen.getByRole("menuitem", { name: "在外部终端中继续" });
 
   expect(screen.getByRole("button", { name: "在终端中继续" })).toBeTruthy();
 
@@ -236,12 +258,17 @@ it("shows only terminal continue button for terminal-only formats and desktop fo
   expect(screen.getByRole("button", { name: "在终端中继续" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   expect(screen.queryByRole("menuitem", { name: "在桌面应用中继续" })).toBeNull();
+  vi.mocked(api.launchExternalResume).mockResolvedValue({ launched_via: "系统终端", command_line: "", note: "" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "在外部终端中继续" }));
+  expect(api.launchExternalResume).toHaveBeenCalledWith("claude-1");
+  expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
   unmount();
 
   // Antigravity Desktop: desktop only
   await renderDetail(detail(session("ag-1", { agent: "antigravity", source_kind: "antigravity_desktop" })));
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   expect(screen.getByRole("menuitem", { name: "在桌面应用中继续" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "在外部终端中继续" })).toBeNull();
   expect(screen.queryByRole("button", { name: "在终端中继续" })).toBeNull();
 });
 
@@ -380,7 +407,9 @@ it("allows archived sessions to sync while blocking continue", async () => {
   await renderDetail(archivedDetail());
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   screen.getByRole("menuitem", { name: "增量同步" });
-  expect((screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("menuitem", { name: "在桌面应用中继续" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("menuitem", { name: "在外部终端中继续" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("menuitem", { name: "新建任务" })).toBeNull();
   const terminal = screen.getByRole("button", { name: "在终端中继续" });
   expect((terminal as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(terminal);
@@ -418,6 +447,7 @@ it("blocks continue when working directory does not exist", async () => {
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   const desktopBtn = screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement;
   expect(desktopBtn.disabled).toBe(true);
+  expect(screen.getByRole("menuitem", { name: "在外部终端中继续" })).toHaveProperty("disabled", true);
   expect(desktopBtn.title).toBe("工作目录不存在，无法继续会话");
 
   const terminalBtn = screen.getByRole("button", { name: "在终端中继续" }) as HTMLButtonElement;

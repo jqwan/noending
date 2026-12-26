@@ -71,22 +71,22 @@ enum ReportAction {
 
 operations! {
     "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "查重省略 mine。mine=true 查本人负责，pending_changes 查未核对变更。翻页把 next_cursor 传给 after。",false,false,TaskList {
-        project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
+    "task_list", "默认查当前项目。无项目会话、mine=true、pending_changes=true、dispatch_id 或 scope=all 跨项目。可用 project_id 限定。查重省略 mine，翻页将 next_cursor 传给 after。",false,false,TaskList {
+        scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
-    "task_projects","列出在线个人工作区和普通项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
+    "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
     "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
     "task_get","查任务版本、事项、最新临时进度、活动及派工轮次，私信除外。approved 为验收结论。",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","建任务并负责。至少关联一个本地项目。普通会话自动含本项目，无项目会话须传本地普通项目。智能体共享任务传普通项目，默认内部任务。",true,true,TaskCreate {
+    "task_create","建任务并负责。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
-    "task_update","按 version 更新，保留本地项目。内部任务不可改范围。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
+    "task_update","按 version 更新，至少保留一个本地项目。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>
     };
-    "task_transfer","交给合资格的本地会话，简述进展和待办。内部任务仅限同一智能体。",true,true,TaskTransfer {
+    "task_transfer","交给另一有效本地会话，简述进展和待办。",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
     };
     "task_close","处理完所有派工并验收后交付。概括成果、未验项和风险。",true,true,TaskClose {
@@ -110,6 +110,12 @@ operations! {
     "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
     };
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum TaskListScope {
+    All,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -234,7 +240,6 @@ pub(super) fn write(
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Scope {
-    pub agent: bool,
     pub can_lead: bool,
     pub tasks: bool,
     pub manages: bool,
@@ -245,9 +250,8 @@ impl Scope {
         access.require(access.active_session)?;
         let tasks = access.scoped_ids(super::service::Kind::Task);
         Ok(Self {
-            agent: access.active_agent,
             can_lead: access.can_lead(),
-            tasks: access.active_agent || !tasks.is_empty(),
+            tasks: !tasks.is_empty(),
             manages: !access.managed.is_empty(),
         })
     }
@@ -264,13 +268,35 @@ impl Scope {
             }
             return !op.write && self.tasks;
         }
-        if matches!(name, "session_start" | "session_resume") {
-            return self.agent || self.manages;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn task_list_scope_is_explicit_and_session_launch_is_not_a_task_privilege() {
+        assert!(command("task_list", json!({"scope":"all","project_id":"p"})).is_ok());
+        assert!(command("task_list", json!({"scope":"invalid"})).is_err());
+        let reader = Scope {
+            can_lead: true,
+            tasks: true,
+            manages: false,
+        };
+        for tool in [
+            "session_start",
+            "session_resume",
+            "session_start_status",
+            "task_get",
+            "task_create",
+        ] {
+            assert!(reader.allows(tool), "{tool}");
         }
-        self.agent
-            || !matches!(
-                name,
-                "agent_health" | "agent_session_start" | "agent_session_status"
-            )
+        for tool in ["task_assign", "task_transfer", "task_append", "task_review"] {
+            assert!(!reader.allows(tool), "{tool}");
+        }
     }
 }

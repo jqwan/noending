@@ -51,7 +51,7 @@ pub fn create_workstream(
     };
     db.tx(|tx| {
         crate::storage::upsert_workstream_conn(tx, &task)?;
-        crate::storage::workstream_projects::initial_projects_conn(tx, &task.id, project_ids)?;
+        crate::storage::workstream_projects::set_projects_conn(tx, &task.id, project_ids)?;
         task_flow::record_at(tx, &task.id, None, "task_create", &task.updated_at)?;
         Ok(())
     })?;
@@ -60,7 +60,9 @@ pub fn create_workstream(
 pub fn set_workstream_projects(db: &Db, id: &str, projects: &[String]) -> Result<()> {
     db.tx(|tx| {
         task_flow::writable(tx, id)?;
-        crate::storage::workstream_projects::set_projects_conn(tx, id, projects)?;
+        if crate::storage::workstream_projects::set_projects_conn(tx, id, projects)? {
+            task_flow::revoke(tx, id, "项目关联已变化")?;
+        }
         task_flow::touch(tx, id)
     })
 }
@@ -78,6 +80,7 @@ pub fn archive_workstream(db: &Db, workstream_id: &str) -> Result<Workstream> {
         if w.visibility == workstream_visibility::ARCHIVED {
             return Ok(w);
         }
+        task_flow::revoke(tx, workstream_id, "任务已归档")?;
         w.visibility = workstream_visibility::ARCHIVED.into();
         w.updated_at = now();
         crate::storage::upsert_workstream_conn(tx, &w)?;
@@ -115,6 +118,11 @@ fn edit_fields(
     db.tx(|tx| {
         let mut w =
             crate::storage::get_workstream_conn(tx, id)?.ok_or_else(|| other("任务不存在"))?;
+        if title.is_some_and(|t| t.trim() != w.title)
+            || description.is_some_and(|d| d != w.description)
+        {
+            task_flow::revoke(tx, id, "任务要求已变化")?;
+        }
         if let Some(title) = title {
             w.title = title.trim().into();
         }
@@ -158,12 +166,20 @@ pub fn update_with_associations(
             ));
         }
         task_flow::writable(tx, &task.id)?;
+        let fields_changed =
+            task.title != payload.title.trim() || task.description != payload.description;
         task.title = payload.title.trim().into();
         task.description = payload.description.clone();
         task.updated_at = now();
         crate::storage::upsert_workstream_conn(tx, &task)?;
-        if let Some(projects) = projects {
-            crate::storage::workstream_projects::set_projects_conn(tx, &task.id, projects)?;
+        let projects_changed = match projects {
+            Some(projects) => {
+                crate::storage::workstream_projects::set_projects_conn(tx, &task.id, projects)?
+            }
+            None => false,
+        };
+        if fields_changed || projects_changed {
+            task_flow::revoke(tx, &task.id, "任务要求或项目关联已变化")?;
         }
         task_flow::record_at(tx, &task.id, None, "task_update", &task.updated_at)?;
         Ok(())
@@ -198,7 +214,13 @@ pub struct WorkstreamProject {
 }
 
 pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<WorkstreamProject>> {
-    let c = db.read();
+    projects_for_workstream_conn(&db.read(), workstream_id)
+}
+
+pub(super) fn projects_for_workstream_conn(
+    c: &rusqlite::Connection,
+    workstream_id: &str,
+) -> Result<Vec<WorkstreamProject>> {
     let mut local = c.prepare(
         "SELECT p.id,p.name,a.project_id IS NOT NULL
         FROM workstream_projects w JOIN projects p ON p.id=w.project_id
@@ -215,13 +237,18 @@ pub fn projects_for_workstream(db: &Db, workstream_id: &str) -> Result<Vec<Works
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut stmt=c.prepare("SELECT project_id,name,workspace FROM task_peer_projects WHERE workstream_id=? ORDER BY name,project_id")?;
+    // The last advertised project kind is display metadata, never dispatch authority.
+    let mut stmt = c.prepare(r#"SELECT p.project_id,p.name,p.workspace,
+        coalesce(json_extract(c.directory,'$.projects."' || substr(p.project_id,length('peer:' || c.link || ':')+1) || '".is_agent'),0)
+        FROM task_peer_projects p LEFT JOIN task_peer_cache c
+          ON p.project_id LIKE 'peer:' || c.link || ':%'
+        WHERE p.workstream_id=? ORDER BY p.name,p.project_id"#)?;
     for row in stmt.query_map([workstream_id], |r| {
         Ok(WorkstreamProject {
             id: r.get(0)?,
             name: r.get(1)?,
             workspace: r.get(2)?,
-            is_agent: false,
+            is_agent: r.get(3)?,
         })
     })? {
         result.push(row?);

@@ -110,6 +110,13 @@ fn directory_reassignment_moves_session_and_preserves_explicit_task_projects() {
 #[test]
 fn task_project_edits_are_atomic() {
     let f = Fixture::new();
+    f.db()
+        .write()
+        .execute(
+            "INSERT INTO project_agents(agent_id,project_id,workspace_path_id) VALUES(?1,'a',?2)",
+            rusqlite::params![new_id(), f.path],
+        )
+        .unwrap();
     let task = f.task("Scope", &["a", "a"]);
     assert!(
         workstream::set_workstream_projects(f.db(), &task, &["b".into(), "missing".into()])
@@ -131,13 +138,15 @@ fn task_project_edits_are_atomic() {
         relations::project_ids_for_workstream(&f.db().read(), &task).unwrap(),
         vec!["a"]
     );
-    assert!(
-        workstream::set_workstream_projects(f.db(), &task, &["b".into(), "missing".into()])
-            .is_err()
-    );
+    workstream::set_workstream_projects(f.db(), &task, &["b".into(), "a".into()]).unwrap();
+    let projects = workstream::projects_for_workstream(f.db(), &task).unwrap();
+    assert_eq!(projects.len(), 2);
+    assert!(projects.iter().any(|p| p.id == "a" && p.is_agent));
+    assert!(projects.iter().any(|p| p.id == "b" && !p.is_agent));
+    workstream::update_with_associations(f.db(), &edit, Some(&["b".into()])).unwrap();
     assert_eq!(
         relations::project_ids_for_workstream(&f.db().read(), &task).unwrap(),
-        vec!["a"]
+        vec!["b"]
     );
     assert!(workstream::create_workstream(f.db(), "Failed", "", &["missing".into()]).is_err());
     assert_eq!(f.db().list_workstreams(None).unwrap().len(), 1);

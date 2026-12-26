@@ -179,16 +179,6 @@ mod tests {
         assert_eq!(owner.agent_id, Some(id));
         assert!(owner.active_agent);
         assert_ne!(owner.own_project, before.project_id);
-        {
-            use crate::cli::service::{Command, Service};
-            let caller = Service::from_verified_host(&home, db.clone(), moved.clone()).unwrap();
-            assert_eq!(
-                caller.dispatch(Command::AgentSelf).unwrap_err().code,
-                "permission_denied"
-            );
-            let owner = Service::from_verified_host(&home, db.clone(), original.clone()).unwrap();
-            owner.dispatch(Command::AgentSelf).unwrap();
-        }
         assert_eq!(
             db.mailbox_read(&moved, &letter.id).unwrap().body,
             "local fixture"

@@ -33,7 +33,7 @@ impl Client {
             assert!(guidance.contains("inbox_receive") && guidance.contains("workspace_tools"));
             assert!(guidance.contains("并行") && guidance.contains("持续跟进"));
             assert!(guidance.contains("📩") && guidance.contains("想法"));
-            assert!(guidance.chars().count() <= 60);
+            assert!(guidance.contains("凭证") && guidance.chars().count() <= 90);
         } else {
             assert!(!external);
         }
@@ -117,28 +117,27 @@ impl Client {
         // Exercise the same on-demand envelope as an embedded host. Direct tools
         // remain direct and malformed public calls use request() below.
         let via = match name {
-            "idea_list" | "idea_get" | "object_list" | "object_get" | "project_resolve"
-            | "session_search" | "session_messages" | "agent_get" | "agent_list"
-            | "agent_health" | "session_resolve" | "session_terminals" | "freshness"
-            | "schedule_list" | "mailbox_peers" | "task_get" | "task_targets" | "task_projects"
+            "idea_list"
+            | "idea_get"
+            | "object_list"
+            | "object_get"
+            | "project_resolve"
+            | "session_search"
+            | "session_messages"
+            | "session_start_status"
+            | "session_resolve"
+            | "session_terminals"
+            | "freshness"
+            | "schedule_list"
+            | "mailbox_peers"
+            | "task_get"
+            | "task_targets"
+            | "task_projects"
             | "task_list" => "workspace_read",
-            "idea_create"
-            | "idea_update"
-            | "upgrade_install"
-            | "session_resume"
-            | "session_start"
-            | "agent_session_start"
-            | "schedule_create"
-            | "task_create"
-            | "task_update"
-            | "task_transfer"
-            | "item_create"
-            | "item_update"
-            | "task_review"
-            | "task_assign"
-            | "task_report"
-            | "task_append"
-            | "task_stop" => "workspace_write",
+            "idea_create" | "idea_update" | "upgrade_install" | "session_resume"
+            | "session_start" | "schedule_create" | "task_create" | "task_update"
+            | "task_transfer" | "item_create" | "item_update" | "task_review" | "task_assign"
+            | "task_report" | "task_append" | "task_stop" => "workspace_write",
             _ => return self.call_with_meta(name, arguments, None),
         };
         let mut args = arguments;

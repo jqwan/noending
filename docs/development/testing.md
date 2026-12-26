@@ -30,7 +30,7 @@
 
 重大重构、广泛改动、阶段验收、正式发布准备或用户明确要求时，在最终代码上完整验证。
 
-* 后端在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。Windows 内嵌终端按[运行环境](#windows-回归环境)选用受限测试集。
+* 后端在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
 * 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。仅在依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
 可复用未受影响部分已通过的检查。小幅调整后复测受影响部分，涉及前端类型时重跑类型检查。全量测试中断后，仅重跑失败目标不能证明后续目标已通过。报告实际通过、失败、跳过及未覆盖的范围。
@@ -75,30 +75,7 @@ cargo test --locked --lib background::upgrade::database::tests
 
 ## Windows 回归环境
 
-在 `src-tauri` 使用隔离的 `NOENDING_HOME`。先运行 `cargo fmt --check` 和 `cargo check --locked --all-targets`。按测试宿主选择一条命令。
-
-| 运行环境 | 命令 |
-| --- | --- |
-| NoEnding 受限内嵌终端 | `cargo test --locked --all-targets --features embedded-tests --no-fail-fast` |
-| 应用外普通 Windows 桌面和 CI | `cargo test --locked --all-targets --no-fail-fast` |
-
-`embedded-tests` 仅用于受限环境回归，正式构建、桌面全量和 CI 都不启用。测试按依赖显式标记跳过，原因随结果列出。桌面全量默认覆盖目录联接、硬链接、受限令牌创建、注册表、Restart Manager、TCP 连接归属和模拟终端 RPC 宿主。模拟宿主要能在首个命名管道仍打开时创建同名第二实例，受限进程仅能连上已有宿主时无法验证这一点。
-
-内嵌回归保留首次保存、防覆盖、项目浏览、重连、进程回收、托管提醒及任务往来。独立 MCP 进程在上报方验证临时进度，桌面全量另验两个客户端经同一宿主共享进度。模拟终端需同时提供输入就绪和工具空闲事件，保留状态未知时禁止自动输入的检查。
-
-报告时区分内嵌与桌面结果。遇到失败先核对首个系统调用或断言，不能按错误码统一跳过，也不要为跑测试放宽终端权限。没有普通桌面结果时注明未验范围。
-
-## Windows 终端信任与文件隔离
-
-日常定向回归可用 `cargo test --locked --lib -- terminal::directory_confirmation:: terminal::windows_acl::trust:: terminal::isolation::scope_tests::`，覆盖目录信任、工具启动参数、访问范围和续接。
-
-改动目录信任、Windows 启动配置或文件隔离时，以及正式发布前，在 NoEnding **应用外的普通 Windows 桌面终端**补跑专项。临时目录所在卷需支持目录联接、硬链接和访问控制列表（ACL），测试进程需能创建受限子进程。不要为运行测试放宽内嵌终端权限。
-
-```powershell
-cargo test --locked --lib windows_terminal_integration_ -- --ignored --test-threads=1
-```
-
-专项应运行 5 项，覆盖 Claude Code 临时配置与原生历史、普通会话和智能体的实际读写边界、目录联接拒绝、Codex ACL 生效与回收、硬链接和旧档案保护。它们使用临时工作区，默认标为 `#[ignore]`，常规 `cargo test --all-targets` 不会执行。核对实际通过数和退出状态。未在 Windows 桌面运行时，单独记录未覆盖项，交叉编译或匹配零项均不算通过。
+在 `src-tauri` 使用隔离的 `NOENDING_HOME`，按[验证要求](#验证要求)执行。模拟终端需同时提供输入就绪和工具空闲事件，保留状态未知时禁止自动输入的检查。验证多个 MCP 客户端共享临时进度时，应确保客户端连接同一宿主。遇到失败先核对首个系统调用或断言，不能按错误码统一跳过。
 
 ## Windows 连接器升级回归
 

@@ -890,7 +890,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn image_alias_blocks_verification_until_removed() {
         let f = Fixture::new();
         let image = f.install();
@@ -1097,7 +1096,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|t| t["name"] == "agent_list")
+                .find(|t| t["name"] == "object_list")
                 .unwrap()["description"]
                 .as_str()
                 .unwrap()
@@ -1172,7 +1171,7 @@ mod tests {
         if let Some(before) = before {
             run(&next, &mut |rpc, _| {
                 let after = description(rpc);
-                eprintln!("agent_list: {before} -> {after}");
+                eprintln!("object_list: {before} -> {after}");
                 assert_ne!(before, after);
                 assert!(after.contains("ID and name"));
             });

@@ -1178,7 +1178,6 @@ impl ExternalSessions {
                 | Command::Search { .. }
                 | Command::Show { .. }
                 | Command::Messages(_)
-                | Command::AgentGet { .. }
                 | Command::ResolveProject { .. }
                 | Command::ResolveSession { .. }
         );
@@ -1217,15 +1216,6 @@ impl ExternalSessions {
                 let opened = mailbox::read_with_context(db, home, &session, &input.message_id)?;
                 on_mailbox_sent();
                 Ok(opened)
-            }
-            Command::AgentSelf => {
-                let agent = crate::agent::session_agent_id(db, &session)?.ok_or_else(|| {
-                    CliError::new("permission_denied", "当前会话没有智能体档案身份")
-                })?;
-                let identity = crate::agent::agent_identity(db, home, agent)?.ok_or_else(|| {
-                    CliError::new("permission_denied", "已授权的智能体档案不存在")
-                })?;
-                Ok(serde_json::to_value(identity)?)
             }
             Command::Receipt { id } => receipts::show_for(db, home, &id, &session),
             command if command.available_to_external_session() => {
@@ -1553,14 +1543,13 @@ mod tests {
                     "workspace_write"
                 );
             }
-            assert_eq!(
-                lookup("agent", revision, "agent_health").unwrap()["tool"]["via"],
-                "workspace_read"
-            );
-            assert_eq!(
-                lookup("peer", revision, "agent_health").unwrap_err().code,
-                "permission_denied"
-            );
+            for who in ["agent", "peer"] {
+                assert!(lookup(who, revision, "agent_health").is_err());
+                assert_eq!(
+                    lookup(who, revision, "object_list").unwrap()["tool"]["via"],
+                    "workspace_read"
+                );
+            }
             assert_eq!(
                 lookup("peer", revision, "task_assign").unwrap_err().code,
                 "permission_denied"

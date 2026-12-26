@@ -16,7 +16,7 @@
 - [MCP 使用说明](guides/mcp.md)：stdio 服务接入、工具与请求语义。
 - [会话指令](guides/session-schedules.md)：设置单次或周期提示，管理模板并查看投递结果。
 - [任务、调度和验收](guides/tasks.md)介绍自办、并行执行、原信反馈、移交及交付。
-- [智能体档案与会话权限](guides/agents.md)介绍分身、联系方式、模板和终端隔离。
+- [智能体档案与会话权限](guides/agents.md)介绍分身、联系方式、模板和会话权限。
 - [工作区指南](../src-tauri/guides/index.md)提供身份、信箱、历史、资料库和定时指令。
 - [任务协作指南](../src-tauri/guides/tasks.md)指导当前会话规划、派工、执行、验收和交接，通过官方插件按需读取。
 

@@ -5,7 +5,7 @@ use super::{
     CliError, CliResult,
 };
 use crate::{agent, storage::Db, workspace::home::NoEndingHome};
-use rusqlite::{params, Connection, Params};
+use rusqlite::{Connection, Params};
 use std::collections::BTreeSet;
 
 type Ids = BTreeSet<String>;
@@ -13,9 +13,10 @@ type Ids = BTreeSet<String>;
 pub(crate) struct Access {
     pub(crate) session: String,
     pub(crate) agent_id: Option<uuid::Uuid>,
+    #[cfg(test)]
     pub(crate) active_agent: bool,
     pub(crate) own_project: Option<String>,
-    ordinary: Ids,
+    listed: Ids,
     launch_projects: Ids,
     projects: Ids,
     readable_sessions: Ids,
@@ -66,6 +67,11 @@ impl Access {
             AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id)",
             [],
         )?;
+        let listed = ids(
+            tx,
+            "SELECT id FROM projects WHERE id!='noending-system'",
+            [],
+        )?;
         let bound =
             own_project.as_ref().is_some_and(|p| ordinary.contains(p)) && agent_id.is_none();
         let unbound = own_project.is_none()
@@ -75,10 +81,7 @@ impl Access {
         let can_lead =
             active_session && crate::workspace::task_space::session_enabled(tx, session)?;
         let mut projects = Ids::new();
-        if active_agent {
-            projects.clone_from(&ordinary);
-        }
-        if active_session && (bound || active_agent) {
+        if active_session {
             projects.extend(own_project.iter().cloned());
         }
         let mut readable_sessions = ids(
@@ -92,19 +95,11 @@ impl Access {
         let mut managed = Ids::new();
         let mut can_dispatch = false;
         if can_lead {
-            // Internal tasks belong to the verified agent project. Apply this
-            // boundary even to a previous lead whose project binding changed.
             let mut stmt = tx.prepare(
-                "SELECT w.id,w.visibility='normal',w.lead_session_id IS ?3,w.status='active'
-                 FROM workstreams w WHERE (?1 OR EXISTS(
-                    SELECT 1 FROM workstream_projects p
-                    WHERE p.workstream_id=w.id AND p.project_id=?2)
-                 OR (?4 AND w.lead_session_id=?3))
-                 AND NOT EXISTS(
-                    SELECT 1 FROM workstream_projects p JOIN project_agents a ON a.project_id=p.project_id
-                    WHERE p.workstream_id=w.id AND a.project_id IS NOT CASE WHEN ?1 THEN ?2 END)",
+                "SELECT w.id,w.visibility='normal',w.lead_session_id IS ?1,w.status='active'
+                 FROM workstreams w",
             )?;
-            let mut rows = stmt.query(params![active_agent, own_project, session, unbound])?;
+            let mut rows = stmt.query([session])?;
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
                 if r.get::<_, bool>(1)? {
@@ -117,24 +112,30 @@ impl Access {
                 tasks.insert(id);
             }
         }
-        let launch_projects = if active_agent {
-            ordinary.clone()
-        } else if !managed.is_empty() {
-            ids(tx,"SELECT DISTINCT l.project_id FROM workstream_projects l JOIN workstreams w ON w.id=l.workstream_id
-                WHERE w.id IN (SELECT value FROM json_each(?)) AND w.status='active'",
-                [serde_json::to_string(&managed)?])?
-                .intersection(&ordinary).cloned().collect()
-        } else {
-            Ids::new()
-        };
+        let mut launch_projects = Ids::new();
+        if active_session {
+            launch_projects.extend(own_project.iter().cloned());
+        }
+        if !managed.is_empty() {
+            launch_projects.extend(ids(
+                tx,
+                "SELECT DISTINCT l.project_id FROM workstream_projects l
+                 JOIN workstreams w ON w.id=l.workstream_id
+                 JOIN projects p ON p.id=l.project_id
+                 WHERE w.id IN (SELECT value FROM json_each(?1)) AND w.status='active'
+                   AND p.visibility='normal' AND p.id!='noending-system'",
+                [serde_json::to_string(&managed)?],
+            )?);
+        }
         Ok(Self {
             launch_projects,
             session: session.into(),
             agent_id,
+            #[cfg(test)]
             active_agent,
             own_project,
             active_session,
-            ordinary: if active_session { ordinary } else { Ids::new() },
+            listed: if active_session { listed } else { Ids::new() },
             projects,
             readable_sessions,
             tasks,
@@ -146,11 +147,7 @@ impl Access {
 
     /// Listing basic project metadata does not authorize reading its history.
     pub(super) fn listed_projects(&self) -> &Ids {
-        if self.active_agent {
-            &self.projects
-        } else {
-            &self.ordinary
-        }
+        &self.listed
     }
     pub(crate) fn project_read(&self, id: &str) -> bool {
         self.projects.contains(id)
@@ -192,6 +189,10 @@ impl Access {
     }
     pub(crate) fn check_read(&self, command: &Command) -> CliResult<()> {
         let allowed = match command {
+            Command::Show {
+                kind: Kind::Project,
+                id,
+            } => self.listed_projects().contains(id),
             Command::Show { kind, id } => self.scoped_ids(*kind).contains(id),
             Command::Messages(r) => self.session_read(&r.id),
             Command::Freshness {

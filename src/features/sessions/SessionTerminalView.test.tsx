@@ -355,9 +355,12 @@ it("keeps a cached terminal visible and its controls available while checking a 
   expect(screen.getByRole("menuitem", { name: "关闭终端" })).toHaveProperty("disabled", false);
   expect(screen.getByRole("button", { name: "终端 · 已连接" })).toBeTruthy();
   expect(FakeTerminal.last).toBe(terminal);
+  const external = await screen.findByRole("menuitem", { name: "在外部终端中继续" });
+  expect(external).toHaveProperty("disabled", true);
   await act(async () => { pending.resolve(snapshot({ session_title: "保留终端", live: false })); });
   await screen.findByLabelText("终端 · 已退出");
   expect(screen.getByRole("menuitem", { name: "移除终端" })).toBeTruthy();
+  expect(external).toHaveProperty("disabled", false);
   expect(api.terminalReconnect).not.toHaveBeenCalled();
 });
 

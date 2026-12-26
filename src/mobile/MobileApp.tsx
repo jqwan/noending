@@ -159,12 +159,19 @@ function ProjectDetail({ api, id, epoch, onError, open }: ViewProps & { id: stri
     </>}
   </>;
 }
+function taskProjectLabel(task: Task) {
+  const count = task.project_ids?.length;
+  if (count && count > 1) return count + " 个项目";
+  return task.agent_project_name ? "智能体项目 · " + task.agent_project_name : null;
+}
+
 function TaskRow({ task, open, current }: { task: Task; open: (route: Route) => void; current?: boolean }) {
   const subtitle = task.counts
     ? [taskLeadLabel(task), task.status && taskStatus[task.status], ...attention(task.counts)].filter(Boolean).join(" · ")
     : task.description;
-  return <Row current={current} icon={task.agent_project_name ? "spark" : "tasks"} title={task.title} subtitle={subtitle} counts={task.counts}
-    badge={task.agent_project_name && <span className="muted">智能体项目 · {task.agent_project_name}</span>}
+  const label = taskProjectLabel(task);
+  return <Row current={current} icon="tasks" title={task.title} subtitle={subtitle} counts={task.counts}
+    badge={label && <span className="muted">{label}</span>}
     onClick={() => open({ kind: "task", id: task.id, title: task.title })} />;
 }
 
@@ -173,12 +180,13 @@ function TaskDetail({ api, id, epoch, onError, open }: ViewProps & { id: string;
   const [filter, setFilter] = useState("all");
   if (!data || error) return <Loading loaded={false} error={error} />;
   const {shown, filters} = filterItems(itemRows(data.items, data.dispatches), filter);
+  const projects = taskProjectLabel(data);
   return <>
     <h2 className="mobile-detail-heading">{data.title}</h2>
     {data.status && <p className="mobile-list-caption">{[taskStatus[data.status], !data.lead_session_id && "未指定负责会话",
       data.priority === "urgent" ? "紧急" : data.priority === "high" ? "高优先级" : "",
       data.due_at && `截止 ${taskDate(data.due_at)}`].filter(Boolean).join(" · ")}</p>}
-    {data.agent_project_name && <p className="mobile-list-caption">智能体项目 · {data.agent_project_name}</p>}
+    {projects && <p className="mobile-list-caption">{projects}</p>}
     {data.lead_session_id && <button type="button" className="btn small ghost mobile-task-lead" title={data.lead_session_id}
       onClick={() => open({kind:"session", id:data.lead_session_id!, title:taskLeadLabel(data)})}>
       <span className="truncate">负责会话 · {taskLeadLabel(data)}</span><Icon name="chevronRight" /></button>}

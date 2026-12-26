@@ -1,27 +1,17 @@
 //! Local directory projection. Neither the profile nor an outbound request
 //! can publish a session, select a default, or supply a runtime state.
-use super::{profiles, Agent, AgentCard};
+use super::profiles;
 use crate::{
     adapters::{antigravity, codex, AgentAdapter, ResumeRoute},
-    cli::access::Access,
     domain::{AgentTool, Session, WorkspacePath},
     error::{AppError, Result},
     storage::Db,
     workspace::{home::NoEndingHome, path_identity_of},
 };
 use rusqlite::{Connection, OptionalExtension};
-use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 use uuid::Uuid;
-
-#[derive(Serialize)]
-pub(crate) struct CardContact {
-    session_id: String,
-    tool: AgentTool,
-    state: &'static str,
-    last_activity_at: Option<String>,
-}
 
 pub(crate) fn valid_contact_directory(
     conn: &Connection,
@@ -126,7 +116,11 @@ pub(super) fn sessions(
     Ok(rows)
 }
 
-fn state(session: &Session, terminals: Option<&[Value]>, observable: bool) -> &'static str {
+pub(crate) fn contact_state(
+    session: &Session,
+    terminals: Option<&[Value]>,
+    observable: bool,
+) -> &'static str {
     if let Some(t) = terminals
         .unwrap_or_default()
         .iter()
@@ -164,56 +158,29 @@ fn state(session: &Session, terminals: Option<&[Value]>, observable: bool) -> &'
     }
 }
 
-pub(crate) fn public_card(
-    db: &Db,
-    home: &NoEndingHome,
-    id: Uuid,
-    caller: &str,
-    snapshot: Option<&Value>,
-) -> crate::cli::CliResult<Option<AgentCard>> {
-    let guard = profiles::lock(home)?;
-    let Some((project, path)) = profiles::project_archive_by_id(db, home, id)? else {
-        return Ok(None);
-    };
-    if project.visibility != "normal" || project.id != path.project_id {
-        return Ok(None);
+/// Only stable contact IDs are shared across projects. Project membership
+/// for an agent also requires a currently valid registered archive or worktree.
+pub(crate) fn project_contacts(db: &Db, home: &NoEndingHome, project: &str) -> Result<Vec<String>> {
+    let conn = db.read();
+    if let Some((_, path)) = profiles::registered_path_conn(&conn, project)? {
+        let root = match profiles::validate_directory(home, &path) {
+            Ok(root) => root,
+            Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Vec::new())
+            }
+            Err(e) => return Err(e),
+        };
+        return Ok(sessions(home, &conn, &path, &root)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect());
     }
-    let mut result = AgentCard {
-        agent: Agent {
-            id,
-            name: project.name,
-        },
-        contacts: Vec::new(),
-    };
-    let root = match profiles::validate_directory(home, &path) {
-        Ok(root) => root,
-        Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(result))
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let (sessions, access) = {
-        let conn = db.read();
-        let tx = conn.unchecked_transaction()?;
-        let sessions = sessions(home, &tx, &path, &root)?;
-        if sessions.is_empty() {
-            return Ok(Some(result));
-        }
-        let access = Access::from_conn(&tx, home, caller)?;
-        tx.commit()?;
-        (sessions, access)
-    };
-    drop(guard);
-    let live = snapshot
-        .and_then(|v| v["items"].as_array())
-        .map(Vec::as_slice);
-    for s in sessions {
-        result.contacts.push(CardContact {
-            state: state(&s, live, access.base_session_access(&s.id)),
-            tool: s.agent,
-            last_activity_at: s.last_activity_at.or(s.started_at),
-            session_id: s.id,
-        });
-    }
-    Ok(Some(result))
+    let mut q = conn.prepare(
+        "SELECT s.id FROM sessions s JOIN project_session_membership m
+        ON m.session_id=s.id WHERE m.project_id=? AND s.archived_at IS NULL",
+    )?;
+    let ids = q
+        .query_map([project], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
 }

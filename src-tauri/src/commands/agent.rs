@@ -77,14 +77,10 @@ fn session_permissions(
         .map(|id| db.get_project(id))
         .transpose()?
         .flatten();
-    let (history, tasks) = if a.active_agent {
-        ("ordinary_projects", "workspace")
-    } else if a.own_project.as_ref().is_some_and(|id| a.project_read(id)) {
-        ("project", "project")
-    } else if a.can_lead() {
-        ("self", "self")
+    let history = if a.own_project.as_ref().is_some_and(|id| a.project_read(id)) {
+        "project"
     } else {
-        ("self", "none")
+        "self"
     };
     let mut info = crate::cli::authority::collaboration_capabilities(db, &a)?;
     info["session_id"] = json!(session_id);
@@ -92,7 +88,7 @@ fn session_permissions(
     info["project_id"] = json!(a.own_project);
     info["project_name"] = json!(project.map(|p| p.name));
     info["history_scope"] = json!(history);
-    info["task_scope"] = json!(if a.can_lead() { tasks } else { "none" });
+    info["task_scope"] = json!(if a.can_lead() { "workspace" } else { "none" });
     info["mailbox_scope"] = json!("self");
     Ok(info)
 }
@@ -147,7 +143,7 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
     assert_eq!(inspect("alone")["supports_instruction"], true);
     assert_eq!(inspect("alone")["supports_auto_assign"], false);
     assert_eq!(inspect("s")["supports_auto_assign"], true);
-    assert_eq!(inspect("alone")["task_scope"], "self");
+    assert_eq!(inspect("alone")["task_scope"], "workspace");
     assert_eq!(inspect("alone")["can_dispatch"], false);
     assert_eq!(inspect("alone")["history_scope"], "self");
     db.write().execute_batch("
@@ -183,13 +179,15 @@ fn permission_card_and_history_agree_for_an_agent_and_after_archival() {
     assert_eq!(card["project_name"], "Reviewer");
     assert_eq!(card["supports_instruction"], true);
     assert_eq!(card["supports_auto_assign"], true);
-    assert_eq!(card["history_scope"], "ordinary_projects");
+    assert_eq!(card["history_scope"], "project");
+    assert_eq!(card["task_scope"], "workspace");
     assert_eq!(card["can_lead"], true);
     assert!(card.get("positions").is_none());
     let access = Access::load(&db, &home, "review").unwrap();
-    assert!(access.session_read("s"));
+    assert!(!access.session_read("s"));
+    assert!(access.session_read("extra"));
     assert!(!access.session_read("alone"));
-    assert!(access.base_session_access("s"));
+    assert!(!access.base_session_access("s"));
 
     crate::lifecycle::archive_session(&db, "review").unwrap();
     let card = inspect("review");

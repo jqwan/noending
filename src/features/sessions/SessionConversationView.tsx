@@ -723,7 +723,8 @@ export default function SessionConversationView({
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
               <SessionHeaderActions key={`actions:${sessionId}`}
-                sessionId={sessionId}
+                sessionId={sessionId} projectId={sessionFilesProjectId(cachedDetail)} navigate={cachedDetail ? navigate : undefined}
+                cwdExists={cachedDetail?.workspace_path?.exists} live={!!terminal}
                 agent={currentAgent}
                 sourceKind={cachedDetail?.session.source_kind}
                 title={displayTitle}

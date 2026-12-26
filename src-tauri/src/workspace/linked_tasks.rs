@@ -1,4 +1,4 @@
-//! Personal devices advertise only ordinary projects and opaque session bindings.
+//! Personal devices advertise active projects and opaque session bindings.
 //! Project links constrain automatic dispatch. Explicit orders bind one exact session.
 mod progress;
 mod sync;
@@ -67,14 +67,15 @@ struct Directory {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Project {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_agent: bool,
     name: String,
     repo: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Candidate {
-    // Only ordinary projects have a public ID. A private directory or no
-    // directory is indistinguishable here, but is covered by the binding.
+    // An unbound session has an empty project ID.
     project: String,
     tool: String,
     binding: String,
@@ -83,23 +84,31 @@ fn binding(project: &str, tool: &str, native: &str, path: &str) -> String {
     hash(&format!("{project}\0{tool}\0{native}\0{path}"))
 }
 fn local_projects(c: &Connection) -> Result<BTreeMap<String, Project>> {
-    let mut st=c.prepare("SELECT p.id,p.name,p.git_id FROM projects p WHERE p.visibility='normal' AND p.id!='noending-system' AND NOT EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id)")?;
+    let mut st=c.prepare("SELECT p.id,p.name,p.git_id,EXISTS(SELECT 1 FROM project_agents a WHERE a.project_id=p.id) FROM projects p WHERE p.visibility='normal' AND p.id!='noending-system'")?;
     let mut projects = BTreeMap::new();
     for row in st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, Option<String>>(2)?,
+            r.get::<_, bool>(3)?,
         ))
     })? {
-        let (id, name, git) = row?;
+        let (id, name, git, is_agent) = row?;
         let repo = git
             .map(|g| git_identity_remote_url_conn(c, &g))
             .transpose()?
             .flatten()
             .as_deref()
             .and_then(origin);
-        projects.insert(id, Project { name, repo });
+        projects.insert(
+            id,
+            Project {
+                name,
+                repo,
+                is_agent,
+            },
+        );
     }
     Ok(projects)
 }
@@ -165,7 +174,7 @@ pub(crate) fn projects(c: &Connection) -> Result<Vec<Value>> {
                 .filter(|(_, l)| p.repo.is_some() && p.repo == l.repo)
                 .map(|(id, _)| id)
                 .collect();
-            out.push(json!({"id":format!("peer:{link}:{id}"),"name":p.name,"workspace":name,"workspace_id":link,"matching_project_ids":matching}));
+            out.push(json!({"id":format!("peer:{link}:{id}"),"name":p.name,"is_agent":p.is_agent,"workspace":name,"workspace_id":link,"matching_project_ids":matching}));
         }
     }
     Ok(out)

@@ -18,6 +18,7 @@ export type LinkedItem = NavigationItem & {
   projectKey?: string;
   project?: Project;
   task?: Task;
+  taskProjects?: Project[];
   remoteSession?: Session;
   sessionCount?: number;
   taskCount?: number;
@@ -78,7 +79,13 @@ export function useLinkedItems(kind?: NavigationItem["kind"]) {
         const counts = t.counts;
         const total = counts && progressTotal(counts);
         const progress = counts && total ? counts.completed + " / " + total + " 已完成" : "";
-        items.push({ ...entry("task", t.id, t.title, [progress, t.description, t.agent_project_name].filter(Boolean).join(" · ")), task: t, status: t.status,
+        const taskProjects = (t.project_ids ?? []).flatMap(id => {
+          const project = byId.get(id);
+          return project ? [{ ...project, is_agent: project.is_agent ?? agentProjects.has(id) }] : [];
+        });
+        const labels = taskProjects.length ? taskProjects.map(p => p.name) : [t.agent_project_name];
+        items.push({ ...entry("task", t.id, t.title, [progress, t.description, ...labels].filter(Boolean).join(" · ")),
+          task: t, taskProjects, status: t.status,
           date: t.updated_at, created: t.created_at, projects: t.project_ids?.map(id => linkedKey(origin, id)) });
       }
     }
@@ -114,7 +121,7 @@ export function LinkedEntry({ item, navigate, mode }: {
 }) {
   const { route, remoteSession: session, project, task } = item;
   const open = () => navigate(route);
-  if (task) return <TaskBoardEntry card={task} mode={mode === "cards" ? "full" : "list"} open={open}
+  if (task) return <TaskBoardEntry card={task} taskProjects={item.taskProjects} mode={mode === "cards" ? "full" : "list"} open={open}
     source={<DeviceMark name={item.name} origin={route.origin} />} />;
   const kind = session ? "session" : "project";
   const agent = item.kind === "agent";

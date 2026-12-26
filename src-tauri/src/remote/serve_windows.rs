@@ -363,7 +363,6 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "TCP owner table")]
     fn ordinary_loopback_owner_is_known_but_not_serve() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -383,7 +383,7 @@ pub(super) fn copy(
         report.dirs.push((name.to_owned(), outcome));
         if name == vault::NAME && exists(&staged.db_path)? {
             let conn = records::database(staged)?;
-            for agent in crate::storage::agent_profiles::registered_agents(&conn, true)? {
+            for agent in crate::storage::agent_profiles::registered_agents(&conn)? {
                 let expected = from.root.join("agents").join(agent.id.to_string());
                 if !identity::same_location(&expected.to_string_lossy(), &agent.path) {
                     return Err(other("登记的档案目录不属于原工作区，请先核对。"));

@@ -97,7 +97,7 @@ impl Endpoint<'_> {
                 let owner = ProcessIdentity::for_pid(pid)?;
                 let parent = crate::platform::windows_desktop::parent;
                 if pid != expected_pid
-                    || parent(parent(pid)?)? != worker.pid()
+                    || parent(pid)? != worker.pid()
                     || !worker.is_live()
                     || process_image(pid)?.canonicalize().ok()? != p.binary
                     || !owner.is_live()

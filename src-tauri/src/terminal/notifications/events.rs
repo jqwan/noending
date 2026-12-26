@@ -60,7 +60,7 @@ pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
     #[cfg(target_os = "macos")]
     {
         r.identity_bridge.is_some()
-            && r.restricted_identity
+            && r.launch_identity
                 .as_ref()
                 .is_some_and(|i| !needs_events || i.events.is_some())
     }
@@ -221,11 +221,9 @@ impl Route {
                 return Ok(pi_channel(&r, &id).map_or(Self::Wait, |s| Self::Pi(s, id)));
             }
             (
-                r.restricted_identity
-                    .as_ref()
-                    .and_then(|i| i.events.clone()),
+                r.launch_identity.as_ref().and_then(|i| i.events.clone()),
                 id,
-                r.restricted_identity.as_ref().and_then(|i| i.event_store()),
+                r.launch_identity.as_ref().and_then(|i| i.event_store()),
             )
         };
         let (socket, root) =

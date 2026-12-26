@@ -122,14 +122,14 @@ it("allows associating projects directly from task detail page", async () => {
   fireEvent.click(screen.getByRole("button", { name: "关联项目" }));
   const dialog = screen.getByRole("dialog", { name: "选择关联项目" });
   const checkboxMain = await within(dialog).findByRole("checkbox", { name: "Main" });
-  expect(within(dialog).queryByRole("checkbox", {name:"Mora"})).toBeNull();
+  fireEvent.click(within(dialog).getByRole("checkbox", {name:"Mora"}));
   const checkboxBackend = within(dialog).getByRole("checkbox", { name: "后端服务" });
   expect(checkboxMain).toHaveProperty("checked", true);
   expect(checkboxBackend).toHaveProperty("checked", false);
   fireEvent.click(checkboxBackend);
   expect(checkboxBackend).toHaveProperty("checked", true);
   fireEvent.click(within(dialog).getByRole("button", { name: "确定" }));
-  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",{task_id:"w1",version:3,project_ids:["pr","p2"]},expect.any(String)));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",{task_id:"w1",version:3,project_ids:["pr","internal","p2"]},expect.any(String)));
   expect(screen.queryByRole("dialog", { name: "选择关联项目" })).toBeNull();
 });
 
@@ -288,21 +288,21 @@ it("keeps task requirements visible beside an item and confirms archival", async
   expect(api.taskWrite).not.toHaveBeenCalled();
 });
 
-it("locks the internal project and opens it from the agent board on either edit path", async () => {
+it("allows editing agent associations and opens the linked agent project", async () => {
   const navigate = vi.fn();
   const project = {id:"agent-p",name:"Mora",is_agent:true};
   vi.mocked(api.taskRead).mockResolvedValue({...context(), projects:[project]});
   vi.mocked(api.listProjectCards).mockResolvedValue([]);
   render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
   const rows=within(await screen.findByRole("region",{name:"关联项目列表"}));
-  expect(screen.queryByRole("button",{name:"关联项目"})).toBeNull();
+  screen.getByRole("button",{name:"关联项目"});
   fireEvent.click(rows.getByRole("button",{name:"Mora"}));
   expect(navigate).toHaveBeenCalledWith({view:"project",projectId:"agent-p",initialTitle:"Mora",fromAgents:true});
   fireEvent.click(screen.getByRole("button",{name:"编辑任务"}));
   const modal=within(screen.getByRole("dialog",{name:"编辑任务"}));
   expect(modal.getByText("Mora")).toBeTruthy();
-  expect(modal.queryByRole("button",{name:"添加关联项目"})).toBeNull();
-  expect(modal.queryByRole("button",{name:/移除项目/})).toBeNull();
+  modal.getByRole("button",{name:"添加关联项目"});
+  modal.getByRole("button",{name:"移除项目 Mora"});
   fireEvent.change(modal.getByRole("textbox",{name:"标题"}),{target:{value:"新题目"}});
   fireEvent.click(modal.getByRole("button",{name:"保存"}));
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_update",

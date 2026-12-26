@@ -39,7 +39,7 @@ impl TerminalRegistry {
             let record = records.get(&expected.terminal_id)?.lock().ok()?;
             let id = record.reservation(expected, native)?;
             #[cfg(target_os = "macos")]
-            let proof = record.restricted_identity.as_ref()?.initial_admission()?;
+            let proof = record.launch_identity.as_ref()?.initial_admission()?;
             #[cfg(windows)]
             let proof = record.windows_binding.as_ref()?.upgrade()?;
             (id, proof)

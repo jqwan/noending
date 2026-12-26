@@ -90,7 +90,7 @@ it("prepares the selected tool's authorization and session list only for its det
 function permissionSnapshot(id: string, name: string) {
   return {
     session_id: id, agent_id: "profile-" + id, project_id: "project-" + id, project_name: name,
-    history_scope: "ordinary_projects", task_scope: "workspace", mailbox_scope: "self",
+    history_scope: "project", task_scope: "workspace", mailbox_scope: "self",
     plugin_enabled: true, can_lead: true, supports_auto_assign: false, supports_instruction: true,
     supports_mail_wake: true, supports_auto_start: true, supports_auto_resume: false,
     can_dispatch: false,

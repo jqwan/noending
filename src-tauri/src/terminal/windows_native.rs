@@ -101,46 +101,6 @@ pub(super) fn codex_mcp_flags(
     ])
 }
 
-// Codex merges CLI settings with the user's stdio entry. A URL and a
-// command cannot coexist, so use a separate launch-only name for HTTP.
-pub(super) fn codex_http_flags(config: &serde_json::Value, address: &str) -> Result<Vec<String>> {
-    use serde::Serialize;
-    let servers = &config["mcp_servers"];
-    if servers.get("noending_terminal").is_some() {
-        return Err(other(
-            "Codex 已配置同名 noending_terminal 服务，无法安全启用内嵌 MCP。",
-        ));
-    }
-    let mut entry = serde_json::json!({
-        "url":format!("http://{address}/mcp"),
-        "bearer_token_env_var":crate::mcp::terminal_http::TOKEN_ENV
-    });
-    let server = &servers[crate::external_session::MCP_SERVER];
-    for key in [
-        "required",
-        "startup_timeout_sec",
-        "startup_timeout_ms",
-        "tool_timeout_sec",
-        "enabled_tools",
-        "disabled_tools",
-        "default_tools_approval_mode",
-        "tools",
-    ] {
-        if let Some(value) = server.get(key) {
-            entry[key] = value.clone();
-        }
-    }
-    let value = entry
-        .serialize(toml_edit::ser::ValueSerializer::new())
-        .map_err(other)?;
-    Ok(vec![
-        "-c".into(),
-        "mcp_servers.noending.enabled=false".into(),
-        "-c".into(),
-        format!("mcp_servers.noending_terminal={value}"),
-    ])
-}
-
 // A prompt can itself contain a selector. Inspect only the arguments that
 // precede the adapter's prompt delimiter, and never parse any prompt text.
 fn selects(agent: AgentTool, args: &[String], id: Option<&str>, resume: bool) -> bool {
@@ -579,24 +539,4 @@ mod tests {
             assert!(!validate(ClaudeCode, line));
         }
     }
-}
-
-#[test]
-fn codex_loopback_preserves_tool_filters_and_keeps_secrets_out_of_args() {
-    use serde_json::json;
-    let mut config = json!({"mcp_servers":{"noending":{
-        "args":["mcp","serve"],"env":{"private":"do-not-copy"},
-        "disabled_tools":["mailbox_send"],"tool_timeout_sec":25
-    }}});
-    let flags = codex_http_flags(&config, "127.0.0.1:1337").unwrap();
-    assert_eq!(flags[1], "mcp_servers.noending.enabled=false");
-    assert!(!flags.join("").contains("do-not-copy"));
-    let actual: serde_json::Value = toml_edit::de::from_str(&flags[3]).unwrap();
-    let entry = &actual["mcp_servers"]["noending_terminal"];
-    assert_eq!(entry["disabled_tools"], json!(["mailbox_send"]));
-    assert_eq!(entry["tool_timeout_sec"], 25);
-    assert_eq!(entry["url"], "http://127.0.0.1:1337/mcp");
-    assert_eq!(entry["bearer_token_env_var"], "NOENDING_TERMINAL_MCP_TOKEN");
-    config["mcp_servers"]["noending_terminal"] = json!({});
-    assert!(codex_http_flags(&config, "127.0.0.1:1337").is_err());
 }

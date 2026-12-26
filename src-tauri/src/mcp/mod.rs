@@ -1,7 +1,5 @@
 //! MCP dispatch shared by stdio and the private Windows terminal transport.
 mod bridge;
-#[cfg(any(windows, test))]
-pub(crate) mod terminal_http;
 mod tools;
 pub(crate) use bridge::{BridgeRequest, Resolution};
 
@@ -248,7 +246,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                "📩用 inbox_receive。协作、并行、持续跟进或记录想法先查 workspace_tools。",
+                "📩用 inbox_receive。协作、并行、持续跟进或记录想法先查 workspace_tools。禁止直接操作 NoEnding 内部数据、备份和凭证，请用接口。",
             )
         } else {
             config

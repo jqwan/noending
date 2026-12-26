@@ -1,7 +1,7 @@
 //! A directory decision never grants file access or changes command approval.
-//! FileScope validates access first. Only the desktop can confirm a directory.
+//! LaunchScope validates access first. Only the desktop can confirm a directory.
 //! The automatic default is live registry membership, never a global tool grant.
-use super::isolation::FileScope;
+use super::launch::LaunchScope;
 use crate::{
     domain::AgentTool,
     error::{other, AppError, Result},
@@ -12,15 +12,17 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Mutex};
 
 #[cfg(target_os = "macos")]
-use super::isolation::macos::native_directory_decision as native;
+use super::launch::macos::native_directory_decision as native;
 
 #[cfg(windows)]
 fn native(agent: AgentTool, roots: &Roots, cwd: &Path) -> Result<Decision> {
-    Ok(match super::windows_acl::native_trust(agent, roots, cwd)? {
-        Some(true) => Decision::Approved,
-        Some(false) => Decision::Refused,
-        None => Decision::Ask,
-    })
+    Ok(
+        match super::windows_launch::native_trust(agent, roots, cwd)? {
+            Some(true) => Decision::Approved,
+            Some(false) => Decision::Refused,
+            None => Decision::Ask,
+        },
+    )
 }
 
 // Only a manual decision for an unregistered directory is tied to that directory.
@@ -36,7 +38,7 @@ fn key(cwd: &Path) -> Result<String> {
     #[cfg(windows)]
     use cap_fs_ext::MetadataExt;
     #[cfg(windows)]
-    let meta = cap_std::fs::File::from_std(super::windows_acl::pin(&cwd, true)?).metadata()?;
+    let meta = cap_std::fs::File::from_std(super::windows_launch::pin(&cwd, true)?).metadata()?;
     let mut hash = Sha256::new();
     hash.update(cwd.as_os_str().as_encoded_bytes());
     hash.update(meta.dev().to_le_bytes());
@@ -104,7 +106,7 @@ fn decision(db: &Db, roots: &Roots, agent: AgentTool, cwd: &Path) -> Result<Deci
     if own == Decision::Refused {
         return Ok(own);
     }
-    // FileScope pins the current launch. Registration survives a remount,
+    // LaunchScope pins the current launch. Registration survives a remount,
     // even when the OS assigns another device number to the same volume.
     if registered(db, cwd)? {
         return Ok(Decision::Approved);
@@ -150,7 +152,7 @@ pub(crate) fn confirm_desktop(
         return Ok(());
     };
     let home = crate::commands::noending_home(app).ok_or_else(|| other("缺少 NoEnding Home。"))?;
-    let scope = FileScope::resolve(
+    let scope = LaunchScope::resolve(
         db,
         &home,
         Path::new(path),

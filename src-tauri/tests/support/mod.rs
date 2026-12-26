@@ -70,16 +70,14 @@ pub fn session_desktop(
                 .is_some_and(|t| identities.contains_key(t)));
             return Ok(serde_json::json!({"state":"running","terminals":identities.len()}));
         }
-        let profile = matches!(command, ControlCommand::VerifyAgentProfile { .. });
         if let (
             ControlCommand::VerifyAgentSession { access }
-            | ControlCommand::VerifyAgentProfile { access }
             | ControlCommand::VerifyTerminalIdentity { access },
             Some(id),
         ) = (command, terminal)
         {
             if let Some(agent) = identities.get(&id) {
-                if access == format!("test-access-{id}") && (!profile || agent.is_some()) {
+                if access == format!("test-access-{id}") {
                     return Ok(
                         serde_json::json!({"session_id":id,"identity_revision":0,"agent_id":agent}),
                     );
@@ -101,34 +99,7 @@ pub fn session_credentials(command: &mut std::process::Command, session: &str) {
         .env("NOENDING_SESSION_ACCESS", format!("test-access-{session}"));
 }
 
-#[cfg(target_os = "macos")]
-pub fn deny_home_file_access(
-    home: &noending::workspace::home::NoEndingHome,
-    program: impl AsRef<std::ffi::OsStr>,
-) -> std::process::Command {
-    sandboxed_command(home, program, None)
-}
-
-#[cfg(target_os = "macos")]
-fn sandboxed_command(
-    home: &noending::workspace::home::NoEndingHome,
-    program: impl AsRef<std::ffi::OsStr>,
-    socket: Option<&std::path::Path>,
-) -> std::process::Command {
-    let physical = home.root.canonicalize().unwrap();
-    let root = serde_json::to_string(&physical).unwrap();
-    let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
-    let mut profile =
-        format!("(version 1)(allow default)(deny file-read* file-write* (subpath {root}))");
-    if let Some(socket) = socket {
-        let socket = serde_json::to_string(socket).unwrap();
-        profile.push_str(&format!("(deny network-outbound)(allow network-outbound (remote unix-socket (literal {socket})))"));
-    }
-    command.arg("-p").arg(profile).arg(program);
-    command
-}
-
-pub fn restricted_session_command(
+pub fn terminal_rpc_command(
     home: &noending::workspace::home::NoEndingHome,
     host: &noending::session_control::DesktopHost,
     program: impl AsRef<std::ffi::OsStr>,
@@ -137,9 +108,6 @@ pub fn restricted_session_command(
     let socket = host.terminal_rpc_socket().expect(
         "测试宿主未能启动终端 RPC，请查看启动错误。Windows 请在普通桌面终端中运行宿主集成测试",
     );
-    #[cfg(target_os = "macos")]
-    let mut command = sandboxed_command(home, program, Some(socket));
-    #[cfg(not(target_os = "macos"))]
     let mut command = std::process::Command::new(program);
     session_credentials(&mut command, session);
     command

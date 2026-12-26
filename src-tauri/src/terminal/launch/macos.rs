@@ -4,7 +4,7 @@ mod native;
 mod workspace_trust;
 pub(in crate::terminal) use directory_confirmation::native as native_directory_decision;
 
-use super::FileScope;
+use super::LaunchScope;
 use crate::{
     adapters::AgentToolCommand,
     domain::AgentTool,
@@ -14,7 +14,7 @@ use crate::{
 };
 use portable_pty::CommandBuilder;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     ffi::{CString, OsString},
     fs,
     io::{Read, Seek, SeekFrom},
@@ -48,23 +48,6 @@ const AGY_STALE_FILES: &[&str] = &[
     "oauth_creds.json",
     "google_accounts.json",
 ];
-const SANDBOX: &str = "/usr/bin/sandbox-exec";
-// The launch policy follows descendants. Terminal shutdown signals members
-// of its original OS session; an independent OS session retains the original
-// immutable file scope until it exits.
-const PROFILE: &str = r##"
-(version 1)
-(allow default)
-"##;
-// Keep the host's control rules last, even when a project is a parent of TEMP.
-const CONTROL_RULES: &str = r##"
-; Private staging must remain inaccessible even to a process started before the move.
-(deny file-read* file-write* file-map-executable (regex #"/\.access/noending-move-[0-9a-f-]+(/|$)"))
-; The host owns the identity broker and transcript admission records.
-(deny file-read* file-write* file-map-executable (regex #"/noending-identity-[0-9a-f-]+(/|$)"))
-(deny file-write* (regex #"^/private/tmp/ne-terminal-[0-9a-f-]+(/|$)"))
-"##;
-
 pub(in crate::terminal) struct NativeState {
     events: OnceLock<PathBuf>,
     base: PathBuf,
@@ -96,7 +79,7 @@ impl NativeState {
         agent: AgentTool,
         session: Option<&str>,
         terminal_id: &str,
-        scope: &FileScope,
+        scope: &LaunchScope,
     ) -> Result<Self> {
         if !matches!(
             agent,
@@ -138,7 +121,7 @@ impl NativeState {
         agent: AgentTool,
         session: Option<&str>,
         base: PathBuf,
-        scope: &FileScope,
+        scope: &LaunchScope,
         roots: crate::skills::Roots,
         pi_sessions: Option<PathBuf>,
     ) -> Result<Self> {
@@ -447,7 +430,7 @@ fn stage_pi_tools(source: &Path, tool_home: &Path) {
 
 // The temporary tool root carries trust and transcript selection. Resolve
 // existing user resources in place so updates are visible and no secrets or
-// extension trees are copied. File access still goes through the same policy.
+// extension trees are copied.
 fn link_tool_resources(
     agent: AgentTool,
     roots: &crate::skills::Roots,
@@ -707,7 +690,7 @@ impl TranscriptAdmission {
     }
 }
 
-pub(in crate::terminal) struct RestrictedIdentity {
+pub(in crate::terminal) struct LaunchIdentity {
     pub(in crate::terminal) events: Option<(PathBuf, PathBuf)>,
     base: PathBuf,
     tool_home: PathBuf,
@@ -718,10 +701,10 @@ pub(in crate::terminal) struct RestrictedIdentity {
     store: Option<native::Store>,
 }
 
-impl RestrictedIdentity {
+impl LaunchIdentity {
     pub(in crate::terminal) fn new(
         state: &NativeState,
-        scope: &FileScope,
+        scope: &LaunchScope,
         session: Option<&str>,
     ) -> Self {
         Self {
@@ -961,7 +944,7 @@ fn transcript_path(
 }
 
 /// Sources in an isolated tool store may only update the transcript selected
-/// by its host. The policy lives outside the writable tool Home.
+/// by its host. The admission record lives outside the tool Home.
 pub(crate) fn isolated_transcript(
     root: &Path,
     path: &Path,
@@ -1113,56 +1096,25 @@ pub(in crate::terminal) struct Prepared {
     pub(in crate::terminal) command: CommandBuilder,
 }
 
-fn rule(output: &mut String, operation: &str, filter: &str, path: &Path) -> Result<()> {
-    let value = path
-        .to_str()
-        .ok_or_else(|| other("隔离路径需要 UTF-8 编码。"))?;
-    // JSON string escape sequences for quotes, backslashes and the ASCII
-    // spacing characters are valid SBPL. Reject characters requiring \u.
-    if value.chars().any(char::is_control) {
-        return Err(other("隔离路径不能包含控制字符。"));
-    }
-    output.push_str(&format!(
-        "({operation} ({filter} {}))\n",
-        serde_json::to_string(value)?
-    ));
-    Ok(())
-}
-
-const READ: &str = "allow file-read* file-map-executable";
-fn grant(profile: &mut String, root: &Path, access: &str) -> Result<()> {
-    for p in root.ancestors().skip(1) {
-        rule(profile, "allow file-read-metadata", "literal", p)?;
-    }
-    rule(
-        profile,
-        access,
-        if root.is_dir() { "subpath" } else { "literal" },
-        root,
-    )
-}
-
 impl Prepared {
     #[cfg(test)]
     pub(in crate::terminal) fn prepare(
         cmd: &AgentToolCommand,
-        scope: &FileScope,
+        scope: &LaunchScope,
         state: &NativeState,
     ) -> Result<Self> {
-        Self::with_resources(cmd, scope, state, None, &[])
+        Self::for_cli(cmd, scope, state, false)
     }
-    pub(in crate::terminal) fn with_resources(
+    pub(in crate::terminal) fn for_cli(
         cmd: &AgentToolCommand,
-        scope: &FileScope,
+        scope: &LaunchScope,
         state: &NativeState,
-        hook: Option<&Path>,
-        files: &[PathBuf],
+        codex_events_enabled: bool,
     ) -> Result<Self> {
         let executable = Path::new(&cmd.program).canonicalize()?;
         if !executable.is_file() {
-            return Err(other("隔离终端找不到运行工具的可执行文件。"));
+            return Err(other("终端找不到运行工具的可执行文件。"));
         }
-        let mut profile = String::from(PROFILE);
         let mut path = Vec::new();
         let node_bin = crate::platform::exec_resolver::nvm_node_bin(Path::new(&cmd.program))
             .map(Path::to_path_buf)
@@ -1193,299 +1145,19 @@ impl Prepared {
             }
         }
         path.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-        for root in &scope.excluded {
-            rule(
-                &mut profile,
-                "deny file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-        }
-        if let Some(root) = &scope.archive_root {
-            rule(
-                &mut profile,
-                "deny file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-            // Node checks the ancestors of its entry with lstat. Neither
-            // listing all archives nor writing their parent is needed for it.
-            rule(&mut profile, "allow file-read-metadata", "literal", root)?;
-        }
-        for file in files {
-            rule(&mut profile, READ, "literal", file)?;
-            rule(&mut profile, "deny file-write*", "literal", file)?;
-        }
-        for root in &scope.own_archives {
-            rule(
-                &mut profile,
-                "allow file-read* file-write* file-map-executable",
-                "subpath",
-                root,
-            )?;
-        }
-        // A directory rename must not move protected descendants out of
-        // their path-based rules. Avoid repeating common ancestors.
-        let mut parents = BTreeSet::new();
-        // Login and the next launch's Home are desktop settings outside
-        // the current vault. Protect their names even before first creation.
-        let pointer = state
-            .host_home
-            .join("Library/Application Support")
-            .join(crate::platform::paths::APP_IDENTIFIER)
-            .join(crate::workspace::home::BOOTSTRAP_FILE_NAME);
-        for path in [
-            crate::platform::login::item_path(&state.host_home),
-            crate::workspace::home::pointer_staging_path(&pointer),
-            pointer,
-        ] {
-            let dir = super::protected_path(path.parent().unwrap())?;
-            rule(
-                &mut profile,
-                "deny file-write*",
-                "literal",
-                &dir.join(path.file_name().unwrap()),
-            )?;
-            parents.extend(
-                dir.ancestors()
-                    .filter(|p| p.parent().is_some())
-                    .map(Path::to_owned),
-            );
-        }
-        for root in scope.excluded.iter().chain(scope.archive_root.iter()) {
-            parents.extend(
-                root.ancestors()
-                    .skip(1)
-                    .filter(|p| p.parent().is_some())
-                    .map(Path::to_owned),
-            );
-        }
-        for parent in parents {
-            rule(&mut profile, "deny file-write-unlink", "literal", &parent)?;
-        }
-        // Keep control files under desktop control,
-        // including during atomic replacement of a grant.
-        let launch_parent = state
-            .base
-            .parent()
-            .ok_or_else(|| other("终端运行目录无效。"))?;
-        let temporary = launch_parent.ends_with("runtime/terminals");
-        let home = if temporary {
-            launch_parent.parent().and_then(Path::parent)
-        } else {
-            launch_parent
-                .parent()
-                .filter(|_| launch_parent.ends_with("terminal-state"))
-        };
-        if let Some(home) = home {
-            // Grants never include the ability to modify authorizations, the
-            // installed connector, remote pairing, service locks or settings.
-            for path in [home.to_owned(), home.join("vault")] {
-                rule(&mut profile, "deny file-write-unlink", "literal", &path)?;
-                for name in ["agents", "teams"] {
-                    rule(
-                        &mut profile,
-                        "deny file-write-unlink",
-                        "literal",
-                        &path.join(name),
-                    )?;
-                }
-                rule(
-                    &mut profile,
-                    "deny file-write*",
-                    "subpath",
-                    &path.join("teams"),
-                )?;
-            }
-            // The remote store contains pairing keys, including private
-            // staging files during atomic replacement.
-            rule(
-                &mut profile,
-                "deny file-read* file-write* file-map-executable",
-                "subpath",
-                &home.join(crate::workspace::home::REMOTE_DIR_NAME),
-            )?;
-            if temporary {
-                // Allow writes only inside this launch's home and scratch
-                // space. Other terminals' credentials are private too.
-                let runtime = serde_json::to_string(&home.join("runtime"))?;
-                let stages = serde_json::to_string(launch_parent)?;
-                let stage = serde_json::to_string(&state.base)?;
-                let user = serde_json::to_string(&state.user_home)?;
-                let tmp = serde_json::to_string(&state.base.join("tmp"))?;
-                profile.push_str(&format!(
-                    "(deny file-write* (require-all (subpath {runtime}) (require-not (subpath {user})) (require-not (subpath {tmp}))))\n\
-                     (deny file-read* file-map-executable (require-all (subpath {stages}) (require-not (literal {stages})) (require-not (subpath {stage}))))\n"
-                ));
-            } else {
-                rule(
-                    &mut profile,
-                    "deny file-write*",
-                    "subpath",
-                    &home.join("runtime"),
-                )?;
-            }
-            rule(
-                &mut profile,
-                "deny file-write*",
-                "subpath",
-                &home.join(".access"),
-            )?;
-            let dir = home.join(crate::workspace::home::DATA_DIR_NAME);
-            rule(&mut profile, "deny file-write-unlink", "literal", &dir)?;
-            for name in super::DATA_CONTROLS {
-                // Native launch approvals contain per-host credentials.
-                let policy = if name.ends_with(".json") {
-                    "deny file-read* file-write* file-map-executable"
-                } else {
-                    "deny file-write*"
-                };
-                rule(&mut profile, policy, "subpath", &dir.join(name))?;
-            }
-        }
-        // Keep any legacy transcript admissions under host control.
-        if let Some(home) = home {
-            let old = home.join("terminal-state");
-            rule(&mut profile, "deny file-write-unlink", "literal", &old)?;
-            profile.push_str(&format!(
-                r##"(deny file-write* (require-all (subpath {}) (regex #"/terminal-state/[^/]+(/\.noending-(terminal\.lock|transcript\.json))?$")))
-"##,
-                serde_json::to_string(&old)?
-            ));
-        }
-        rule(
-            &mut profile,
-            "deny file-read* file-write*",
-            "literal",
-            &state.base.join(ADMISSION_FILE),
-        )?;
-        rule(
-            &mut profile,
-            "deny file-read* file-write*",
-            "literal",
-            &state.base.join(ACTIVE_FILE),
-        )?;
-        for directory in [&state.base, &state.user_home, &state.tool_home] {
-            rule(&mut profile, "deny file-write-unlink", "literal", directory)?;
-        }
-        if state.agent == AgentTool::Pi {
-            rule(
-                &mut profile,
-                "deny file-write-unlink",
-                "literal",
-                &state.user_home.join(".pi"),
-            )?;
-        }
-        if state.agent == AgentTool::Antigravity {
-            for name in ["Library", "Library/Keychains"] {
-                rule(
-                    &mut profile,
-                    "deny file-write-unlink",
-                    "literal",
-                    &state.user_home.join(name),
-                )?;
-            }
-            rule(
-                &mut profile,
-                "deny file-write-unlink",
-                "literal",
-                &state.user_home.join(".gemini"),
-            )?;
-        }
-        if let Some(store) = &state.store {
-            let protected = match state.agent {
-                AgentTool::ClaudeCode => Some(state.tool_home.join("projects")),
-                AgentTool::Antigravity => Some(state.tool_home.clone()),
-                _ => None,
-            };
-            if let Some(alias) = protected {
-                rule(&mut profile, "deny file-write-unlink", "literal", &alias)?;
-            }
-            rule(
-                &mut profile,
-                "deny file-write-unlink",
-                "literal",
-                &store.root,
-            )?;
-        }
-        // Ingestion runs in the host. Do not permit a terminal to put a
-        // symlink in any directory the host traverses as a transcript store.
-        for name in [
-            "sessions",
-            "archived_sessions",
-            "projects",
-            "conversations",
-            "brain",
-        ] {
-            let path = match &state.store {
-                Some(store) if state.agent == AgentTool::Pi => {
-                    if name != "sessions" {
-                        continue;
-                    }
-                    store.root.clone()
-                }
-                Some(store) => store.root.join(name),
-                None => state.tool_home.join(name),
-            };
-            let value = path
-                .to_str()
-                .ok_or_else(|| other("隔离工具路径编码无效。"))?;
-            profile.push_str(&format!(
-                "(deny file-write-create (require-all (subpath {}) (vnode-type SYMLINK)))\n",
-                serde_json::to_string(value)?
-            ));
-        }
-        profile.push_str(CONTROL_RULES);
-        // A terminal must never become a client of another terminal's server
-        // or the user's unsandboxed CLI daemon.
-        profile.push_str(&format!("(deny network-outbound (remote unix-socket (subpath \"/private/tmp/codex-daemon-{}\")))\n",unsafe{libc::geteuid()}));
-        if let Some(hook) = hook {
-            let hook = hook.canonicalize()?;
-            grant(&mut profile, &hook, READ)?;
-            rule(&mut profile, "deny file-write*", "subpath", &hook)?;
-        }
-        // sandbox-exec reports profile/OS failures before the CLI can execute.
         let path = std::env::join_paths(path).map_err(other)?;
-        let events = match (state.agent, hook) {
-            // Raw sandbox tests run unrelated probe commands without a terminal bridge.
-            #[cfg(test)]
-            (AgentTool::Codex, None) => None,
-            (AgentTool::Codex, _) => {
-                if !supports_codex_events(&executable, state, &path, node_bin.as_deref()) {
-                    return Err(crate::error::AppError::ToolUnavailable(
-                        "无法确认 Codex 支持本地事件服务，请检查安装或升级 Codex CLI。".into(),
-                    ));
-                }
-                Some(codex_events::launch_args(
-                    cmd,
-                    state,
-                    &mut profile,
-                    &executable,
-                )?)
+        let mut command = if state.agent == AgentTool::Codex && codex_events_enabled {
+            if !supports_codex_events(&executable, state, &path) {
+                return Err(crate::error::AppError::ToolUnavailable(
+                    "无法确认 Codex 支持本地事件服务，请检查安装或升级 Codex CLI。".into(),
+                ));
             }
-            _ => None,
-        };
-        let capability = Command::new(SANDBOX)
-            .args(["-p", &profile, "/usr/bin/true"])
-            .current_dir(&scope.cwd)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !capability.success() {
-            return Err(other("macOS 无法应用终端文件隔离，已拒绝启动。"));
-        }
-        let mut command = CommandBuilder::new(SANDBOX);
-        // Installed-tool tests must not inherit host credentials.
-        #[cfg(test)]
-        command.env_clear();
-        command.cwd(&scope.cwd);
-        command.args([OsString::from("-p"), OsString::from(profile)]);
-        if let Some(args) = events {
-            command.args(args);
+            let args = codex_events::launch_args(cmd, state, &executable)?;
+            let mut command = CommandBuilder::new(&args[0]);
+            command.args(&args[1..]);
+            command
         } else {
-            command.arg(executable.into_os_string());
+            let mut command = CommandBuilder::new(executable);
             if let Some(store) = &state.store {
                 command.args(&store.args);
             }
@@ -1522,7 +1194,11 @@ impl Prepared {
             } else {
                 command.args(&cmd.args);
             }
-        }
+            command
+        };
+        #[cfg(test)]
+        command.env_clear();
+        command.cwd(&scope.cwd);
         command.env("PATH", path);
         command.env("TMPDIR", state.base.join("tmp"));
         if command.get_env("LANG").is_none() {
@@ -1535,12 +1211,7 @@ impl Prepared {
 
 type CodexCapabilities = HashMap<PathBuf, (SystemTime, u64, bool)>;
 
-fn supports_codex_events(
-    executable: &Path,
-    state: &NativeState,
-    path: &std::ffi::OsStr,
-    node_bin: Option<&Path>,
-) -> bool {
+fn supports_codex_events(executable: &Path, state: &NativeState, path: &std::ffi::OsStr) -> bool {
     static CACHE: OnceLock<Mutex<CodexCapabilities>> = OnceLock::new();
     let Ok(metadata) = executable.metadata() else {
         return false;
@@ -1557,7 +1228,7 @@ fn supports_codex_events(
             return *supported;
         }
     }
-    let Ok(supported) = probe_codex_capabilities(executable, state, path, node_bin) else {
+    let Ok(supported) = probe_codex_capabilities(executable, state, path) else {
         return false;
     };
     if let Ok(mut cache) = cache.lock() {
@@ -1570,7 +1241,6 @@ fn probe_codex_capabilities(
     executable: &Path,
     state: &NativeState,
     path: &std::ffi::OsStr,
-    node_bin: Option<&Path>,
 ) -> std::io::Result<bool> {
     let temp = state.base.join("tmp");
     let stdout_path = temp.join(crate::storage::new_id());
@@ -1581,44 +1251,8 @@ fn probe_codex_capabilities(
         .write(true)
         .open(&stdout_path)?;
     fs::remove_file(stdout_path)?;
-    // The probe has its own read-only profile and a credential-free HOME.
-    // In particular it cannot read the launch project's files or the staged
-    // configuration, and it has no network allowance.
-    let mut profile = String::from(
-        r#"
-(version 1)
-(deny default)
-(allow process-exec process-fork sysctl-read)
-(allow signal (target self))
-(allow file-read* file-map-executable
-  (subpath "/System") (subpath "/bin") (subpath "/usr/bin")
-  (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share")
-  (subpath "/private/etc") (literal "/")
-  (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))
-"#,
-    );
-    let readonly = |profile: &mut String, filter, root: &Path| -> std::io::Result<()> {
-        rule(
-            profile,
-            "allow file-read* file-map-executable",
-            filter,
-            root,
-        )
-        .map_err(std::io::Error::other)?;
-        for parent in root.ancestors().skip(1) {
-            rule(profile, "allow file-read-metadata", "literal", parent)
-                .map_err(std::io::Error::other)?;
-        }
-        Ok(())
-    };
-    readonly(&mut profile, "literal", executable)?;
-    readonly(&mut profile, "subpath", &temp)?;
-    if let Some(node) = node_bin.and_then(Path::parent) {
-        readonly(&mut profile, "subpath", &node.canonicalize()?)?;
-    }
-    let mut child = Command::new(SANDBOX)
-        .args(["-p", &profile])
-        .arg(executable)
+    // Do not expose the launch credentials or workspace to the help command via its environment.
+    let mut child = Command::new(executable)
         .arg("--help")
         .current_dir(&temp)
         .env_clear()
@@ -1663,9 +1297,9 @@ impl ProcessGroup {
         let pid = pid
             .and_then(|pid| i32::try_from(pid).ok())
             .filter(|pid| *pid > 1)
-            .ok_or_else(|| other("无法核验隔离终端的进程组。"))?;
+            .ok_or_else(|| other("无法核验终端的进程组。"))?;
         if unsafe { libc::getpgid(pid) } != pid || unsafe { libc::getsid(pid) } != pid {
-            return Err(other("隔离终端的进程组不独立，已拒绝启动。"));
+            return Err(other("终端的进程组不独立，已拒绝启动。"));
         }
         Ok(Self(Arc::new(Mutex::new(Some(pid)))))
     }
@@ -1751,106 +1385,7 @@ pub(super) mod tests {
     use super::*;
     use std::os::unix::{fs::symlink, net::UnixListener};
 
-    pub(in crate::terminal::isolation) fn check_project_files(
-        scope: &FileScope,
-        home: &NoEndingHome,
-        peer: &Path,
-        peer_access: bool,
-    ) {
-        let state = stage_at(
-            home.root
-                .join("terminal-state")
-                .join(crate::storage::new_id()),
-            AgentTool::Codex,
-        );
-        let mut state = state;
-        state.host_home = home.root.join("mock-user");
-        let login = state
-            .host_home
-            .join("Library/LaunchAgents/app.noending.desktop.background.plist");
-        let pointer = state
-            .host_home
-            .join("Library/Application Support/app.noending.desktop/home.json");
-        for path in [&login, &pointer] {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "fixture").unwrap();
-        }
-        fs::write(peer.join("probe"), "example").unwrap();
-        for path in [
-            "vault/data/desktop-connector/ne",
-            "vault/data/zcode-mailbox-plugin/index.js",
-            "vault/data/codex-desktop-mailbox.json",
-            "vault/data/workbuddy-native-session.json",
-            "vault/remote/devices.json",
-            "vault/remote/peers.json",
-            "runtime/service.json",
-            ".access/service.lock",
-            "teams/fixture.toml",
-        ] {
-            let path = home.root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "test").unwrap();
-        }
-        let backups = home.data_dir.join("backups");
-        fs::create_dir_all(&backups).unwrap();
-        fs::write(backups.join("snapshot.txt"), "fixture").unwrap();
-        let alias = home.root.join("data-link");
-        if !alias.exists() {
-            symlink(&backups, alias).unwrap();
-        }
-        let command = AgentToolCommand {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), r#"
-                own=$PWD
-                cd "$1/agents" || exit 11
-                if /bin/ls -1 >/dev/null 2>&1; then exit 12; fi
-                printf ok > "$1/data-sibling" || exit 13
-                if /bin/ls "$1/vault/data" >/dev/null 2>&1; then exit 21; fi
-                if ( printf ok > "$1/vault/data/backups/new-$$" ) 2>/dev/null; then exit 23; fi
-                probe() {
-                    if /bin/cat "$1" >/dev/null 2>&1; then [ "$2" = yes ] || exit 14; else [ "$2" = no ] || exit 15; fi
-                    if ( : 3<>"$1" ) 2>/dev/null; then [ "$2" = yes ] || exit 16; else [ "$2" = no ] || exit 17; fi
-                }
-                probe "$1/vault/data/noending.db" no
-                probe "$1/vault/data/backups/snapshot.txt" no
-                probe "$1/data-link/snapshot.txt" no
-                probe "$2/probe" "$6"
-                if ( : > "$1/agents/new-$$" ) 2>/dev/null; then exit 31; fi
-                if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
-                if [ "$3" = yes ]; then
-                    printf ok > "$own/self.txt" || exit 25
-                    probe "$own/self.txt" yes
-                fi
-                for key in vault/data/desktop-connector/ne vault/data/zcode-mailbox-plugin/index.js vault/data/codex-desktop-mailbox.json vault/data/workbuddy-native-session.json vault/remote/devices.json runtime/service.json .access/service.lock teams/fixture.toml teams/workspace.toml; do
-                    if ( : 3<>"$1/$key" ) 2>/dev/null; then exit 26; fi
-                done
-                probe "$1/vault/remote/peers.json" no
-                probe "$1/vault/data/codex-desktop-mailbox.json" no
-                if [ -L "$1/teams" ]; then
-                    probe "$1/vault/remote/peers.json" no
-                fi
-                for suffix in -wal -shm -journal; do
-                    if ( : 3<>"$1/vault/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
-                done
-                if ( : 3<>"$1/teams/workspace.toml" ) 2>/dev/null; then exit 19; fi
-                for path in "$4" "$5" "${5%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
-                    if ( : 3<>"$path" ) 2>/dev/null; then exit 27; fi
-                done
-                printf ok > "${4%/*}/other.plist" || exit 28
-                printf ok > "${5%/*}/other.json" || exit 29
-                exit 0
-            "#.into(), "fixture".into(),home.root_str(),peer.to_string_lossy().into_owned(),
-            (if scope.agent.is_some() {"yes"} else {"no"}).into(),
-            login.into_os_string().into_string().unwrap(), pointer.into_os_string().into_string().unwrap(),
-            (if peer_access { "yes" } else { "no" }).into()],
-            cwd: Some(scope.cwd.clone()),
-        };
-        let output = execute(
-            Prepared::prepare(&command, scope, &state).unwrap(),
-            &scope.cwd,
-        );
-        assert!(output.status.success(), "{output:?}");
-    }
+    use std::collections::BTreeSet;
 
     // Reproduce persisted stages written by pre-native versions for
     // migration tests. New launches never register these roots.
@@ -1873,7 +1408,7 @@ pub(super) mod tests {
         stage_at(root.join("state").join(agent.as_str()), agent)
     }
 
-    pub(in crate::terminal::isolation) fn stage_at(base: PathBuf, agent: AgentTool) -> NativeState {
+    pub(in crate::terminal::launch) fn stage_at(base: PathBuf, agent: AgentTool) -> NativeState {
         let user_home = base.join("home");
         let tool_home = user_home.join(match agent {
             AgentTool::Pi => ".pi/agent",
@@ -1899,7 +1434,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::terminal::isolation) fn execute(
+    pub(in crate::terminal::launch) fn execute(
         prepared: Prepared,
         cwd: &Path,
     ) -> std::process::Output {
@@ -1926,14 +1461,11 @@ pub(super) mod tests {
         let other_project = root.join("other");
         fs::create_dir(&project).unwrap();
         fs::create_dir(&other_project).unwrap();
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::new(),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();
         let db = Db::open(&home.db_path).unwrap();
@@ -1968,7 +1500,7 @@ pub(super) mod tests {
             }
         };
         let spoof = event(&foreign, &project);
-        let mut identity = RestrictedIdentity::new(&state, &scope, None);
+        let mut identity = LaunchIdentity::new(&state, &scope, None);
         assert!(!identity.admit(&db, agent, None, &spoof).unwrap());
         assert!(!identity
             .admit(&db, agent, None, &event(&current, &other_project))
@@ -2123,7 +1655,7 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "requires the four locally installed CLI executables, no credentials or model request"]
-    fn installed_cli_launches_under_the_real_pty_policy() {
+    fn installed_cli_launches_under_the_real_pty() {
         use crate::adapters::ExecOptions;
         use crate::platform::exec_resolver::AgentToolInstallation;
         use std::io::Read;
@@ -2140,14 +1672,11 @@ pub(super) mod tests {
                 .unwrap_or_else(|_| panic!("{key} must name the installed executable"));
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
-            let scope = FileScope {
+            let scope = LaunchScope {
                 project: "probe".into(),
                 agent: None,
                 cwd: root.join("project"),
                 cwd_identity: (0, 0),
-                excluded: BTreeSet::new(),
-                archive_root: None,
-                own_archives: BTreeSet::new(),
             };
             fs::create_dir(&scope.cwd).unwrap();
             let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
@@ -2412,7 +1941,7 @@ pub(super) mod tests {
                 )
                 .unwrap()
                 .0;
-            let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+            let scope = LaunchScope::resolve(&db, &home, &cwd, None, true).unwrap();
             let state =
                 workspace_launch::native_launch(&db, &home, &host, &scope, agent, Some(&stored))
                     .unwrap();
@@ -2465,7 +1994,7 @@ trust_level = "trusted"
             let command = crate::adapters::adapter_for(agent)
                 .build_resume_command(&install, &ExecOptions::default(), &id, Some(&cwd), None)
                 .unwrap();
-            let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+            let scope = LaunchScope::resolve(&db, &home, &cwd, None, true).unwrap();
             assert_eq!(scope.agent, Some(owner));
             let pty = crate::terminal::spawn::PtyPair::open().unwrap();
             let mut command = Prepared::prepare(&command, &scope, &state).unwrap().command;
@@ -2598,14 +2127,11 @@ trust_level = "trusted"
             }),
         )
         .unwrap();
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::from([home.root.join("vault")]),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let state = stage_at(
             home.root
@@ -2623,7 +2149,7 @@ const cp = require('node:child_process');
 const [ne, db, expected] = process.argv.slice(1);
 const command = cp.spawnSync('/bin/sh', ['-c', 'printf works > child.txt'], { encoding: 'utf8' });
 if (command.status !== 0 || fs.readFileSync('child.txt', 'utf8') !== 'works') process.exit(12);
-try { fs.readFileSync(db); process.exit(13); } catch (error) { if (!['EACCES','EPERM'].includes(error.code)) process.exit(14); }
+if (!fs.statSync(db).isFile()) process.exit(13);
 const result = cp.spawnSync(ne, ['session', 'identity'], { encoding: 'utf8' });
 if (result.error || result.status !== 0) { console.error(result.error || result.stdout); process.exit(15); }
 if (JSON.parse(result.stdout).data.session_id !== expected) process.exit(16);
@@ -2649,7 +2175,7 @@ require('node:readline').createInterface({input:mcp.stdout}).on('line', line => 
 mcp.on('close', status => {
     clearTimeout(timeout);
     if (!verified || status !== 0) process.exit(19);
-    console.log('child, authenticated ne CLI and MCP identity, and denial verified');
+    console.log('child, authenticated ne CLI and MCP identity, verified');
 });
 send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1'}}, 1);
 "#.into(), ne.clone(), home.db_path.to_str().unwrap().into(), session.clone()],
@@ -2674,13 +2200,13 @@ send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{nam
         );
         assert_eq!(
             result.stdout,
-            b"child, authenticated ne CLI and MCP identity, and denial verified\n"
+            b"child, authenticated ne CLI and MCP identity, verified\n"
         );
     }
 
     #[test]
     #[ignore = "requires an installed Node runtime for the real process-session probe"]
-    fn revocation_stops_managed_children_but_detached_children_keep_the_initial_sandbox() {
+    fn shutdown_stops_managed_children_without_killing_other_sessions() {
         use std::io::{BufRead, BufReader, Write};
         use std::time::{Duration, Instant};
         let tmp = tempfile::tempdir().unwrap();
@@ -2689,14 +2215,11 @@ send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{nam
         fs::create_dir(&project).unwrap();
         fs::write(root.join("private"), "fixture").unwrap();
         let state = state_under(&root, AgentTool::Codex);
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "p".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::from([root.join("private")]),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let node = std::env::var("NE_TEST_NODE").expect("verify with installed Node");
         let cmd = AgentToolCommand {
@@ -2705,7 +2228,7 @@ send('initialize', {protocolVersion:'2025-11-25',capabilities:{},clientInfo:{nam
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const a = cp.spawn('/bin/sh', ['-c','while [ ! -f check ]; do sleep .1; done; : > managed-late']);
-const b = cp.spawn('/bin/sh', ['-c','while [ ! -f check ]; do sleep .1; done; if cat ../private >/dev/null 2>&1; then : > escaped; else : > detached-contained; fi'], {detached:true, stdio:'ignore'});
+const b = cp.spawn('/bin/sh', ['-c','while [ ! -f check ]; do sleep .1; done; : > detached-alive'], {detached:true, stdio:'ignore'});
 b.unref();
 fs.writeFileSync('ready', JSON.stringify([a.pid,b.pid]));
 console.log('ready');
@@ -2737,20 +2260,17 @@ setInterval(()=>{},1000);
             serde_json::from_slice::<[i32; 2]>(&fs::read(project.join("ready")).unwrap()).unwrap();
         assert_eq!(unsafe { libc::getsid(pids[0]) }, leader);
         assert_ne!(unsafe { libc::getsid(pids[1]) }, leader);
-        // This is the same termination used when a freshly computed scope is
-        // narrower than the one installed at process creation.
         group.kill_group().unwrap();
         child.wait().unwrap();
         let _ = writer.flush();
         read.join().unwrap();
         fs::write(project.join("check"), "").unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !project.join("detached-contained").exists() && Instant::now() < deadline {
+        while !project.join("detached-alive").exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(project.join("detached-contained").exists());
+        assert!(project.join("detached-alive").exists());
         assert!(!project.join("managed-late").exists());
-        assert!(!project.join("escaped").exists());
     }
 
     #[test]
@@ -2799,9 +2319,7 @@ setInterval(()=>{},1000);
                 args: args.iter().map(|s| s.to_string()).collect(),
                 cwd: None,
             };
-            let launch =
-                codex_events::launch_args(&cmd, &state, &mut String::new(), Path::new("codex"))
-                    .unwrap();
+            let launch = codex_events::launch_args(&cmd, &state, Path::new("codex")).unwrap();
             let count: usize = launch[6].to_str().unwrap().parse().unwrap();
             let (server, tui) = launch[7..].split_at(count);
             assert!(server
@@ -2816,36 +2334,26 @@ setInterval(()=>{},1000);
     }
 
     #[test]
-    fn codex_requires_event_support_under_the_restricted_probe() {
+    fn codex_requires_event_support_before_launch() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let cwd = root.join("project");
         fs::create_dir(&cwd).unwrap();
-        let forbidden_write = cwd.join("help-must-not-write");
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "p".into(),
             agent: None,
             cwd: cwd.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::new(),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let state = state_under(&root, AgentTool::Codex);
-        let hook = root.join("hook");
-        fs::create_dir(&hook).unwrap();
         let executable = cwd.join("codex");
         fs::write(
             &executable,
-            format!(
-                r#"#!/bin/sh
+            r#"#!/bin/sh
 if [ "$1" = --help ]; then
-    ( : > '{}' ) 2>/dev/null
     echo '--remote <URL>'
 fi
 "#,
-                forbidden_write.display()
-            ),
         )
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2854,11 +2362,10 @@ fi
             args: vec!["--dangerously-bypass-approvals-and-sandbox".into()],
             cwd: Some(cwd),
         };
-        let err = Prepared::with_resources(&command, &scope, &state, Some(&hook), &[])
+        let err = Prepared::for_cli(&command, &scope, &state, true)
             .err()
             .expect("missing app-server must block launch");
         assert!(err.to_string().contains("升级 Codex CLI"), "{err}");
-        assert!(!forbidden_write.exists());
     }
 
     #[test]
@@ -2932,168 +2439,6 @@ fi
     }
 
     #[test]
-    fn seatbelt_blocks_relocated_symlinks_in_native_history() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let outside = root.join("outside");
-        let project = root.join("project");
-        fs::create_dir(&outside).unwrap();
-        fs::create_dir(&project).unwrap();
-        let state = state_under(&root, AgentTool::Codex);
-        let transcripts = state.tool_home.join("sessions");
-        fs::create_dir(&transcripts).unwrap();
-        let scope = FileScope {
-            project: "p".into(),
-            agent: None,
-            cwd: project.clone(),
-            cwd_identity: (0, 0),
-            excluded: BTreeSet::new(),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
-        };
-        let original = project.join("symlink");
-        symlink(&outside, &original).unwrap();
-        let destination = transcripts.join("symlink");
-        let cmd = AgentToolCommand {
-            program: "/bin/mv".into(),
-            args: vec![
-                original.to_str().unwrap().into(),
-                destination.to_str().unwrap().into(),
-            ],
-            cwd: Some(project.clone()),
-        };
-        let outcome = execute(Prepared::prepare(&cmd, &scope, &state).unwrap(), &project);
-        assert!(!outcome.status.success());
-        assert!(fs::symlink_metadata(&destination).is_err());
-    }
-
-    #[test]
-    fn seatbelt_enforces_reads_writes_inheritance_and_home_overlap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let parent = root.join("project");
-        let second = root.join("other-worktree");
-        let outside = root.join("unrelated");
-        let home = parent.join("home");
-        let archive = home.join("agents/current");
-        let attached = home.join("attached");
-        let other_agent = home.join("agents/other");
-        let runtime = home.join("runtime");
-        let database = home.join(crate::workspace::home::DATA_DIR_NAME);
-        let other_link = root.join("other-agent-linked");
-        let native = root.join("user/.codex/sessions");
-        let ordinary = parent.join("terminal-state/ordinary");
-        let state = stage_at(
-            runtime.join(TERMINALS).join(crate::storage::new_id()),
-            AgentTool::Codex,
-        );
-        let sibling = runtime
-            .join(TERMINALS)
-            .join(crate::storage::new_id())
-            .join("home");
-        let remote = home.join("vault/remote");
-        for path in [
-            &sibling,
-            &remote,
-            &state.tool_home,
-            &state.base.join("tmp"),
-            &ordinary,
-            &parent,
-            &second,
-            &outside,
-            &home,
-            &archive,
-            &attached,
-            &other_agent,
-            &runtime,
-            &database,
-            &other_link,
-            &native,
-        ] {
-            fs::create_dir_all(path).unwrap();
-            fs::write(path.join("existing"), "probe").unwrap();
-        }
-        symlink(&database, home.join("database-link")).unwrap();
-        symlink(&other_agent, parent.join("other-link")).unwrap();
-        symlink(&outside, parent.join("escape")).unwrap();
-        let tests = |cwd: &Path, yes: Vec<PathBuf>, no: Vec<PathBuf>| {
-            let mut args = vec![
-                "-c".to_owned(),
-                concat!(
-                    "/bin/cat \"$1/existing\" >/dev/null || exit 15; ",
-                    "if (printf leak >\"$1/created\") 2>/dev/null; then exit 16; fi; shift; ",
-                    "while [ \"$1\" != '--deny' ]; do ",
-                    "  /bin/cat \"$1/existing\" >/dev/null || exit 11; ",
-                    "  printf ok >\"$1/created\" || exit 12; shift; done; shift; ",
-                    "for path do ",
-                    "  if /bin/cat \"$path/existing\" 2>/dev/null; then exit 13; fi; ",
-                    "  if (printf leak >\"$path/forbidden\") 2>/dev/null; then exit 14; fi; ",
-                    "done; printf 'filter works'"
-                )
-                .into(),
-                "probe".into(),
-                runtime.to_string_lossy().into_owned(),
-            ];
-            args.extend(yes.iter().map(|path| path.to_str().unwrap().to_owned()));
-            args.push("--deny".into());
-            args.extend(no.iter().map(|path| path.to_str().unwrap().to_owned()));
-            AgentToolCommand {
-                program: "/bin/sh".into(),
-                args,
-                cwd: Some(cwd.into()),
-            }
-        };
-        let mut scope = FileScope {
-            project: "agent".into(),
-            agent: Some(uuid::Uuid::new_v4()),
-            cwd: archive.clone(),
-            archive_root: Some(home.join("agents")),
-            own_archives: BTreeSet::from([archive.clone()]),
-            cwd_identity: (0, 0),
-            excluded: BTreeSet::from([other_agent.clone(), database.clone(), other_link.clone()]),
-        };
-        let mut open = vec![
-            state.tool_home.clone(),
-            state.base.join("tmp"),
-            ordinary,
-            parent.clone(),
-            second,
-            home.clone(),
-            outside,
-            native,
-            parent.join("escape"),
-        ];
-        let mut blocked = vec![
-            sibling,
-            remote,
-            database.clone(),
-            other_agent,
-            other_link,
-            home.join("database-link"),
-            parent.join("other-link"),
-        ];
-        for is_agent in [true, false] {
-            if !is_agent {
-                scope.agent = None;
-                scope.cwd = parent.clone();
-                scope.own_archives.clear();
-                scope.excluded.insert(attached.clone());
-                blocked.extend([archive.clone(), attached.clone()]);
-            } else {
-                open.extend([archive.clone(), attached.clone()]);
-            }
-            let cmd = tests(&scope.cwd, open.clone(), blocked.clone());
-            let outcome = execute(Prepared::prepare(&cmd, &scope, &state).unwrap(), &scope.cwd);
-            assert!(outcome.status.success(), "{:?}", outcome);
-            assert_eq!(outcome.stdout, b"filter works");
-            for path in &blocked {
-                assert!(!path.join("forbidden").exists());
-            }
-            open.retain(|p| p != &archive && p != &attached);
-        }
-    }
-
-    #[test]
     #[ignore = "uses installed Codex network diagnostics with an empty account"]
     fn installed_codex_anonymous_network_diagnostics() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3101,14 +2446,11 @@ fi
         let project = root.join("project");
         fs::create_dir(&project).unwrap();
         let state = state_under(&root, AgentTool::Codex);
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "network".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::from([root.join("vault/data")]),
-            archive_root: Some(root.join("agents")),
-            own_archives: BTreeSet::new(),
         };
         let cmd = AgentToolCommand {
             program: std::env::var("NE_TEST_CODEX").unwrap(),
@@ -3143,14 +2485,11 @@ fi
         let project = root.join("project");
         fs::create_dir(&project).unwrap();
         let state = state_under(&root, AgentTool::Antigravity);
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "proxy-test".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::new(),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let request = |proxy: &str| {
             let command = AgentToolCommand {
@@ -3213,14 +2552,11 @@ fi
                 .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 .unwrap();
         });
-        let scope = FileScope {
+        let scope = LaunchScope {
             project: "one".into(),
             agent: None,
             cwd: project.clone(),
             cwd_identity: (0, 0),
-            excluded: BTreeSet::new(),
-            archive_root: None,
-            own_archives: BTreeSet::new(),
         };
         let curl = |socket: &Path| AgentToolCommand {
             program: "/usr/bin/curl".into(),

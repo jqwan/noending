@@ -1,4 +1,5 @@
 import "../../components/pickerControl.css";
+import PageActionMenu from "../../components/PageActionMenu";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -410,7 +411,7 @@ export default function NewSessionView({
 
   const cwdNote = preview?.note ?? "";
 
-  const start = async () => {
+  const start = async (external = false) => {
     if (!canSend || launching.current) return;
     launching.current = true;
     agentChanged.current = true;
@@ -418,26 +419,30 @@ export default function NewSessionView({
     setBusy(true);
     setError("");
     try {
-      const r = await api.launchEmbeddedNew(selectedTool, launchCwd, hasMessage ? message : undefined, runtimeOverride);
+      const launch = external ? api.launchExternalNew : api.launchEmbeddedNew;
+      const r = await launch(selectedTool, launchCwd, hasMessage ? message : undefined, runtimeOverride);
+      if (!external && !r.terminal_id) throw new Error("未返回新会话终端");
       announceLaunch("启动", r);
-      if (r.terminal_id) {
-        updateNewSessionPreferences(current => {
-          const drafts = { ...current.drafts };
-          // Do not erase a newer draft written while this launch was in flight.
-          if (drafts[selectedProjectId] === message) delete drafts[selectedProjectId];
-          return { ...current, drafts };
-        });
-        if (!mounted.current) return;
-        setMessage("");
+      updateNewSessionPreferences(current => {
+        const drafts = { ...current.drafts };
+        // Do not erase a newer draft written while this launch was in flight.
+        if (drafts[selectedProjectId] === message) delete drafts[selectedProjectId];
+        return { ...current, drafts };
+      });
+      if (!mounted.current) return;
+      setMessage("");
+      if (external) {
+        launching.current = false;
+        setBusy(false);
+        await refresh();
+      } else if (r.terminal_id) {
         navigate({ view: "terminal", terminalId: r.terminal_id });
-      } else {
-        throw new Error("未返回新会话终端");
       }
     } catch (e: unknown) {
       if (!mounted.current) return;
       launching.current = false;
       setBusy(false);
-      // launchEmbeddedNew 会重新 prepare；失败后恢复预览以便重试。
+      // 失败后恢复预览以便重试。
       await refresh();
       setError(`启动失败：${String(e)}`);
     }
@@ -455,7 +460,11 @@ export default function NewSessionView({
 
   return (
     <main className="main new-session-page" aria-labelledby="new-session-title">
-      <PageHeader title="新建会话" icon={<Icon name="chatPlus" />} />
+      <PageHeader title="新建会话" icon={<Icon name="chatPlus" />} actions={<PageActionMenu busy={busy}>
+        <PopupMenuItem role="menuitem" disabled={!canSend} onClick={() => void start(true)}>
+          <Icon name="terminal" />在外部终端中新建
+        </PopupMenuItem>
+      </PageActionMenu>} />
       <div className="new-session-content">
         <div className="new-session-heading">
           <BrandLockup cap={13} />

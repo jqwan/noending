@@ -125,18 +125,6 @@ pub(crate) fn registered_home(conn: &rusqlite::Connection, archive: &str) -> Opt
     NoEndingHome::new(root.to_str()?, None)
 }
 
-pub(crate) fn list_public_agents(db: &Db, name: Option<&str>) -> Result<Vec<Agent>> {
-    let filter = name.unwrap_or_default().trim().to_lowercase();
-    Ok(repo::registered_agents(&db.read(), false)?
-        .into_iter()
-        .filter(|row| filter.is_empty() || row.name.to_lowercase().contains(&filter))
-        .map(|row| Agent {
-            id: row.id,
-            name: row.name,
-        })
-        .collect())
-}
-
 fn archive_error(error: AppError) -> String {
     match error {
         AppError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => "档案目录不存在".into(),
@@ -149,57 +137,57 @@ fn archive_error(error: AppError) -> String {
 }
 
 pub fn board_profiles(db: &Db, home: &NoEndingHome) -> Result<Vec<AgentBoardProfile>> {
-    let rows = repo::registered_agents(&db.read(), true)?;
+    let rows = repo::registered_agents(&db.read())?;
     Ok(rows
         .into_iter()
-        .map(|row| {
-            let mut profile = AgentBoardProfile {
-                id: row.id,
-                project_id: row.project_id,
-                warning: None,
-            };
-            match validated_archive_root(home, Path::new(&row.path)) {
-                Ok(root) => {
-                    if files::inspect(&root).agents.state != "current" {
-                        profile.warning = Some("运行指南缺失或不可用".into());
-                    }
-                }
-                Err(error) => profile.warning = Some(archive_error(error)),
-            }
-            profile
+        .map(|row| AgentBoardProfile {
+            id: row.id,
+            project_id: row.project_id,
+            warning: profile_warning(home, Path::new(&row.path)),
         })
         .collect())
 }
 
-/// Only operational hints for the caller. No paths, personal
-/// content, hidden session identifiers or schedule details leave the host.
-pub(crate) fn health(
+pub(crate) fn project_profile(
     db: &Db,
     home: &NoEndingHome,
-    access: &crate::cli::access::Access,
-    raw: &str,
-) -> crate::cli::CliResult<serde_json::Value> {
-    use crate::cli::access::denied;
-    use serde_json::json;
-    let id = uuid::Uuid::parse_str(raw).map_err(|_| denied())?;
-    if !access.active_agent || access.agent_id != Some(id) {
-        return Err(denied());
-    }
-    let (_, path) = project_archive_by_id(db, home, id)?
-        .filter(|(p, _)| p.visibility == "normal")
-        .ok_or_else(denied)?;
-    let Ok(root) = validate_directory(home, &path) else {
-        return Ok(json!({"id":id,"archive":"unavailable"}));
+    project: &str,
+) -> Result<Option<AgentBoardProfile>> {
+    let Some((id, path)) = registered_path_conn(&db.read(), project)? else {
+        return Ok(None);
     };
-    let missing = (files::inspect(&root).agents.state != "current")
-        .then_some(preset::GUIDE_NAME)
-        .into_iter()
-        .collect::<Vec<_>>();
-    let sessions = super::contacts::sessions(home, &db.read(), &path, &root)?;
-    Ok(json!({"id":id,"archive":"registered","missing":missing,"contact_count":sessions.len()}))
+    Ok(Some(AgentBoardProfile {
+        id,
+        project_id: project.to_owned(),
+        warning: profile_warning(home, Path::new(&path.canonical_path)),
+    }))
 }
 
-pub(super) fn project_archive_by_id(
+fn profile_warning(home: &NoEndingHome, path: &Path) -> Option<String> {
+    match validated_archive_root(home, path) {
+        Ok(root) => {
+            (files::inspect(&root).agents.state != "current").then(|| "运行指南缺失或不可用".into())
+        }
+        Err(error) => Some(archive_error(error)),
+    }
+}
+
+pub(crate) fn verified_project(
+    db: &Db,
+    home: &NoEndingHome,
+    id: uuid::Uuid,
+) -> Result<Option<Project>> {
+    let Some((project, path)) = project_archive_by_id(db, home, id)? else {
+        return Ok(None);
+    };
+    if project.visibility != "normal" || project.id != path.project_id {
+        return Ok(None);
+    }
+    validate_directory(home, &path)?;
+    Ok(Some(project))
+}
+
+fn project_archive_by_id(
     db: &Db,
     home: &NoEndingHome,
     id: uuid::Uuid,
@@ -221,21 +209,6 @@ pub(super) fn project_archive_by_id(
     let path = crate::storage::workspace::get_workspace_path_conn(&conn, &path_id)?
         .ok_or_else(|| other("智能体档案目录未登记"))?;
     Ok(Some((project, path)))
-}
-
-pub(crate) fn agent_identity(
-    db: &Db,
-    home: &NoEndingHome,
-    id: uuid::Uuid,
-) -> Result<Option<Agent>> {
-    let Some((project, path)) = project_archive_by_id(db, home, id)? else {
-        return Ok(None);
-    };
-    validate_directory(home, &path)?;
-    Ok(Some(Agent {
-        id,
-        name: project.name,
-    }))
 }
 
 fn expected_directory(home: &NoEndingHome, path: &WorkspacePath) -> Result<PathBuf> {
@@ -436,50 +409,6 @@ pub(crate) fn create_user_profile(
     registered.map(|project| (agent_id, project))
 }
 
-pub(crate) fn own_launch_target(
-    db: &Db,
-    home: &NoEndingHome,
-    session: &str,
-    target: uuid::Uuid,
-) -> Result<Option<(uuid::Uuid, String)>> {
-    let _guard = lock(home)?;
-    let actor = target;
-    {
-        let conn = db.read();
-        let tx = conn.unchecked_transaction()?;
-        if session_agent_id_conn(&tx, session)? != Some(actor)
-            || !valid_contact_directory(&tx, home, session)?
-        {
-            return Ok(None);
-        }
-        tx.commit()?;
-    }
-    let Some((project, path)) = project_archive_by_id(db, home, target)? else {
-        return Ok(None);
-    };
-    if project.visibility != "normal"
-        || path.project_id != project.id
-        || crate::workspace::path_identity_of(&path.canonical_path).as_deref()
-            != Some(path.id.as_str())
-    {
-        return Ok(None);
-    }
-    let Ok(root) = super::profiles::validate_directory(home, &path) else {
-        return Ok(None);
-    };
-    // canonicalize returns a verbatim path on Windows. cmd.exe treats that
-    // spelling as UNC and silently starts npm shims in the Windows directory.
-    #[cfg(windows)]
-    let root = {
-        let cwd = crate::platform::paths::normalize_external_path(&root);
-        if cwd.canonicalize()? != root {
-            return Ok(None);
-        }
-        cwd
-    };
-    Ok(root.to_str().map(|cwd| (actor, cwd.to_owned())))
-}
-
 pub(crate) fn active_agent(conn: &rusqlite::Connection, agent_id: uuid::Uuid) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM project_agents a JOIN projects p ON p.id=a.project_id
@@ -565,7 +494,7 @@ fn refresh_archive(db: &Db, home: &NoEndingHome, agent: &repo::RegisteredAgent) 
 /// Run once at startup. One unavailable archive must not block other agents.
 pub(crate) fn refresh_archive_files(db: &Db, home: &NoEndingHome) -> Result<()> {
     let _lock = lock(home)?;
-    let agents = repo::registered_agents(&db.read(), true)?;
+    let agents = repo::registered_agents(&db.read())?;
     for agent in agents {
         if let Err(error) = refresh_archive(db, home, &agent) {
             eprintln!(
@@ -752,9 +681,7 @@ mod tests {
         fs::write(&guide, old).unwrap();
         db.set_setting(&preset::guide_key(id), &preset::fingerprint(old))
             .unwrap();
-        let name = repo::registered_agents(&db.read(), true).unwrap()[0]
-            .name
-            .clone();
+        let name = repo::registered_agents(&db.read()).unwrap()[0].name.clone();
         let identity = archive.join("IDENTITY.md");
         fs::write(&identity, format!("# {name}\n\n- 智能体 ID：`{id}`\n")).unwrap();
         let marker = archive.join(".personal-space-initialized");

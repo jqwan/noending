@@ -33,7 +33,7 @@ vi.mock("../../api", () => ({
     refreshToolRuntimeOptions: vi.fn(),
     getDefaultTool: vi.fn(),
     previewNewSession: vi.fn(),
-    launchEmbeddedNew: vi.fn(),
+    launchEmbeddedNew: vi.fn(), launchExternalNew: vi.fn(),
     listRecentWorkspacePaths: vi.fn(),
 
     addProjectPath: vi.fn(),
@@ -71,6 +71,7 @@ beforeEach(() => {
   vi.mocked(open).mockReset().mockResolvedValue(null);
   vi.mocked(api.addProjectPath).mockReset();
   vi.mocked(api.launchEmbeddedNew).mockReset();
+  vi.mocked(api.launchExternalNew).mockReset();
   vi.mocked(api.probeWorkspacePath).mockReset().mockResolvedValue(probeFixture);
   vi.mocked(api.listProjectCards).mockReset().mockResolvedValue([moraProject]);
   vi.mocked(api.getToolStatus).mockReset().mockResolvedValue(mockToolStatus);
@@ -126,6 +127,31 @@ describe("New session optional first message", () => {
     fireEvent.click(openTerminal);
     await waitFor(() => expect(api.launchEmbeddedNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", undefined, NATIVE_RUNTIME));
     expect(navigate).toHaveBeenCalledWith({ view: "terminal", terminalId: "empty-terminal" });
+  });
+
+  it("opens an external terminal without a prompt and keeps the draft on a failed retry", async () => {
+    vi.mocked(api.launchExternalNew)
+      .mockResolvedValueOnce({ launched_via: "系统终端", command_line: "codex", note: "" })
+      .mockRejectedValueOnce(new Error("无法启动外部终端"));
+    const navigate = vi.fn();
+    render(<NewSessionView navigate={navigate} />);
+    await waitFor(() => expect(screen.getByLabelText("所属项目")).toHaveProperty("value", moraProject.id));
+    const launch = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+      const item = screen.getByRole("menuitem", { name: "在外部终端中新建" });
+      await waitFor(() => expect(item).toHaveProperty("disabled", false));
+      await act(async () => { fireEvent.click(item); });
+    };
+    await launch();
+    expect(api.launchExternalNew).toHaveBeenCalledWith("codex", "/tmp/agents/mora", undefined, NATIVE_RUNTIME);
+    await waitFor(() => expect(screen.getByLabelText("首条消息")).toHaveProperty("disabled", false));
+    fireEvent.change(screen.getByLabelText("首条消息"), { target: { value: "保留草稿" } });
+    await launch();
+    expect(api.launchExternalNew).toHaveBeenLastCalledWith("codex", "/tmp/agents/mora", "保留草稿", NATIVE_RUNTIME);
+    expect((await screen.findByRole("alert")).textContent).toContain("无法启动外部终端");
+    expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "保留草稿");
+    expect(api.launchEmbeddedNew).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("passes a long first message intact to the backend file transport", async () => {

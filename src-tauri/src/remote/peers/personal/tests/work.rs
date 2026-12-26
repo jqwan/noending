@@ -54,7 +54,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.subject.append.progress1.answer1.{revision}:"),
+                &format!("w1:auto.subject.append.progress1.answer1.agent1.{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -274,7 +274,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
 }
 
 #[test]
-fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
+fn explicit_orders_target_unbound_and_agent_sessions_without_requiring_a_project_link() {
     for profile in [false, true] {
         let a = Site::new("lead");
         let b = Site::new("worker");
@@ -291,14 +291,21 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
         );
         let read = |name, args: Value| task_space::read(&a.db, Some(&a.session), name, &args);
         let projects = read("task_projects", json!({})).unwrap();
-        assert_eq!(projects["items"], json!([]));
+        let remote = if profile {
+            assert_eq!(projects["items"][0]["name"], "Helper");
+            assert_eq!(projects["items"][0]["is_agent"], true);
+            projects["items"][0]["id"].clone()
+        } else {
+            assert_eq!(projects["items"], json!([]));
+            Value::Null
+        };
         let link = projects["workspaces"][0]["workspace_id"].as_str().unwrap();
         let args = json!({"task_id":task["id"],"workspace_id":link});
         let targets = read("task_targets", args.clone()).unwrap();
         let target = format!("peer:{link}:{}", b.session);
         assert_eq!(
             targets["items"],
-            json!([{"session_id":target,"tool":"codex","project_id":null}])
+            json!([{"session_id":target,"tool":"codex","project_id":remote}])
         );
         assert!(!targets.to_string().contains("PRIVATE"));
         let raw: String =
@@ -309,7 +316,7 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
                     |r| r.get(0),
                 )
                 .unwrap();
-        assert!(!raw.contains("PRIVATE") && !raw.contains("Helper"));
+        assert!(!raw.contains("PRIVATE") && !raw.contains(&b.home.root_str()));
         let item = &task["items"][0]["id"];
         let assign = |address: &str| {
             a.change(
@@ -351,10 +358,97 @@ fn private_and_unbound_peer_sessions_can_receive_only_explicit_orders() {
 }
 
 #[test]
+fn only_peers_that_request_project_kinds_receive_the_extra_field() {
+    let site = Site::new("worker");
+    crate::remote::peers::tests::attach_profile(&site.db, &site.home, &site.session);
+    let link = new_id();
+    let project = |prefix| {
+        let update = linked_tasks::export(&site.db, &link, prefix, true, "").unwrap();
+        let snapshot = serde_json::to_value(update).unwrap();
+        snapshot["snapshot"]["directory"]["projects"].clone()
+    };
+    let legacy = project("auto.subject.append.progress1.answer1.");
+    let current = project("auto.subject.append.progress1.answer1.agent1.");
+    let projects = legacy.as_object().unwrap();
+    assert_eq!(projects.len(), 1);
+    let (id, old) = projects.iter().next().unwrap();
+    assert!(old.get("is_agent").is_none());
+    assert_eq!(current[id]["is_agent"], true);
+    assert_eq!(current[id]["name"], old["name"]);
+}
+
+#[test]
+fn automatic_orders_cross_devices_between_agent_projects_and_recheck_worker_identity() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    let local = a.project("https://example.org/local");
+    crate::remote::peers::tests::attach_profile(&a.db, &a.home, &a.session);
+    crate::remote::peers::tests::attach_profile(&b.db, &b.home, &b.session);
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let task = a.change(
+        "task_create",
+        json!({"title":"Review","items":[{"title":"check"}]}),
+    );
+    let read = |name, args: Value| task_space::read(&a.db, Some(&a.session), name, &args).unwrap();
+    let q = json!({"task_id":task["id"]});
+    let own = read("task_get", q.clone())["project_ids"][0].clone();
+    let assign = || {
+        a.change(
+            "task_assign",
+            json!({"task_id":task["id"],"assignments":[{
+                "instruction":"check","item_id":task["items"][0]["id"],"project_id":remote
+            }]}),
+        )["assignments"][0]
+            .clone()
+    };
+    assert!(assign()["error"].is_string());
+    a.change(
+        "task_update",
+        json!({"task_id":task["id"],"version":1,"project_ids":[local,own,remote]}),
+    );
+    let detail = read("task_get", q);
+    assert_eq!(detail["project_ids"].as_array().unwrap().len(), 3);
+    assert!(detail["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == remote && p["is_agent"] == true));
+    assert_eq!(
+        read("task_list", json!({"project_id":remote}))["items"][0]["id"],
+        task["id"]
+    );
+    let order = assign();
+    let mid = order["message_id"].as_str().unwrap();
+    b.work(&a);
+    dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
+    let delivery = dispatch::next(&b.db).unwrap().unwrap();
+    assert!(delivery.automatic);
+    let old = b.db.get_session(&b.session).unwrap().unwrap().cwd.unwrap();
+    b.db.write()
+        .execute("UPDATE sessions SET cwd='wrong' WHERE id=?", [&b.session])
+        .unwrap();
+    assert!(dispatch::claim(&b.db, &delivery, false).is_err());
+    b.db.write()
+        .execute(
+            "UPDATE sessions SET cwd=? WHERE id=?",
+            params![old, b.session],
+        )
+        .unwrap();
+    dispatch::claim(&b.db, &delivery, false).unwrap();
+    dispatch::finish(&b.db, &delivery.id, "delivered", "mock").unwrap();
+    let event = b.receive_work();
+    assert_eq!(event["subject"], "Review · check");
+    assert_eq!(event["body"], "check");
+}
+
+#[test]
 fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority() {
     let a = Site::new("a");
     let b = Site::new("b");
-    a.project("git@example.org:alice/demo");
+    let local = a.project("git@example.org:alice/demo");
     b.project("git@example.org:bob/demo");
     a.work(&b);
     b.work(&a);
@@ -363,7 +457,7 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
     assert_eq!(p["matching_project_ids"], json!([]));
     let task = a.change(
         "task_create",
-        json!({"title":"t","project_ids":[p["id"]],"items":[{"title":"verify"}]}),
+        json!({"title":"t","project_ids":[local,p["id"]],"items":[{"title":"verify"}]}),
     );
     let address = a.routes()["contacts"][0]["address"]
         .as_str()
@@ -403,7 +497,7 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
 fn a_remote_launch_block_reports_only_the_safe_cause_once() {
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     b.project("https://example.org/demo");
     a.work(&b);
     b.work(&a);
@@ -411,7 +505,7 @@ fn a_remote_launch_block_reports_only_the_safe_cause_once() {
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change(
         "task_create",
-        json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
+        json!({"title":"work","items":[{"title":"check"}],"project_ids":[local,remote]}),
     );
     let order = a.change(
         "task_assign",
@@ -453,7 +547,7 @@ fn a_remote_launch_block_reports_only_the_safe_cause_once() {
 fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() {
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     b.project("https://example.org/demo");
     a.work(&b);
     b.work(&a);
@@ -461,7 +555,7 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change(
         "task_create",
-        json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
+        json!({"title":"work","items":[{"title":"check"}],"project_ids":[local,remote]}),
     );
     let req = json!({"task_id":task["id"],"assignments":[{"instruction":"check\r\n草稿  ","item_id":task["items"][0]["id"],"project_id":remote,"tool":"codex"}]});
     let detail = || {
@@ -560,13 +654,13 @@ fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() 
 fn detached_auto_project_cannot_export_or_receive_work_updates() {
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     b.project("https://example.org/demo");
     a.work(&b);
     b.work(&a);
     a.work(&b);
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
-    let task = a.change("task_create",json!({"title":"verify","project_ids":[remote],"items":[{"title":"sent"},{"title":"queued"}]}));
+    let task = a.change("task_create",json!({"title":"verify","project_ids":[local,remote],"items":[{"title":"sent"},{"title":"queued"}]}));
     let assign = |i: usize| {
         let args = json!({"task_id":task["id"],"assignments":[{"instruction":"check","item_id":task["items"][i]["id"],"project_id":remote}]});
         a.change("task_assign", args)["assignments"][0]["message_id"]
@@ -647,7 +741,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
     use crate::mailbox::receive::batch;
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     b.project("https://example.org/demo");
     a.work(&b);
     b.work(&a);
@@ -655,7 +749,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change(
         "task_create",
-        json!({"title":"work","project_ids":[remote],"items":[{"title":"test"}]}),
+        json!({"title":"work","project_ids":[local,remote],"items":[{"title":"test"}]}),
     );
     let tid = &task["id"];
     let item = &task["items"][0]["id"];
@@ -710,7 +804,7 @@ fn peer_supplements_survive_replay_and_reject_a_review_crossing_an_append() {
 fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     let lead = Site::new("lead");
     let worker = Site::new("worker");
-    lead.project("https://example.org/demo");
+    let local = lead.project("https://example.org/demo");
     worker.project("https://example.org/demo");
     lead.work(&worker);
     worker.work(&lead);
@@ -718,7 +812,7 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     let remote = linked_tasks::projects(&lead.db.read()).unwrap()[0]["id"].clone();
     let task = lead.change(
         "task_create",
-        json!({"title":"work","project_ids":[remote],"items":[{"title":"first"},{"title":"next"}]}),
+        json!({"title":"work","project_ids":[local,remote],"items":[{"title":"first"},{"title":"next"}]}),
     );
     let assign = |item: &Value| {
         let batch = lead.change(
@@ -842,7 +936,7 @@ fn complete_peer_work(a: &Site, b: &Site, task: &Value, remote: &Value) {
 fn independent_review_requires_peer_support_and_filters_the_actual_worker() {
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     let project = b.project("https://example.org/demo");
     let alternate = new_id();
     b.db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
@@ -853,7 +947,7 @@ fn independent_review_requires_peer_support_and_filters_the_actual_worker() {
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change(
         "task_create",
-        json!({"title":"Review","items":[{"title":"check"},{"title":"implement"}],"project_ids":[remote]}),
+        json!({"title":"Review","items":[{"title":"check"},{"title":"implement"}],"project_ids":[local,remote]}),
     );
     complete_peer_work(&a, &b, &task, &remote);
     a.work_with(&b, false);
@@ -903,13 +997,13 @@ fn independent_review_requires_peer_support_and_filters_the_actual_worker() {
 fn constrained_orders_fail_closed_on_peer_downgrade_or_conflicting_receipts() {
     let a = Site::new("lead");
     let b = Site::new("worker");
-    a.project("https://example.org/demo");
+    let local = a.project("https://example.org/demo");
     b.project("https://example.org/demo");
     a.work(&b);
     b.work(&a);
     a.work(&b);
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
-    let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"},{"title":"implement"}],"project_ids":[remote]}));
+    let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"},{"title":"implement"}],"project_ids":[local,remote]}));
     complete_peer_work(&a, &b, &task, &remote);
     let assign = |i: usize| {
         a.change("task_assign",json!({"task_id":task["id"],"assignments":[{

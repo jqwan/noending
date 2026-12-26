@@ -29,12 +29,7 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
             true
         })?;
         if candidates > 0 {
-            let scope = if agent_project_for_task(c, id)?.is_some() {
-                "本智能体"
-            } else {
-                "关联的本地普通项目"
-            };
-            return Ok(format!("{scope}有 {candidates} 个候选会话，{hint}"));
+            return Ok(format!("关联的本地项目有 {candidates} 个候选会话，{hint}"));
         }
     }
     Ok(hint.into())
@@ -66,12 +61,6 @@ pub(super) fn next(task: &Value) -> &'static str {
         return "等待回信或异常通知，勿重复派工。";
     }
     if count("pending") > 0 {
-        if task["projects"]
-            .as_array()
-            .is_some_and(|projects| projects.iter().any(|p| p["is_agent"] == true))
-        {
-            return "task_assign 传本项目 project_id 派给分身，或用 session_id 指定会话。";
-        }
         return "task_assign 传 project_id 自动派工，指定会话查 task_targets。";
     }
     if count("active") > 0 {
@@ -160,6 +149,6 @@ mod tests {
         assert!(!next(&task).contains("task_assign"));
         task["status"] = "active".into();
         task["projects"] = json!([{"id":"p","is_agent":true}]);
-        assert!(next(&task).contains("分身"));
+        assert!(next(&task).contains("project_id"));
     }
 }

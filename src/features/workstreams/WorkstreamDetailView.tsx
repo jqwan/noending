@@ -65,7 +65,6 @@ export default function WorkstreamDetailView({
   const archived = task.visibility === "archived";
   const editable = !archived && task.can_manage && !["completed","cancelled"].includes(task.status);
   const projectRows = task.projects;
-  const internal = projectRows.some(p => p.is_agent);
   const restore = () => change(()=>write({kind:"task_update",version:task.version,visibility:"normal"}));
   const purge = () => change(()=>api.deleteWorkstreamPermanently(workstreamId));
   return <DetailPanelProvider kind="task" temporaryDrawer><div className="main detail-page task-detail">
@@ -106,9 +105,9 @@ export default function WorkstreamDetailView({
       <TaskFlow task={task} navigate={navigate} initialItem={itemId} initialDispatch={dispatchId}
         info={<TaskInfo task={task} openLead={sessionId => navigate({ view: "session", sessionId })}>
           {(editable || projectRows.length > 0) && <DetailSection sectionId="projects" label="关联项目" title={<>
-                <Icon name={internal ? "spark" : "project"} />
+                <Icon name="project" />
                 <span>关联项目（{projectRows.length}）</span>
-              </>} actions={<>{editable && !internal && (
+              </>} actions={<>{editable && (
                 <button
                   type="button"
                   className="btn ghost icon-button small"

@@ -89,7 +89,6 @@ mod tests {
     use std::os::windows::process::CommandExt;
 
     #[test]
-    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "HKCU write")]
     fn windows_presence_requires_a_resolvable_protocol_handler() {
         // Windows PowerShell is required, as for the existing Windows launcher.
         // Use unique per-user keys; never alter a real agent tool's registration.

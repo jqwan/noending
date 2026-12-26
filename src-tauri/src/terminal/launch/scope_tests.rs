@@ -1,5 +1,5 @@
 //! Exercise project changes against the same scope used for a new
-//! terminal, resume, automatic wake and the ongoing process lease.
+//! terminal, resume, automatic wake and the live session binding.
 use super::*;
 use crate::{
     agent, storage::workspace::insert_workspace_path_conn, workspace::wiring::WorkspaceLayer,
@@ -77,8 +77,8 @@ impl Workspace {
         .unwrap()
         .0
     }
-    fn scope(&self) -> FileScope {
-        FileScope::resolve(
+    fn scope(&self) -> LaunchScope {
+        LaunchScope::resolve(
             &self.db,
             &self.home,
             &self.archive,
@@ -93,17 +93,16 @@ impl Workspace {
 fn verified_start_rejects_invalid_messages_before_claiming_the_request() {
     use crate::session_control::{dispatch_verified, ControlCommand, StartSession};
     let w = Workspace::new();
-    let cwd = w.home.root.join("ordinary");
-    std::fs::create_dir(&cwd).unwrap();
-    let cwd = cwd.to_str().unwrap();
-    insert_workspace_path_conn(&w.db.write(), cwd, "ordinary").unwrap();
+    let cwd = w.archive.to_str().unwrap();
     let start = |message: &str| {
         let command = ControlCommand::Start(StartSession {
             tool: "codex".into(),
-            cwd: cwd.into(),
+            cwd: Some(cwd.into()),
+            project_id: None,
+            target: Default::default(),
             message: message.into(),
             runtime: None,
-            member_origin: None,
+            verified_sender: None,
         });
         dispatch_verified(&w.home, &w.db, &w.session, command, Some("start"), |_| {
             assert_eq!(message, "ready");
@@ -118,7 +117,7 @@ fn verified_start_rejects_invalid_messages_before_claiming_the_request() {
 
 #[test]
 fn agent_can_start_and_resume_only_its_own_active_sessions() {
-    use crate::session_control::{dispatch_verified, ControlCommand, StartAgentSession};
+    use crate::session_control::{dispatch_verified, ControlCommand, StartSession};
     use serde_json::json;
     let w = Workspace::new();
     let own = Workspace::add_session(&w.db, &w.archive);
@@ -130,14 +129,16 @@ fn agent_can_start_and_resume_only_its_own_active_sessions() {
             match command {
                 ControlCommand::Start(options) => {
                     assert_eq!(
-                        Path::new(&options.cwd).canonicalize().unwrap(),
+                        Path::new(options.cwd.as_deref().unwrap())
+                            .canonicalize()
+                            .unwrap(),
                         w.archive.canonicalize().unwrap()
                     );
                     assert_eq!(options.message, "独立核对");
                     assert!(options.runtime.is_none());
                     Ok(json!({"launch":{"terminal_id":"self-pty"},"binding":"pending"}))
                 }
-                ControlCommand::Resume { session } => {
+                ControlCommand::Resume { session, .. } => {
                     assert_eq!(session, own);
                     Ok(json!({"session_id":own}))
                 }
@@ -148,26 +149,31 @@ fn agent_can_start_and_resume_only_its_own_active_sessions() {
             }
         })
     };
-    let start = |agent_id: String| {
-        ControlCommand::StartAgent(StartAgentSession {
-            agent_id,
+    let start = |path: &Path| {
+        ControlCommand::Start(StartSession {
+            project_id: None,
+            cwd: Some(path.to_string_lossy().into_owned()),
             tool: "codex".into(),
             message: "独立核对".into(),
+            runtime: None,
+            target: Default::default(),
+            verified_sender: None,
         })
     };
     let resume = |session: &str| ControlCommand::Resume {
         session: session.into(),
+        target: Default::default(),
     };
     for _ in 0..2 {
         assert_eq!(
-            call(start(w.actor.to_string()), Some("self-start")).unwrap()["binding"],
+            call(start(&w.archive), Some("self-start")).unwrap()["binding"],
             "pending"
         );
     }
     assert_eq!(calls.get(), 1);
     assert_eq!(
         call(
-            ControlCommand::AgentSessionStatus {
+            ControlCommand::SessionStartStatus {
                 id: "self-start".into()
             },
             None
@@ -180,12 +186,7 @@ fn agent_can_start_and_resume_only_its_own_active_sessions() {
         own
     );
     assert_eq!(
-        call(
-            start(w.other.file_name().unwrap().to_str().unwrap().into()),
-            Some("other")
-        )
-        .unwrap_err()
-        .code,
+        call(start(&w.other), Some("other")).unwrap_err().code,
         "permission_denied"
     );
     for denied in [&other, &w.session] {
@@ -201,7 +202,7 @@ fn agent_can_start_and_resume_only_its_own_active_sessions() {
     );
     crate::lifecycle::archive_session(&w.db, &w.session).unwrap();
     assert_eq!(
-        call(start(w.actor.to_string()), Some("self-start"))
+        call(start(&w.archive), Some("self-start"))
             .unwrap_err()
             .code,
         "permission_denied"
@@ -214,7 +215,6 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_identity() {
     let w = Workspace::new();
 
     let full = w.scope();
-    assert!(full.denies(&w.home.db_path));
     let sibling = w.home.root.join("attached");
     std::fs::create_dir(&sibling).unwrap();
     for path in [&sibling, &w.home.root] {
@@ -222,7 +222,7 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_identity() {
     }
     let ordinary = Workspace::add_session(&w.db, &sibling);
     let resolve = |path: &Path, session: Option<&str>| {
-        FileScope::resolve(&w.db, &w.home, path, session, false)
+        LaunchScope::resolve(&w.db, &w.home, path, session, false)
     };
     assert!(resolve(&sibling, None).is_err());
     assert!(resolve(&sibling, Some(&ordinary)).is_err());
@@ -272,7 +272,7 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_identity() {
         .unwrap();
     assert!(resume(&w.archive).is_err());
     assert!(resolve(&w.archive, None).is_err());
-    assert!(resolve(&w.other, None).unwrap().denies(&w.archive));
+    assert_ne!(resolve(&w.other, None).unwrap().agent, full.agent);
 }
 
 #[cfg(target_os = "macos")]
@@ -296,7 +296,7 @@ fn archiving_its_identity_stops_it() {
         args: vec![
             "-c".into(),
             r#"
-            if ( : 3<>"$1" ) 2>/dev/null; then exit 3; fi
+            test -r "$1" || exit 3
             printf ready > "$2/ready" || exit 4
             exec /bin/sleep 10
         "#
@@ -412,14 +412,10 @@ impl Workspace {
 }
 
 #[test]
-fn protected_paths_survive_launch_resume_and_project_merge() {
+fn launch_and_resume_require_the_registered_project_after_a_merge() {
     let w = Workspace::new();
-    let [project, _, archived] = w.roots();
+    let [project, _, _] = w.roots();
     let home = &w.home;
-    let agents = home.root.join("agents");
-    for path in [&home.root, &agents] {
-        insert_workspace_path_conn(&w.db.write(), path.to_str().unwrap(), "ordinary").unwrap();
-    }
     // Make the archived project the older, surviving side of the merge.
     w.db.write()
         .execute(
@@ -428,43 +424,9 @@ fn protected_paths_survive_launch_resume_and_project_merge() {
         )
         .unwrap();
     let resolve = |cwd: &Path, session: Option<&str>| {
-        FileScope::resolve(&w.db, home, cwd, session, session.is_none())
+        LaunchScope::resolve(&w.db, home, cwd, session, session.is_none())
     };
-    let member = w.scope();
     let normal = resolve(&project, None).unwrap();
-    let parent = resolve(&home.root, None).unwrap();
-    let agents_root = resolve(&agents, None).unwrap();
-    assert_eq!(parent.excluded, agents_root.excluded);
-    for scope in [&member, &normal, &parent, &agents_root] {
-        for path in [
-            &project,
-            &archived,
-            &home.runtime_dir,
-            &agents,
-            &home.root.join("data-sibling"),
-        ] {
-            assert!(!scope.denies(path), "{path:?}");
-        }
-        for path in [
-            &w.other,
-            &agents.join("not-yet-registered"),
-            &home.root.join("vault/new"),
-            &home.db_path,
-            &home.data_dir,
-            &home.data_dir.join("noending.db-wal"),
-            &home.data_dir.join("backups/ordinary.txt"),
-        ] {
-            assert!(scope.denies(path), "{path:?}");
-        }
-        #[cfg(windows)]
-        assert!(scope.denies(&home.root.join("VAULT/data/backup")));
-        #[cfg(target_os = "macos")]
-        macos::tests::check_project_files(scope, home, &w.other, false);
-    }
-    assert!(!member.denies(&w.archive));
-    assert!(normal.denies(&w.archive));
-    assert!(resolve(&home.data_dir, None).is_err());
-
     let session = Workspace::add_session(&w.db, &project);
     let resume = |path: &Path| resolve(path, Some(&session));
     assert_eq!(resume(&project).unwrap(), normal);
@@ -474,18 +436,8 @@ fn protected_paths_survive_launch_resume_and_project_merge() {
     assert!(resume(&project).is_err());
 }
 
-#[cfg(windows)]
 #[test]
-#[ignore = "requires a Windows desktop terminal that can start restricted child processes"]
-fn windows_terminal_integration_enforces_agent_and_project_access() {
-    let w = Workspace::new();
-    let [project, ..] = w.roots();
-    let normal = FileScope::resolve(&w.db, &w.home, &project, None, true).unwrap();
-    windows::check_access(&w._tmp, &w.home, &normal, &w.scope(), &w.other);
-}
-
-#[test]
-fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
+fn only_the_lead_can_launch_in_a_linked_project_without_inheriting_history() {
     use crate::cli::access::Access;
     let w = Workspace::new();
     let [p, linked, q] = w.roots();
@@ -498,8 +450,8 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
     {
         let tx = w.db.write();
         tx.execute(
-            "INSERT INTO workstreams(id,title,lead_session_id,created_at,updated_at)
-        VALUES(?1,'shared-marker',?2,'now','now')",
+            "INSERT INTO workstreams(id,title,lead_session_id,status,created_at,updated_at)
+        VALUES(?1,'shared-marker',?2,'active','now','now')",
             [&task, &w.session],
         )
         .unwrap();
@@ -510,25 +462,16 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
         .unwrap();
     }
     let access = |id: &str| Access::load(&w.db, &w.home, id).unwrap();
-    let card = |id: &str| {
-        serde_json::to_string(
-            &agent::public_card(&w.db, &w.home, w.actor, id, None)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap()
-    };
     let a = access(&ordinary);
     assert!(a.session_read(&same) && a.task_details(&task));
     assert!(!a.session_read(&foreign) && !a.session_read(&w.session) && !a.manages_task(&task));
-    for reader in [&ordinary, &sibling, &w.session] {
-        let contact = card(reader);
-        assert!(contact.contains(&w.session));
-        assert!(!contact.contains("shared-marker"));
-    }
+    assert!(!a.can_launch_in("q"));
     assert!(access(&sibling).task_details(&task));
     let lead = access(&w.session);
-    assert!(lead.session_read(&sibling) && lead.session_read(&foreign) && lead.manages_task(&task));
+    assert!(
+        lead.session_read(&sibling) && !lead.session_read(&foreign) && lead.manages_task(&task)
+    );
+    assert!(lead.can_launch_in("q") && !access(&sibling).can_launch_in("q"));
     assert!(!lead.session_read(&private) && !access(&sibling).manages_task(&task));
     w.db.write()
         .execute(
@@ -543,36 +486,27 @@ fn shared_work_is_not_a_grant_to_foreign_files_history_or_management() {
             [],
         )
         .unwrap();
-    assert!(!access(&ordinary).task_details(&task));
+    assert!(access(&ordinary).task_details(&task));
+    assert!(!access(&sibling).can_launch_in("ordinary"));
     assert!(access(&foreign).task_details(&task));
     std::fs::rename(&w.archive, w.archive.with_extension("gone")).unwrap();
     assert!(!access(&sibling).active_agent && !access(&sibling).manages_task(&task));
 }
 
 #[test]
-fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
+fn ordinary_file_access_is_independent_of_launch_identity() {
     let w = Workspace::new();
-    let [p, linked, q] = w.roots();
+    let [p, linked, _q] = w.roots();
     let ordinary = Workspace::add_session(&w.db, &p);
-    let resolve = || FileScope::resolve(&w.db, &w.home, &p, Some(&ordinary), true).unwrap();
+    let resolve = || LaunchScope::resolve(&w.db, &w.home, &p, Some(&ordinary), true).unwrap();
     let local = resolve();
     let all = w.scope();
-    assert!(!local.denies(&linked) && !local.denies(&q) && local.denies(&w.archive));
-    assert!(
-        !all.denies(&linked)
-            && !all.denies(&q)
-            && all.denies(&w.other)
-            && all.denies(&w.home.db_path)
-    );
     #[cfg(target_os = "macos")]
     {
         use crate::adapters::AgentToolCommand;
-        let peer_hook = p.join(format!("noending-identity-{}", crate::storage::new_id()));
-        std::fs::create_dir(&peer_hook).unwrap();
-        std::fs::write(peer_hook.join("secret"), "peer").unwrap();
         let alias = p.join("alias");
-        std::os::unix::fs::symlink(&q, &alias).unwrap();
-        std::fs::write(q.join("secret"), "protected").unwrap();
+        std::os::unix::fs::symlink(&_q, &alias).unwrap();
+        std::fs::write(_q.join("secret"), "protected").unwrap();
         let state = macos::tests::stage_at(
             w.home
                 .root
@@ -589,17 +523,13 @@ fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
               echo ok > allowed && echo ok > "$1/allowed" || exit 2
               /bin/cat Q/secret alias/secret >/dev/null || exit 5
               echo ok >> Q/secret && echo ok > ../unregistered || exit 6
-              for name in "$2/AGENTS.md" "$3/secret" "$4" "$5/AGENTS.md"; do
-                if ( : <"$name" ) 2>/dev/null; then exit 3; fi
-                if ( : >>"$name" ) 2>/dev/null; then exit 4; fi
-              done
+              test -r "$2" || exit 7
+              echo available > "$3/account-file" || exit 8
               exit 0
             "#
                 .into(),
                 "scope".into(),
                 linked.to_string_lossy().into(),
-                w.archive.to_string_lossy().into(),
-                peer_hook.to_string_lossy().into(),
                 w.home.db_path.to_string_lossy().into(),
                 w.other.to_string_lossy().into(),
             ],
@@ -607,6 +537,12 @@ fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
         let result =
             macos::tests::execute(macos::Prepared::prepare(&cmd, &local, &state).unwrap(), &p);
         assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            std::fs::read_to_string(w.other.join("account-file"))
+                .unwrap()
+                .trim(),
+            "available"
+        );
     }
     std::fs::rename(&linked, linked.with_extension("old")).unwrap();
     std::fs::create_dir(&linked).unwrap();
@@ -615,20 +551,20 @@ fn ordinary_paths_are_open_while_internal_data_and_identity_stay_protected() {
     {
         std::fs::remove_dir(&linked).unwrap();
         std::os::unix::fs::symlink(&w.other, &linked).unwrap();
-        assert!(resolve().denies(&linked.canonicalize().unwrap()) && w.scope().denies(&w.other));
+        assert!(local.retains(&resolve()));
     }
     let before = w.scope();
     w.db.write()
         .execute("UPDATE projects SET visibility='archived' WHERE id='q'", [])
         .unwrap();
-    assert!(before.retains(&w.scope()) && !w.scope().denies(&q));
+    assert!(before.retains(&w.scope()));
     std::fs::rename(&p, p.with_extension("old")).unwrap();
     std::fs::create_dir(&p).unwrap();
     assert!(!local.retains(&resolve()));
 }
 
 #[test]
-fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
+fn agent_git_worktrees_share_verified_identity() {
     use crate::cli::access::Access;
     let w = Workspace::new();
     let layer = WorkspaceLayer::new(&w.home);
@@ -738,9 +674,8 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
     let [ordinary, _, _] = w.roots();
     let outsider = Workspace::add_session(&w.db, &ordinary);
     let foreign = Workspace::add_session(&w.db, &w.other);
-    let plain = FileScope::resolve(&w.db, &w.home, &ordinary, Some(&outsider), false).unwrap();
-    assert!(!plain.denies(&outside));
-    assert!(plain.denies(&inside) && plain.denies(&w.archive));
+    let plain = LaunchScope::resolve(&w.db, &w.home, &ordinary, Some(&outsider), false).unwrap();
+    assert_eq!(plain.agent, None);
     assert!(
         !Access::load(&w.db, &w.home, &outsider)
             .unwrap()
@@ -755,19 +690,16 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
         assert!(
             access.active_agent
                 && access.session_read(&w.session)
-                && access.session_read(&outsider)
+                && !access.session_read(&outsider)
         );
         assert!(!access.session_read(&foreign));
         assert!(!Access::load(&w.db, &w.home, &outsider)
             .unwrap()
             .session_read(&session));
         for bound in [None, Some(session.as_str())] {
-            let scope = FileScope::resolve(&w.db, &w.home, dir, bound, false).unwrap();
+            let scope = LaunchScope::resolve(&w.db, &w.home, dir, bound, false).unwrap();
             assert_eq!(scope.agent, Some(w.actor));
-            assert_eq!(scope.own_archives, w.scope().own_archives);
-            assert_eq!(scope.excluded, w.scope().excluded);
-            assert!(scope.denies(&w.other) && scope.denies(&w.home.db_path));
-            assert!(!scope.denies(&w.archive));
+            assert_eq!(scope.project, w.project);
         }
         crate::cli::authority::check_resume(&w.db, &w.home, &access, &w.session).unwrap();
         let root_access = Access::load(&w.db, &w.home, &w.session).unwrap();
@@ -776,22 +708,7 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
         assert!(crate::workspace::dispatch::supports_instruction(&w.db.read(), &session).unwrap());
         members.push(session);
     }
-    let card = serde_json::to_string(
-        &agent::public_card(&w.db, &w.home, w.actor, &w.session, None).unwrap(),
-    )
-    .unwrap();
-    for session in &members {
-        assert!(card.contains(session), "{card}");
-    }
-    assert!(FileScope::resolve(&w.db, &w.home, &w.archive, Some(&members[2]), false).is_err());
-    #[cfg(target_os = "macos")]
-    {
-        let scope = FileScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).unwrap();
-        super::macos::tests::check_project_files(&scope, &w.home, &w.other, false);
-        super::macos::tests::check_project_files(&scope, &w.home, &w.archive, true);
-        super::macos::tests::check_project_files(&plain, &w.home, &outside, true);
-        super::macos::tests::check_project_files(&plain, &w.home, &w.archive, false);
-    }
+    assert!(LaunchScope::resolve(&w.db, &w.home, &w.archive, Some(&members[2]), false).is_err());
     git(
         &w.archive,
         &["worktree", "remove", "--force", outside.to_str().unwrap()],
@@ -801,7 +718,7 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
             .unwrap()
             .active_agent
     );
-    assert!(FileScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).is_err());
+    assert!(LaunchScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).is_err());
     std::fs::create_dir(&outside).unwrap();
     assert!(
         !Access::load(&w.db, &w.home, &members[2])
@@ -809,7 +726,7 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
             .active_agent
     );
     assert_eq!(agent::session_agent_id(&w.db, &members[2]).unwrap(), None);
-    assert!(FileScope::resolve(&w.db, &w.home, &outside, None, false).is_err());
+    assert!(LaunchScope::resolve(&w.db, &w.home, &outside, None, false).is_err());
 }
 
 #[test]

@@ -23,7 +23,6 @@ interface LeadCandidate {
 function LeadPicker({task, selected, select}: {task: Overview; selected: string; select:(id:string)=>void}) {
   const [search, setSearch] = useState("");
   const { value, error, retry } = useSpaceQuery<{items: LeadCandidate[]}>(task.id, {kind:"task_leads"});
-  const internal = task.projects.find(p => p.is_agent);
   const query = search.trim().toLowerCase();
   const rows = value?.items.flatMap(({session_id, project_name, title, tool}) => {
     if (session_id === task.lead_session_id) return [];
@@ -37,11 +36,10 @@ function LeadPicker({task, selected, select}: {task: Overview; selected: string;
   return <div className="dialog-picker">
     <SearchField label="搜索负责会话" placeholder="搜索会话、项目、运行工具或 ID" value={search}
       onChange={text => { setSearch(text); select(""); }} dialogAutoFocus />
-    {internal && <p className="muted small">仅可选择智能体「{internal.name}」的会话。</p>}
     {error ? <ReadFailure message={error} retry={retry} />
       : !rows ? <p className="detail-empty" role="status">正在读取会话…</p>
       : rows.length ? <div className="dialog-picker-list" role="radiogroup" aria-label="负责会话">{rows}</div>
-      : <p className="detail-empty">{query ? "没有匹配的会话。" : internal ? "暂无其他可用会话，请先在该智能体下新建会话。" : "暂无可用会话，请先关联项目或新建会话。"}</p>}
+      : <p className="detail-empty">{query ? "没有匹配的会话。" : "暂无其他可用会话，请先新建会话。"}</p>}
   </div>;
 }
 

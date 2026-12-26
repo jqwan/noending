@@ -193,7 +193,6 @@ fn retired_skills_drop_only_owned_entries_and_unchanged_pi_aliases() {
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn codex_keeps_only_current_manual_shortcuts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

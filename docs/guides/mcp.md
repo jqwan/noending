@@ -1,6 +1,6 @@
 # NoEnding MCP
 
-NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目、智能体身份和任务责任处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。启动 stdio MCP 不会启动桌面后台。
+NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询和编辑同一份 NoEnding 数据。MCP 复用 CLI 与桌面应用的业务模块。同一 Home 的[后台服务](background.md)核验调用会话，再按所属项目和任务责任处理请求。未核验的入口可查看接入状态、工具基础信息和协议帮助。启动 stdio MCP 不会启动桌面后台。
 
 已接入 NoEnding 的运行工具可在[插件包列表](packages.md#noending-官方插件)中启用或停用官方插件。已核验会话通过 `workspace_tools {"guide":"index"}` 获取插件指南目录。收到 📩 时直接调用 `inbox_receive {request_id}` 查收正文。需要组织多会话协作时用 `{"guide":"tasks"}` 查任务指南，按当前工作读取 `planning`、`dispatch`、`execution`、`review` 或 `handoff`。不能同时传 `name`，也不接受文件路径。没有原生技能入口的运行工具也能通过 MCP 按需读取。内置插件不需要再手动注册一次 MCP。
 
@@ -75,23 +75,21 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ## 工具
 
-下文用操作名和参数描述按需查询。比如 `agent_get {id}` 对应 `workspace_read {name:"agent_get",arguments:{id}}`。
+下文用操作名和参数描述按需查询。例如，列出智能体项目用 `workspace_read {name:"object_list",arguments:{kind:"project",is_agent:true}}`。
 
 | 调用方式 | 操作 |
 | --- | --- |
 | 直接查询 | `status`、`runtime_list`、`session_identity`、`session_permissions`、`request_get` |
-| 按需查阅智能体 | `agent_list`、`agent_get` |
 | 直接收发信 | `inbox_receive`、`mailbox_list`、`mailbox_read`、`mailbox_send`、`mailbox_reply` |
 | 按需查阅项目和会话 | `project_resolve`、`object_list`、`object_get`、`session_search`、`session_messages` |
 | 直接管理后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
 | 按需入口 | `workspace_tools`、`workspace_read`、`workspace_write` |
-| 按需管理智能体 | `agent_health`、`agent_session_start`、`agent_session_status` |
 | 资料库想法 | `idea_list`、`idea_get`、`idea_create`、`idea_update` |
 | 按需查阅任务 | `task_list`、`task_get` |
 | 按需管理任务 | `task_create`、`task_update`、`task_transfer`、`task_close`、`item_create`、`item_update`、`task_review` |
 | 事项指派与报告 | `task_projects`、`task_targets`、`task_assign`、`task_append`、`task_report`、`task_stop` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
-| 按需操作会话 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`freshness` |
+| 按需操作会话 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`session_start_status`、`freshness` |
 | 按需通信 | `mailbox_peers` |
 | 仅内嵌等本地入口 | `mailbox_wait` |
 
@@ -99,17 +97,18 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 本机已核验的有效会话可通过 MCP 发起[受保护升级](background.md#由本机已核验会话发起升级)，远程请求不可发起。
 
-不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。
+会话必须通过受支持的接口访问工作区，禁止直接读写内部数据和凭据。MCP 不提供任意原始终端按键、页面跳转、技能管理、永久删除或直接执行 SQL 的工具。
 
 ### 查询
 
 - `freshness` 默认查询调用会话的检查状态。传 `kind=session|project` 和 `id` 可查询相应对象的可见统计。未知时间为 `null`，材料只覆盖已摄入的记录。见 [历史同步状态](#历史同步状态)。
 
-- `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。命中智能体项目中已核验的工作目录时，返回 `agent.id` 和档案根目录 `agent.archive_directory`。
+- `project_resolve` 必须显式传入目标目录 `path`，是已存在的绝对目录。不要把 MCP 服务的启动目录当成运行工具当前项目。解析不会自动登记项目；目录登记由用户在桌面操作。
 - `session_resolve {tool, native_id}` 按原生主会话／线程身份精确查询当前 Home，包含已归档会话。返回 `id`（NoEnding ID）、`native_id` 和会话元数据（含 `project_id`）。后续操作指定会话时使用返回的 `id`。仅能查询调用会话可见的记录，使用同一 Home 的桌面端核验身份。原生 ID 由调用方提供，不能取 MCP 服务自身环境作为调用者身份；Codex 的转录文件版本后缀、内部子智能体 ID 不作为主会话 ID 解析。
-- `object_list` 的 `kind` 为 `session` 或 `project`，默认 `scope=unarchived`，也支持 `archived`、`all`。会话支持项目和运行工具筛选。任务用 `task_list` 和 `task_get`。
-- `object_list` 传 `count_only:true` 时使用相同筛选条件，不带分页参数，一次返回 `kind`、`scope` 和 `count`。项目列表和统计包含可见的未归档普通项目，智能体会话还可见本人的智能体项目（`is_agent=true`）。
-- 回顾历史用 `workspace_tools {"guide":"memory"}` 查阅指南。用 `session_search` 跨会话查找标题和正文，再用 `session_messages` 核对原文与前后讨论。
+- `object_list {kind:"project"}` 列出项目。传 `is_agent:true` 只查智能体项目，传 `false` 只查普通项目。用 `object_get {kind:"project",id}` 查看项目详情。
+- `object_list {kind:"session",project:"项目ID"}` 查指定项目的联系人。用具体会话的 `id` 发信。其他项目的联系方式不包含历史正文，不能据此读取对方的消息。会话列表还支持按运行工具筛选。
+- `object_list` 默认 `scope=unarchived`，也支持 `archived`、`all`。传 `count_only:true` 时沿用筛选条件，不传分页参数，返回 `kind`、`scope` 和 `count`。
+- 回顾本人和所属项目的历史用 `workspace_tools {"guide":"memory"}`。无项目会话仅能查自己的历史。先用 `session_search` 查标题和正文，再用 `session_messages` 核对原文与前后讨论。
 - `session_messages` 使用当前 Home 中的 NoEnding 会话 ID，默认返回最近 8 条已同步消息，`limit` 按消息计数。每页从旧到新排列。提供 `from` 或 `to` 可从旧到新读取包含端点的编号范围，提供 `query` 可查找本会话中的命中片段。后续页只传 `id` 和 `cursor`（取上一页的 `next_cursor`）。消息的 `truncated` 为 true 时，用 `id` 和 `content_cursor`（取该条的 `next_content_cursor`）继续读正文。
 - 分页读取沿用原查询条件并传入 `next_cursor`，直到 `end=true`；每页 `limit` 为 1～50。历史变化返回 `stale_cursor` 时从第一页重新查询。
 - 查询读取已入库记录。需要新来源材料时由用户在桌面同步。
@@ -158,7 +157,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ### 任务与调度
 
-已核验有效的会话可创建任务。管理权限限具体负责会话。普通项目会话可读本项目关联任务，智能体可读工作区共享任务和本人的内部任务。无项目会话可读本会话负责的任务。解除关联或失去权限后，任务详情与回执内容一并重新核验。跨项目任务不扩展其他项目的历史、文件和私人信件权限。详见[会话的默认权限](agents.md#会话的默认权限)。
+所有已核验的有效会话均可查看本工作区的全部任务，也能创建任务。普通项目和智能体项目适用相同规则，可以关联同一任务。只有负责会话可以管理、派工和验收，执行会话按有效轮次报告。任务关联和交接不会开放其他项目的历史或他人的私人信箱。详见[会话的默认权限](agents.md#会话的默认权限)。
 
 `session_permissions {}` 区分以下能力，CLI 用 `ne session permissions`。运行状态、安装情况、目录信任和输入草稿仍在实际调度时核验。
 
@@ -168,12 +167,16 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `can_dispatch` | 当前会话负责至少一项进行中的任务。具体派工仍检查目标和任务范围 |
 | `plugin_enabled` | 当前工具已启用 NoEnding 官方插件 |
 | `supports_instruction` | 当前会话支持被明确指定为执行会话 |
-| `supports_auto_assign` | 当前会话可参与所在项目的自动分配，内部任务限同一智能体的其他会话，实际派工还要求任务已关联该项目 |
+| `supports_auto_assign` | 当前会话可参与所在项目的自动分配，实际派工还要求任务已关联该项目 |
 | `supports_mail_wake` | 工具和会话格式支持来信唤醒 |
 | `supports_auto_start` | 当前工具支持自动新建执行会话 |
 | `supports_auto_resume` | 当前会话具备自动续接的静态条件 |
 
-在 `workspace_read` 查阅关联任务，将返回的 `next_cursor` 传入 `after` 续页。
+用 `workspace_read` 调 `task_list`，将返回的 `next_cursor` 传入 `after` 续页。任务列表的默认筛选不限制任务详情的访问。
+
+- 不传参数时默认查当前项目。无项目会话默认查整个工作区。
+- 传 `scope:"all"` 查全部项目，或用 `project_id` 指定项目。
+- 未指定项目时，`mine:true`、`pending_changes:true` 和 `dispatch_id` 跨项目筛选。查重时省略 `mine`。
 
 ```json
 {"name":"task_list","arguments":{"project_id":"PROJECT_ID","limit":10}}
@@ -183,16 +186,16 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 查询 | 参数及返回值 |
 | --- | --- |
-| `task_list` | `{project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。仅查本会话负责的任务用 `mine:true`。发起协作先去掉 `mine` 查重。空列表可能附带 `hint`，查询本身不会建任务或派工。用 `pending_changes:true` 查有未核对变化的任务。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
+| `task_list` | `{scope?,project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。`mine:true` 只查本人负责的任务，`pending_changes:true` 只查有待核对变化的任务。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
 | `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、所在工作区的 `workspace_id` 及 `items,projects,activities,dispatches`，不含私信正文和信件 ID。`items[].progress` 仅有本轮最新临时进度的 `message,updated_at`。核对 `can_manage,needs_takeover` |
-| `task_projects` | `{}` 返回在线个人互联设备 `workspaces` 和普通项目 `items`。指定会话时取设备的 `workspace_id` 查询候选。自动派工时按设备和 `matching_project_ids` 核对项目，将完整项目 ID 加入 `project_ids` |
+| `task_projects` | `{}` 返回在线个人互联设备 `workspaces` 和项目 `items`。指定会话时取设备的 `workspace_id` 查询候选。自动派工时按设备和 `matching_project_ids` 核对项目，将完整项目 ID 加入 `project_ids` |
 | `task_targets` | `{task_id,project_id?,workspace_id?,after?,limit?}` 仅进行中任务的负责会话可查。默认本机。可传 `project_id` 筛项目（支持 `peer:LINK_ID:PROJECT_ID`），或传 `workspace_id` 查对端，两者互斥。候选只含 `session_id,tool,project_id`，项目 ID 可为空。用 `next_cursor` 续页 |
 
 | 写入 | 参数与使用条件 |
 | --- | --- |
-| `task_create` | `{title,description,project_ids?,items?}` 自动绑定当前会话为负责会话，至少一个本地项目，远程项目仅作附加关联。普通项目会话自动关联本项目。智能体省略 `project_ids` 或传空数组时默认关联本人智能体项目，共享任务须显式指定普通项目。无项目会话须指定普通项目。`items` 每项只传 `{title}` |
-| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，须保留至少一个本地项目。内部任务只能关联所属智能体项目，不能与共享任务互转。进入执行前要指定负责会话。关联项目中须保留普通负责会话所属项目。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。 |
-| `task_transfer` | `{task_id,version,lead_session_id,text}` 当前负责会话立即交给另一条有效会话，普通项目接手须已关联。内部任务仅限同一智能体内交接。交接信的 `subject` 含任务标题，`task_id` 单独返回，正文是 `text` 原文。成功回执含 `task_id,lead_session_id,version,handoff_sent`，原会话失去读取权限后仍可用 `request_get` 核对这份不含正文的回执 |
+| `task_create` | `{title,description,project_ids?,items?}` 自动绑定当前会话为负责会话，至少一个本地项目，远程项目仅作附加关联。省略 `project_ids` 默认关联本项目。显式指定时只关联所列项目，可混合普通项目和智能体项目。无项目会话必须指定。`items` 每项只传 `{title}` |
+| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，须保留至少一个本地项目。进入执行前要指定负责会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。 |
+| `task_transfer` | `{task_id,version,lead_session_id,text}` 当前负责会话可移交给本工作区另一条有效会话，无需先关联对方项目。交接立即生效。交接信的 `subject` 含任务标题，`task_id` 单独返回，正文是 `text` 原文。成功回执含 `task_id,lead_session_id,version,handoff_sent`，原负责人仍可用 `request_get` 核对这份不含正文的回执 |
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
 | `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,independent_review?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和布尔值 `independent_review`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
@@ -202,7 +205,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |
 
-指定 `session_id` 时可选具备执行能力的其他非系统会话，包括未关联项目、无项目和其他智能体的会话。派工不会授予额外的任务、历史、私信或文件权限。指定 `project_id` 时无需先查 `task_targets`。共享任务在关联普通项目内选择，支持个人互联项目。内部任务只在同一智能体的其他会话中选择，明确指定其他接收方时只发送工作正文，不附内部标题。
+指定 `session_id` 时可选具备执行能力的其他非系统会话，包括未关联项目、无项目和智能体的会话。按 `project_id` 自动派工时须先关联项目，无需先查 `task_targets`。个人互联沿用同样规则，传入完整的互联项目或会话 ID。派工不扩大历史、私信或文件访问权限。
 
 多个事项可以批量自动派发。需要独立复核时，等开发完成后另派复核事项，在该项增加 `independent_review: true`。复核会跳过本任务中已接过非复核工作的会话，范围按派发时的接单记录确定。
 
@@ -253,11 +256,31 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ## 会话控制与信箱
 
-活跃智能体可用 `agent_session_start` 指定自己的 ID 新建分身，或用 `session_resume {id}` 续接自己档案里其他未归档会话。正式派工可指定其他智能体的会话，但不授予直接启动或续接该会话的权限。
+### 新建与续接
 
-活跃智能体可用 `session_start {cwd,tool,message}` 在已登记的普通项目目录新建会话，用 `session_resume {id}` 恢复项目内已有会话。新建时用 `cwd` 指定绝对目录，`tool` 指定运行工具，可选传 `runtime` 设置运行参数。启动后返回终端 ID，实际 NoEnding Session 需等待原生身份绑定。
+普通项目和智能体项目的启动范围相同。仅可在本项目或本会话负责的进行中任务所关联的项目内新建或续接。查看任务、接受派工或查到联系人都不会扩大启动范围。联机派工使用 `task_assign`，不要把对端地址当作本机目录。
 
-`session_start` 和 `agent_session_start` 都必须提供首条消息 `message`。缺失、`null`、空字符串、全为空白或含 NUL 的消息都会返回 `invalid_arguments`。重试时沿用原请求号和相同参数。桌面手动新建仍可留空，续接会话无需首条消息。
+| 操作 | 入口与参数 |
+| --- | --- |
+| `session_start` | `workspace_write`。用 `project_id` 选择项目或用 `cwd` 指定已登记的绝对目录，传入运行工具 `tool` 和首条消息 `message`，可选 `runtime` 和 `target` |
+| `session_resume` | `workspace_write`。传入已有会话的 NoEnding `id`，可选 `target`。无需首条消息 |
+| `session_start_status` | `workspace_read`。将本人原 `session_start` 的请求号传入 `id`，查询绑定情况 |
+
+`target` 默认为 `embedded`（内嵌终端）。支持终端启动的运行工具可选 `terminal`（系统终端），续接还要看会话格式。`desktop`（桌面应用）仅适用于支持桌面续接的会话，部分应用打开后需手动选择会话。用 `desktop` 新建会返回 `unsupported_target`。外部启动不保证能通过 MCP 核验身份或自动接收指令。
+
+以下示例使用同一个启动请求号新建会话并查询绑定。实际调用时，为每次新建使用独立请求号。
+
+```json
+{"name":"session_start","arguments":{"project_id":"PROJECT_ID","tool":"codex","message":"请核对本项目的测试范围。"},"request_id":"start-1"}
+```
+
+```json
+{"name":"session_start_status","arguments":{"id":"start-1"}}
+```
+
+首条消息至少含一个非空白字符且不能含 NUL，桌面手动新建可留空。写入结果不明时先用 `request_get {id}` 查回执，重试沿用原请求号和原参数。启动成功不等于已绑定。确认 `binding:"bound"` 后用返回的 `session_id` 联系该会话，不能用请求号或终端 ID 代替。外部终端可能返回 `binding:"unknown"`，请先核对项目联系人，不要直接重复启动。
+
+### 身份与私人信箱
 
 在内嵌终端可用 `ne session identity` 查询绑定的 `data.session_id`。已授权桌面会话通过宿主连接器调用 `session_identity` 核验当前会话。信箱使用经过桌面授权的连接。
 
@@ -301,7 +324,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 在本机先完成运行工具的初始化，让 NoEnding 后台能找到命令及其原生数据目录。启动同一 Home 的 NoEnding 时，后台会为已识别的 Codex 和 Antigravity CLI 准备各自的受管 MCP 配置。macOS 也会为 Claude Code 配置用户级 `noending` 服务。照常在系统终端运行 `codex`、`agy` 或 Mac 上的 `claude`，也可以恢复原生会话。无需包装命令、别名或逐条配对。若工具提示确认 MCP 或写入操作，请按工具自己的流程处理。
 
-在会话内调用 `session_identity {}` 确认 NoEnding ID。同一工具的同一条可核验原生记录沿用同一 ID。每次调用都核对宿主签名、直接连接的双向标准流、当前请求元数据、当前原生记录和所属项目。内嵌终端继续使用独立终端凭证，两种外部入口分别核实来源。核验后统一按当前会话、项目及任务责任检查权限。接入外部终端不会开启自动托管或限制系统终端的本地文件访问。能否自动收到[来信提醒](cli.md#会话信箱)取决于运行工具。
+在会话内调用 `session_identity {}` 确认 NoEnding ID。同一工具的同一条可核验原生记录沿用同一 ID。每次调用都核对宿主签名、直接连接的双向标准流、当前请求元数据、当前原生记录和所属项目。内嵌终端继续使用独立终端凭证，两种外部入口分别核实来源。核验后统一按当前会话、项目及任务责任检查权限。接入外部终端不会开启自动托管。能否自动收到[来信提醒](cli.md#会话信箱)取决于运行工具。
 
 - macOS 已验证 Codex CLI 0.177.3 的直接调用、0.179.0 的脚本调用和 agy 1.5.30 的根会话。Codex 要求在原生记录末尾 8 MiB 内核对当前轮次和进行中的调用，agy 要求根会话与当前会话一致。分支、缺少记录、工作目录不一致、已撤权或元数据不足时拒绝访问。无交互的命令可能被工具本身取消写操作。
 - Windows 通过系统管道核对与 `ne` 直连的签名程序，再核对该进程当前原生记录、当前调用与项目路径。Codex 核对当前活动卷，agy 核对根会话、产物目录和会话数据库。多个进程同时占用同一份记录、无法确定当前记录或原生目录不在已登记的数据源中时会拒绝授权。外部终端连接不会点亮桌面应用的「已连接」状态。
@@ -342,7 +365,7 @@ macOS 接入完成后，可以从 Dock、启动台或 NoEnding 打开应用。�
 
 - `session_identity {}` 返回当前会话的 NoEnding ID。查收自己的未读信可直接调用 `inbox_receive {request_id}`。
 - `mailbox_send {to,message,reply_required?,request_id?}` 里的 `to` 是收件人的本地会话 ID 或完整互联地址，发件人由 NoEnding 根据已核验会话填写。
-- `request_get` 读取本会话的写入回执。绑定智能体档案的会话可用 `agent_get {}` 核对公开身份。
+- `request_get` 读取本会话的写入回执。
 
 | 应用 | 宿主提供的会话标识 | 打开后 |
 | --- | --- | --- |
@@ -375,35 +398,11 @@ macOS 桌面连接器位于当前 NoEnding Home 的 `vault/data/desktop-connecto
 
 ### 智能体身份
 
-智能体的创建与改名在受信桌面界面办理。名称和创建次序均不授予管理权。
+智能体的创建与改名在桌面办理，名称和创建次序不授予管理权。用 `session_identity {}` 核对本人的 `session_id` 和所属项目（如有）。智能体会话还可核对自己的档案 ID 和名称。查项目、详情和联系人见[查询](#查询)。同一智能体的各个分身分别核验会话身份和信箱。详见[智能体档案与会话权限](agents.md)。
 
-`agent_list` 返回同一 Home 内未归档智能体的 `id` 和 `name`，可按名称片段匹配，忽略大小写，重名的匹配结果都会返回。`agent_get {id}` 返回公开名片，包含 `id`、`name` 和联系会话 `contacts`。已核验的普通会话和智能体会话都可以查名录和名片。`agent_get {}` 只返回当前凭证对应智能体的公开 `id` 和 `name`。从已登记智能体档案启动的内嵌终端可以在会话待绑定期间核对身份。核对当前会话 ID 用 `session_identity {}`。见[智能体档案与会话权限](agents.md)。
+联系人状态 `busy`、`idle`、`waiting` 分别表示工作中、空闲、等待输入。`running` 表示运行中但忙闲不明，`external` 表示检测到外部占用，`unknown` 表示状态不可用。`not_running` 仅表示未检测到运行实例，外部应用的状态可能不可观测。
 
-| 工具 | 参数 |
-| --- | --- |
-| `agent_list` | `{name?}` |
-| `agent_get` | `{}` 查本人 ID 和名称，`{id}` 查公开名片 |
-
-`contacts` 列出有效且未归档的会话，包含 `session_id`、`tool`、`state` 和 `last_activity_at`。名片不包含负责的任务、会话名、路径或历史。
-
-`busy`、`idle`、`waiting` 分别表示工作中、空闲、等待输入。`running` 表示运行中但忙闲不明，`external` 表示检测到外部占用，`unknown` 表示状态不可用。`not_running` 仅表示未检测到运行实例，外部应用的状态可能不可观测。发信仍须选择具体会话。
-
-内嵌终端通过桌面端代理访问工作区。使用标准输入输出时，`ne mcp serve` 需继承 `NOENDING_TERMINAL_ID`、`NOENDING_SESSION_ACCESS` 和 `NOENDING_TERMINAL_RPC_SOCKET`。不要把这些变量的值写入配置或转发给其他服务。
-
-在支持进程安全环境（PSEC）的 Windows 上，内嵌 Codex 使用临时服务 `noending_terminal`。它只监听本机回环地址，每个终端有独立的访问令牌，终端退出后停止监听。其他 Windows 内嵌 Codex 使用标准输入输出。两种方式都沿用终端身份校验和文件隔离，不修改全局 MCP 配置。已停用的服务保持停用。
-
-凭证在内嵌终端启动时签发，在终端运行期间持续有效。终端退出或关闭时凭证失效，重新启动终端会签发新凭证。MCP 会记住已验证的智能体身份和已绑定的会话，终端切换身份时需要重连。同一会话内使用原请求编号重试或查询回执。在桌面端的智能体详情点击「新建会话」可从预选的档案目录启动内嵌会话，也可在这里改名和归档。
-
-`agent_get {}` 和智能体档案会话的信箱在每次请求时重新验证凭证。收发信使用[会话信箱](#会话控制与信箱)。历史、搜索及计数也按调用会话可见范围返回。原生运行工具的文件访问由操作系统和启动权限决定。
-
-### 本人档案和会话
-
-| 工具 | 用法 |
-| --- | --- |
-| `agent_health` | 用本人 `id` 检查档案目录、运行指南、有效联系会话数，不返回指南正文 |
-| `agent_session_start` | `{agent_id,tool,message}` 新建本人分身，使用登记档案。返回的终端 ID 不能充当会话 ID |
-| `agent_session_status` | 传 `id`（本人原启动请求号）查绑定状态，绑定成功取得真实会话 ID 后再发指令 |
-| `session_permissions` | 不带参数查当前会话的能力。可选 `task` 或 `project` 核对单个对象 |
+内嵌终端通过桌面端代理访问工作区。凭证在终端启动时签发，退出或关闭时失效。终端切换身份后需要重新连接。不要把凭据写入配置或转发给其他服务。
 
 ## 信件标识
 

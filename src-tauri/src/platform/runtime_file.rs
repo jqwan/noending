@@ -38,9 +38,27 @@ impl RuntimeFile {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// Transfer cleanup to the consuming process without retaining heap memory.
+    /// The caller must arrange removal of the returned file and its private directory.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn persist(mut self) -> PathBuf {
+        self.root.clear();
+        std::mem::take(&mut self.path)
+    }
 }
 impl Drop for RuntimeFile {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        if !self.root.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
+}
+
+#[test]
+fn persistence_transfers_cleanup_to_the_consumer() {
+    let file = RuntimeFile::create(b"literal payload", "txt").unwrap();
+    let path = file.persist();
+    assert_eq!(fs::read(&path).unwrap(), b"literal payload");
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    assert!(!path.exists());
 }

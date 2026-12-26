@@ -545,7 +545,6 @@ fn enabling_a_user_skill_replaces_and_prevents_duplicate_project_links() {
 }
 
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn project_skills_cover_existing_and_new_directories_and_preserve_the_source() {
     let f = Fixture::new();
     let source = f.source("input", "review");
@@ -1326,7 +1325,6 @@ fn create_junction(link: &Path, target: &Path) -> std::process::Output {
 
 #[cfg(windows)]
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn windows_junction_unlink_keeps_skill_source_and_install_rejects_nested_junctions() {
     let f = Fixture::new();
     let source = f.source("external", "review");
@@ -1563,7 +1561,6 @@ fn unregister_cleans_dangling_source_links_and_rejects_a_library_alias() {
 
 #[cfg(windows)]
 #[test]
-#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn windows_unregister_removes_skill_junctions_but_keeps_source_and_ancestor_junctions() {
     let f = Fixture::new();
     let source = f.source("home/.claude/skills/review", "review");

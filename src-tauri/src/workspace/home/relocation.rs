@@ -1,6 +1,7 @@
 //! Compatibility for historical locations and interrupted snapshots.
 //! Only test fixtures can construct and publish a legacy move.
 pub(crate) mod connectors;
+#[cfg(test)]
 mod files;
 mod records;
 #[cfg(test)]
@@ -10,9 +11,11 @@ pub(crate) use records::historical_cwd;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) use records::previous_session_cwds;
 
+use super::BootstrapPointer;
+#[cfg(test)]
+use super::NoEndingHome;
 #[cfg(test)]
 use super::{apply_relocation, DirOutcome, MigrationReport, PendingMigration, MIGRATABLE_DIRS};
-use super::{BootstrapPointer, NoEndingHome};
 use crate::error::{other, Result};
 #[cfg(test)]
 use crate::{
@@ -20,16 +23,20 @@ use crate::{
     workspace::{identity, vault},
 };
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use std::io::Write;
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io,
+    fs,
     path::{Path, PathBuf},
 };
+#[cfg(test)]
+use std::{
+    fs::File,
+    io::{self, Write},
+};
+#[cfg(test)]
 use uuid::Uuid;
 
+#[cfg(test)]
 fn exists(path: &Path) -> io::Result<bool> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
@@ -38,6 +45,7 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
+#[cfg(test)]
 fn real(path: &Path, directory: bool) -> Result<()> {
     let meta = path.symlink_metadata()?;
     if files::redirect(&meta)
@@ -124,6 +132,7 @@ fn publish(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
@@ -262,40 +271,12 @@ fn check_locks(home: &NoEndingHome) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn journal_path(source: &Path, target: &Path) -> PathBuf {
     source.join(".access").join(format!(
         "move-{}.json",
         crate::agent::document_hash(target.as_os_str().as_encoded_bytes())
     ))
-}
-
-/// If recovery stopped because a published entry changed, the next launch
-/// still uses the source. Keep the other copy outside terminal grants, even
-/// when the user later picks a different empty directory for a fresh move.
-pub(crate) fn protected_homes(home: &NoEndingHome) -> Result<std::collections::BTreeSet<PathBuf>> {
-    let mut roots = records::previous_homes(home)?;
-    let access = home.root.join(".access");
-    if exists(&access)? {
-        real(&access, true)?;
-        for item in fs::read_dir(&access)? {
-            let entry = item?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("move-") || !name.ends_with(".json") {
-                continue;
-            }
-            let Ok(record) = serde_json::from_reader::<_, Journal>(files::input(&entry.path())?)
-            else {
-                continue;
-            };
-            if record.target.is_absolute()
-                && journal_path(&home.root, &record.target) == entry.path()
-            {
-                roots.insert(record.target);
-            }
-        }
-    }
-    Ok(roots)
 }
 
 #[cfg(test)]

@@ -478,7 +478,7 @@ export interface SessionPermissions {
   agent_id: string | null;
   project_id: string | null;
   project_name: string | null;
-  task_scope: "none" | "self" | "project" | "workspace";
+  task_scope: "none" | "workspace";
   can_lead: boolean;
   supports_instruction: boolean;
   supports_auto_assign: boolean;
@@ -487,7 +487,7 @@ export interface SessionPermissions {
   supports_auto_resume: boolean;
   can_dispatch: boolean;
   mailbox_scope: "self";
-  history_scope: "ordinary_projects" | "profile" | "project" | "self";
+  history_scope: "project" | "self";
 }
 
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、

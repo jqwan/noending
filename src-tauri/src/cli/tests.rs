@@ -166,7 +166,8 @@ impl Drop for Fixture {
 }
 #[test]
 fn mcp_resolves_exact_native_identity_across_agents_and_archive_states() {
-    let f = Fixture::managed();
+    let f = Fixture::new();
+    f.session();
     let sid = f.session();
     let session = f.db().get_session(&sid).unwrap().unwrap();
     let native = &session.root_native_session_id;
@@ -373,7 +374,7 @@ fn task_targets_keep_workspace_and_project_filters_distinct() {
 fn committed_task_replays_after_lost_response_and_missing_evidence_never_recreates_it() {
     use sha2::{Digest, Sha256};
     let mut f = Fixture::managed();
-    let args = json!({"title":"Only once","description":"private","project_ids":[]});
+    let args = json!({"title":"Only once","description":"private"});
     let id = "commit-gap";
     let digest = Sha256::digest(serde_json::to_vec(&("task_create", &args)).unwrap());
     let mut committed = None;
@@ -470,8 +471,7 @@ fn external_intent_survives_a_failed_result_write_without_repeating_the_effect()
 #[test]
 fn task_writes_are_versioned_and_reject_forged_identity_or_mail_links() {
     let f = Fixture::managed();
-    let create =
-        json!({"title":"Release","description":"test","project_ids":[],"request_id":"one"});
+    let create = json!({"title":"Release","description":"test","request_id":"one"});
     let task = f.call("task_create", create.clone()).unwrap();
     assert_eq!(task, f.call("task_create", create.clone()).unwrap());
     let id = task["task_id"].as_str().unwrap();
@@ -559,11 +559,7 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     };
     let own = project("manager");
     let ordinary_id = project(&ordinary);
-    for (session, internal) in [
-        ("manager", Some(&own)),
-        ("other", Some(&other_project)),
-        (ordinary.as_str(), None),
-    ] {
+    for session in ["manager", "other", ordinary.as_str()] {
         let list = f
             .call_as(session, "object_list", json!({"kind":"project"}))
             .unwrap();
@@ -575,22 +571,47 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
             )
             .unwrap();
         let projects = list["items"].as_array().unwrap();
-        assert_eq!(projects.len(), 1 + usize::from(internal.is_some()));
+        assert_eq!(projects.len(), 3);
         assert_eq!(count["count"], projects.len());
         assert!(projects
             .iter()
             .any(|p| p["id"] == ordinary_id && p["is_agent"] == false));
-        if let Some(own) = internal {
+        for id in [&own, &other_project] {
             assert!(projects
                 .iter()
-                .any(|p| p["id"] == *own && p["is_agent"] == true));
+                .any(|p| p["id"] == *id && p["is_agent"] == true));
         }
     }
 
+    let rows = f
+        .call_as(
+            &ordinary,
+            "object_list",
+            json!({"kind":"session","project":own}),
+        )
+        .unwrap();
+    let contact = &rows["items"][0];
+    assert_eq!(contact["id"], "manager");
+    assert!(contact["state"].is_string());
+    for private in ["title", "working_directory", "native_id", "project_id"] {
+        assert!(contact.get(private).is_none());
+    }
+    for field in ["title", "path"] {
+        assert_eq!(
+            f.call_as(
+                &ordinary,
+                "object_list",
+                json!({"kind":"session","project":own,(field):"private","count_only":true})
+            )
+            .unwrap_err()
+            .code,
+            "permission_denied"
+        );
+    }
     let task = f
         .call(
             "task_create",
-            json!({"title":"内部任务","description":"","request_id":"private"}),
+            json!({"title":"跨项目任务","description":"","request_id":"private"}),
         )
         .unwrap();
     let id = &task["task_id"];
@@ -601,11 +622,86 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     let owner = permissions("manager");
     assert_eq!(owner["supports_auto_assign"], true);
     assert_eq!(owner["task"], json!({"id":id,"read":true,"manage":true}));
-    let denied = json!({"id":id,"read":false,"manage":false});
-    assert_eq!(permissions("other")["task"], denied);
-    assert_eq!(permissions(&ordinary)["task"], denied);
+    let visible = json!({"id":id,"read":true,"manage":false});
+    assert_eq!(permissions("other")["task"], visible);
+    assert_eq!(permissions(&ordinary)["task"], visible);
+    for session in ["other", ordinary.as_str()] {
+        let tasks = f
+            .call_as(session, "task_list", json!({"scope":"all"}))
+            .unwrap();
+        assert!(tasks["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == id.as_str().unwrap()));
+    }
+    let project_permissions = |session: &str, project: &str| {
+        f.call_as(session, "session_permissions", json!({"project":project}))
+            .unwrap()["project"]
+            .clone()
+    };
+    assert_eq!(project_permissions("manager", &own)["read_history"], true);
+    assert_eq!(project_permissions("manager", &other_project)["read"], true);
+    assert_eq!(
+        project_permissions("manager", &other_project)["read_history"],
+        false
+    );
+    assert_eq!(
+        f.call_as(
+            "manager",
+            "object_get",
+            json!({"kind":"project","id":other_project})
+        )
+        .unwrap()["project"]["id"],
+        other_project
+    );
+    assert_eq!(
+        project_permissions("manager", &ordinary_id)["can_launch"],
+        false
+    );
+    assert_eq!(project_permissions("manager", &own)["can_launch"], true);
+    assert_eq!(
+        project_permissions(&ordinary, &ordinary_id)["can_launch"],
+        true
+    );
+    f.db()
+        .write()
+        .execute(
+            "INSERT INTO workstreams(id,title,status,lead_session_id,created_at,updated_at)
+             VALUES('shared','Shared','active','manager','now','now')",
+            [],
+        )
+        .unwrap();
+    f.db()
+        .write()
+        .execute(
+            "INSERT INTO workstream_projects(workstream_id,project_id) VALUES('shared',?1)",
+            [&ordinary_id],
+        )
+        .unwrap();
+    assert_eq!(
+        project_permissions("manager", &ordinary_id)["can_launch"],
+        true
+    );
+    f.db()
+        .write()
+        .execute(
+            "UPDATE workstreams SET status='completed' WHERE id='shared'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        project_permissions("manager", &ordinary_id)["can_launch"],
+        false
+    );
+    assert_eq!(
+        f.call_as("manager", "session_messages", json!({"id":"other"}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
 
-    // A persisted lead ID cannot grant an unbound session access to an agent task.
+    // Detaching does not change the session ID or transfer task ownership.
     crate::storage::session_paths::attach_session_workspace_path_conn(
         &f.db().write(),
         "manager",
@@ -613,14 +709,12 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     )
     .unwrap();
     let detached = permissions("manager");
-    assert_eq!(detached["task"], denied);
-    assert_eq!(detached["can_dispatch"], false);
+    assert_eq!(detached["task"], json!({"id":id,"read":true,"manage":true}));
+    assert_eq!(detached["can_dispatch"], true);
     assert_eq!(detached["supports_auto_assign"], false);
     assert_eq!(
-        f.call("request_get", json!({"id":"private"}))
-            .unwrap_err()
-            .code,
-        "permission_denied"
+        f.call("request_get", json!({"id":"private"})).unwrap()["response"]["data"]["task_id"],
+        *id
     );
 }
 

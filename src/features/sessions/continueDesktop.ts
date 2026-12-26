@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../../api";
 import { showToast } from "../../components/Toast";
+import { announceLaunch } from "../launcher/LaunchResultModal";
 import { capsOf } from "./sessionFormats";
 import { preferredTerminal, terminalDestination } from "./sessionNavigation";
 import { invalidateTargets } from "../../app/removedTargets";
@@ -47,32 +48,44 @@ export function continueSessionDesktopWithToast(sessionId: string): Promise<void
     .catch((e) => showToast(`打开失败：${String(e)}`));
 }
 
-const openingApps = new Set<AgentTool>();
-const desktopOpenListeners = new Set<() => void>();
+const pendingOpens = new Set<string>();
+const openListeners = new Set<() => void>();
 
-function subscribeToDesktopOpens(listener: () => void) {
-  desktopOpenListeners.add(listener);
-  return () => { desktopOpenListeners.delete(listener); };
+function subscribeToOpens(listener: () => void) {
+  openListeners.add(listener);
+  return () => { openListeners.delete(listener); };
 }
 
-/** All entry points for the same app wait for its current open request. */
-export function useDesktopOpen(agent: AgentTool) {
-  const busy = useSyncExternalStore(subscribeToDesktopOpens, () => openingApps.has(agent));
+/** Desktop launches share an app lock. External terminals only share a session lock. */
+function useOpenRequest(key: string, defaultResume: (id: string) => Promise<void>) {
+  const busy = useSyncExternalStore(subscribeToOpens, () => pendingOpens.has(key));
   const open = async (
     sessionId: string,
-    resume: (id: string) => void | Promise<void> = continueSessionDesktopWithToast,
+    resume: (id: string) => void | Promise<void> = defaultResume,
   ) => {
-    if (openingApps.has(agent)) return;
-    openingApps.add(agent);
-    desktopOpenListeners.forEach(listener => listener());
+    if (pendingOpens.has(key)) return;
+    pendingOpens.add(key);
+    openListeners.forEach(listener => listener());
     try {
       await resume(sessionId);
     } finally {
-      openingApps.delete(agent);
-      desktopOpenListeners.forEach(listener => listener());
+      pendingOpens.delete(key);
+      openListeners.forEach(listener => listener());
     }
   };
   return { busy, open };
+}
+
+export function useDesktopOpen(agent: AgentTool) {
+  return useOpenRequest(agent, continueSessionDesktopWithToast);
+}
+
+export function useExternalResume(sessionId: string) {
+  const { busy, open } = useOpenRequest("external:" + sessionId, async id => {
+    try { announceLaunch("续接", await api.launchExternalResume(id)); }
+    catch (error) { showToast("外部终端启动失败：" + String(error)); }
+  });
+  return { busy, resume: () => open(sessionId) };
 }
 
 /** Running instances remain viewable even when a new resume is unavailable. */

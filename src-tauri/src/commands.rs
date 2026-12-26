@@ -360,6 +360,7 @@ pub(crate) fn launch_embedded_resume_with_origin(
     if terminal.has_live(&session_id) {
         return Err(other("该会话已有运行中的内嵌终端，请先关闭再试。"));
     }
+    crate::launcher::external::require_not_started(&session_id)?;
     prepared.desktop_open = None;
 
     #[cfg(any(target_os = "macos", windows))]

@@ -52,7 +52,7 @@ impl Admission {
         tool: &AgentToolCommand,
         terminal_id: &str,
         binding: &Binding,
-        sandbox: Option<&Path>,
+        test_root: Option<&Path>,
         app: Option<tauri::AppHandle>,
     ) -> Result<(Self, AgentToolCommand)> {
         let invalid = || other("无法核实 Pi 会话选择器或记录位置。");
@@ -63,7 +63,7 @@ impl Admission {
         {
             return Err(invalid());
         }
-        let directory = if let Some(root) = sandbox {
+        let directory = if let Some(root) = test_root {
             let dir = root.join("pi-sessions");
             std::fs::create_dir_all(&dir)?;
             dir

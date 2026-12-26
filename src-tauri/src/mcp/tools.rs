@@ -121,9 +121,10 @@ struct Id {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AgentList {
-    /// Case-insensitive name substring.
-    name: Option<String>,
+struct Resume {
+    id: String,
+    #[serde(default)]
+    target: crate::session_control::SessionTarget,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -186,19 +187,14 @@ fn list_limit() -> usize {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AgentLookup {
-    /// Omit for your own agent ID and name.
-    id: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct List {
     /// Return counts instead of a page. Omit cursor and limit.
     #[serde(default)]
     count_only: bool,
 
     kind: ObjectKind,
+    /// Filter projects by agent status.
+    is_agent: Option<bool>,
     /// Project ID. Supported for sessions only.
     project: Option<String>,
     /// Agent tool identifier. Supported for sessions only; see runtime_list.
@@ -218,7 +214,7 @@ impl List {
     fn command(self) -> CliResult<Command> {
         let filters = ObjectFilters {
             kind: self.kind.into(),
-
+            is_agent: self.is_agent,
             project: self.project,
             scope: self.scope.name(),
             tool: self.tool,
@@ -272,7 +268,7 @@ struct NativeSession {
 pub(super) fn verified_identity() -> Spec {
     Spec::new(
         "session_identity",
-        "Return the caller's verified NoEnding session_id.",
+        "当前会话及所属项目，绑定智能体时含档案身份。",
         false,
         false,
         |_: Empty| Command::SessionControl {
@@ -311,8 +307,6 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "idea_get"
                 | "idea_create"
                 | "idea_update"
-                | "agent_list"
-                | "agent_get"
                 | "object_list"
                 | "object_get"
                 | "project_resolve"
@@ -326,12 +320,10 @@ pub(super) fn on_demand(spec: &Spec) -> bool {
                 | "upgrade_install"
                 | "session_resume"
                 | "session_start"
-                | "agent_session_start"
                 | "session_terminals"
                 | "freshness"
                 | "session_resolve"
-                | "agent_health"
-                | "agent_session_status"
+                | "session_start_status"
                 | "mailbox_peers"
         )
 }
@@ -377,7 +369,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("runtime_list", "Check local tool availability, not login or model access.", false, false, |_: Empty| Command::RuntimeList),
         Spec::new("project_resolve", "Find a registered project by absolute directory. No registration or sync.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
         Spec::new("session_resolve", "Map a caller-supplied native ID to a NoEnding session, including archived sessions. Never infer caller identity from the MCP process. Use the returned id in NoEnding.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
-        Spec::try_new("object_list", "List accessible sessions or projects, including your agent project (is_agent). For tasks use task_list.", false, false, List::command),
+        Spec::try_new("object_list", "列项目或会话。is_agent 筛选项目，project 指定项目查会话。跨项目仅返回联系信息。", false, false, List::command),
         Spec::new("object_get", "Read a visible session or project by NoEnding ID.", false, false, |p: Target| Command::Show {kind:p.kind.into(),id:p.id}),
         Spec::new("schedule_list","List own session prompts without bodies. Times are Unix seconds.",false,false,|_:Empty| Schedule::List.command()),
         Spec::new("schedule_get","Read an own-session prompt and its revision.",false,false,|p:Id| Schedule::Get{id:p.id}.command()),
@@ -386,17 +378,9 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("schedule_control","Pause, resume, trigger or delete with user authorization and current revision. Trigger preserves schedule.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "Read terminal bindings, revisions, lifecycle and queues. Requires the running desktop. No launch or input.", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
         Spec::new("upgrade_install","Install a local NoEndingReleases build from a verified local session. Follow next, then check service_status and inbox_receive.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
-        Spec::new("session_resume", "Resume by NoEnding ID in an active task project you lead. Agents may also resume ordinary sessions or their own siblings.", true, true, |p: Id| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id}}),
-        Spec::new("agent_session_start", "Start a sibling of your active agent in its registered archive. Nonblank first message required.", true, true, |p: crate::session_control::StartAgentSession| Command::SessionControl {command: crate::session_control::ControlCommand::StartAgent(p)}),
-        Spec::new("session_start", "Start with a nonblank message at a registered absolute path. Ordinary callers must lead an active task linked to it. Await binding before dispatch.", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command: crate::session_control::ControlCommand::Start(p)}),
-
-
-        Spec::new("agent_list", "List active agent names and IDs.", false, false, |p: AgentList| Command::AgentList { name:p.name }),
-        Spec::new("agent_get", "Supply id for contact sessions. Address mail by session_id.", false,false, |p:AgentLookup| match p.id {None=>Command::AgentSelf,Some(id)=>Command::AgentGet{id}}),
-
-        Spec::new("agent_health", "Check own profile and contact count.",false,false,|p:Id|Command::AgentHealth{id:p.id}),
-
-        Spec::new("agent_session_status", "Pass the original agent_session_start request ID as id to check binding.",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::AgentSessionStatus{id:p.id}}),
+        Spec::new("session_resume", "续接本项目或负责的活跃任务关联项目的会话。target 默认 embedded，terminal 为外部终端，desktop 需支持桌面续接。", true, true, |p: Resume| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id,target:p.target}}),
+        Spec::new("session_start", "本项目或负责的活跃任务关联项目。按 project_id 新建，cwd 可指定登记目录。首条 message 必填。target 按工具能力选择。", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command:crate::session_control::ControlCommand::Start(p)}),
+        Spec::new("session_start_status", "用本人 session_start 的请求号作 id 查会话绑定。",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::SessionStartStatus{id:p.id}}),
         Spec::new("session_permissions", "Check leadership, dispatch, wake and launch support, optionally by project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
         Spec::new("inbox_receive", "统一查收普通信、任务和通知，按 type 和 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),

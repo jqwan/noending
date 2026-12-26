@@ -13,6 +13,8 @@
 //! runtime intent.
 
 pub mod availability;
+pub(crate) mod external;
+pub use external::*;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod reconnect_tests;
 

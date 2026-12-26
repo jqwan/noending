@@ -26,7 +26,7 @@ pub(super) fn native_launch(
     db: &Db,
     home: &NoEndingHome,
     host: &crate::skills::Roots,
-    scope: &FileScope,
+    scope: &LaunchScope,
     agent: AgentTool,
     session: Option<&str>,
 ) -> Result<NativeState> {
@@ -610,7 +610,7 @@ fn registered_agent_directories_wake_after_reopening_without_native_trust() {
         let db = Db::open(&home.db_path).unwrap();
         {
             let cwd = agent::directory(&home).join(&id);
-            let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
+            let scope = LaunchScope::resolve(&db, &home, &cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), id);
             for tool in [
                 AgentTool::Codex,
@@ -668,8 +668,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
         "worktree",
     )
     .unwrap();
-    assert!(FileScope::resolve(&db, &home, &host.home, None, false).is_err());
-    let scope = FileScope::resolve(&db, &home, &cwd, None, false).unwrap();
+    assert!(LaunchScope::resolve(&db, &home, &host.home, None, false).is_err());
+    let scope = LaunchScope::resolve(&db, &home, &cwd, None, false).unwrap();
     assert!(
         crate::terminal::directory_confirmation::approved(&db, &host, agent, &scope.cwd).is_err()
     );
@@ -837,8 +837,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                 let records = registry.records.lock().unwrap();
                 let mut r = records[&terminal].lock().unwrap();
                 if r.identity_bridge.is_none() {
-                    r.restricted_identity =
-                        Some(RestrictedIdentity::new(&state, &scope, Some(&stored.id)));
+                    r.launch_identity = Some(LaunchIdentity::new(&state, &scope, Some(&stored.id)));
                     r.identity_bridge = Some(Arc::new(
                         crate::terminal::identity::prepare_at(
                             &cmd,
@@ -927,7 +926,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
         adapters::{adapter_for, ExecOptions},
         agent,
         platform::exec_resolver::AgentToolInstallation,
-        session_control::{dispatch_verified, ControlCommand, StartAgentSession},
+        session_control::{dispatch_verified, ControlCommand, StartSession},
         workspace::wiring::WorkspaceLayer,
     };
     let tmp = tempfile::tempdir().unwrap();
@@ -955,8 +954,12 @@ fn installed_codex_starts_a_fresh_sibling_session() {
         let target = owner.clone();
         let key = "sibling";
         let assignment = String::from("请核对本次交付");
-        let command = ControlCommand::StartAgent(StartAgentSession {
-            agent_id: target.clone(),
+        let command = ControlCommand::Start(StartSession {
+            project_id: None,
+            cwd: Some(path.to_string_lossy().into_owned()),
+            target: Default::default(),
+            verified_sender: None,
+            runtime: None,
             tool: "codex".into(),
             message: assignment.clone(),
         });
@@ -964,11 +967,11 @@ fn installed_codex_starts_a_fresh_sibling_session() {
             let ControlCommand::Start(start) = command else {
                 panic!("expected a new session")
             };
-            let cwd = Path::new(&start.cwd);
+            let cwd = Path::new(start.cwd.as_deref().unwrap());
             assert_eq!(cwd, agent::directory(&home).join(&target));
             let prompt = start.message;
             assert_eq!(prompt, assignment);
-            let scope = FileScope::resolve(&db, &home, cwd, None, false).unwrap();
+            let scope = LaunchScope::resolve(&db, &home, cwd, None, false).unwrap();
             assert_eq!(scope.agent.unwrap().to_string(), target);
             assert!(crate::terminal::directory_confirmation::approved(
                 &db,
@@ -999,7 +1002,7 @@ fn installed_codex_starts_a_fresh_sibling_session() {
 
 fn check_codex_prompt(
     host: &crate::skills::Roots,
-    scope: &FileScope,
+    scope: &LaunchScope,
     state: &NativeState,
     cmd: AgentToolCommand,
     case: &str,
@@ -1087,15 +1090,9 @@ fn check_codex_prompt(
         ]);
         command
     } else {
-        Prepared::with_resources(
-            &launch.command,
-            scope,
-            state,
-            Some(launch.bridge.resource_dir()),
-            &[],
-        )
-        .unwrap()
-        .command
+        Prepared::for_cli(&launch.command, scope, state, true)
+            .unwrap()
+            .command
     };
     assert_eq!(command.get_env("CODEX_HOME"), Some(host.codex.as_os_str()));
     for name in [
@@ -1232,7 +1229,7 @@ fn check_codex_prompt(
     }
     let _ = child.wait();
     if case.starts_with("external-") {
-        crate::terminal::isolation::macos::codex_events::cleanup(
+        crate::terminal::launch::macos::codex_events::cleanup(
             &host
                 .codex
                 .join("app-server-control/app-server-control.sock"),
@@ -1415,14 +1412,11 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
     let db = Db::open(&home.db_path).unwrap();
     let cwd = root.join("project");
     fs::create_dir(&cwd).unwrap();
-    let scope = FileScope {
+    let scope = LaunchScope {
         project: "main".into(),
         agent: None,
         cwd: cwd.clone(),
         cwd_identity: (0, 0),
-        excluded: BTreeSet::new(),
-        archive_root: None,
-        own_archives: BTreeSet::new(),
     };
     let agent = AgentTool::Codex;
     let id = crate::storage::new_id();
@@ -1449,7 +1443,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
         activity: None,
         input: None,
     };
-    let mut legacy = RestrictedIdentity::new(&stage, &scope, None);
+    let mut legacy = LaunchIdentity::new(&stage, &scope, None);
     assert!(legacy.admit(&db, agent, Some(&id), &event).unwrap());
     let key = db
         .upsert_logical_session(
@@ -1479,7 +1473,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
     ));
     assert!(select().is_ok());
     let fresh = native_launch(&db, &home, &host, &scope, agent, None).unwrap();
-    let mut identity = RestrictedIdentity::new(&fresh, &scope, None);
+    let mut identity = LaunchIdentity::new(&fresh, &scope, None);
     event.source_path = original.to_str().map(str::to_owned);
     assert!(!identity.admit(&db, agent, None, &event).unwrap());
     fs::remove_file(&original).unwrap();
@@ -1517,14 +1511,11 @@ fn native_launch_removes_only_temporary_configuration() {
     let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    let scope = FileScope {
+    let scope = LaunchScope {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
         cwd_identity: (0, 0),
-        excluded: BTreeSet::new(),
-        archive_root: None,
-        own_archives: BTreeSet::new(),
     };
     for (agent, dir, config) in [
         (AgentTool::Codex, host.codex.clone(), "config.toml"),
@@ -1572,14 +1563,11 @@ fn embedded_login_survives_relaunch_without_sharing_launch_settings() {
     let home = NoEndingHome::new(root.join("noending").to_str().unwrap(), None).unwrap();
     home.ensure_dirs().unwrap();
     let db = Db::open(&home.db_path).unwrap();
-    let scope = FileScope {
+    let scope = LaunchScope {
         project: "main".into(),
         agent: None,
         cwd: root.clone(),
         cwd_identity: (0, 0),
-        excluded: BTreeSet::new(),
-        archive_root: None,
-        own_archives: BTreeSet::new(),
     };
     let launch = |agent| native_launch(&db, &home, &host, &scope, agent, None);
     let native = host.pi.join("auth.json");
@@ -1707,7 +1695,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
     })
     .unwrap();
     insert_workspace_path_conn(&db.write(), directory, "main").unwrap();
-    let scope = FileScope::resolve(&db, &home, &cwd, None, true).unwrap();
+    let scope = LaunchScope::resolve(&db, &home, &cwd, None, true).unwrap();
     let registry = TerminalRegistry::new(None);
     for tool in [AgentTool::Codex, AgentTool::Pi, AgentTool::ClaudeCode] {
         let native = new_id();
@@ -1743,7 +1731,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
             let mut r = records[&terminal].lock().unwrap();
             r.summary.cwd = Some(directory.into());
             r.pending_session_id = Some(key.clone());
-            r.restricted_identity = Some(RestrictedIdentity::new(&state, &scope, None));
+            r.launch_identity = Some(LaunchIdentity::new(&state, &scope, None));
             r.session_access.clone()
         };
         let mut event = NativeIdentityEvent {

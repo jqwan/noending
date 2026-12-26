@@ -356,6 +356,18 @@ impl Backend {
         };
         match command {
             Command::SessionControl {
+                command: ControlCommand::Identity { claimed },
+            } if request_id.is_none() => {
+                let result = super::terminal_identity_details(&self.db, &self.home, &identity)?;
+                if claimed
+                    .as_ref()
+                    .is_some_and(|claim| result["session_id"].as_str() != Some(claim))
+                {
+                    return Err(crate::cli::access::denied());
+                }
+                Ok(result)
+            }
+            Command::SessionControl {
                 command:
                     control @ ControlCommand::Service {
                         operation: super::ServiceOperation::Status,
