@@ -17,6 +17,29 @@ pub enum ActivityState {
     Interrupted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchActivity {
+    Unknown,
+    Ready,
+    Working,
+    Waiting,
+    Failed,
+    Interrupted,
+}
+
+impl ActivityState {
+    pub(crate) fn dispatch_activity(self) -> DispatchActivity {
+        match self {
+            Self::Unknown => DispatchActivity::Unknown,
+            Self::Idle | Self::Completed => DispatchActivity::Ready,
+            Self::Working => DispatchActivity::Working,
+            Self::Waiting => DispatchActivity::Waiting,
+            Self::Failed => DispatchActivity::Failed,
+            Self::Interrupted => DispatchActivity::Interrupted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivitySignal {
     pub state: ActivityState,
@@ -106,5 +129,26 @@ impl TerminalActivity {
         }
         self.revision += 1;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActivityState, DispatchActivity};
+
+    #[test]
+    fn dispatch_activity_shares_ready_and_execution_classification() {
+        for state in [ActivityState::Idle, ActivityState::Completed] {
+            assert_eq!(state.dispatch_activity(), DispatchActivity::Ready);
+        }
+        for (state, expected) in [
+            (ActivityState::Unknown, DispatchActivity::Unknown),
+            (ActivityState::Working, DispatchActivity::Working),
+            (ActivityState::Waiting, DispatchActivity::Waiting),
+            (ActivityState::Failed, DispatchActivity::Failed),
+            (ActivityState::Interrupted, DispatchActivity::Interrupted),
+        ] {
+            assert_eq!(state.dispatch_activity(), expected);
+        }
     }
 }

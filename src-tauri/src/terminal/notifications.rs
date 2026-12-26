@@ -146,15 +146,16 @@ impl ReminderKind<'_> {
     }
 
     fn eligible(self, state: ActivityState) -> bool {
-        use ActivityState::*;
+        use crate::terminal::activity::DispatchActivity::*;
+        let activity = state.dispatch_activity();
         if let Self::Work(_, d) = self {
             // A prompt-free resume may have no user hook. Only the pinned
             // native worker can establish readiness in this state.
-            return matches!(state, Idle | Completed)
-                || (state == Unknown && d.resumed && d.resume_without_prompt());
+            return activity == Ready
+                || (activity == Unknown && d.resumed && d.resume_without_prompt());
         }
-        matches!(state, Idle | Completed | Unknown)
-            || self.user_initiated() && matches!(state, Working | Interrupted | Failed)
+        matches!(activity, Ready | Unknown)
+            || self.user_initiated() && matches!(activity, Working | Interrupted | Failed)
     }
 
     fn matches_work(self, r: &super::TerminalRecord) -> bool {
@@ -251,12 +252,11 @@ fn automatic_candidate_for_work(
     if n.manual_input {
         return Err("manual_input");
     }
-    if !matches!(
-        r.summary.activity.state,
-        ActivityState::Idle | ActivityState::Completed
-    ) && !(resumed_without_prompt
-        && r.summary.activity.state == ActivityState::Unknown
-        && r.summary.activity.revision == 0)
+    let activity = r.summary.activity.state.dispatch_activity();
+    if activity != crate::terminal::activity::DispatchActivity::Ready
+        && !(resumed_without_prompt
+            && activity == crate::terminal::activity::DispatchActivity::Unknown
+            && r.summary.activity.revision == 0)
     {
         return Err("terminal_not_idle");
     }
@@ -923,9 +923,13 @@ impl TerminalRegistry {
         if state.draft_revision.is_some() {
             return Some("请在原终端处理草稿后恢复托管");
         }
-        match terminal.activity.state {
-            ActivityState::Working => Some("原会话正在工作，等待本轮结束"),
-            ActivityState::Waiting => Some("请在原终端处理待确认的请求"),
+        match terminal.activity.state.dispatch_activity() {
+            crate::terminal::activity::DispatchActivity::Working => {
+                Some("原会话正在工作，等待本轮结束")
+            }
+            crate::terminal::activity::DispatchActivity::Waiting => {
+                Some("请在原终端处理待确认的请求")
+            }
             _ => None,
         }
     }
