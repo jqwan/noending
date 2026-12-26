@@ -1044,6 +1044,7 @@ fn session_control_uses_the_matching_desktop_and_replays_write_receipts() {
 }
 
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
 fn restricted_terminal_cli_runs_through_desktop_without_opening_home() {
     let f = Fixture::new();
     let db = f.db.as_ref().unwrap();

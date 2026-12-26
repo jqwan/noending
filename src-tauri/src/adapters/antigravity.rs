@@ -1123,6 +1123,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn terminal_hook_reader_rejects_a_redirected_store_and_disallows_writes() {
         let base = tempfile::tempdir().unwrap();
         let real = base.path().join("store");

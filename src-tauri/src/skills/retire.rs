@@ -93,6 +93,7 @@ mod tests {
     use crate::{agent, skills, workspace::wiring::WorkspaceLayer};
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn upgrade_retires_owned_sources_and_links_only_once() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();

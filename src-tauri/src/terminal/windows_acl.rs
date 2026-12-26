@@ -1315,6 +1315,10 @@ impl Drop for Lease {
 
 #[cfg(test)]
 #[test]
+#[cfg_attr(
+    all(windows, feature = "embedded-tests"),
+    ignore = "unrestricted token"
+)]
 fn interrupted_mixed_lease_is_reclaimed_only_after_workers_exit() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

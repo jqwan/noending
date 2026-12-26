@@ -223,6 +223,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn direct_layout_and_retirement_keep_the_same_storage_and_grants() {
         let temp = tempfile::tempdir().unwrap();
         let h = home(temp.path());
@@ -241,6 +242,11 @@ mod tests {
         };
         check();
         legacy(&h);
+        let teams = h.root.join("vault/teams");
+        fs::create_dir(&teams).unwrap();
+        fs::write(teams.join("local.toml"), "keep").unwrap();
+        #[cfg(windows)]
+        link(&h.root.join("teams"), &teams);
         let src = h.root.join("data/noending.db");
         let db = Db::open(&src).unwrap();
         db.set_setting("before", "value").unwrap();
@@ -268,6 +274,11 @@ mod tests {
         check();
         let db = Db::open(&h.db_path).unwrap();
         assert_eq!(db.get_setting("after").unwrap().as_deref(), Some("live"));
+        assert!(metadata(&h.root.join("vault/.noending-v1"))
+            .unwrap()
+            .is_none());
+        assert!(metadata(&h.root.join("teams")).unwrap().is_none());
+        assert_eq!(fs::read(teams.join("local.toml")).unwrap(), b"keep");
         assert_eq!(fs::read_to_string(agent.join("AGENTS.md")).unwrap(), "user");
         for name in [
             "devices.json",
@@ -280,6 +291,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn cleanup_retries_partial_removal_and_keeps_custom_files() {
         let temp = tempfile::tempdir().unwrap();
         let h = home(temp.path());
@@ -301,27 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn retirement_removes_the_last_marker_and_keeps_the_teams_archive() {
-        let root = tempfile::tempdir().unwrap();
-        let h = home(root.path());
-        h.ensure_dirs().unwrap();
-        let marker = h.root.join("vault/.noending-v1");
-        fs::write(&marker, []).unwrap();
-        let teams = h.root.join("vault/teams");
-        fs::create_dir(&teams).unwrap();
-        fs::write(teams.join("local.toml"), "keep").unwrap();
-        #[cfg(windows)]
-        link(&h.root.join("teams"), &teams);
-        for _ in 0..2 {
-            h.ensure_dirs().unwrap();
-            retire_links(&h).unwrap();
-            assert!(metadata(&marker).unwrap().is_none());
-            assert!(metadata(&h.root.join("teams")).unwrap().is_none());
-            assert_eq!(fs::read(teams.join("local.toml")).unwrap(), b"keep");
-        }
-    }
-
-    #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn cleanup_rejects_a_foreign_link_before_unlinking_anything() {
         let root = tempfile::tempdir().unwrap();
         let h = home(root.path());
@@ -353,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn never_follow_redirects_or_initialize_a_parallel_database() {
+    fn never_initialize_a_parallel_database() {
         let temp = tempfile::tempdir().unwrap();
         let h = home(temp.path());
         fs::create_dir(h.root.join("data")).unwrap();
@@ -361,6 +353,11 @@ mod tests {
         assert!(h.ensure_dirs().is_err());
         assert!(!h.db_path.exists());
         assert_eq!(fs::read(h.root.join("data/noending.db")).unwrap(), b"keep");
+    }
+
+    #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
+    fn never_follow_redirected_vault() {
         let dst = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let h = home(other.path());

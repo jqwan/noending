@@ -319,7 +319,8 @@ fn a_removed_git_directory_leaves_the_path_but_not_the_evidence() {
     ));
 
     // The whole point of the path survives, the evidence does not.
-    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    // Moving the metadata out tests disappearance without deleting read-only Git objects.
+    std::fs::rename(repo.join(".git"), root.join("detached.git")).unwrap();
     let after = resolver.observe(&repo.to_string_lossy());
     assert!(is_observable(&after), "the WorkspacePath identity survives");
     // Compared as keys, not as strings: `canonical_path` is stored in the host's

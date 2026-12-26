@@ -219,22 +219,12 @@ fn new_workspace_is_empty_and_a_named_agent_can_have_a_blank_guide() {
 fn agent_profiles_keep_independent_projects_and_survive_rename_reopen_and_reconcile() {
     let mut f = Fixture::new();
     let first = create_profile(&f, "Atlas");
-    let private = f.root.join("atlas-only");
-    std::fs::create_dir(&private).unwrap();
+    let private =
+        PathBuf::from(&first.workspace_path.canonical_path).join(".agents/skills/atlas-only");
+    std::fs::create_dir_all(&private).unwrap();
     std::fs::write(
         private.join("SKILL.md"),
         "---\nname: atlas-only\ndescription: Atlas private capability\n---\nUse only in Atlas.\n",
-    )
-    .unwrap();
-    let source = std::fs::canonicalize(private.join("SKILL.md"))
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    noending::skills::enable_skill_project(
-        &profile_roots(&f),
-        &[PathBuf::from(&first.workspace_path.canonical_path)],
-        &noending::skills::source_id(&source),
-        Some(&source),
     )
     .unwrap();
     let second = create_profile(&f, "Muse");
@@ -565,11 +555,6 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
         policy,
     )
     .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&ordinary_dir, directory.join("linked-project")).unwrap();
-    #[cfg(windows)]
-    junction::create(&ordinary_dir, directory.join("linked-project")).unwrap();
-
     let cards = noending::commands::project::project_cards(f.db(), policy, &f.home).unwrap();
     assert!(cards
         .iter()
@@ -642,10 +627,18 @@ fn agent_project_archive_is_shared_and_deleting_it_removes_only_the_owned_direct
 }
 
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_target() {
     let f = Fixture::new();
     let profile = create_profile(&f, "Coordinator");
     let directory = PathBuf::from(&profile.workspace_path.canonical_path);
+    let outside = f.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), "keep").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, directory.join("linked-project")).unwrap();
+    #[cfg(windows)]
+    junction::create(&outside, directory.join("linked-project")).unwrap();
     let moved = directory.with_extension("moved");
     std::fs::rename(&directory, &moved).unwrap();
     #[cfg(unix)]
@@ -662,11 +655,29 @@ fn agent_deletion_rejects_a_replaced_working_directory_without_touching_its_targ
     .unwrap_err();
     assert!(error.to_string().contains("已被替换"));
     assert!(moved.join("AGENTS.md").is_file());
+    #[cfg(unix)]
+    std::fs::remove_file(&directory).unwrap();
+    #[cfg(windows)]
+    junction::delete(&directory).unwrap();
+    std::fs::rename(&moved, &directory).unwrap();
     assert!(f
         .project_detail(&profile.project.id)
         .unwrap()
         .agent
         .is_some());
+    let deleted = support::delete_one_project(
+        f.db(),
+        &profile.project.id,
+        f.layer.projection().policy(),
+        Some(&f.home),
+    )
+    .unwrap();
+    assert!(deleted.warnings.is_empty());
+    assert!(!directory.exists());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("keep.txt")).unwrap(),
+        "keep"
+    );
 }
 
 #[test]

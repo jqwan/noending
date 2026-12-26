@@ -179,6 +179,19 @@ pub(crate) fn write_document(
 ) -> Result<()> {
     match previous {
         Some(revision) => save_document(root, name, revision, content),
+        #[cfg(windows)]
+        None => {
+            // Move the complete file into place without requiring NTFS hard
+            // links or overwriting a document created since the last read.
+            let mut staged = tempfile::NamedTempFile::new_in(root)?;
+            staged.write_all(content.as_bytes())?;
+            staged.as_file().sync_all()?;
+            staged
+                .persist_noclobber(root.join(name))
+                .map_err(|e| e.error)?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
         None => {
             let temporary = format!(".{name}-{}.tmp", crate::storage::new_id());
             create_document(root, &temporary, content)?;

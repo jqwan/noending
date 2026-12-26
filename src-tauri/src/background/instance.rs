@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_redirected_or_nonempty_request_cannot_open_a_window() {
+    fn a_stale_or_nonempty_request_cannot_open_a_window() {
         let dir = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(dir.path().to_str().unwrap(), None).unwrap();
         let owner = claim(&home, true).unwrap();
@@ -406,13 +406,6 @@ mod tests {
         fs::write(&owner.open_request, b"restart").unwrap();
         assert!(!owner.requested());
         assert!(signal(&owner.open_request).is_err());
-        fs::remove_file(&owner.open_request).unwrap();
-        let unrelated = dir.path().join("empty");
-        fs::write(&unrelated, b"").unwrap();
-        fs::hard_link(&unrelated, &owner.open_request).unwrap();
-        assert!(!owner.requested());
-        assert!(signal(&owner.open_request).is_err());
-        assert!(unrelated.is_file());
     }
 
     #[test]
@@ -540,6 +533,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
     fn redirected_or_linked_transition_file_never_authorizes_a_switch() {
         let temp = tempfile::tempdir().unwrap();
         let home = NoEndingHome::new(temp.path().to_str().unwrap(), None).unwrap();
@@ -559,6 +553,16 @@ mod tests {
             assert!(handoff_lock(&home).is_err());
         }
         assert_eq!(fs::read(evidence).unwrap(), b"unchanged");
+        fs::remove_file(primary).unwrap();
+        fs::remove_file(path).unwrap();
+        let owner = claim(&home, true).unwrap();
+        let _client = lease(&owner.clients).unwrap();
+        let empty = home.root.join("empty");
+        fs::write(&empty, b"").unwrap();
+        fs::hard_link(&empty, &owner.open_request).unwrap();
+        assert!(!owner.requested());
+        assert!(signal(&owner.open_request).is_err());
+        assert!(empty.is_file());
     }
 
     #[test]

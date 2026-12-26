@@ -363,6 +363,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "TCP owner table")]
     fn ordinary_loopback_owner_is_known_but_not_serve() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -375,14 +376,14 @@ mod tests {
         assert_eq!(socket_owner(p, l).unwrap().pid, std::process::id());
         assert!(!trusted_proxy(peer, local));
         assert!(!trusted_proxy(local, local));
-        assert!(!trusted_proxy("[::1]:1234".parse().unwrap(), local));
-        assert!(!trusted_proxy("192.0.2.1:1234".parse().unwrap(), local));
     }
 
     #[test]
     fn one_established_client_row_must_match_the_whole_tuple() {
         let p = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 49153);
         let l = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17863);
+        assert!(!trusted_proxy("[::1]:1234".parse().unwrap(), l.into()));
+        assert!(!trusted_proxy("192.0.2.1:1234".parse().unwrap(), l.into()));
         let row = TcpRow {
             dwState: MIB_TCP_STATE_ESTAB as u32,
             dwLocalAddr: u32::from_ne_bytes(p.ip().octets()),

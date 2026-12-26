@@ -890,17 +890,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
+    fn image_alias_blocks_verification_until_removed() {
+        let f = Fixture::new();
+        let image = f.install();
+        let alias = f.source.with_extension("link");
+        fs::hard_link(&image, &alias).unwrap();
+        assert!(verify_at(&f.base, &f.desktop, &image).is_err());
+        fs::remove_file(alias).unwrap();
+        assert!(verify_at(&f.base, &f.desktop, &image).is_ok());
+    }
+
+    #[test]
     fn image_manifest_and_desktop_are_bound_to_one_install() {
         let f = Fixture::new();
         let image = f.install();
         let other = f.desktop.with_file_name("other.exe");
         fs::copy(&f.desktop, &other).unwrap();
         assert!(verify_at(&f.base, &other, &image).is_err());
-        let alias = f.source.with_extension("link");
-        fs::hard_link(&image, &alias).unwrap();
-        assert!(verify_at(&f.base, &f.desktop, &image).is_err());
-        fs::remove_file(alias).unwrap();
-        assert!(verify_at(&f.base, &f.desktop, &image).is_ok());
         fs::write(&image, "unregistered").unwrap();
         let forged = Manifest {
             revision: CONNECTOR_PROTOCOL,

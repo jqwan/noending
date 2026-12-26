@@ -571,6 +571,20 @@ mod tests {
         let result = persist(&home, &scope, &initial, "custom").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "custom");
         assert_eq!(result.preset, GLOBAL);
+    }
+
+    #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
+    fn global_guide_rejects_hardlinked_file() {
+        let (temp, _db, home) = fixture();
+        let root = temp.path().join("config").join("tool");
+        let file = root.join("AGENTS.md");
+        let scope = GuideScope::Tool {
+            tool: AgentTool::Codex,
+        };
+        let initial =
+            GuideFile::inspect(&file, GLOBAL, check_root(&root, &home, true).is_ok()).unwrap();
+        persist(&home, &scope, &initial, "custom").unwrap();
         fs::hard_link(&file, root.join("copy.md")).unwrap();
         assert_eq!(
             GuideFile::inspect(&file, GLOBAL, true).unwrap().file.state,

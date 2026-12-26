@@ -488,6 +488,7 @@ fn is_text(text: &str) -> bool {
         .any(|byte| byte.is_ascii_control() && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x0c))
 }
 
+#[cfg(not(windows))]
 fn open_registered_directory(path: &Path) -> Result<Dir> {
     let mut parts = path.components();
     let anchor = match parts.next() {
@@ -510,6 +511,64 @@ fn open_registered_directory(path: &Path) -> Result<Dir> {
         if !plain_directory(&directory.dir_metadata().map_err(root_error)?) {
             return Err(other("工作目录在打开期间发生变化，请重试。"));
         }
+    }
+    Ok(directory)
+}
+
+#[cfg(windows)]
+fn open_registered_directory(path: &Path) -> Result<Dir> {
+    use std::{
+        fs,
+        os::windows::{fs::MetadataExt, io::AsRawHandle},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(other("工作目录路径无效。"));
+    };
+    if parts.next() != Some(Component::RootDir) {
+        return Err(other("工作目录路径无效。"));
+    }
+    let mut current = PathBuf::from(prefix.as_os_str()).join(std::path::MAIN_SEPARATOR_STR);
+    // Inspect each component without opening the volume root for directory
+    // enumeration. Restricted Windows tokens may deny that open (OS 5) while
+    // allowing the registered project directory itself.
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return Err(other("工作目录路径无效。"));
+        };
+        current.push(name);
+        let metadata = fs::symlink_metadata(&current).map_err(root_error)?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(other("工作目录已被替换或指向链接，请检查项目的关联目录。"));
+        }
+    }
+    let directory =
+        Dir::open_ambient_dir(path, cap_std::ambient_authority()).map_err(root_error)?;
+    if !plain_directory(&directory.dir_metadata().map_err(root_error)?) {
+        return Err(other("工作目录在打开期间发生变化，请重试。"));
+    }
+    // Ancestor inspection and the final open can race. Compare the path of
+    // the opened handle, not a second lookup by name, before using it.
+    let handle = directory.as_raw_handle();
+    let len = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if len == 0 {
+        return Err(root_error(io::Error::last_os_error()));
+    }
+    let mut buffer = vec![0u16; len as usize + 1];
+    let written =
+        unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, 0) };
+    if written == 0 || written as usize >= buffer.len() {
+        return Err(root_error(io::Error::last_os_error()));
+    }
+    let observed =
+        String::from_utf16(&buffer[..written as usize]).map_err(|_| other("工作目录路径无效。"))?;
+    let key = |path: &str| super::identity::observed_key(path, super::PathStyle::Windows);
+    if key(&observed) != key(&path.to_string_lossy()) {
+        return Err(other("工作目录在打开期间发生变化，请重试。"));
     }
     Ok(directory)
 }
@@ -820,7 +879,6 @@ mod tests {
         fs::create_dir_all(&foreign).unwrap();
         fs::write(root.join("public"), "ok").unwrap();
         fs::write(foreign.join("private"), "other project").unwrap();
-        fs::hard_link(foreign.join("private"), root.join("alias")).unwrap();
         fixture.register("project", &root);
         fixture.register("other", &foreign);
         let find = |path: &str| locate(&fixture.db, &fixture.home, "project", path, None);
@@ -828,7 +886,6 @@ mod tests {
             "nested/private",
             "nested/../public",
             "../project/public",
-            "alias",
             "missing",
         ] {
             assert!(find(path).unwrap().is_empty(), "{path}");
@@ -848,6 +905,32 @@ mod tests {
         }
         fixture.register("home", &fixture.home.root);
         assert!(locate(&fixture.db, &fixture.home, "home", "public", None)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
+    fn project_files_cannot_list_read_or_locate_hardlinked_content() {
+        let fixture = Fixture::new();
+        let root = fixture.base.join("project");
+        let foreign = root.join("nested");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join("private"), "other project").unwrap();
+        fs::hard_link(foreign.join("private"), root.join("alias")).unwrap();
+        let id = fixture.register("project", &root);
+        fixture.register("other", &foreign);
+        let page = fixture.list(&id, &[], None).unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .find(|e| e.name == "alias")
+                .unwrap()
+                .kind,
+            EntryKind::Unavailable
+        );
+        assert!(fixture.read(&id, &["alias"]).is_err());
+        assert!(locate(&fixture.db, &fixture.home, "project", "alias", None)
             .unwrap()
             .is_empty());
     }
@@ -1016,7 +1099,6 @@ mod tests {
         let nested_id = fixture.register("home", &nested);
         assert!(list(&fixture.db, &fixture.home, "home", &nested_id, &[], None).is_err());
 
-        fs::hard_link(&secret, fixture.base.join("hard-link")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -1025,16 +1107,8 @@ mod tests {
             assert!(fixture.read(root_id, &["linked-file"]).is_err());
             assert!(fixture.list(root_id, &["linked-dir"], None).is_err());
         }
-        #[cfg(windows)]
-        {
-            junction::create(&other_path, fixture.base.join("linked-dir")).unwrap();
-            assert!(fixture.list(root_id, &["linked-dir"], None).is_err());
-            assert!(fixture
-                .read(root_id, &["linked-dir", "private.txt"])
-                .is_err());
-        }
         let page = fixture.list(root_id, &[], None).unwrap();
-        for name in ["foreign", "noending-home", "hard-link"] {
+        for name in ["foreign", "noending-home"] {
             assert_eq!(
                 page.entries
                     .iter()
@@ -1045,7 +1119,7 @@ mod tests {
                 "{name}"
             );
         }
-        #[cfg(any(unix, windows))]
+        #[cfg(unix)]
         assert_eq!(
             page.entries
                 .iter()
@@ -1054,7 +1128,6 @@ mod tests {
                 .kind,
             EntryKind::Unavailable
         );
-        assert!(fixture.read(root_id, &["hard-link"]).is_err());
 
         // The desktop user may explicitly browse the registered agent archive
         // itself. Its containing system storage stays outside ordinary roots.
@@ -1122,6 +1195,29 @@ mod tests {
             .contains("未关联"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[cfg_attr(feature = "embedded-tests", ignore = "requires junctions")]
+    fn project_files_rejects_junctions_inside_registered_root() {
+        let fixture = Fixture::new();
+        let root = fixture.register("project", &fixture.base);
+        let other = fixture.base.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("private.txt"), "outside").unwrap();
+        junction::create(&other, fixture.base.join("linked-dir")).unwrap();
+        assert!(fixture.list(&root, &["linked-dir"], None).is_err());
+        assert!(fixture.read(&root, &["linked-dir", "private.txt"]).is_err());
+        let page = fixture.list(&root, &[], None).unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .find(|entry| entry.name == "linked-dir")
+                .unwrap()
+                .kind,
+            EntryKind::Unavailable
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn project_files_maps_the_system_tmp_alias_without_widening_project_scope() {
@@ -1153,6 +1249,7 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn project_files_refuses_a_registered_root_replaced_by_a_link() {
         let fixture = Fixture::new();
         let project = fixture.base.join("project");

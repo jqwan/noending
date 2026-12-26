@@ -545,7 +545,8 @@ fn enabling_a_user_skill_replaces_and_prevents_duplicate_project_links() {
 }
 
 #[test]
-fn project_level_enable_covers_every_workspace_and_disable_keeps_the_source() {
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
+fn project_skills_cover_existing_and_new_directories_and_preserve_the_source() {
     let f = Fixture::new();
     let source = f.source("input", "review");
     let second = f.root.join("repo-two");
@@ -558,8 +559,6 @@ fn project_level_enable_covers_every_workspace_and_disable_keeps_the_source() {
         assert!(cwd.join(".agents/skills/review/SKILL.md").is_file());
         assert!(cwd.join(".claude/skills/review/SKILL.md").is_file());
         assert!(!cwd.join(".pi/skills/review").exists());
-    }
-    for cwd in &cwds {
         assert!(cwd.join(".workbuddy/skills/review/SKILL.md").is_file());
     }
     let scopes = project_scopes(&f, &[("a", cwds[0].clone()), ("b", cwds[1].clone())], &id);
@@ -591,6 +590,15 @@ fn project_level_enable_covers_every_workspace_and_disable_keeps_the_source() {
         .content
         .contains("# Instructions"));
 
+    let added = f.root.join("repo-three");
+    fs::create_dir(&added).unwrap();
+    assert!(!added.join(".agents/skills/review").exists());
+    skills::inherit_project_skills(&f.roots, &cwds, std::slice::from_ref(&added)).unwrap();
+    for tool in [".agents", ".claude", ".workbuddy"] {
+        assert!(added.join(tool).join("skills/review/SKILL.md").is_file());
+    }
+    let mut cwds = cwds;
+    cwds.push(added);
     skills::disable_skill_project(&f.roots, &cwds, &id).unwrap();
     assert!(source.join("SKILL.md").exists());
     for cwd in &cwds {
@@ -598,33 +606,6 @@ fn project_level_enable_covers_every_workspace_and_disable_keeps_the_source() {
         assert!(fs::symlink_metadata(cwd.join(".claude/skills/review")).is_err());
     }
     assert!(!project_scopes(&f, &[("a", cwds[0].clone())], &id)[0].enabled);
-}
-
-#[test]
-fn a_new_project_directory_inherits_enabled_skills() {
-    let f = Fixture::new();
-    let source = f.source("input", "review");
-    let second = f.root.join("repo-two");
-    fs::create_dir_all(&second).unwrap();
-    let skill = fs::canonicalize(source.join("SKILL.md")).unwrap();
-    let id = skills::source_id(skill.to_str().unwrap());
-    skills::enable_skill_project(
-        &f.roots,
-        std::slice::from_ref(&f.cwd),
-        &id,
-        Some(skill.to_str().unwrap()),
-    )
-    .unwrap();
-    assert!(fs::symlink_metadata(second.join(".agents/skills/review")).is_err());
-
-    skills::inherit_project_skills(
-        &f.roots,
-        std::slice::from_ref(&f.cwd),
-        std::slice::from_ref(&second),
-    )
-    .unwrap();
-    assert!(second.join(".agents/skills/review/SKILL.md").is_file());
-    assert!(second.join(".claude/skills/review/SKILL.md").is_file());
 }
 
 #[cfg(unix)]
@@ -1345,6 +1326,7 @@ fn create_junction(link: &Path, target: &Path) -> std::process::Output {
 
 #[cfg(windows)]
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn windows_junction_unlink_keeps_skill_source_and_install_rejects_nested_junctions() {
     let f = Fixture::new();
     let source = f.source("external", "review");
@@ -1581,6 +1563,7 @@ fn unregister_cleans_dangling_source_links_and_rejects_a_library_alias() {
 
 #[cfg(windows)]
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn windows_unregister_removes_skill_junctions_but_keeps_source_and_ancestor_junctions() {
     let f = Fixture::new();
     let source = f.source("home/.claude/skills/review", "review");

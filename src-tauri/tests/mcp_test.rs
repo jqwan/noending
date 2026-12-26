@@ -130,6 +130,7 @@ fn v1_connector_uses_current_scoped_tools_without_reloading() {
 }
 
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
 fn restricted_terminal_mcp_routes_tools_and_wait_through_the_host() {
     let program = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_ne"));
     let fixture = Fixture::new();
@@ -2140,11 +2141,14 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     }
     let host = support::session_desktop(&f.home, &["developer", "reviewer"]);
     let start = |session| {
+        if cfg!(all(windows, feature = "embedded-tests")) {
+            return f.start_as(session);
+        }
         let mut command = f.command(env!("CARGO_BIN_EXE_ne"));
         support::session_credentials(&mut command, session);
         command.env(
             "NOENDING_TERMINAL_RPC_SOCKET",
-            host.terminal_rpc_socket().unwrap(),
+            host.terminal_rpc_socket().expect("desktop RPC host"),
         );
         Client::start(command)
     };
@@ -2198,11 +2202,21 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     assert!(!hint.contains("mailbox_reply"));
     let details = || json!({"task_id":task["task_id"]});
     let report = |action: &str, key: &str| json!({"dispatch_id":round,"action":action,"message":"验证中","request_id":key});
+    // Volatile progress belongs to the host process. Desktop runs check the
+    // lead's view across two RPC clients. Standalone stdio has no shared host.
+    let progress_view = |lead: &mut Client, peer: &mut Client| {
+        let reader = if cfg!(all(windows, feature = "embedded-tests")) {
+            peer
+        } else {
+            lead
+        };
+        reader.ok("task_get", details())
+    };
     let progress = report("progress", "temp-progress");
     assert_eq!(lead.call("task_report", progress.clone())["ok"], false);
     peer.ok("task_report", progress.clone());
     assert_eq!(db.read().query_row("SELECT count(*) FROM cli_requests WHERE actor='reviewer' AND request_id='temp-progress'",[],|row|row.get::<_,i64>(0)).unwrap(),0);
-    assert!(lead.ok("task_get", details())["items"]
+    assert!(progress_view(&mut lead, &mut peer)["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -2259,7 +2273,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         assert_eq!(e["error"]["details"]["status"], "review", "{e}");
         assert_eq!(e["error"]["details"]["next"], "mailbox_send");
     }
-    assert!(lead.ok("task_get", details())["items"]
+    assert!(progress_view(&mut lead, &mut peer)["items"]
         .as_array()
         .unwrap()
         .iter()

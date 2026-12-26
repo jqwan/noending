@@ -2248,6 +2248,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
     fn junction_fallback_handles_literal_paths_and_unlink_preserves_source_files() {
         let root = std::env::temp_dir().join(format!("noending-junction-{}", uuid::Uuid::new_v4()));
         let source = root.join("source [one] ' & $data");

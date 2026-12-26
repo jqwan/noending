@@ -328,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "Restart Manager")]
     fn a_reader_cannot_claim_a_conversation_and_the_writer_must_match() {
         use std::process::Stdio;
         let temp = tempfile::tempdir().unwrap();

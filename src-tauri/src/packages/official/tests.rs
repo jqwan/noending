@@ -168,14 +168,22 @@ fn official_rejects_unmanaged_directories_and_preserves_unrelated_tools() {
 }
 
 #[test]
-fn official_rejects_redirected_content_and_skips_duplicate_installations() {
-    let (dir, home, db, exe) = fixture();
+fn official_skips_duplicate_installations() {
+    let (_dir, home, db, exe) = fixture();
     let bundle = bundle::Bundle::new(&home, AgentTool::ClaudeCode, &exe);
     prepare(&db, &home, &exe).unwrap();
     let file = bundle.root().join("noending.json");
     let stamp = fs::metadata(&file).unwrap().modified().unwrap();
     prepare(&db, &home, &exe).unwrap();
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+}
+
+#[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
+fn official_rejects_redirected_content() {
+    let (dir, home, db, exe) = fixture();
+    let bundle = bundle::Bundle::new(&home, AgentTool::ClaudeCode, &exe);
+    prepare(&db, &home, &exe).unwrap();
     let outside = dir.path().join("another");
     fs::create_dir(&outside).unwrap();
     let path = bundle.root().join("skills");

@@ -1607,7 +1607,7 @@ impl TerminalRegistry {
             }
             // Kill only the original worker via its process handle. Closing its
             // job terminates descendants even when no RPC is in flight.
-            let mut killer = child.clone_killer();
+            let mut killer = wait_record.lock().unwrap().killer.clone_killer();
             let (done, stopped) = std::sync::mpsc::channel::<()>();
             let startup_id = wait_id.clone();
             let thread = std::thread::spawn(move || {
@@ -1929,7 +1929,16 @@ fn spawn_prepared(
         (child, group)
     };
     #[cfg(windows)]
-    let killer = spawn::process_tree_killer(child.as_ref());
+    let killer = match spawn::process_tree_killer(child.as_ref(), binding.is_some()) {
+        Ok(killer) => killer,
+        Err(error) => {
+            let mut child = child;
+            let _ = child.kill();
+            return Err(crate::error::AppError::AgentLaunchUncertain(
+                error.to_string(),
+            ));
+        }
+    };
     #[cfg(target_os = "macos")]
     let killer = group.as_ref().map_or_else(
         || child.clone_killer(),
@@ -2145,7 +2154,11 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn windows_conpty_resize_input_exit_and_process_tree_close() {
-        use std::os::windows::process::CommandExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
         let registry = registry();
         let _cleanup = ConptyCleanup(&registry);
         let cmd = AgentToolCommand {
@@ -2177,6 +2190,20 @@ mod tests {
             .collect::<String>()
             .parse()
             .unwrap();
+        // Hold the exact child process, so PID reuse and tasklist.exe access
+        // cannot turn a leaked descendant into a false success.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, child_pid) };
+        assert!(
+            !process.is_null(),
+            "cannot inspect ConPTY child {child_pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
+            WAIT_TIMEOUT,
+            "ConPTY child must still be running before close"
+        );
         registry.resize(&id, 101, 31).unwrap();
         let size = registry.attach(&id).unwrap();
         assert_eq!((size.cols, size.rows), (101, 31));
@@ -2197,14 +2224,11 @@ mod tests {
         registry.close(&id).unwrap();
         assert!(registry.attach(&id).is_err());
         until("AgentTool descendant terminated", || {
-            let output = std::process::Command::new("tasklist.exe")
-                .args(["/FI", &format!("PID eq {child_pid}"), "/FO", "CSV", "/NH"])
-                .creation_flags(0x08000000)
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            (!String::from_utf8_lossy(&output.stdout).contains(&format!("\"{child_pid}\"")))
-                .then_some(())
+            match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                WAIT_OBJECT_0 => Some(()),
+                WAIT_TIMEOUT => None,
+                other => panic!("waiting for ConPTY child {child_pid} failed: {other}"),
+            }
         });
     }
 
@@ -3946,6 +3970,18 @@ mod tests {
                 );
                 output.contains(&format!("READY-{id}")).then_some(())
             });
+            // READY only confirms raw input. A managed session needs an idle
+            // hook before the registry may type a reminder on its behalf.
+            let mut event = native_event("managed");
+            event.activity = Some(activity::ActivitySignal {
+                state: activity::ActivityState::Idle,
+                turn_id: None,
+                starts_turn: false,
+            });
+            if agent == AgentTool::Pi {
+                event.source = Some("startup".into());
+            }
+            registry.report_native_identity(&db, &id, &event);
             assert!(registry.write(&id, "人工输入").is_err());
             db.mailbox_send(&session.id, None, "来信").unwrap();
             db.tx(|c| {

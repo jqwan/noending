@@ -343,6 +343,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[cfg_attr(
+        all(windows, feature = "embedded-tests"),
+        ignore = "unrestricted token"
+    )]
     fn restricted_hook_recognizes_only_the_pinned_cli_root() {
         use crate::terminal::windows_token::{Job, Marker};
         let store = Store::new();

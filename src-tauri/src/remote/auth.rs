@@ -255,7 +255,8 @@ mod tests {
     }
 
     #[test]
-    fn linked_or_invalid_device_store_is_never_rewritten() {
+    #[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "hard links")]
+    fn linked_device_store_is_never_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("devices.json");
         let original = dir.path().join("original");
@@ -263,7 +264,12 @@ mod tests {
         fs::hard_link(&original, &path).unwrap();
         assert!(Auth::load(&path).is_err());
         assert_eq!(fs::read(&original).unwrap(), b"[]");
-        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn invalid_device_store_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("devices.json");
         fs::write(&path, b"broken").unwrap();
         assert!(Auth::load(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken");

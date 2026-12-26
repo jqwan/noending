@@ -11,6 +11,10 @@ default-run = "noending"
 name = "noending_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Explicit test profile for a Windows terminal already running under a restricted token.
+embedded-tests = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 cc = "1"

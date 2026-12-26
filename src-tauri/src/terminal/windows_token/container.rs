@@ -342,6 +342,7 @@ fn nested_tool_or_path_grants_cannot_override_protected_roots() {
 }
 
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "junctions")]
 fn ordinary_folder_discovery_preserves_protected_and_read_only_paths() {
     let temp = tempfile::tempdir().unwrap();
     let root = local(temp.path()).unwrap();

@@ -744,6 +744,10 @@ impl Job {
 
 #[cfg(test)]
 #[test]
+#[cfg_attr(
+    all(windows, feature = "embedded-tests"),
+    ignore = "unrestricted token"
+)]
 fn pinned_home_survives_parent_delete_child_access() {
     use super::{isolation::windows::PROTECT_NAMES, windows_acl::Lease};
     use std::{fs, process::Command};
@@ -789,6 +793,10 @@ fn pinned_home_survives_parent_delete_child_access() {
 
 #[cfg(test)]
 #[test]
+#[cfg_attr(
+    all(windows, feature = "embedded-tests"),
+    ignore = "unrestricted token"
+)]
 fn owner_cannot_rewrite_the_boundary_and_peer_leases_survive_release() {
     use super::windows_acl::Lease;
     use std::os::windows::fs::OpenOptionsExt;

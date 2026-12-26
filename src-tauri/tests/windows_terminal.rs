@@ -68,6 +68,7 @@ fn desktop(home: &NoEndingHome, db: &Arc<Db>) -> (Arc<TerminalRegistry>, Cleanup
 }
 
 #[test]
+#[cfg_attr(all(windows, feature = "embedded-tests"), ignore = "desktop RPC")]
 fn conpty_denies_both_retired_homes_after_two_relocations() {
     let temp = physical_tempdir();
     let create = |name| NoEndingHome::new(temp.path().join(name).to_str().unwrap(), None).unwrap();

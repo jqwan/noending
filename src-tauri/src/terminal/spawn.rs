@@ -405,51 +405,103 @@ pub(super) fn windows_worker_command(
     Ok(wrapped)
 }
 
-/// portable-pty 0.9 kills the PowerShell wrapper alone on Windows. Its agent tool
-/// and descendants must share the existing close/exit lifetime contract.
+/// The desktop worker owns a kill-on-close job for all its descendants.
+/// Headless launches have no worker, so give their shell a private job here.
+/// Keep the original process handle: a PID lookup could target a later process.
 #[cfg(windows)]
-pub(crate) fn process_tree_killer(
+pub(super) fn process_tree_killer(
     child: &(dyn portable_pty::Child + Send + Sync),
-) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-    #[derive(Debug)]
+    worker: bool,
+) -> std::io::Result<Box<dyn portable_pty::ChildKiller + Send + Sync>> {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+    use std::sync::Arc;
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::{
+            JobObjects::*,
+            Threading::{TerminateProcess, WaitForSingleObject},
+        },
+    };
+
+    #[derive(Debug, Clone)]
     struct TreeKiller {
-        pid: u32,
-        fallback: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+        process: Arc<OwnedHandle>,
+        job: Option<Arc<OwnedHandle>>,
     }
     impl portable_pty::ChildKiller for TreeKiller {
-        fn kill(&mut self) -> std::io::Result<()> {
-            use std::os::windows::process::CommandExt;
-            let taskkill = std::env::var_os("SystemRoot")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
-                .join("System32/taskkill.exe");
-            let status = std::process::Command::new(taskkill)
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            if status.is_ok_and(|status| status.success()) {
-                Ok(())
-            } else {
-                self.fallback.kill()
+        fn kill(&mut self) -> io::Result<()> {
+            let process = self.process.as_raw_handle();
+            // SAFETY: both handles stay owned throughout termination and wait.
+            unsafe {
+                let ok = match &self.job {
+                    Some(job) => TerminateJobObject(job.as_raw_handle(), 1),
+                    None => TerminateProcess(process, 1),
+                };
+                if ok == 0 {
+                    let error = io::Error::last_os_error();
+                    // A natural exit can race termination. Only the signalled
+                    // original handle establishes that the worker has exited.
+                    if self.job.is_none() && WaitForSingleObject(process, 0) == WAIT_OBJECT_0 {
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+                match WaitForSingleObject(process, 5000) {
+                    WAIT_OBJECT_0 => Ok(()),
+                    WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
+                    _ => Err(io::Error::last_os_error()),
+                }
             }
         }
 
         fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-            Box::new(Self {
-                pid: self.pid,
-                fallback: self.fallback.clone_killer(),
-            })
+            Box::new(self.clone())
         }
     }
-    match child.process_id() {
-        Some(pid) => Box::new(TreeKiller {
-            pid,
-            fallback: child.clone_killer(),
-        }),
-        None => child.clone_killer(),
-    }
+
+    let raw = child
+        .as_raw_handle()
+        .ok_or_else(|| io::Error::other("终端进程句柄不可用"))?;
+    // SAFETY: the PTY child still owns raw. Duplicate it before starting the waiter.
+    let process = unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned()?;
+    let job = if worker {
+        None
+    } else {
+        // SAFETY: the unnamed job is non-inheritable. The child can already
+        // have exited if its command completed before registration.
+        unsafe {
+            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(handle);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as _,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if AssignProcessToJobObject(handle, raw) == 0 {
+                let error = io::Error::last_os_error();
+                if WaitForSingleObject(raw, 0) != WAIT_OBJECT_0 {
+                    return Err(error);
+                }
+                None
+            } else {
+                Some(Arc::new(job))
+            }
+        }
+    };
+    Ok(Box::new(TreeKiller {
+        process: Arc::new(process),
+        job,
+    }))
 }
 
 #[cfg(test)]
