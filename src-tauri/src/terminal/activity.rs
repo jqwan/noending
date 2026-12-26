@@ -73,6 +73,15 @@ impl TerminalActivity {
         };
     }
 
+    /// A read receipt can dismiss a failure in the UI, but it cannot
+    /// establish that an accepted assignment resumed execution.
+    pub(crate) fn execution_activity(&self) -> DispatchActivity {
+        self.last_signal
+            .as_ref()
+            .map_or(self.state, |signal| signal.state)
+            .dispatch_activity()
+    }
+
     pub(super) fn same_signal_as(&self, snapshot: &Self) -> bool {
         self.signal_revision == snapshot.signal_revision
     }

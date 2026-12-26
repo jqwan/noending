@@ -191,7 +191,14 @@ fn observe(
                 && t.session_id.as_deref() == Some(to.as_str())
                 && t.live
         });
-        let activity = current.map(|t| t.activity.state.dispatch_activity());
+        let track = !remote && accepted.is_some();
+        let activity = current.map(|t| {
+            if track {
+                t.activity.execution_activity()
+            } else {
+                t.activity.state.dispatch_activity()
+            }
+        });
         let mut next = "";
         if remote {
             if offline {
@@ -223,7 +230,6 @@ fn observe(
         } else if terminal.is_some() && !to.is_empty() {
             next = EXIT
         }
-        let track = !remote && accepted.is_some();
         if track
             && activity != Some(DispatchActivity::Working)
             && next.is_empty()
@@ -642,8 +648,22 @@ mod tests {
         observe_runtime(&db, "x", "old", Some(Fault::Network)).unwrap();
         assert!(dispatch::alerts::sweep(&db).unwrap());
         let mut monitor = Monitor::default();
-        let interrupted = [live_terminal(ActivityState::Interrupted)];
-        assert!(monitor.poll(&db, &interrupted, &BTreeSet::new()).unwrap());
+        use crate::terminal::activity::ActivitySignal;
+        let mut terminal = live_terminal(ActivityState::Working);
+        terminal.activity.apply(&ActivitySignal {
+            state: ActivityState::Interrupted,
+            turn_id: None,
+            starts_turn: false,
+        });
+        // A focused chat may send its read receipt before the next poll.
+        assert!(terminal.activity.mark_seen(terminal.activity.revision));
+        assert_eq!(terminal.activity.state, ActivityState::Idle);
+        let mut poll = |t: &crate::terminal::TerminalSummary| {
+            monitor
+                .poll(&db, std::slice::from_ref(t), &BTreeSet::new())
+                .unwrap()
+        };
+        assert!(poll(&terminal));
         assert_eq!(
             db.read()
                 .query_row("SELECT issue FROM dispatches", [], |r| r
@@ -657,6 +677,13 @@ mod tests {
             availability::blocked(&db.read(), key).unwrap(),
             Some(Fault::Network)
         );
+        assert!(!poll(&terminal));
+        terminal.activity.apply(&ActivitySignal {
+            state: ActivityState::Working,
+            turn_id: Some("next".into()),
+            starts_turn: true,
+        });
+        assert!(poll(&terminal), "new work clears the interruption");
         assert!(dispatch::next(&db).unwrap().is_none());
     }
 

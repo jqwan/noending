@@ -302,6 +302,24 @@ impl Route {
     }
 }
 
+fn finish_turn(record: &mut TerminalRecord, turn: String, status: Outcome) -> bool {
+    let state = match status {
+        Outcome::Completed => ActivityState::Completed,
+        Outcome::Interrupted => ActivityState::Interrupted,
+        _ => ActivityState::Failed,
+    };
+    if !record.summary.activity.apply(&ActivitySignal {
+        state,
+        turn_id: Some(turn),
+        starts_turn: false,
+    }) {
+        return false;
+    }
+    // Event-only turns can finish without the native hook that drops management.
+    record.notification.observe(state);
+    true
+}
+
 // Some Codex configurations omit Stop on tool-output turns. Never submit
 // a second prompt to discover whether the first one finished.
 fn watch_completion(
@@ -373,17 +391,7 @@ fn watch_completion(
                     }
                 }
                 let mut r = record.lock().unwrap();
-                if !current(&r, &expected)
-                    || !r.summary.activity.apply(&ActivitySignal {
-                        state: match status {
-                            Outcome::Completed => ActivityState::Completed,
-                            Outcome::Interrupted => ActivityState::Interrupted,
-                            _ => ActivityState::Failed,
-                        },
-                        turn_id: Some(turn),
-                        starts_turn: false,
-                    })
-                {
+                if !current(&r, &expected) || !finish_turn(&mut r, turn, status) {
                     return;
                 }
                 drop(r);
@@ -397,6 +405,33 @@ fn watch_completion(
                 return;
             }
         });
+}
+
+#[test]
+fn event_completion_respects_management_and_never_pauses_a_newer_turn() {
+    use crate::terminal::{tests::identity_terminal, TerminalRegistry};
+    let registry = TerminalRegistry::new(None);
+    let id = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("worker"));
+    let record = registry.records.lock().unwrap()[&id].clone();
+    let mut r = record.lock().unwrap();
+    for (status, managed) in [
+        (Outcome::Completed, true),
+        (Outcome::Interrupted, false),
+        (Outcome::Network, false),
+    ] {
+        r.notification.managed = true;
+        r.notification.pending = vec!["unread".into()];
+        r.summary.activity.apply(&ActivitySignal {
+            state: ActivityState::Working,
+            turn_id: Some("current".into()),
+            starts_turn: true,
+        });
+        assert!(!finish_turn(&mut r, "old".into(), Outcome::Failed));
+        assert!(r.notification.managed);
+        assert!(finish_turn(&mut r, "current".into(), status));
+        assert_eq!(r.notification.managed, managed);
+        assert_eq!(!r.notification.pending.is_empty(), managed);
+    }
 }
 
 #[test]
