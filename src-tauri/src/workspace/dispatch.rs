@@ -839,6 +839,39 @@ pub(crate) fn submitted(c: &Connection, message: &str) -> Result<bool> {
     )?)
 }
 
+/// A help letter stays in the reply history after the worker reads the
+/// answer. Use the current question, never a read receipt from an older one.
+pub(super) fn should_monitor(c: &Connection, id: &str, feedback: &str) -> Result<bool> {
+    match feedback {
+        "none" => return Ok(true),
+        "replied" => (),
+        _ => return Ok(false),
+    }
+    let sql = format!(
+        "SELECT CASE WHEN d.task_id IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM {} i WHERE i.id=d.item_id AND i.task_id=d.task_id
+          AND i.status='active' AND NOT i.blocked
+    ) ELSE EXISTS (
+        SELECT 1 FROM mailbox_messages a WHERE a.peer_id=d.workspace_id
+          AND a.recipient_session_id=d.target_session_id AND a.sender_session_id=d.sender_session_id
+          AND a.read_at IS NOT NULL AND json_extract(a.headers,'$.supplement_to')=d.message_id
+          AND json_extract(a.headers,'$.answer_to')=(
+            SELECT s.message_id FROM remote_mail_sent s WHERE s.namespace='personal-mail'
+              AND s.peer_id=o.peer_id AND s.actor=d.target_session_id
+              AND json_extract(s.payload,'$.target_epoch')=o.remote_epoch
+              AND json_extract(s.payload,'$.reply_to')=o.remote_id
+              AND json_extract(s.payload,'$.status') IN ('queued','delivered','read')
+            ORDER BY s.seq DESC LIMIT 1)
+    ) END FROM dispatches d JOIN mailbox_messages o ON o.id=d.message_id
+      WHERE d.id=? AND d.active=1 AND d.accepted_at IS NOT NULL",
+        super::task_flow::ITEMS
+    );
+    Ok(c.prepare_cached(&sql)?
+        .query_row([id], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub(crate) fn can_report(c: &Connection, session: &str, message: &str) -> Result<bool> {
     Ok(valid_instruction(c, session, message, true)? && !submitted(c, message)?)
 }

@@ -30,6 +30,7 @@ export type DispatchState = {
   automatic?: boolean;
   attempt?: 1 | 2;
   issue?: string;
+  replies?: { feedback?: string | null; late: boolean }[];
   delivery: keyof typeof deliveries;
   feedback: keyof typeof feedback;
   active: boolean;
@@ -51,9 +52,17 @@ function awaitingReply(d: DispatchState) {
     && d.delivery !== "failed" && d.delivery !== "revoked";
 }
 
-export function dispatchIssue(d: DispatchState) {
+// A read answer clears the item's blocked flag. The earlier help reply
+// stays in the history but no longer describes the current execution.
+function resumedAfterHelp(d: DispatchState, item?: TaskItem) {
+  return d.active && d.feedback === "replied" && !!d.accepted_at &&
+    item?.status === "active" && !item.blocked &&
+    d.replies?.some(r => !r.late && r.feedback === "blocked");
+}
+
+export function dispatchIssue(d: DispatchState, item?: TaskItem) {
   // A failed attempt may carry the only explanation for the failure.
-  if (awaitingReply(d) || (d.delivery === "failed" && d.feedback === "none")) return d.issue?.trim();
+  if (awaitingReply(d) || resumedAfterHelp(d, item) || (d.delivery === "failed" && d.feedback === "none")) return d.issue?.trim();
 }
 
 export function waitingForRuntime(d: DispatchState) {
@@ -86,6 +95,7 @@ export function roundStatus(d: DispatchState, item: TaskItem) {
   if (d.active && d.feedback === "replied") {
     if (item.blocked) return "受阻";
     if (item.status === "review") return "待验收";
+    if (resumedAfterHelp(d, item)) return "进行中";
   }
   if (d.feedback !== "none") return feedback[d.feedback];
   if (stopVerified(d)) return "已核实停止";
@@ -144,7 +154,7 @@ export function itemRows<I extends TaskItem, D extends Round>(
     const check = history.find(requiresCheck);
     const flags = attention({
       checks: Number(!!check),
-      replies: Number(active?.feedback === "replied" && !item.blocked && item.status !== "review"),
+      replies: Number(active?.feedback === "replied" && !resumedAfterHelp(active, item) && !item.blocked && item.status !== "review"),
       blocked: Number(!!item.blocked), review: Number(item.status === "review"),
     });
     const stage = item.status && itemStatus[item.status];

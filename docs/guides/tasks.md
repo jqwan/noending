@@ -89,7 +89,7 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 接单后，仍在执行工具或长时间编译的会话不会仅因 30 分钟没发消息而被标记停滞。等待确认、失败、退出和对端失联分别显示原因。主动报告进度会刷新计时，闲聊和重复请求不会。状态恢复不代表已交付。
 
-派出的新事项接单后从待处理转为进行中。执行会话用 `workspace_write {name:"task_report",arguments:{dispatch_id,action,message},request_id}` 报告本轮：`progress` 更新临时进度，`help` 向负责人发求助信并说明所需协助，`submit` 发送验信并锁定本轮。负责人用 `task_append {reply_to,instruction}` 回答求助，`reply_to` 填最新求助信 ID。答复作为本轮追加要求送达，执行方查收后解除求助提示。送验简述结果、验证结论和未验项，按需附证据。本轮锁定后不能再提交报告，需补做由负责人打回。验收通过才算完成。
+派出的新事项接单后从待处理转为进行中。执行会话用 `workspace_write {name:"task_report",arguments:{dispatch_id,action,message},request_id}` 报告本轮：`progress` 更新临时进度，`help` 向负责人发求助信并说明所需协助，`submit` 发送验信并锁定本轮。负责人用 `task_append {reply_to,instruction}` 回答求助，`reply_to` 填最新求助信 ID。答复作为本轮追加要求送达，执行方查收后解除求助提示，恢复本轮异常监控。等待答复的时间不计入停滞时长。送验简述结果、验证结论和未验项，按需附证据。本轮锁定后不能再提交报告，需补做由负责人打回。验收通过才算完成。
 
 `progress` 是不超过 500 字的单行短文本，只在内存中保留本轮最新值；`task_get` 的 `items[].progress` 返回 `message` 和 `updated_at`，不包含私人信件，也不是持久审计记录。`help` 和 `submit` 的正文上限为 64 KiB，在事项的执行轮次中查看。送验后确需补充说明，可用 `mailbox_send` 联系负责人；普通信不会修改送验或验收状态。
 

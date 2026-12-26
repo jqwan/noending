@@ -19,9 +19,9 @@ pub(crate) fn observe_runtime(
 ) -> Result<()> {
     db.tx(|c| {
         let mut q = c.prepare(
-            "SELECT d.id,d.model,d.issue FROM dispatch_state d
+            "SELECT d.id,d.model,d.issue,d.feedback FROM dispatch_state d
             WHERE d.target_session_id=?1 AND d.active=1 AND d.attempted_at IS NOT NULL
-              AND d.feedback='none' AND d.terminal_id=?2",
+              AND d.terminal_id=?2",
         )?;
         let orders = q
             .query_map(params![session, terminal], |r| {
@@ -29,10 +29,14 @@ pub(crate) fn observe_runtime(
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, key, issue) in orders {
+        for (id, key, issue, feedback) in orders {
+            if !should_monitor(c, &id, &feedback)? {
+                continue;
+            }
             let status = match fault {
                 Some(fault) => {
                     availability::record(c, &key, fault)?;
@@ -73,14 +77,27 @@ pub(crate) fn follow_recovery(
 ) -> Result<()> {
     // A restart can use different overrides. Never attribute its failure to
     // the old model if the replacement launch has no trustworthy identity.
-    db.write().execute(
-        "UPDATE dispatches SET terminal_id=?3,model=?4
-         WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
-           AND id IN (SELECT id FROM dispatch_state WHERE target_session_id=?1
-               AND active=1 AND feedback='none' AND attempted_at IS NOT NULL)",
-        params![session, previous, terminal, runtime.unwrap_or_default()],
-    )?;
-    Ok(())
+    db.tx(|c| {
+        let mut q = c.prepare(
+            "SELECT id,message_id FROM dispatches
+            WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
+            AND target_session_id=?1 AND active=1 AND attempted_at IS NOT NULL",
+        )?;
+        let orders = q
+            .query_map(params![session, previous], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, mid) in orders {
+            if !submitted(c, &mid)? {
+                c.execute(
+                    "UPDATE dispatches SET terminal_id=?,model=? WHERE id=?",
+                    params![terminal, runtime.unwrap_or_default(), id],
+                )?;
+            }
+        }
+        Ok(())
+    })
 }
 
 // Both peers invalidate the directory on restart. Keep its authority check
@@ -143,11 +160,14 @@ fn observe(
     let mut q=c.prepare("SELECT d.id,d.target_session_id,d.delivery,d.issue,d.terminal_id,d.accepted_at,
  coalesce(unixepoch()-unixepoch(coalesce(d.last_progress,d.accepted_at)),0),
  d.project_id LIKE 'peer:%',NOT EXISTS(SELECT 1 FROM task_peer_cache p WHERE d.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15),
- d.exclusion_scope,d.model,d.attempted_at FROM dispatch_state d
- WHERE d.feedback='none' AND (d.active=1 OR (d.delivery='failed' AND d.notified='[]'))")?;
+ d.exclusion_scope,d.model,d.attempted_at,d.feedback FROM dispatch_state d
+ WHERE d.active=1 OR (d.delivery='failed' AND d.notified='[]')")?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
         let id: String = r.get(0)?;
+        if !should_monitor(c, &id, &r.get::<_, String>(12)?)? {
+            continue;
+        }
         let to: String = r.get(1)?;
         let state: String = r.get(2)?;
         let issue: String = r.get(3)?;
@@ -374,6 +394,62 @@ mod tests {
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         assert!(poll(&mut monitor, ActivityState::Idle));
         assert_eq!(issue(), "");
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+    }
+
+    #[test]
+    fn monitoring_resumes_after_help_is_read_and_stops_on_submission() {
+        use crate::mailbox::Feedback;
+        let (_dir, db) = accepted_order();
+        let mid: String = db
+            .read()
+            .query_row("SELECT message_id FROM dispatches", [], |r| r.get(0))
+            .unwrap();
+        let question = db
+            .report_for_test("x", &mid, "which branch?", Feedback::Blocked)
+            .unwrap();
+        let mut monitor = Monitor::default();
+        let mut poll = |state| {
+            let mut t = live_terminal(state);
+            t.terminal_id = "resumed".into();
+            monitor.poll(&db, &[t], &BTreeSet::new()).unwrap()
+        };
+        crate::workspace::task_space::write(
+            &db,
+            Some("s"),
+            "task_append",
+            &json!({"reply_to":question.id,"instruction":"current branch"}),
+            &new_id(),
+        )
+        .unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET last_progress=datetime('now','-1 hour'),model='codex:p:m'",
+                [],
+            )
+            .unwrap();
+        assert!(!poll(ActivityState::Waiting), "answer has not been read");
+        follow_recovery(&db, "x", Some("old"), "resumed", Some("codex:p:m")).unwrap();
+        crate::mailbox::receive::batch(&db, "x", "read-answer").unwrap();
+        assert!(
+            !poll(ActivityState::Idle),
+            "waiting for the answer is not a stall"
+        );
+        assert!(
+            poll(ActivityState::Waiting),
+            "waiting after resuming must be reported"
+        );
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        observe_runtime(&db, "x", "resumed", Some(Fault::Limit)).unwrap();
+        assert_eq!(
+            availability::blocked(&db.read(), "codex:p:m").unwrap(),
+            Some(Fault::Limit)
+        );
+        observe_runtime(&db, "x", "resumed", None).unwrap();
+        db.report_for_test("x", &mid, "done", Feedback::Review)
+            .unwrap();
+        assert!(!poll(ActivityState::Failed), "review must stop monitoring");
         assert!(!dispatch::alerts::sweep(&db).unwrap());
     }
 

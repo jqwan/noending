@@ -234,6 +234,9 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   expect(log.getByText("接单").querySelector("time")?.dateTime).toBe(accepted.accepted_at);
 
   const reply = { message_id: "ordinary", body: "【送验】仅为示例", late: false, created_at };
+  ui.rerender(view({ ...accepted, feedback: "replied", replies: [{...reply, feedback:"blocked"}] }));
+  log.getByRole("button", {name:/第 1 轮，进行中/, expanded:true});
+  log.getByText("异常 · 执行会话离线");
   ui.rerender(view({ ...accepted, feedback: "replied", replies: [reply] }));
   log.getByText(reply.body);
   log.getByRole("button", {name:/第 1 轮，已回复/, expanded:true});

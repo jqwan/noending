@@ -27,17 +27,17 @@ struct Alert {
 
 fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     // A failed delivery retires its round, so active=1 alone would miss it.
-    // A newer round or a committed reply wins.
+    // A newer round, outstanding help or a submission wins.
     let mut stmt = c.prepare(
         "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,d.issue,d.notified,
                 d.delivery='delivered' AND d.accepted_at IS NULL
-                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason
+                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason,d.feedback
          FROM dispatch_state d
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
          WHERE w.status='active' AND w.visibility='normal' AND d.task_id!=''
            AND i.status IN ('pending','active')
-           AND d.feedback='none' AND d.stop_verified=0 AND d.delivery!='revoked'
+           AND d.stop_verified=0 AND d.delivery!='revoked'
            AND (d.active=1 OR d.delivery='failed')
            AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(d.issue)!='')
            AND NOT EXISTS(SELECT 1 FROM dispatches n WHERE n.item_id=d.item_id AND n.round>d.round)
@@ -46,6 +46,9 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     let mut rows = stmt.query([])?;
     let mut by_lead = BTreeMap::<String, Vec<Alert>>::new();
     while let Some(row) = rows.next()? {
+        if !super::should_monitor(c, &row.get::<_, String>(2)?, &row.get::<_, String>(10)?)? {
+            continue;
+        }
         let lead: String = row.get(0)?;
         let task: String = row.get(1)?;
         let history: String = row.get(5)?;

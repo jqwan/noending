@@ -215,6 +215,14 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         true
     );
     assert!(b.report(&d.message_id, "too early", "submit").is_err());
+    let mut monitor = dispatch::automatic::Monitor::default();
+    b.db.write()
+        .execute(
+            "UPDATE dispatches SET terminal_id='worker' WHERE message_id=?",
+            [&d.message_id],
+        )
+        .unwrap();
+    assert!(!monitor.poll(&b.db, &[], &Default::default()).unwrap());
     let answers = receive(&b, "answer");
     assert_eq!(answers[0]["type"], "answer");
     assert_eq!(answers[0]["body"], "continue");
@@ -230,10 +238,24 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
         false
     );
+    assert!(
+        monitor.poll(&b.db, &[], &Default::default()).unwrap(),
+        "exit after help is read"
+    );
+    a.work(&b);
+    assert_eq!(
+        read("task_get", json!({"task_id":task})).unwrap()["dispatches"][0]["issue"],
+        "执行终端已退出"
+    );
     b.report(&d.message_id, "ready", "submit").unwrap();
     assert!(b.report(&d.message_id, "duplicate", "submit").is_err());
     a.work(&b);
     let submitted = receive(&a, "submission");
+    assert_eq!(
+        read("task_get", json!({"task_id":task})).unwrap()["dispatches"][0]["issue"],
+        "",
+        "submission supersedes the earlier exit"
+    );
     assert!(
         read("task_get", json!({"task_id":task})).unwrap()["items"][0]
             .get("progress")

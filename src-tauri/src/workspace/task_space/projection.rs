@@ -194,7 +194,12 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
             d["issue"].as_str().unwrap_or_default(),
             d["reason"].as_str().unwrap_or_default(),
         );
-        d["issue"] = json!(cause);
+        // A pending question or a submitted result takes precedence over
+        // diagnostics from the earlier part of this round.
+        let paused = !cause.is_empty()
+            && d["feedback"] == "replied"
+            && !dispatch::should_monitor(c, field(d, "id")?, "replied")?;
+        d["issue"] = json!(if paused { "" } else { cause });
         if !user {
             if let Some(row) = d.as_object_mut() {
                 row.remove("reason");

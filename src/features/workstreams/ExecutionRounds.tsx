@@ -28,7 +28,7 @@ export function RoundEntry({ round, item, executor, action, reveal, defaultOpen 
 
   const state = roundStatus(round, item);
   const detail = dispatchStatus(round);
-  const issue = dispatchIssue(round);
+  const issue = dispatchIssue(round, item);
   const time = round.created_at && taskDate(round.created_at);
   const label = `第 ${round.round} 轮`;
   return <li data-round={round.id} data-state={state} tabIndex={reveal ? -1 : undefined}>
