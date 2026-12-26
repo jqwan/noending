@@ -1524,7 +1524,11 @@ fn isolated_peer_cancel_confirmation_survives_an_earlier_stop_without_a_final_ve
             )
             .unwrap());
         crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
-        assert!(!path.exists());
+        assert!(
+            !path.exists(),
+            "retained: {:?}",
+            crate::workspace::item_worktrees::info(&worker.db.read(), mid)
+        );
     }
 }
 

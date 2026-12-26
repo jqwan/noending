@@ -376,7 +376,7 @@ fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
 }
 
 fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> Result<()> {
-    let _guard = crate::commands::git::write_guard()?;
+    let _guard = crate::commands::git::cleanup_guard()?;
     let t = db.tx(|c| {
         let eligible = format!(
             "{ELIGIBLE} AND w.state IN ('ready','retained') AND w.project_id=? AND w.root_id=?"

@@ -17,7 +17,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().canonicalize().unwrap();
+        let path =
+            crate::platform::paths::normalize_external_path(&dir.path().canonicalize().unwrap());
         let root = path.join("中文 仓库");
         fs::create_dir(&root).unwrap();
         let home = NoEndingHome::new(path.join("home").to_str().unwrap(), None).unwrap();
@@ -45,6 +46,8 @@ impl Fixture {
         };
         assert!(f.open().unwrap().is_none());
         f.git(&["init", "-b", "main"]);
+        // The fixture asserts byte-for-byte LF restoration on both platforms.
+        f.git(&["config", "core.autocrlf", "false"]);
         f.git(&["config", "user.name", "Desktop fixture"]);
         f.git(&["config", "user.email", "test@example.invalid"]);
         f

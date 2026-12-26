@@ -849,6 +849,18 @@ pub(super) fn valid_instruction(
     message: &str,
     follow_up: bool,
 ) -> Result<bool> {
+    Ok(current_instruction(c, session, message, follow_up)?
+        && super::item_worktrees::check(c, message).is_ok())
+}
+
+// A progress snapshot grants no right to write. Recheck the dispatch and
+// project identity without spawning Git for each note on every peer poll.
+pub(super) fn current_instruction(
+    c: &Connection,
+    session: &str,
+    message: &str,
+    follow_up: bool,
+) -> Result<bool> {
     let round=c.query_row(
         "SELECT d.task_id,coalesce(d.item_id,''),d.sender_session_id,d.workspace_id,d.project_id,d.tool,d.native_id,d.path_id,d.selection IS NOT NULL
          FROM dispatch_state d JOIN mailbox_messages m ON m.id=d.message_id
@@ -860,9 +872,6 @@ pub(super) fn valid_instruction(
     let Some((task, item, sender, workspace, dest, automatic)) = round else {
         return Ok(false);
     };
-    if super::item_worktrees::check(c, message).is_err() {
-        return Ok(false);
-    }
     if automatic && automatic::check_bound_session(c, task.as_deref(), &dest.0, session).is_err() {
         return Ok(false);
     }

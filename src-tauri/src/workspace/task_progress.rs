@@ -46,7 +46,9 @@ fn eligible(c: &Connection, id: &str, target: &str) -> Result<bool> {
     let Some((mid, actual)) = c
         .query_row(
             "SELECT d.message_id,d.target_session_id FROM dispatch_state d
-        WHERE d.id=? AND d.active=1 AND d.accepted_at IS NOT NULL",
+        WHERE d.id=? AND d.active=1 AND d.accepted_at IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM item_worktrees w WHERE w.message_id=d.message_id
+            AND w.state NOT IN ('ready','remote'))",
             [id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
@@ -63,7 +65,7 @@ fn eligible(c: &Connection, id: &str, target: &str) -> Result<bool> {
     if let Some((link, _)) = target.strip_prefix("peer:").and_then(|v| v.split_once(':')) {
         return linked_tasks::current_round(c, link, &mid);
     }
-    dispatch::can_report(c, target, &mid)
+    dispatch::current_instruction(c, target, &mid, true)
 }
 
 /// Fail closed on validation errors. Safe inside an existing lifecycle tx.

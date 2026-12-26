@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::RwLock,
 };
 use tauri::State;
 
@@ -117,11 +117,12 @@ pub async fn git_diff(
     .await?
 }
 
-// Worktree cleanup and desktop mutations must not race each other.
-pub(crate) fn write_guard() -> Result<std::sync::MutexGuard<'static, ()>> {
-    static WRITE: Mutex<()> = Mutex::new(());
-    WRITE
-        .try_lock()
+// Mutations are exclusive. Different worktrees may be reclaimed in parallel:
+// each cleanup already reserves its own row for the whole operation.
+static MUTATION: RwLock<()> = RwLock::new(());
+pub(crate) fn cleanup_guard() -> Result<std::sync::RwLockReadGuard<'static, ()>> {
+    MUTATION
+        .try_read()
         .map_err(|_| other("另一项 Git 操作正在进行，请稍后再试"))
 }
 
@@ -136,7 +137,9 @@ pub async fn git_action(
     // Serialize the status check and mutation, including across linked worktrees.
     let (db, home) = (state.db.clone(), home.inner().clone());
     run_on_blocking_worker(move || {
-        let _guard = write_guard()?;
+        let _guard = MUTATION
+            .try_write()
+            .map_err(|_| other("另一项 Git 操作正在进行，请稍后再试"))?;
         Repo::open(&db, &home, &project_id, &root_id)?
             .ok_or_else(|| other("该目录不是 Git 仓库"))?
             .apply(input)
