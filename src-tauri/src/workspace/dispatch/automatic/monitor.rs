@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal::activity::ActivityState;
+use crate::terminal::activity::DispatchActivity;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -96,9 +96,9 @@ fn observe(
     // Only the originating device can observe process state. A missing receipt
     // on the lead's device never permits a second claim.
     let mut q=c.prepare("SELECT d.id,d.target_session_id,d.delivery,d.issue,d.terminal_id,d.accepted_at,
- coalesce(s.latest_message_seq,0),d.last_seq,coalesce(unixepoch()-unixepoch(d.last_progress),0),
+ coalesce(unixepoch()-unixepoch(coalesce(d.last_progress,d.accepted_at)),0),
  d.project_id LIKE 'peer:%',NOT EXISTS(SELECT 1 FROM task_peer_cache p WHERE d.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15),
- d.exclusion_scope,d.model,d.attempted_at FROM dispatch_state d LEFT JOIN sessions s ON d.target_session_id=s.id
+ d.exclusion_scope,d.model,d.attempted_at FROM dispatch_state d
  WHERE d.feedback='none' AND (d.active=1 OR (d.delivery='failed' AND d.notified='[]'))")?;
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
@@ -108,14 +108,12 @@ fn observe(
         let issue: String = r.get(3)?;
         let terminal: Option<String> = r.get(4)?;
         let accepted: Option<String> = r.get(5)?;
-        let seq: i64 = r.get(6)?;
-        let last: i64 = r.get(7)?;
-        let age: i64 = r.get(8)?;
-        let remote: bool = r.get(9)?;
-        let offline: bool = r.get(10)?;
-        let scope: String = r.get(11)?;
-        let key: String = r.get(12)?;
-        let attempted: Option<String> = r.get(13)?;
+        let age: i64 = r.get(6)?;
+        let remote: bool = r.get(7)?;
+        let offline: bool = r.get(8)?;
+        let scope: String = r.get(9)?;
+        let key: String = r.get(10)?;
+        let attempted: Option<String> = r.get(11)?;
         if state == "failed" {
             if issue.is_empty() && !remote && !to.is_empty() && !scope.is_empty() {
                 c.execute("INSERT OR IGNORE INTO dispatch_exclusions(scope,kind,subject) VALUES(?,'session',?)",params![scope,to])?;
@@ -127,6 +125,7 @@ fn observe(
                 && t.session_id.as_deref() == Some(to.as_str())
                 && t.live
         });
+        let activity = current.map(|t| t.activity.state.dispatch_activity());
         let mut next = "";
         if remote {
             if offline {
@@ -142,24 +141,19 @@ fn observe(
         } else if issue == LIMIT && blocked(c, "model", &key)? {
             continue;
         } else if let Some(t) = current {
-            next = match t.activity.state {
-                ActivityState::Failed | ActivityState::Interrupted => FAILED,
-                ActivityState::Waiting => WAIT,
+            next = match activity {
+                Some(DispatchActivity::Failed | DispatchActivity::Interrupted) => FAILED,
+                Some(DispatchActivity::Waiting) => WAIT,
                 _ => "",
             }
         } else if terminal.is_some() && !to.is_empty() {
             next = EXIT
         }
         let track = !remote && accepted.is_some();
-        if track && seq == last && next.is_empty() && age >= 1800 {
+        if track && activity != Some(DispatchActivity::Working) && next.is_empty() && age >= 1800 {
             next = STALE;
         }
-        if track && seq != last {
-            c.execute(
-                "UPDATE dispatches SET last_seq=?,last_progress=?,issue=? WHERE id=?",
-                params![seq, now(), next, id],
-            )?;
-        } else if issue != next {
+        if issue != next {
             c.execute(
                 "UPDATE dispatches SET issue=? WHERE id=?",
                 params![next, id],
@@ -179,6 +173,7 @@ fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::activity::ActivityState;
     use crate::workspace::dispatch;
 
     fn accepted_order() -> (tempfile::TempDir, Db) {
@@ -196,6 +191,23 @@ mod tests {
             )
             .unwrap();
         (_dir, db)
+    }
+
+    fn live_terminal(state: ActivityState) -> crate::terminal::TerminalSummary {
+        let mut activity = crate::terminal::TerminalActivity::default();
+        activity.state = state;
+        crate::terminal::TerminalSummary {
+            terminal_id: "old".into(),
+            session_id: Some("x".into()),
+            identity_revision: 1,
+            activity,
+            agent: AgentTool::Codex,
+            cwd: None,
+            created_at: now(),
+            live: true,
+            exit_code: None,
+            session_title: None,
+        }
     }
 
     #[test]
@@ -254,23 +266,128 @@ mod tests {
     #[test]
     fn failed_recovery_leaves_the_original_exit_visible() {
         let (_dir, db) = accepted_order();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET last_progress='kept-progress',last_seq=8",
+                [],
+            )
+            .unwrap();
         Monitor::default()
             .poll(&db, &[], &BTreeSet::from(["x".into()]))
             .unwrap();
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         // Recovery ended without launching a replacement.
         assert!(Monitor::default().poll(&db, &[], &BTreeSet::new()).unwrap());
-        let (issue, progressed): (String, bool) = db
+        let (issue, last_seq, last_progress): (String, i64, String) = db
             .read()
             .query_row(
-                "SELECT issue,last_seq=0 AND last_progress IS NOT NULL FROM dispatches",
+                "SELECT issue,last_seq,last_progress FROM dispatches",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
         assert_eq!(issue, EXIT);
-        assert!(progressed);
+        assert_eq!(last_seq, 8);
+        assert_eq!(last_progress, "kept-progress");
         assert!(dispatch::alerts::sweep(&db).unwrap());
+    }
+
+    #[test]
+    fn waiting_and_failed_activity_alert_once_and_clear_when_execution_recovers() {
+        let (_dir, db) = accepted_order();
+        let mut monitor = Monitor::default();
+        let poll = |monitor: &mut Monitor, state| {
+            monitor
+                .poll(&db, &[live_terminal(state)], &BTreeSet::new())
+                .unwrap()
+        };
+        let issue = || {
+            db.read()
+                .query_row("SELECT issue FROM dispatches", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap()
+        };
+
+        assert!(poll(&mut monitor, ActivityState::Waiting));
+        assert_eq!(issue(), WAIT);
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        assert!(!poll(&mut monitor, ActivityState::Waiting));
+
+        assert!(poll(&mut monitor, ActivityState::Failed));
+        assert_eq!(issue(), FAILED);
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        assert!(poll(&mut monitor, ActivityState::Idle));
+        assert_eq!(issue(), "");
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+    }
+
+    #[test]
+    fn working_compile_suppresses_stale_and_message_growth_does_not_refresh_progress() {
+        let (_dir, db) = accepted_order();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET last_progress=datetime('now','-31 minutes'),last_seq=6",
+                [],
+            )
+            .unwrap();
+        let prior: (String, i64) = db
+            .read()
+            .query_row("SELECT last_progress,last_seq FROM dispatches", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            db.write()
+                .execute(
+                    "UPDATE sessions SET latest_message_seq=latest_message_seq+1 WHERE id='x'",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+
+        let mut monitor = Monitor::default();
+        assert!(!monitor
+            .poll(
+                &db,
+                &[live_terminal(ActivityState::Working)],
+                &BTreeSet::new()
+            )
+            .unwrap());
+        assert_eq!(
+            db.read()
+                .query_row("SELECT last_progress,last_seq FROM dispatches", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap(),
+            prior
+        );
+        assert!(monitor
+            .poll(&db, &[live_terminal(ActivityState::Idle)], &BTreeSet::new())
+            .unwrap());
+        assert_eq!(
+            db.read()
+                .query_row("SELECT issue FROM dispatches", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            STALE
+        );
+        assert_eq!(
+            db.read()
+                .query_row("SELECT last_progress,last_seq FROM dispatches", [], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .unwrap(),
+            prior
+        );
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        assert!(!monitor
+            .poll(&db, &[live_terminal(ActivityState::Idle)], &BTreeSet::new())
+            .unwrap());
     }
 
     #[test]
