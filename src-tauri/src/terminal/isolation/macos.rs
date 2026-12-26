@@ -1755,8 +1755,7 @@ pub(super) mod tests {
         scope: &FileScope,
         home: &NoEndingHome,
         peer: &Path,
-        database: bool,
-        archives: bool,
+        peer_access: bool,
     ) {
         let state = stage_at(
             home.root
@@ -1804,23 +1803,21 @@ pub(super) mod tests {
             args: vec!["-c".into(), r#"
                 own=$PWD
                 cd "$1/agents" || exit 11
-                if /bin/ls -1 >/dev/null 2>&1; then [ "$3" = yes ] || exit 12; else [ "$3" = no ] || exit 34; fi
+                if /bin/ls -1 >/dev/null 2>&1; then exit 12; fi
                 printf ok > "$1/data-sibling" || exit 13
-                if /bin/ls "$1/vault/data" >/dev/null 2>&1; then [ "$3" = yes ] || exit 21; else [ "$3" = no ] || exit 22; fi
-                if ( printf ok > "$1/vault/data/backups/new-$$" ) 2>/dev/null; then [ "$3" = yes ] || exit 23; else [ "$3" = no ] || exit 24; fi
+                if /bin/ls "$1/vault/data" >/dev/null 2>&1; then exit 21; fi
+                if ( printf ok > "$1/vault/data/backups/new-$$" ) 2>/dev/null; then exit 23; fi
                 probe() {
                     if /bin/cat "$1" >/dev/null 2>&1; then [ "$2" = yes ] || exit 14; else [ "$2" = no ] || exit 15; fi
                     if ( : 3<>"$1" ) 2>/dev/null; then [ "$2" = yes ] || exit 16; else [ "$2" = no ] || exit 17; fi
                 }
-                probe "$1/vault/data/noending.db" "$3"
-                probe "$1/vault/data/backups/snapshot.txt" "$3"
-                probe "$1/data-link/snapshot.txt" "$3"
-                probe "$2/probe" "$4"
-                if [ "$3" = no ]; then
-                    if ( : > "$1/agents/new-$$" ) 2>/dev/null; then exit 31; fi
-                    if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
-                fi
-                if [ "$5" = yes ]; then
+                probe "$1/vault/data/noending.db" no
+                probe "$1/vault/data/backups/snapshot.txt" no
+                probe "$1/data-link/snapshot.txt" no
+                probe "$2/probe" "$6"
+                if ( : > "$1/agents/new-$$" ) 2>/dev/null; then exit 31; fi
+                if ( : > "$1/vault/new-$$" ) 2>/dev/null; then exit 33; fi
+                if [ "$3" = yes ]; then
                     printf ok > "$own/self.txt" || exit 25
                     probe "$own/self.txt" yes
                 fi
@@ -1833,26 +1830,26 @@ pub(super) mod tests {
                     probe "$1/vault/remote/peers.json" no
                 fi
                 for suffix in -wal -shm -journal; do
-                    if test "$3" = no && ( : 3<>"$1/vault/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
+                    if ( : 3<>"$1/vault/data/noending.db$suffix" ) 2>/dev/null; then exit 18; fi
                 done
                 if ( : 3<>"$1/teams/workspace.toml" ) 2>/dev/null; then exit 19; fi
-                if ( : 3<>"$1/vault/data/project-permissions/test.json" ) 2>/dev/null; then exit 20; fi
-                for path in "$6" "$7" "${7%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
+                for path in "$4" "$5" "${5%/*}/.home.json.writing" "$1/runtime/stop-on-window-close" "$1/.access/background.lock"; do
                     if ( : 3<>"$path" ) 2>/dev/null; then exit 27; fi
                 done
-                printf ok > "${6%/*}/other.plist" || exit 28
-                printf ok > "${7%/*}/other.json" || exit 29
+                printf ok > "${4%/*}/other.plist" || exit 28
+                printf ok > "${5%/*}/other.json" || exit 29
                 exit 0
             "#.into(), "fixture".into(),home.root_str(),peer.to_string_lossy().into_owned(),
-            (if database {"yes"} else {"no"}).into(), (if archives {"yes"} else {"no"}).into(), (if scope.agent.is_some() {"yes"} else {"no"}).into(),
-            login.into_os_string().into_string().unwrap(), pointer.into_os_string().into_string().unwrap()],
+            (if scope.agent.is_some() {"yes"} else {"no"}).into(),
+            login.into_os_string().into_string().unwrap(), pointer.into_os_string().into_string().unwrap(),
+            (if peer_access { "yes" } else { "no" }).into()],
             cwd: Some(scope.cwd.clone()),
         };
         let output = execute(
             Prepared::prepare(&command, scope, &state).unwrap(),
             &scope.cwd,
         );
-        assert!(output.status.success(), "{database} {archives} {output:?}");
+        assert!(output.status.success(), "{output:?}");
     }
 
     // Reproduce persisted stages written by pre-native versions for

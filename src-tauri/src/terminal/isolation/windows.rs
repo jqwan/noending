@@ -128,7 +128,8 @@ pub(in crate::terminal) fn apply(
 }
 
 #[test]
-fn fence_rejects_teams_junctions_even_with_a_migration_marker() {
+#[ignore = "requires a Windows desktop terminal with directory junction and ACL support"]
+fn windows_terminal_integration_rejects_teams_junctions_even_with_a_migration_marker() {
     for outside in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap().join("home");
@@ -246,8 +247,9 @@ pub(super) fn check_access(
             );
         }
         expect(r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>home\vault\data\qoder-windows-desktop-mailbox.json""#.into(),false);
+        let project = ordinary.strip_prefix(&base).unwrap().display();
         expect(
-            r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>linked-project\ordinary""#.into(),
+            format!(r#"%SystemRoot%\System32\cmd.exe /d /c "echo x>{project}\ordinary""#),
             true,
         );
         script.push_str("exit /b 0\r\n");

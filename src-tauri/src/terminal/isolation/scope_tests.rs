@@ -272,6 +272,7 @@ fn attached_paths_overlaps_and_archived_identities_never_borrow_identity() {
         .unwrap();
     assert!(resume(&w.archive).is_err());
     assert!(resolve(&w.archive, None).is_err());
+    assert!(resolve(&w.other, None).unwrap().denies(&w.archive));
 }
 
 #[cfg(target_os = "macos")]
@@ -408,6 +409,79 @@ impl Workspace {
         }
         [p, linked, q]
     }
+}
+
+#[test]
+fn protected_paths_survive_launch_resume_and_project_merge() {
+    let w = Workspace::new();
+    let [project, _, archived] = w.roots();
+    let home = &w.home;
+    let agents = home.root.join("agents");
+    for path in [&home.root, &agents] {
+        insert_workspace_path_conn(&w.db.write(), path.to_str().unwrap(), "ordinary").unwrap();
+    }
+    // Make the archived project the older, surviving side of the merge.
+    w.db.write()
+        .execute(
+            "UPDATE projects SET visibility='archived', name_customized=1, created_at='2025-01-01' WHERE id='q'",
+            [],
+        )
+        .unwrap();
+    let resolve = |cwd: &Path, session: Option<&str>| {
+        FileScope::resolve(&w.db, home, cwd, session, session.is_none())
+    };
+    let member = w.scope();
+    let normal = resolve(&project, None).unwrap();
+    let parent = resolve(&home.root, None).unwrap();
+    let agents_root = resolve(&agents, None).unwrap();
+    assert_eq!(parent.excluded, agents_root.excluded);
+    for scope in [&member, &normal, &parent, &agents_root] {
+        for path in [
+            &project,
+            &archived,
+            &home.runtime_dir,
+            &agents,
+            &home.root.join("data-sibling"),
+        ] {
+            assert!(!scope.denies(path), "{path:?}");
+        }
+        for path in [
+            &w.other,
+            &agents.join("not-yet-registered"),
+            &home.root.join("vault/new"),
+            &home.db_path,
+            &home.data_dir,
+            &home.data_dir.join("noending.db-wal"),
+            &home.data_dir.join("backups/ordinary.txt"),
+        ] {
+            assert!(scope.denies(path), "{path:?}");
+        }
+        #[cfg(windows)]
+        assert!(scope.denies(&home.root.join("VAULT/data/backup")));
+        #[cfg(target_os = "macos")]
+        macos::tests::check_project_files(scope, home, &w.other, false);
+    }
+    assert!(!member.denies(&w.archive));
+    assert!(normal.denies(&w.archive));
+    assert!(resolve(&home.data_dir, None).is_err());
+
+    let session = Workspace::add_session(&w.db, &project);
+    let resume = |path: &Path| resolve(path, Some(&session));
+    assert_eq!(resume(&project).unwrap(), normal);
+    assert!(resume(&w.archive).is_err());
+    let merged = crate::workspace::project::merge_projects(&w.db, "ordinary", "q").unwrap();
+    assert_eq!(merged.loser, "ordinary");
+    assert!(resume(&project).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a Windows desktop terminal that can start restricted child processes"]
+fn windows_terminal_integration_enforces_agent_and_project_access() {
+    let w = Workspace::new();
+    let [project, ..] = w.roots();
+    let normal = FileScope::resolve(&w.db, &w.home, &project, None, true).unwrap();
+    windows::check_access(&w._tmp, &w.home, &normal, &w.scope(), &w.other);
 }
 
 #[test]
@@ -713,10 +787,10 @@ fn agent_git_worktrees_share_identity_not_the_protected_boundary() {
     #[cfg(target_os = "macos")]
     {
         let scope = FileScope::resolve(&w.db, &w.home, &outside, Some(&members[2]), false).unwrap();
-        super::macos::tests::check_project_files(&scope, &w.home, &w.other, false, false);
-        super::macos::tests::check_project_files(&scope, &w.home, &w.archive, false, true);
-        super::macos::tests::check_project_files(&plain, &w.home, &outside, false, true);
-        super::macos::tests::check_project_files(&plain, &w.home, &w.archive, false, false);
+        super::macos::tests::check_project_files(&scope, &w.home, &w.other, false);
+        super::macos::tests::check_project_files(&scope, &w.home, &w.archive, true);
+        super::macos::tests::check_project_files(&plain, &w.home, &outside, true);
+        super::macos::tests::check_project_files(&plain, &w.home, &w.archive, false);
     }
     git(
         &w.archive,

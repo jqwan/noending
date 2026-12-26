@@ -154,7 +154,8 @@ fn tree(root: &Path, path: &Path, marker: &Marker, remove: bool) -> io::Result<O
 
 #[cfg(test)]
 #[test]
-fn codex_acl_follows_publication_and_recovers_after_the_last_worker() {
+#[ignore = "requires a Windows desktop terminal with ACL and restricted token support"]
+fn windows_terminal_integration_codex_acl_follows_publication_and_recovers_after_the_last_worker() {
     use crate::terminal::windows_token::Job;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -229,7 +230,8 @@ fn codex_acl_follows_publication_and_recovers_after_the_last_worker() {
 
 #[cfg(test)]
 #[test]
-fn codex_acl_rejects_shared_files_and_protects_retired_archives() {
+#[ignore = "requires a Windows desktop terminal with ACL and restricted token support"]
+fn windows_terminal_integration_codex_acl_rejects_shared_files_and_protects_retired_archives() {
     use crate::terminal::windows_token::Job;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

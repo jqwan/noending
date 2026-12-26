@@ -323,13 +323,6 @@ mod tests {
         tempfile::tempdir_in(crate::platform::paths::normalize_external_path(&parent)).unwrap()
     }
 
-    fn shared(roots: &Roots, cwd: &Path, agent: AgentTool) -> Option<bool> {
-        let db = crate::storage::Db::open(&roots.home.join("test.sqlite")).unwrap();
-        Some(
-            super::super::super::directory_confirmation::approved(&db, roots, agent, cwd).ok()?
-                && native_trust(agent, roots, cwd).ok()?.is_none(),
-        )
-    }
     fn roots(home: &Path) -> Roots {
         let r = Roots {
             home: home.into(),
@@ -348,160 +341,148 @@ mod tests {
         }
         r
     }
+
+    fn command(cwd: &Path) -> AgentToolCommand {
+        AgentToolCommand {
+            program: "fixture".into(),
+            args: vec!["--".into(), "prompt".into()],
+            cwd: Some(cwd.into()),
+        }
+    }
+
+    // The shared directory_confirmation tests cover the source/target matrix.
+    // Here we check what actually reaches the Windows command line.
     #[test]
-    fn only_explicit_same_directory_choices_cross_tool_boundaries() {
+    fn shared_trust_preserves_the_prompt_and_applies_tool_specific_flags() {
         let t = physical_tempdir();
         let r = roots(t.path());
-        fs::write(r.claude.join("CLAUDE.md"), "my global instructions").unwrap();
+        let db = crate::storage::Db::open(&r.home.join("test.sqlite")).unwrap();
         let cwd = t.path().join("项目 with spaces");
-        fs::create_dir_all(cwd.join("child")).unwrap();
-        let dir = cwd.to_str().unwrap();
+        fs::create_dir(&cwd).unwrap();
+        let dir = normalize_path(cwd.to_str().unwrap()).unwrap();
         let selected = cwd.canonicalize().unwrap();
-        for (source, file, content) in [
-            (
-                Codex,
-                r.codex.join("config.toml"),
-                format!("[projects.'{dir}']\ntrust_level='trusted'"),
-            ),
-            (Pi, r.pi.join("trust.json"), json!({(dir):true}).to_string()),
-            (
-                ClaudeCode,
-                prefs(&r),
-                json!({"projects":{(dir.replace('\\',"/")):{"hasTrustDialogAccepted":true}}})
-                    .to_string(),
-            ),
-            (
-                Antigravity,
-                r.home.join(".gemini/antigravity-cli/settings.json"),
-                json!({"trustedWorkspaces":[dir]}).to_string(),
-            ),
-        ] {
-            fs::write(&file, content).unwrap();
-            for target in [Codex, Pi, ClaudeCode, Antigravity] {
-                assert_eq!(
-                    shared(&r, &selected, target),
-                    Some(source != target),
-                    "{source:?}->{target:?}"
-                );
-                assert_ne!(shared(&r, &cwd.join("child"), target), Some(true));
-                assert_ne!(shared(&r, &r.home, target), Some(true));
-                let mut cmd = AgentToolCommand {
-                    program: "fixture".into(),
-                    args: vec!["--".into(), "prompt".into()],
-                    cwd: Some(cwd.clone()),
-                };
-                let mut env = vec![(
-                    "CLAUDE_CONFIG_DIR".into(),
-                    r.claude.to_string_lossy().into_owned(),
-                )];
-                let proj = Projection::apply(
-                    &crate::storage::Db::open(&r.home.join("test.sqlite")).unwrap(),
-                    &r,
-                    &selected,
-                    target,
-                    &mut cmd,
-                    &mut env,
-                )
-                .unwrap();
-                assert_eq!(proj.is_some(), source != target);
-                assert!(cmd.args.ends_with(&["--".into(), "prompt".into()]));
-                if let Some(p) = proj {
-                    match target {
-                        Pi => assert_eq!(cmd.args[0], "--approve"),
-                        Codex => {
-                            let config: Value = toml_edit::de::from_str(&cmd.args[1]).unwrap();
-                            assert_eq!(
-                                config["projects"][normalize_path(dir).unwrap()]["trust_level"],
-                                "trusted"
-                            );
-                        }
-                        Antigravity => assert_eq!(
-                            config(Path::new(&cmd.args[1])).unwrap()["trustedWorkspaces"][0],
-                            normalize_path(dir).unwrap()
-                        ),
-                        ClaudeCode => {
-                            let shadow = Path::new(&env[0].1);
-                            assert_eq!(
-                                config(&shadow.join(".claude.json")).unwrap()["projects"]
-                                    [dir.replace('\\', "/")]["hasTrustDialogAccepted"],
-                                true
-                            );
-                            let guide = shadow.join("CLAUDE.md");
-                            assert_eq!(
-                                fs::read_to_string(&guide).unwrap(),
-                                "my global instructions"
-                            );
-                            fs::write(&guide, "session-only change").unwrap();
-                            assert_eq!(
-                                fs::read_to_string(r.claude.join("CLAUDE.md")).unwrap(),
-                                "my global instructions"
-                            );
-                            let page = shadow.join("projects/page");
-                            fs::write(&page, "fixture").unwrap();
-                            let native = p.transcript(&page, &r.claude).unwrap();
-                            drop(p);
-                            assert_eq!(fs::read_to_string(native).unwrap(), "fixture");
-                            assert!(!prefs(&r).exists());
-                        }
-                        _ => unreachable!(),
-                    }
+        fs::write(
+            prefs(&r),
+            json!({"projects":{(dir.replace('\\', "/")):{
+                "hasTrustDialogAccepted":true
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+
+        for target in [Codex, Pi, Antigravity] {
+            let mut cmd = command(&cwd);
+            let projection =
+                Projection::apply(&db, &r, &selected, target, &mut cmd, &mut []).unwrap();
+            assert!(projection.is_some());
+            assert!(cmd.args.ends_with(&["--".into(), "prompt".into()]));
+            match target {
+                Pi => assert_eq!(cmd.args[0], "--approve"),
+                Codex => {
+                    assert_eq!(cmd.args[0], "-c");
+                    let config: Value = toml_edit::de::from_str(&cmd.args[1]).unwrap();
+                    assert_eq!(config["projects"][&dir]["trust_level"], "trusted");
                 }
+                Antigravity => {
+                    assert_eq!(cmd.args[0], "--settings");
+                    assert_eq!(
+                        config(Path::new(&cmd.args[1])).unwrap()["trustedWorkspaces"],
+                        json!([dir])
+                    );
+                }
+                _ => unreachable!(),
             }
-            fs::remove_file(file).unwrap();
         }
     }
 
     #[test]
-    fn removed_and_stale_choices_do_not_transfer() {
+    #[ignore = "requires a Windows desktop terminal with directory junction and hard link support"]
+    fn windows_terminal_integration_claude_keeps_preferences_private_and_history_native() {
+        let t = physical_tempdir();
+        let r = roots(t.path());
+        let db = crate::storage::Db::open(&r.home.join("test.sqlite")).unwrap();
+        let cwd = t.path().join("项目 with spaces");
+        fs::create_dir(&cwd).unwrap();
+        fs::write(
+            r.pi.join("trust.json"),
+            json!({(cwd.to_str().unwrap()):true}).to_string(),
+        )
+        .unwrap();
+        fs::write(r.claude.join("CLAUDE.md"), "my global instructions").unwrap();
+        fs::write(r.claude.join("settings.json"), "{}").unwrap();
+        let mut cmd = command(&cwd);
+        let mut env = [(
+            "CLAUDE_CONFIG_DIR".into(),
+            r.claude.to_string_lossy().into_owned(),
+        )];
+        let projection = Projection::apply(
+            &db,
+            &r,
+            &cwd.canonicalize().unwrap(),
+            ClaudeCode,
+            &mut cmd,
+            &mut env,
+        )
+        .unwrap()
+        .unwrap();
+        let shadow = Path::new(&env[0].1);
+        let key = cwd.to_str().unwrap().replace('\\', "/");
+        assert_eq!(
+            config(&shadow.join(".claude.json")).unwrap()["projects"][key]
+                ["hasTrustDialogAccepted"],
+            true
+        );
+        assert_eq!(cmd.args, ["--", "prompt"]);
+        assert_eq!(
+            fs::read_to_string(shadow.join("settings.json")).unwrap(),
+            "{}"
+        );
+        let guide = shadow.join("CLAUDE.md");
+        assert_eq!(
+            fs::read_to_string(&guide).unwrap(),
+            "my global instructions"
+        );
+        fs::write(&guide, "session-only change").unwrap();
+        assert_eq!(
+            fs::read_to_string(r.claude.join("CLAUDE.md")).unwrap(),
+            "my global instructions"
+        );
+        let page = shadow.join("projects/page");
+        fs::write(&page, "fixture").unwrap();
+        let native = projection.transcript(&page, &r.claude).unwrap();
+        drop(projection);
+        assert_eq!(fs::read_to_string(native).unwrap(), "fixture");
+        assert!(!prefs(&r).exists());
+    }
+
+    #[test]
+    fn pi_defaults_can_refuse_but_cannot_grant_directory_trust() {
         let t = physical_tempdir();
         let r = roots(t.path());
         let cwd = t.path().join("fixture");
         fs::create_dir(&cwd).unwrap();
-        let trust = r.pi.join("trust.json");
-        fs::write(&trust, json!({(cwd.to_str().unwrap()):true}).to_string()).unwrap();
-        assert_eq!(shared(&r, &cwd, Codex), Some(true));
-        fs::File::options()
-            .write(true)
-            .open(&trust)
-            .unwrap()
-            .set_modified(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap();
-        assert_ne!(shared(&r, &cwd, Codex), Some(true));
-        fs::remove_file(trust).unwrap();
-        assert_ne!(shared(&r, &cwd, Codex), Some(true));
+        let db = crate::storage::Db::open(&r.home.join("test.sqlite")).unwrap();
+        let selected = cwd.canonicalize().unwrap();
         let settings = r.pi.join("settings.json");
         fs::write(&settings, r#"{"defaultProjectTrust":"always"}"#).unwrap();
-        assert_ne!(shared(&r, &cwd, Codex), Some(true));
-        fs::write(
-            r.home.join(".gemini/antigravity-cli/settings.json"),
-            json!({"trustedWorkspaces":[cwd]}).to_string(),
-        )
-        .unwrap();
+        assert_eq!(native_trust(Pi, &r, &cwd).unwrap(), None);
         fs::write(settings, r#"{"defaultProjectTrust":"never"}"#).unwrap();
-        assert_eq!(shared(&r, &cwd, Pi), Some(false));
-    }
+        let mut cmd = command(&cwd);
+        assert!(Projection::apply(&db, &r, &selected, Pi, &mut cmd, &mut [])
+            .unwrap()
+            .is_none());
+        assert_eq!(cmd.args, ["--no-approve", "--", "prompt"]);
 
-    #[test]
-    fn claude_home_entry_does_not_block_a_separate_project() {
-        let t = physical_tempdir();
-        let r = roots(t.path());
-        let dir = t.path().join("workspace");
-        fs::create_dir(&dir).unwrap();
-        let cwd = dir.canonicalize().unwrap();
-        let config = prefs(&r);
-        let prefs = json!({"projects":{(t.path().to_str().unwrap().replace('\\', "/")):{
-            "hasTrustDialogAccepted":false
-        }}});
-        fs::write(&config, prefs.to_string()).unwrap();
-        assert_eq!(native_trust(ClaudeCode, &r, &cwd).unwrap(), None);
-        assert!(shared(&r, &cwd, ClaudeCode).is_none());
         fs::write(
             r.pi.join("trust.json"),
-            json!({(dir.to_str().unwrap()):true}).to_string(),
+            json!({(cwd.to_str().unwrap()):true}).to_string(),
         )
         .unwrap();
-        assert_eq!(shared(&r, &cwd, ClaudeCode), Some(true));
-        assert_eq!(fs::read_to_string(config).unwrap(), prefs.to_string());
+        let mut cmd = command(&cwd);
+        assert!(Projection::apply(&db, &r, &selected, Pi, &mut cmd, &mut [])
+            .unwrap()
+            .is_none());
+        assert_eq!(cmd.args, ["--", "prompt"]);
     }
 
     #[test]
@@ -510,11 +491,6 @@ mod tests {
         let r = roots(t.path());
         let dir = t.path().join("target");
         fs::create_dir(&dir).unwrap();
-        fs::write(
-            r.home.join(".gemini/antigravity-cli/settings.json"),
-            json!({"trustedWorkspaces":[dir]}).to_string(),
-        )
-        .unwrap();
         for (tool, file, v) in [
             (
                 Pi,
@@ -533,11 +509,11 @@ mod tests {
                     .to_string(),
             ),
         ] {
-            assert_eq!(shared(&r, &dir, tool), Some(true));
+            assert_eq!(native_trust(tool, &r, &dir).unwrap(), None);
             fs::write(&file, v).unwrap();
-            assert_ne!(shared(&r, &dir, tool), Some(true));
+            assert_eq!(native_trust(tool, &r, &dir).unwrap(), Some(false));
             fs::write(&file, "{").unwrap();
-            assert_ne!(shared(&r, &dir, tool), Some(true));
+            assert!(native_trust(tool, &r, &dir).is_err());
             fs::remove_file(file).unwrap();
         }
     }
