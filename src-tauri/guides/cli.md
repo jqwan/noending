@@ -6,4 +6,4 @@
 
 `ne session identity` 和 `ne session permissions` 用于诊断终端身份与权限。独立 shell 不继承会话身份。
 
-工作区操作通过 MCP 调用。受管连接器由宿主启动，手动配置 stdio 服务时入口为 `ne mcp serve`。连接故障查 `guide=service`。身份或权限被拒时停止。
+工作区操作用 MCP。宿主启动受管连接器，手动配置 stdio 用 `ne mcp serve`。连接故障查 `service`，身份或权限被拒时停止。

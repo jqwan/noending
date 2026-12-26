@@ -14,9 +14,9 @@ pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
         return None;
     }
     if args["mine"] == true {
-        return Some("仅查了我负责的任务。协作查重时去掉 mine。");
+        return Some("查重请去掉 mine。");
     }
-    Some("若在发起协作且目标明确，用 task_create 建任务和事项，再用 task_assign 分工。")
+    Some("协作目标明确时用 task_create 建任务和事项，再用 task_assign 分工。")
 }
 
 pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> Result<String> {
@@ -43,7 +43,7 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
 pub(super) fn next(task: &Value) -> &'static str {
     let count = |key: &str| task["counts"][key].as_u64().unwrap_or_default();
     if count("checks") > 0 {
-        return "先核实原会话是否已停止，确认后用 task_stop 记录依据，避免重复投递。";
+        return "勿重投。确认原执行停止后用 task_stop 记录依据。";
     }
     match task["status"].as_str() {
         Some("paused") => return "任务已暂停，继续时用 task_update 恢复。",
@@ -53,32 +53,32 @@ pub(super) fn next(task: &Value) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "用 mailbox_reply 答复求助信，协调受阻事项。";
+        return "受阻事项用 mailbox_reply 答复求助。";
     }
     if count("review") > 0 {
-        return "用 task_review 传正式送验信的 reply_id 验收或打回。";
+        return "用 task_review 验收，reply_id 填送验信 id。";
     }
     if count("total") == 0 {
-        return "用 item_create 添加可独立验收的事项。";
+        return "用 item_create 添加事项。";
     }
     let pending = task["pending_count"].as_u64().unwrap_or_default();
     if pending > 0 && pending >= count("pending") + count("active") {
-        return "等待回信或异常通知，久无反馈再用 task_get 核对。";
+        return "等待回信或异常通知，勿重复派工。";
     }
     if count("pending") > 0 {
         if task["projects"]
             .as_array()
             .is_some_and(|projects| projects.iter().any(|p| p["is_agent"] == true))
         {
-            return "用 task_assign 传 instruction 和本项目 project_id 分给其他分身，或用 session_id 指定执行会话。";
+            return "task_assign 传本项目 project_id 派给分身，或用 session_id 指定会话。";
         }
-        return "用 task_assign 传 instruction 和 project_id 自动分工，或用 task_targets 查指定会话。";
+        return "task_assign 传 project_id 自动派工，指定会话查 task_targets。";
     }
     if count("active") > 0 {
         return "自办完成用 item_update 传 revision 和 status=completed。";
     }
     if count("completed") > 0 {
-        return "整体验收通过后用 task_close 提交交付结论。";
+        return "整体验收后用 task_close 交付。";
     }
     "事项已全部取消，请核对是否用 task_update 取消任务。"
 }

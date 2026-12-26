@@ -51,11 +51,11 @@ macro_rules! operations {
 #[allow(dead_code)]
 struct Assignment {
     item_id: String,
-    /// Exact letter body. Include the work and checks for this round.
+    /// 工作信原文。简述目标、必要约束和验收标准。
     instruction: String,
     project_id: Option<String>,
     tool: Option<String>,
-    /// Project assignments only. Set true for independent review after implementation.
+    /// 开发后独立复核才设 true，仅限项目派工。
     independent_review: Option<bool>,
     session_id: Option<String>,
     revision: Option<i64>,
@@ -70,44 +70,44 @@ enum ReportAction {
 }
 
 operations! {
-    "task_report","仅执行方使用已接单的 dispatch_id。progress 替换临时进度，help 请求负责人协助，submit 正式交付并锁定本轮。交付后用 mailbox_send 补充说明。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "List tasks visible to this session. Use mine only for personal status, omit it when checking for duplicate work. Set pending_changes for unreviewed changes. Continue with next_cursor as after.",false,false,TaskList {
+    "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
+    "task_list", "查重省略 mine。mine=true 查本人负责，pending_changes 查未核对变更。翻页把 next_cursor 传给 after。",false,false,TaskList {
         project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
-    "task_projects","List online personal workspaces and ordinary projects. Use workspace_id for task_targets, or link a project id for automatic assignment.",false,true,TaskProjects {};
-    "task_targets","List eligible sessions for explicit assignment by the active task lead. Default local, or filter by project_id or a personal workspace_id from task_projects. No project link required. Continue with next_cursor as after.",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
-    "task_get","Read a task, shared items, current versions, activity and dispatch rounds. Active items can include temporary progress. Only formal submissions can be reviewed. Each round has an optional approved verdict. Private mail is excluded.",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","Create and lead a task. At least one local project is required. Ordinary sessions include their own. Agents default to their own internal project unless ordinary projects are specified. Unbound sessions must supply a local ordinary project in project_ids.",true,true,TaskCreate {
+    "task_projects","列出在线个人工作区和普通项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
+    "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
+    "task_get","查任务版本、事项、最新临时进度、活动及派工轮次，私信除外。approved 为验收结论。",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
+    "task_create","建任务并负责。至少关联一个本地项目。普通会话自动含本项目，无项目会话须传本地普通项目。智能体共享任务传普通项目，默认内部任务。",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
     };
-    "task_update","Edit at the current version. Keep at least one local project. Agent projects are exclusive and fixed at creation. Acknowledge changes with reviewed_through alone. Use task_close for delivery.",true,true,TaskUpdate {
+    "task_update","按 version 更新，保留本地项目。内部任务不可改范围。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>
     };
-    "task_transfer","Hand off to an eligible lead_session_id with context and pending work in text. Internal tasks stay within the same agent.",true,true,TaskTransfer {
+    "task_transfer","交给合资格的本地会话，简述进展和待办。内部任务仅限同一智能体。",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
     };
-    "task_close","Record a verified delivery conclusion after review and resolution of outstanding dispatches.",true,true,TaskClose {
+    "task_close","处理完所有派工并验收后交付。概括成果、未验项和风险。",true,true,TaskClose {
         task_id:String,version:i64,conclusion:String
     };
-    "item_create","Add one title to a task you lead. Write instructions when assigning.",true,true,ItemCreate {
+    "item_create","添加事项标题，执行要求留到派工时写。",true,true,ItemCreate {
         task_id:String,title:String
     };
-    "item_update","Rename or change status at the current revision. Use active to start or reopen, completed for your own work, cancelled to cancel. Resolve outstanding assignments first.",true,true,ItemUpdate {
+    "item_update","按 revision 改名或改状态。active 开始或重开，completed 自办完成，cancelled 取消。先处理未决派工。",true,true,ItemUpdate {
         task_id:String,item_id:String,revision:i64,title:Option<String>,status:Option<ItemStatus>
     };
-    "task_assign","支持批量。每项传 item_id、instruction 和 project_id 自动派工，或传 session_id 指定会话。独立复核在项目派工项加 independent_review:true。逐项核对结果。",true,true,TaskAssign {
+    "task_assign","逐项选 project_id 自动派工或 session_id 指定会话。支持批量，逐项核对结果。",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_append","Add instructions to an accepted round before review. The worker reports against the original dispatch_id.",true,true,TaskAppend {
+    "task_append","接单后、送验前只追加新增或变更的要求，沿用原轮次。",true,true,TaskAppend {
         task_id:String,dispatch_id:String,instruction:String
     };
-    "task_review","Review only a formal submission (feedback=review) by its reply_id. Approve without text, or return it with text as the next letter body to the same session.",true,true,TaskReview {
+    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text，打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>
     };
-    "task_stop","End an exceptional assignment after verifying the original session has stopped.",true,true,TaskStop {
+    "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
     };
 }

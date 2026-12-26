@@ -1,6 +1,6 @@
 # 回顾历史
 
-已知目标时直接用其 NoEnding 会话 ID。需要当前 ID 时直接调用 `session_identity {}`。用 `workspace_read {name,arguments}` 查询。
+用 `workspace_read` 查目标会话，当前 ID 用 `session_identity` 获取。
 
 - 近期进展用 `session_messages {id,limit}`。查具体问题先用 `{id,query}` 定位，再用 `{id,from,to}` 核对前后文。
 - 跨会话用 `session_search {query,project?}` 找线索，再查对应原文。

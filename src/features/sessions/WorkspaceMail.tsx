@@ -81,12 +81,12 @@ const statuses = { queued: "待投递", delivered: "已送达", read: "已读", 
 export function WorkspaceReceipts() {
   const [open, setOpen] = useState(false);
   const mail = useWorkspaceMail(open);
-  const sent = mail?.data?.sent ?? [];
-  if (!mail || (!open && !sent.length && !mail.data?.contacts.length)) return null;
+  if (!mail) return null;
+  const sent = mail.data?.sent ?? [];
   return <>
-    <button type="button" className="btn small ghost" onClick={() => setOpen(true)}>投递记录</button>
-    {open && <Modal title="远程投递记录" onClose={() => setOpen(false)} wide
-      actions={<button className="btn small ghost icon-button" aria-label="刷新投递记录" title="刷新投递记录"
+    {sent.length > 0 && <button type="button" className="btn small ghost" onClick={() => setOpen(true)}>远程发信记录</button>}
+    {open && <Modal title="远程发信记录" onClose={() => setOpen(false)} wide
+      actions={<button className="btn small ghost icon-button" aria-label="刷新远程发信记录" title="刷新远程发信记录"
         onClick={() => void mail.refresh()}><Icon name="refresh" /></button>}>
       <p className="small muted">已送达表示信件已存入对方信箱。对方会话标记已读后，回执才会更新为已读。</p>
       {mail.error && <Notice>{mail.error}</Notice>}
@@ -96,7 +96,7 @@ export function WorkspaceReceipts() {
           titleHint={`${item.workspace} · ${sessionDisplayTitle(item.title)}\n${item.address}\n${item.message_id}`}
           description={<>{formatDateTime(item.created_at)} · <MailId id={item.message_id} label="投递信件 ID"/></>}
           meta={<span className={`badge${item.status === "rejected" ? " warn" : item.status === "read" ? " success" : ""}`}>{statuses[item.status]}</span>} />)}
-      </DetailList> : <p className="small muted">暂无可显示的投递记录。</p>}
+      </DetailList> : <p className="small muted">暂无远程发信记录。</p>}
     </Modal>}
   </>;
 }

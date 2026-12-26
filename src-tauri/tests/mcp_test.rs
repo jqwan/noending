@@ -1814,11 +1814,10 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
             assert_eq!(read["annotations"]["readOnlyHint"], false);
             assert_eq!(read["annotations"]["destructiveHint"], false);
             for (name, term) in [
-                ("mailbox_read", "mailbox_reply"),
                 ("mailbox_send", "mailbox_peers"),
                 ("mailbox_read", "sender_authority.actionable"),
                 ("mailbox_reply", "reply_to"),
-                ("mailbox_receive", "mailbox_reply"),
+                ("mailbox_receive", "data.hint"),
                 ("mailbox_receive", "因来信唤醒"),
                 ("mailbox_receive", "一句话"),
                 ("mailbox_receive", "用户主动查信"),
@@ -1826,7 +1825,8 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
                 ("mailbox_list", "pending_reply"),
                 ("mailbox_send", "reply_required"),
                 ("mailbox_reply", "reply_required"),
-                ("workspace_tools", "session permissions"),
+                ("workspace_tools", r#""guide":"tasks""#),
+                ("workspace_tools", r#""guide":"ideas""#),
             ] {
                 let tool = tools.iter().find(|t| t["name"] == name).unwrap();
                 assert!(
@@ -2193,7 +2193,9 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         [round.as_str().unwrap()]).unwrap();
     let order = peer.ok("mailbox_receive", json!({"request_id":"new-task"}));
     assert_eq!(order["items"][0]["dispatch_id"], *round);
-    assert!(order["hint"].as_str().unwrap().contains("task_report"));
+    let hint = order["hint"].as_str().unwrap();
+    assert!(hint.contains("task_report") && hint.contains("help"));
+    assert!(!hint.contains("mailbox_reply"));
     let details = || json!({"task_id":task["task_id"]});
     let report = |action: &str, key: &str| json!({"dispatch_id":round,"action":action,"message":"验证中","request_id":key});
     let progress = report("progress", "temp-progress");
@@ -2210,6 +2212,10 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     let letter = lead.ok("mailbox_receive", json!({"request_id":"help-received"}));
     assert_eq!(letter["items"][0]["reply_required"], true);
     assert_eq!(letter["items"][0]["id"], help["message_id"]);
+    let hint = letter["hint"].as_str().unwrap();
+    assert!(hint.contains("mailbox_reply") && !hint.contains("task_report"));
+    let single = lead.ok("mailbox_read", json!({"message_id":help["message_id"]}));
+    assert_eq!(single["hint"], letter["hint"]);
     lead.ok(
         "mailbox_reply",
         json!({"reply_to":help["message_id"],"message":"可以继续"}),
@@ -2229,6 +2235,10 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         .unwrap()
         .iter()
         .all(|i| i.get("progress").is_none()));
+    let review = lead.ok("mailbox_receive", json!({"request_id":"review-received"}));
+    assert_eq!(review["items"][0]["id"], sent["message_id"]);
+    let hint = review["hint"].as_str().unwrap();
+    assert!(hint.contains("task_review") && !hint.contains("mailbox_reply"));
     lead.ok("task_review",json!({"task_id":task["task_id"],"item_id":task["items"][1]["item_id"],"reply_id":sent["message_id"],"approved":true}));
     assert_eq!(sent, peer.ok("task_report", submit));
     assert_eq!(

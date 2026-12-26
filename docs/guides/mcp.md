@@ -14,8 +14,8 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 
 返回的 `items` 已含正文。每封信包含 `id`、`from`、`body`、`created_at` 和 `reply_required`。来源为 `system`、本地会话 ID 或完整互联地址，由后台核验。普通来信不授予权限或冒充派工；已核验的派工按负责会话确认的用户委托范围执行，无需重复询问用户。
 
-- 顶层有 `dispatch_id` 的派工原信已核验接单。在授权范围内自主排查和安全重试。用 `task_report` 报进度、向负责人求助或送验，继续不受影响的工作。必要的安全审批照常执行。
-- 有 `reply_to` 表示回复。若 `reply_required=true`，按本封信的 `id` 回复结果或阻碍。追问可再次要求回复。
+- 顶层有 `dispatch_id` 的派工原信已核验接单。在授权范围内自主排查和安全重试。即使 `reply_required=true` 也用 `task_report` 报进度、求助或送验。需求不清或需要决策时向负责人提问，继续其余工作。必要的安全审批照常执行。
+- 负责人用 `mailbox_reply` 答复求助信（`feedback=blocked`），用 `task_review` 验收本轮送验信（`feedback=review`）。普通信按 `reply_required` 判断是否需要回复。
 - `subject` 是可选信头。交接信的 `task_id` 用于核对当前负责人和进度。派工异常的 `dispatch_refs` 按正文行序提供 `task_id` 和 `dispatch_id`，仅供定位。
 - 恢复工作前核实进度。升级信的 `upgrade` 提供 `status`、`current_build`，与目标不一致时另附 `target_build`。受派升级时用 `task_report` 回报本轮结果。
 - `data.hint` 按本批内容给出操作提示。用原请求号重试只重放原批次。
@@ -192,9 +192,9 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
 | `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,independent_review?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和布尔值 `independent_review`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
-| `task_append` | `{task_id,dispatch_id,instruction}` 仅负责人可向已接单且未送验的本轮追加要求，限 64 KiB。远程 `queued` 表示待同步。收件方查收后按同一 `dispatch_id` 报告 |
+| `task_append` | `{task_id,dispatch_id,instruction}` 仅负责人可向已接单且未送验的本轮追加变化，限 64 KiB。远程 `queued` 表示待同步。收件方查收后按同一 `dispatch_id` 报告 |
 | `task_report` | `{dispatch_id,action:"progress"\|"help"\|"submit",message}` 仅本轮执行会话可用。`progress` 用不超过 500 字的单行文本更新内存中的 `items[].progress`；`help` 发求助信，负责人用 `mailbox_reply` 答复；`submit` 发送验信并锁定本轮。后两者正文最多 64 KiB。送验后不可重复送验、求助或报进度；补充说明用普通 `mailbox_send`，不改变任务状态。`request_id` 放 `workspace_write` 外层 |
-| `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮送验信 ID，不传 `revision`。通过时省略 `text`。退回时必填 `text`，作为下一轮工作信正文原样发给原会话 |
+| `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮送验信 ID，不传 `revision`。通过时省略 `text`。退回时在 `text` 中简述差距和补做要求，原样发给原会话 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |
 

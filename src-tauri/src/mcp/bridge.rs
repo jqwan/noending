@@ -13,9 +13,9 @@ use std::sync::OnceLock;
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
-    /// Exact operation name for its schema and via. Omit guide.
+    /// Operation name for schema and via. Omit guide.
     name: Option<String>,
-    /// Guide page. Start with index, tasks, ideas or memory. Omit name.
+    /// 指南页名。与 name 二选一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guide: Option<String>,
 }
@@ -25,7 +25,7 @@ struct Lookup {
 struct Invocation {
     /// Exact target returned by workspace_tools.
     name: String,
-    /// Target arguments only. Put a write's request_id outside this object.
+    /// Operation arguments only. Keep request_id outside.
     #[serde(default)]
     arguments: Map<String, Value>,
 }
@@ -55,9 +55,27 @@ pub(super) fn entries() -> Vec<Spec> {
         }
     }
     vec![
-        Spec::new("workspace_tools","Discover tasks, ideas, projects, sessions, agents, history and schedules. Pass {} to list operations allowed by session permissions.",false,false, |p:Lookup| wrap(Operation::Discover(p))),
-        Spec::new("workspace_read","Run a read-only operation from workspace_tools.",false,true, |p:Invocation| wrap(Operation::Read(p))),
-        Spec::new("workspace_write","Run an authorized change from workspace_tools.",true,true, |p:Invocation| wrap(Operation::Write(p))),
+        Spec::new(
+            "workspace_tools",
+            r#"传 {} 查权限内操作，协作用 {"guide":"tasks"}，想法用 {"guide":"ideas"}，其他指南见 index。"#,
+            false,
+            false,
+            |p: Lookup| wrap(Operation::Discover(p)),
+        ),
+        Spec::new(
+            "workspace_read",
+            "Run a workspace query.",
+            false,
+            true,
+            |p: Invocation| wrap(Operation::Read(p)),
+        ),
+        Spec::new(
+            "workspace_write",
+            "Apply an authorized workspace change.",
+            true,
+            true,
+            |p: Invocation| wrap(Operation::Write(p)),
+        ),
     ]
 }
 

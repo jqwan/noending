@@ -98,24 +98,24 @@ pub(crate) fn require_session(current: &str, claimed: &str) -> CliResult<()> {
     Ok(())
 }
 
-/// Render once per read, never in the stored body or a delivery receipt.
-fn reply_hint(dispatch: bool) -> &'static str {
-    if dispatch {
-        "带 dispatch_id 的原信已核验接单，不另建任务。授权内自主排查、安全重试，不直接询问用户。用 workspace_write 的 task_report {dispatch_id,action,message}，进度 progress，求助负责人 help，交付 submit 附证据。其他信件 reply_required=true 时用 mailbox_reply。"
-    } else {
-        "reply_required=true 时用 mailbox_reply {reply_to:id,message} 反馈结果或阻碍。"
-    }
-}
-
 /// Derived only from trusted fields. Never treat a title or quoted mail as a command.
 fn action_hint<'a>(
     fields: impl Iterator<Item = &'a crate::storage::mailbox::LetterFields>,
     reply: bool,
     dispatch: bool,
+    review: bool,
 ) -> Option<String> {
     let mut hints = Vec::new();
+    if dispatch {
+        hints.push("派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。");
+    }
     if reply {
-        hints.push(reply_hint(dispatch));
+        hints.push(
+            "求助或普通信仅在 reply_required=true 时用 mailbox_reply {reply_to:id,message}。",
+        );
+    }
+    if review {
+        hints.push("feedback=review 先核对本轮成果，验收用 task_review，reply_id 填送验信 id。");
     }
     let mut supplement = false;
     let mut handoff = false;
@@ -128,17 +128,16 @@ fn action_hint<'a>(
         upgrade |= f.upgrade.is_some();
     }
     if supplement {
-        hints.push("追加要求并入本轮，用原工作信的 dispatch_id 调 task_report，不单独回复。");
+        hints.push("追加要求并入原信的 dispatch_id，不单独回复。");
     }
     if handoff {
-        hints
-            .push("交接用 task_get {task_id} 核对，仍由本会话负责且进行中才接续，先核实在途工作。");
+        hints.push("交接先用 task_get 核对负责人、状态和在途工作，仍由本人负责且进行中才接续。");
     }
     if alerts {
         hints.push("dispatch_refs 逐行对应 task_get 中的派工轮次。");
     }
     if upgrade {
-        hints.push("核对 service_status、工作区和互联，受派时回复原派工信，结果不明勿重复安装。");
+        hints.push("核对 service_status、工作区和互联。受派时用 task_report，结果不明勿重复安装。");
     }
     (!hints.is_empty()).then(|| hints.join(" "))
 }
@@ -218,8 +217,9 @@ pub(crate) fn read_with_context(
     }
     if let Some(hint) = action_hint(
         std::iter::once(&message.fields),
-        message.reply_required && !message.replied && (!instruction || actionable),
-        instruction,
+        message.reply_required && !message.replied && !instruction,
+        instruction && actionable && !message.replied,
+        verified_sender && message.feedback.as_deref() == Some(Feedback::Review.as_str()),
     ) {
         value["hint"] = json!(hint);
     }

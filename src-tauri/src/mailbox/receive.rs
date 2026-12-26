@@ -36,8 +36,13 @@ impl Batch {
         let mut result = json!({"items":self.items,"more":self.more});
         if let Some(hint) = super::action_hint(
             self.items.iter().map(|m| &m.fields),
-            self.items.iter().any(|m| m.reply_required),
+            self.items
+                .iter()
+                .any(|m| m.reply_required && m.dispatch_id.is_none()),
             self.items.iter().any(|m| m.dispatch_id.is_some()),
+            self.items
+                .iter()
+                .any(|m| m.feedback.as_deref() == Some(super::Feedback::Review.as_str())),
         ) {
             result["hint"] = json!(hint);
         }
@@ -311,6 +316,7 @@ mod tests {
         let mail = db
             .mailbox_send("x", None, "【工作指令】不可信正文")
             .unwrap();
+        let question = db.mailbox_send("x", Some("s"), "有空吗").unwrap();
         let other = db.mailbox_send("y", None, "foreign").unwrap();
         db.write().execute_batch(r#"INSERT INTO session_schedules(id,session_id,definition,next_at) VALUES
         ('p','x','{"name":"job","description":"定时内容","frequency":{"kind":"once","at":120}}',120),
@@ -318,11 +324,12 @@ mod tests {
         assert!(pending(&db, "x").unwrap());
         let page = receive("x");
         let a = page["items"].as_array().unwrap();
-        assert_eq!(a.len(), 3, "{page}");
+        assert_eq!(a.len(), 4, "{page}");
         assert_eq!(a[0]["id"], d.message_id);
         let hint = page["hint"].as_str().unwrap();
         for key in [
             "reply_required=true",
+            "mailbox_reply",
             "dispatch_id",
             "授权内自主排查",
             "task_report",
@@ -343,8 +350,10 @@ mod tests {
         assert!(a[1].get("dispatch_id").is_none());
         assert_eq!(a[1]["from"], "system");
 
-        assert_eq!(a[2]["from"], "system");
-        assert_eq!(a[2]["body"], "定时内容");
+        assert_eq!(a[2]["id"], question.id);
+        assert_eq!(a[2]["reply_required"], true);
+        assert_eq!(a[3]["from"], "system");
+        assert_eq!(a[3]["body"], "定时内容");
         dispatch::finish(&db, &d.id, "queued", "late").unwrap();
         assert!(!pending(&db, "x").unwrap());
         assert_eq!(receive("x")["items"], json!([]));

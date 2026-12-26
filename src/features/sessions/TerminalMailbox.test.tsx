@@ -41,11 +41,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("keeps the mailbox read-only for outbound communication and shows existing receipts", async () => {
-  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts:[contact], sent:[{message_id:"sent-id", address:contact.address, workspace:contact.workspace, title:contact.title, created_at:message.created_at,status:"read"}] });
+it("hides remote sent history when a contact has only sent incoming mail", async () => {
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [contact], sent: [] });
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [remote], total: 1, unread: 1, next_cursor: null });
   render(<MailboxHistory sessionId="self" navigate={navigate} />);
-  fireEvent.click(await screen.findByRole("button", { name:"投递记录" }));
-  expect(await screen.findByRole("dialog", { name:"远程投递记录" })).toBeTruthy();
+  await screen.findByText("工作站 · 远程评审");
+  expect(screen.queryByRole("button", { name: "远程发信记录" })).toBeNull();
+});
+
+it("shows existing receipts even without current contacts and keeps the mailbox read-only", async () => {
+  vi.mocked(api.workspaceMailbox).mockResolvedValue({ contacts: [], sent: [{
+    message_id: "sent-id", address: contact.address, workspace: contact.workspace,
+    title: contact.title, created_at: message.created_at, status: "read",
+  }] });
+  render(<MailboxHistory sessionId="self" navigate={navigate} />);
+  fireEvent.click(await screen.findByRole("button", { name: "远程发信记录" }));
+  const dialog = await screen.findByRole("dialog", { name: "远程发信记录" });
+  within(dialog).getByText("已读");
   expect(screen.queryByRole("button", {name:"写信"})).toBeNull();
 });
 
@@ -275,8 +287,10 @@ it("opens only a verified local work letter's exact item and protects the origin
   fireEvent.click(await screen.findByRole("button",{name:/查看来信/}));
   expect(screen.queryByRole("button",{name:"删除消息"})).toBeNull();
   expect(screen.getAllByText("远程联机 · 保留草稿")).toHaveLength(2);
-  expect(screen.getByRole("dialog").textContent).toContain(message.body);
-  fireEvent.click(screen.getByRole("button",{name:"查看关联事项"}));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain(message.body);
+  expect(within(dialog).queryByRole("button", { name: "前往收件会话" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "查看关联事项" }));
   await waitFor(()=>expect(navigate).toHaveBeenCalledWith({view:"workstream",workstreamId:"task",itemId:"item"}));
   expect(api.taskRead).toHaveBeenCalledWith("task_list",{dispatch_id:"dispatch",limit:2});
   expect(api.taskRead).toHaveBeenCalledWith("dispatch_get",{task_id:"task",dispatch_id:"dispatch"});

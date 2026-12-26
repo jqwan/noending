@@ -136,7 +136,6 @@ export function MailboxMessageDetail({ message, navigate, linked = false }: { li
     {message.dispatch_id && <div className="mailbox-dispatch small">
       调度 ID · {message.dispatch_id}
       {!linked && !remote && <DispatchLink key={message.dispatch_id} id={message.dispatch_id} navigate={navigate}/>}
-      {!linked && !remote && <button className="btn small" onClick={()=>navigate({view:"session",sessionId:message.recipient_session_id,entry:"conversation"})}>前往收件会话</button>}
     </div>}
     {address && <div className="mailbox-message-ids small muted">
       <div>{remote ? "远程回信地址" : "发件会话 ID"}：<span className="mono">{address}</span></div>
