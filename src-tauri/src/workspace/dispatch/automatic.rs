@@ -987,7 +987,7 @@ mod tests {
         let o = Order::load(&db.read(), id).unwrap();
         assert!(o.candidates(&db.read()).unwrap().is_empty());
         let archive = db.get_session("s").unwrap().unwrap().cwd.unwrap();
-        let stray = dir.path().canonicalize().unwrap().join("stray");
+        let stray = home.root.join("stray");
         std::fs::create_dir(&stray).unwrap();
         crate::storage::workspace::insert_workspace_path_conn(
             &db.write(),
@@ -1036,7 +1036,11 @@ mod tests {
             NoEndingHome::new(dir.path().canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         let archive = db.get_session("s").unwrap().unwrap().cwd.unwrap();
         let external = tempfile::tempdir().unwrap();
-        let tree = external.path().canonicalize().unwrap();
+        // Workspace registration normalizes Windows verbatim paths before deriving the ID.
+        let tree = std::path::PathBuf::from(
+            crate::workspace::resolver::physical_directory(external.path().to_str().unwrap())
+                .unwrap(),
+        );
         let admin = std::path::Path::new(&archive).join(".git/worktrees/test");
         std::fs::create_dir_all(&admin).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}", admin.display())).unwrap();
@@ -1082,7 +1086,7 @@ mod tests {
         let sent = send(&db, "i");
         let o = Order::load(&db.read(), sent["dispatch_id"].as_str().unwrap()).unwrap();
         let reserved = crate::agent::directory(&home).join("unregistered");
-        let project = root.join("project");
+        let project = home.root.join("project");
         std::fs::create_dir(&reserved).unwrap();
         for path in [&reserved, &project] {
             crate::storage::workspace::insert_workspace_path_conn(
