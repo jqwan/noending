@@ -205,6 +205,8 @@ impl Scrollback {
 /// across its own field update, never across a Db call and never across an
 /// emit, so contention is bounded to microseconds.
 struct TerminalRecord {
+    // Launch intent, never inferred from screen text or later settings.
+    launch_runtime: Option<String>,
     // Private until both the native source and first input are verified.
     pending_session_id: Option<String>,
     child_pid: Option<u32>,
@@ -292,6 +294,25 @@ impl Drop for TerminalRegistry {
 }
 
 impl TerminalRegistry {
+    pub(crate) fn remember_runtime(
+        &self,
+        id: &str,
+        options: &crate::agent_runtime::AgentRuntimeOverrides,
+    ) {
+        if let Some(record) = self.records.lock().unwrap().get(id).cloned() {
+            let mut r = record.lock().unwrap();
+            r.launch_runtime = Some(crate::workspace::dispatch::automatic::availability::key(
+                r.summary.agent,
+                options.provider.as_deref(),
+                options.model.as_deref(),
+            ));
+        }
+    }
+    pub(crate) fn launch_runtime(&self, id: &str) -> Option<String> {
+        let record = self.records.lock().ok()?.get(id)?.clone();
+        let r = record.lock().ok()?;
+        r.launch_runtime.clone()
+    }
     pub fn retain_runtime_file(
         &self,
         id: &str,
@@ -1450,6 +1471,7 @@ impl TerminalRegistry {
         #[cfg(windows)]
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
+            launch_runtime: None,
             pending_session_id,
             child_pid: child.process_id(),
             summary: summary.clone(),
@@ -2411,6 +2433,7 @@ mod tests {
         let writer = pty.take_writer().unwrap();
         let terminal_id = new_id();
         let record = TerminalRecord {
+            launch_runtime: None,
             pending_session_id: None,
             child_pid: None,
             summary: TerminalSummary {

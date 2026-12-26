@@ -414,6 +414,7 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
         session,
         e.previous_terminal.as_deref(),
         &terminal,
+        registry.launch_runtime(&terminal).as_deref(),
     )
 }
 

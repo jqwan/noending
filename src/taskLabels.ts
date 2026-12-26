@@ -56,11 +56,16 @@ export function dispatchIssue(d: DispatchState) {
   if (awaitingReply(d) || (d.delivery === "failed" && d.feedback === "none")) return d.issue?.trim();
 }
 
+export function waitingForRuntime(d: DispatchState) {
+  return d.automatic && d.active && d.delivery === "queued" && !d.target_session_id && !d.accepted_at
+    && ["模型限流", "模型服务认证失败", "模型服务连接异常"].includes(d.issue ?? "");
+}
+
 export function dispatchStatus(d: DispatchState) {
   if (d.approved != null) return d.approved ? "验收通过" : "退回修改";
   const pending = awaitingReply(d);
   const assigning = pending && !d.target_session_id && d.delivery !== "uncertain";
-  const parts = [assigning ? "自动分配中" : deliveries[d.delivery]];
+  const parts = [waitingForRuntime(d) ? "等待恢复" : assigning ? "自动分配中" : deliveries[d.delivery]];
   if (d.feedback !== "none") parts.push(feedback[d.feedback]);
   else if (pending && !assigning && d.accepted_at) parts.push("已接单");
   else if (!assigning && d.delivery === "delivered") {
@@ -84,6 +89,7 @@ export function roundStatus(d: DispatchState, item: TaskItem) {
   }
   if (d.feedback !== "none") return feedback[d.feedback];
   if (stopVerified(d)) return "已核实停止";
+  if (waitingForRuntime(d)) return "等待恢复";
   if (!d.target_session_id && d.active) return "自动分配中";
   if (d.accepted_at) return "已接单";
   if (d.delivery === "delivered" && d.accepted_at === null) return "待接单";

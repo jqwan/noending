@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) mod availability;
 mod monitor;
-pub(crate) use monitor::{follow_recovery, limited, Monitor};
+pub(crate) use monitor::{follow_recovery, observe_runtime, Monitor};
 
 fn denied() -> crate::error::AppError {
     other("permission_denied: 项目未关联、设备离线或会话已变化")
@@ -263,7 +263,11 @@ impl Order {
         }
         let row = Db::get_session_conn(c, session)?.ok_or_else(denied)?;
         let tool = row.agent.as_str();
-        require_available(c, row.agent, model)?;
+        // The launch has already carried this order. A concurrent cooldown
+        // must not orphan it between spawn and identity confirmation.
+        if !fresh {
+            require_available(c, row.agent, model)?;
+        }
         let path = row.workspace_path_id.as_deref().ok_or_else(denied)?;
         if row.is_archived()
             || row.root_native_session_id.is_empty()
@@ -404,11 +408,7 @@ fn check_worker(
 ) -> Check<String> {
     let key = if registry.has_live(&s.id) {
         registry.automatic_readiness(&s.id)?;
-        let terminal = registry
-            .list()
-            .into_iter()
-            .find(|t| t.live && t.session_id.as_deref() == Some(s.id.as_str()))
-            .ok_or("runtime_unknown")?;
+        let terminal = registry.for_session(&s.id).ok_or("runtime_unknown")?;
         registry
             .launch_runtime(&terminal.terminal_id)
             .ok_or("runtime_unknown")?
@@ -595,13 +595,27 @@ fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
 // case performs no writes or task records, and never consumes a launch slot.
 fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<Option<bool>> {
     db.tx(|c| {
-        let Some(fault)=availability::blocked(c,key)? else {return Ok(None)};
-        if !matches!(availability_reason(c,agent,key)?,Some("model_blocked"|"provider_auth_blocked"|"network_cooldown")) {return Ok(None)}
-        let pending:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND selection IS NOT NULL AND target_session_id='' AND delivery='queued' AND attempted_at IS NULL)",[&o.id],|r|r.get(0))?;
-        if !pending {return Ok(None)}
-        let reason=match fault {availability::Fault::Limit=>issue::LIMIT,availability::Fault::Auth=>issue::AUTH,availability::Fault::Network=>issue::NETWORK};
-        let changed=c.execute("UPDATE dispatches SET issue=?2,reason=?2,updated_at=?3 WHERE id=?1 AND (issue!=?2 OR reason!=?2)",params![o.id,reason,now()])?>0;
-        Ok(Some(changed))
+        let reason = match availability_reason(c, agent, key)? {
+            Some("model_blocked") => issue::LIMIT,
+            Some("provider_auth_blocked") => issue::AUTH,
+            Some("network_cooldown") => issue::NETWORK,
+            _ => return Ok(None),
+        };
+        let old:Option<(String,String)>=c.query_row(
+            "SELECT issue,reason FROM dispatches WHERE id=?1 AND active=1 AND selection IS NOT NULL
+             AND target_session_id='' AND delivery='queued' AND attempted_at IS NULL",
+            [&o.id], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let Some((issue, prior)) = old else {
+            return Ok(None);
+        };
+        if issue == reason && prior == reason {
+            return Ok(Some(false));
+        }
+        c.execute(
+            "UPDATE dispatches SET issue=?2,reason=?2,updated_at=?3 WHERE id=?1",
+            params![o.id, reason, now()],
+        )?;
+        Ok(Some(true))
     })
 }
 
@@ -1811,7 +1825,7 @@ mod tests {
     }
 
     #[test]
-    fn availability_is_rechecked_before_binding_or_reserving_any_launch() {
+    fn cooldown_blocks_new_work_but_preserves_an_already_started_order() {
         for fresh in [false, true] {
             for fault in [
                 availability::Fault::Limit,
@@ -1827,7 +1841,13 @@ mod tests {
                 let order = Order::load(&db.read(), id).unwrap();
                 let key = "codex:provider-a:model-one";
                 availability::record(&db.write(), key, fault).unwrap();
-                let terminal = fresh.then_some("new");
+                if fresh {
+                    db.tx(|c| order.bind(c, "x", Some("new"), key)).unwrap();
+                    assert_eq!(mails(&db, &sent), 1);
+                    assert!(dispatch::next(&db).unwrap().is_none());
+                    continue;
+                }
+                let terminal = None;
                 assert!(matches!(
                     db.tx(|c| order.bind(c, "x", terminal, key)),
                     Err(crate::error::AppError::ToolUnavailable(_))
@@ -1872,9 +1892,9 @@ mod tests {
         db.tx(|c| order.bind(c, "x", Some("a"), "codex:openai:test"))
             .unwrap();
         assert!(acknowledge(&db, "x", mid(&o)).unwrap());
-        limited(&db, "x", "another").unwrap();
+        observe_runtime(&db, "x", "another", Some(availability::Fault::Limit)).unwrap();
         assert!(!blocked(&db.read(), "model", "codex:openai:test").unwrap());
-        limited(&db, "x", "a").unwrap();
+        observe_runtime(&db, "x", "a", Some(availability::Fault::Limit)).unwrap();
         assert!(blocked(&db.read(), "model", "codex:openai:test").unwrap());
         assert!(!blocked(&db.read(), "model", "codex:openai:other").unwrap());
     }

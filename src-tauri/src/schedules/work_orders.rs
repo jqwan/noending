@@ -200,6 +200,17 @@ fn stopped_unwritten(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
     dispatch::automatic::stopped_unsubmitted(db, &d.id, &d.target_session_id)
 }
 
+// Use the intent frozen at the actual launch, including for explicitly
+// addressed workers. A settings edit must not relabel a running terminal.
+fn observe_terminal(db: &Db, registry: &TerminalRegistry, id: &str, terminal: &str) -> Result<()> {
+    let key = registry.launch_runtime(terminal).unwrap_or_default();
+    db.write().execute(
+        "UPDATE dispatches SET terminal_id=?2,model=?3 WHERE id=?1 AND active=1",
+        rusqlite::params![id, terminal, key],
+    )?;
+    Ok(())
+}
+
 fn deliver(
     app: &AppHandle,
     db: &Db,
@@ -215,10 +226,7 @@ fn deliver(
         {
             return Ok(None);
         }
-        db.write().execute(
-            "UPDATE dispatches SET terminal_id=?2 WHERE id=?1",
-            rusqlite::params![d.id, terminal.terminal_id],
-        )?;
+        observe_terminal(db, &registry, &d.id, &terminal.terminal_id)?;
         return registry.submit_work(db, &terminal, d, || claim(false));
     }
     if d.resumed {
@@ -267,10 +275,7 @@ fn deliver(
             claim(true)
         }
     })?;
-    db.write().execute(
-        "UPDATE dispatches SET terminal_id=?2 WHERE id=?1",
-        rusqlite::params![d.id, terminal],
-    )?;
+    observe_terminal(db, &registry, &d.id, &terminal)?;
     if d.resume_without_prompt() {
         // The next scheduler pass will see the bound terminal. The normal
         // readiness timeout still applies if no event channel appears.

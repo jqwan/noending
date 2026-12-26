@@ -345,12 +345,23 @@ fn watch_completion(
                 let Some(status) = client.outcome(&turn) else {
                     return;
                 };
-                if status == Outcome::Limited && current(&record.lock().unwrap(), &expected) {
-                    let _ = crate::workspace::dispatch::automatic::limited(
-                        &state.db,
-                        &session,
-                        &expected.terminal_id,
-                    );
+                use crate::workspace::dispatch::automatic::{availability::Fault, observe_runtime};
+                let observation = match status {
+                    Outcome::Completed => Some(None),
+                    Outcome::Limited => Some(Some(Fault::Limit)),
+                    Outcome::Authentication => Some(Some(Fault::Auth)),
+                    Outcome::Network => Some(Some(Fault::Network)),
+                    Outcome::Interrupted | Outcome::Failed => None,
+                };
+                if let Some(fault) = observation {
+                    if !current(&record.lock().unwrap(), &expected) {
+                        return;
+                    }
+                    if let Err(e) =
+                        observe_runtime(&state.db, &session, &expected.terminal_id, fault)
+                    {
+                        eprintln!("[dispatch] runtime observation: {e}");
+                    }
                 }
                 let mut r = record.lock().unwrap();
                 if !current(&r, &expected)

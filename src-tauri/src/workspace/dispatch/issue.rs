@@ -7,6 +7,8 @@ pub(super) const EXIT: &str = "执行终端已退出";
 pub(super) const FAILED: &str = "执行中断";
 pub(super) const WAIT: &str = "执行会话等待确认";
 pub(super) const STALE: &str = "长时间未观察到进展";
+pub(super) const AUTH: &str = "模型服务认证失败";
+pub(super) const NETWORK: &str = "模型服务连接异常";
 pub(super) const LIMIT: &str = "模型限流";
 pub(super) const OFFLINE: &str = "对端暂时离线";
 const TRUST: &str = "工作目录未受信任";
@@ -35,6 +37,8 @@ pub(crate) fn public(issue: &str) -> &str {
         | FAILED
         | WAIT
         | STALE
+        | AUTH
+        | NETWORK
         | LIMIT
         | OFFLINE
         | TRUST

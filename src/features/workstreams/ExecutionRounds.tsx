@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { DetailListRow, useDetailSectionControls } from "../../components/DetailSection";
 import { taskDate } from "../../taskDate";
-import { dispatchIssue, dispatchStatus, dispatchTarget, needsStopCheck, roundStatus, stopVerified, type DispatchState, type TaskItem } from "../../taskLabels";
+import { dispatchIssue, dispatchStatus, dispatchTarget, waitingForRuntime, needsStopCheck, roundStatus, stopVerified, type DispatchState, type TaskItem } from "../../taskLabels";
 import "./ExecutionRounds.css";
 
 type Round = DispatchState & { id: string; round: number; created_at?: string };
@@ -39,7 +39,7 @@ export function RoundEntry({ round, item, executor, action, reveal, defaultOpen 
       </span>}
       openLabel={`${label}，${state}，执行详情`} disclosure={{ expanded: open, controls: id }}
       onOpen={() => setOpen(value => !value)} actions={action} />
-    {issue && <div className="round-warning">异常 · {issue}</div>}
+    {issue && <div className="round-warning">{waitingForRuntime(round) ? `${issue} · 恢复后自动分配` : `异常 · ${issue}`}</div>}
     {round.delivery === "uncertain" && !stopVerified(round) &&
       <div className="round-warning">送达情况不明，请核实原会话，勿重复发送。</div>}
     {needsStopCheck(round) && <div className="round-warning">改派前请核实原执行已停止。</div>}

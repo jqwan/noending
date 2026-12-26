@@ -205,6 +205,13 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   const toggle = log.getByRole("button",{name:/第 1 轮，自动分配中/, expanded:false});
   fireEvent.click(toggle);
   log.getByText(/自动分配中.*第 1 次尝试/);
+  ui.rerender(view({ target_session_id: "", delivery: "queued", issue: "模型限流" }));
+  log.getByRole("button", {name:/第 1 轮，等待恢复/, expanded:true});
+  log.getByText("模型限流 · 恢复后自动分配");
+  ui.rerender(view({ accepted_at: created_at, issue: "模型限流" }));
+  log.getByText("异常 · 模型限流");
+  expect(log.queryByText(/恢复后自动分配/)).toBeNull();
+  ui.rerender(view({ target_session_id: "", delivery: "queued" }));
   expect(log.queryByRole("button", { name: "核实原会话" })).toBeNull();
   expect(log.queryByText(/继续等待|目标 ·/)).toBeNull();
 

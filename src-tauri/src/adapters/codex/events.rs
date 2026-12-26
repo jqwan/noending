@@ -40,6 +40,8 @@ pub(crate) enum Outcome {
     Interrupted,
     Failed,
     Limited,
+    Authentication,
+    Network,
 }
 fn outcome(turn: &Value, expected: &str) -> Option<Outcome> {
     if turn["id"] != expected {
@@ -51,20 +53,43 @@ fn outcome(turn: &Value, expected: &str) -> Option<Outcome> {
         "failed" => {
             let e = &turn["error"];
             let info = &e["codexErrorInfo"];
-            let limited = matches!(
-                info.as_str(),
-                Some("usageLimitExceeded" | "serverOverloaded" | "rateLimitExceeded")
-            ) || e["statusCode"] == 429
-                || info["httpConnectionFailed"]["httpStatusCode"] == 429
-                || matches!(
-                    e["code"].as_str(),
-                    Some("rate_limit_exceeded" | "usage_limit_reached")
-                );
-            Some(if limited {
-                Outcome::Limited
-            } else {
-                Outcome::Failed
-            })
+            // Only structured failures on the expected turn are attributable.
+            // A permission denial (403), stderr, or "429" in a prompt is not.
+            let status = e["statusCode"]
+                .as_u64()
+                .or_else(|| info["httpConnectionFailed"]["httpStatusCode"].as_u64());
+            let code = e["code"].as_str();
+            Some(
+                if status == Some(429)
+                    || matches!(
+                        info.as_str(),
+                        Some("usageLimitExceeded" | "rateLimitExceeded")
+                    )
+                    || matches!(code, Some("rate_limit_exceeded" | "usage_limit_reached"))
+                {
+                    Outcome::Limited
+                } else if status == Some(401)
+                    || info == "unauthorized"
+                    || matches!(
+                        code,
+                        Some("invalid_api_key" | "token_expired" | "authentication_error")
+                    )
+                {
+                    Outcome::Authentication
+                } else if matches!(status, Some(408 | 502..=504))
+                    || matches!(
+                        info.as_str(),
+                        Some(
+                            "serverOverloaded" | "responseStreamDisconnected" | "connectionFailed"
+                        )
+                    )
+                    || matches!(code, Some("connection_error" | "request_timeout"))
+                {
+                    Outcome::Network
+                } else {
+                    Outcome::Failed
+                },
+            )
         }
         _ => None,
     }
@@ -75,6 +100,24 @@ fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
     let row = json!({"id":"a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
     assert_eq!(outcome(&row, "a"), Some(Outcome::Limited));
     assert_eq!(outcome(&row, "b"), None);
+    for (error, expected) in [
+        (
+            json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}),
+            Outcome::Authentication,
+        ),
+        (json!({"statusCode":403}), Outcome::Failed),
+        (json!({"statusCode":503}), Outcome::Network),
+        (json!({"statusCode":429}), Outcome::Limited),
+        (
+            json!({"codexErrorInfo":"serverOverloaded"}),
+            Outcome::Network,
+        ),
+    ] {
+        assert_eq!(
+            outcome(&json!({"id":"a","status":"failed","error":error}), "a"),
+            Some(expected)
+        );
+    }
     assert_eq!(
         outcome(
             &json!({"id":"a","status":"failed","error":{"message":"429"}}),

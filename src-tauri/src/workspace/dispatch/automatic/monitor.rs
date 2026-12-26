@@ -5,27 +5,61 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::availability::{self, Fault};
+use crate::workspace::dispatch::issue::{AUTH, NETWORK};
 use crate::workspace::dispatch::issue::{EXIT, FAILED, LIMIT, OFFLINE, STALE, WAIT};
-pub(crate) fn limited(db: &Db, session: &str, terminal: &str) -> Result<()> {
-    db.tx(|c| limit_conn(c, session, terminal))
-}
-fn limit_conn(c: &Connection, session: &str, terminal: &str) -> Result<()> {
-    let ids=c.prepare("SELECT d.id,d.model FROM dispatch_state d
- WHERE d.target_session_id=?1 AND d.active=1 AND d.attempted_at IS NOT NULL AND d.feedback='none' AND d.terminal_id=?2")?
- .query_map(params![session,terminal],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, key) in ids {
-        if !key.is_empty() {
-            c.execute(
-                "INSERT OR REPLACE INTO dispatch_exclusions VALUES('','model',?,unixepoch()+300)",
-                [key],
-            )?;
-        }
-        c.execute(
-            "UPDATE dispatches SET issue=? WHERE id=?",
-            params![LIMIT, id],
+
+/// Only an observed, matching turn on the current terminal can change
+/// a model's availability. The signal is never a new claim or a submission.
+pub(crate) fn observe_runtime(
+    db: &Db,
+    session: &str,
+    terminal: &str,
+    fault: Option<Fault>,
+) -> Result<()> {
+    db.tx(|c| {
+        let mut q = c.prepare(
+            "SELECT d.id,d.model,d.issue FROM dispatch_state d
+            WHERE d.target_session_id=?1 AND d.active=1 AND d.attempted_at IS NOT NULL
+              AND d.feedback='none' AND d.terminal_id=?2",
         )?;
-    }
-    Ok(())
+        let orders = q
+            .query_map(params![session, terminal], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, key, issue) in orders {
+            let status = match fault {
+                Some(fault) => {
+                    availability::record(c, &key, fault)?;
+                    match fault {
+                        Fault::Limit => LIMIT,
+                        Fault::Auth => AUTH,
+                        Fault::Network => NETWORK,
+                    }
+                }
+                None => {
+                    availability::clear(c, &key)?;
+                    if !matches!(issue.as_str(), LIMIT | AUTH | NETWORK) {
+                        continue;
+                    }
+                    ""
+                }
+            };
+            if status != issue {
+                c.execute(
+                    "UPDATE dispatches SET issue=? WHERE id=?",
+                    params![status, id],
+                )?;
+                record(c, &id, "dispatch_issue")?;
+            }
+        }
+        Ok(())
+    })
 }
 
 // Only a verified resume can move the observer. Never claim or resubmit work.
@@ -35,13 +69,16 @@ pub(crate) fn follow_recovery(
     session: &str,
     previous: Option<&str>,
     terminal: &str,
+    runtime: Option<&str>,
 ) -> Result<()> {
+    // A restart can use different overrides. Never attribute its failure to
+    // the old model if the replacement launch has no trustworthy identity.
     db.write().execute(
-        "UPDATE dispatches SET terminal_id=?3
+        "UPDATE dispatches SET terminal_id=?3,model=?4
          WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
            AND id IN (SELECT id FROM dispatch_state WHERE target_session_id=?1
                AND active=1 AND feedback='none' AND attempted_at IS NOT NULL)",
-        params![session, previous, terminal],
+        params![session, previous, terminal, runtime.unwrap_or_default()],
     )?;
     Ok(())
 }
@@ -82,6 +119,14 @@ impl Monitor {
         self.offline_since = outages;
         Ok(changed)
     }
+}
+
+// Only consult an active note when the acceptance window has already
+// elapsed. Neither the note nor its timestamp needs to survive a restart.
+fn has_recent_progress(c: &Connection, id: &str, now: i64) -> bool {
+    crate::workspace::task_progress::get_conn(c, id)
+        .and_then(|note| chrono::DateTime::parse_from_rfc3339(&note.updated_at).ok())
+        .is_some_and(|stamp| (0..1800).contains(&(now - stamp.timestamp())))
 }
 
 fn observe(
@@ -138,9 +183,14 @@ fn observe(
             }
         } else if to.is_empty() || attempted.is_none() || restoring.contains(&to) {
             continue;
-        } else if issue == LIMIT && blocked(c, "model", &key)? {
+        } else if matches!(issue.as_str(), LIMIT | AUTH | NETWORK)
+            && current.is_some()
+            && (activity == Some(DispatchActivity::Failed)
+                || availability::blocked(c, &key)?.is_some())
+        {
+            // Don't translate a model fault into a session exclusion.
             continue;
-        } else if let Some(t) = current {
+        } else if current.is_some() {
             next = match activity {
                 Some(DispatchActivity::Failed | DispatchActivity::Interrupted) => FAILED,
                 Some(DispatchActivity::Waiting) => WAIT,
@@ -150,7 +200,12 @@ fn observe(
             next = EXIT
         }
         let track = !remote && accepted.is_some();
-        if track && activity != Some(DispatchActivity::Working) && next.is_empty() && age >= 1800 {
+        if track
+            && activity != Some(DispatchActivity::Working)
+            && next.is_empty()
+            && age >= 1800
+            && !has_recent_progress(c, &id, chrono::Utc::now().timestamp())
+        {
             next = STALE;
         }
         if issue != next {
@@ -158,8 +213,6 @@ fn observe(
                 "UPDATE dispatches SET issue=? WHERE id=?",
                 params![next, id],
             )?;
-        }
-        if issue != next {
             if !remote && !to.is_empty() && matches!(next, EXIT | FAILED) {
                 c.execute("INSERT OR REPLACE INTO dispatch_exclusions VALUES('','session',?,unixepoch()+300)",[&to])?;
             }
@@ -404,8 +457,19 @@ mod tests {
                 !check(&[], &["x"]),
                 "do not alert before the replacement PTY exists"
             );
-            follow_recovery(&db, "x", previous, "new").unwrap();
-            follow_recovery(&db, "x", Some("old"), "stale").unwrap();
+            let runtime = previous.map(|_| "codex:provider:new");
+            db.write()
+                .execute("UPDATE dispatches SET model='codex:provider:old'", [])
+                .unwrap();
+            follow_recovery(&db, "x", previous, "new", runtime).unwrap();
+            follow_recovery(&db, "x", Some("old"), "stale", Some("codex:provider:stale")).unwrap();
+            assert_eq!(
+                db.read()
+                    .query_row("SELECT model FROM dispatches", [], |r| r
+                        .get::<_, String>(0))
+                    .unwrap(),
+                runtime.unwrap_or_default()
+            );
             let resumed = crate::terminal::TerminalSummary {
                 terminal_id: "new".into(),
                 session_id: Some("x".into()),
@@ -423,5 +487,77 @@ mod tests {
             assert!(check(&[], &["unrelated"]), "a real exit still alerts");
             assert!(!check(&[], &[]));
         }
+    }
+    #[test]
+    fn scoped_failures_do_not_replace_workers_or_penalize_the_session() {
+        let (_dir, db) = accepted_order();
+        let key = "codex:p:m";
+        db.write()
+            .execute("UPDATE dispatches SET model=?", [key])
+            .unwrap();
+        let mut monitor = Monitor::default();
+        for (fault, label) in [
+            (Fault::Limit, LIMIT),
+            (Fault::Auth, AUTH),
+            (Fault::Network, NETWORK),
+        ] {
+            observe_runtime(&db, "x", "stale", Some(fault)).unwrap();
+            assert_eq!(availability::blocked(&db.read(), key).unwrap(), None);
+            observe_runtime(&db, "x", "old", Some(fault)).unwrap();
+            assert_eq!(availability::blocked(&db.read(), key).unwrap(), Some(fault));
+            assert!(!monitor
+                .poll(
+                    &db,
+                    &[live_terminal(ActivityState::Failed)],
+                    &BTreeSet::new()
+                )
+                .unwrap());
+            assert!(db.read().query_row("SELECT active AND issue=? AND target_session_id='x' AND attempt=1 FROM dispatches",[label],|r|r.get::<_,bool>(0)).unwrap());
+            assert_eq!(
+                db.read()
+                    .query_row(
+                        "SELECT count(*) FROM dispatch_exclusions WHERE kind='session'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+            observe_runtime(&db, "x", "old", None).unwrap();
+            assert_eq!(availability::blocked(&db.read(), key).unwrap(), None);
+            assert!(dispatch::next(&db).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn progress_refreshes_once_but_a_receipt_replay_cannot_hide_staleness() {
+        let (_dir, db) = accepted_order();
+        let id: String = db
+            .read()
+            .query_row("SELECT id FROM dispatches", [], |r| r.get(0))
+            .unwrap();
+        let expire = || {
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET last_progress=datetime('now','-31 minutes')",
+                    [],
+                )
+                .unwrap()
+        };
+        let send = || {
+            crate::workspace::task_progress::update(&db, "x", &id, "still building", "unique")
+                .unwrap()
+        };
+        let mut monitor = Monitor::default();
+        let idle = [live_terminal(ActivityState::Idle)];
+        expire();
+        let ack = send();
+        assert!(!monitor.poll(&db, &idle, &BTreeSet::new()).unwrap());
+        assert_eq!(ack, send());
+        let received = chrono::DateTime::parse_from_rfc3339(ack["updated_at"].as_str().unwrap())
+            .unwrap()
+            .timestamp();
+        assert!(has_recent_progress(&db.read(), &id, received + 1799));
+        assert!(!has_recent_progress(&db.read(), &id, received + 1800));
     }
 }
