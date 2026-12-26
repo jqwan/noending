@@ -472,24 +472,6 @@ export interface SessionDetail {
   forked_from: Session | null;
 }
 
-export interface SessionPermissions {
-  plugin_enabled: boolean;
-  session_id: string;
-  agent_id: string | null;
-  project_id: string | null;
-  project_name: string | null;
-  task_scope: "none" | "workspace";
-  can_lead: boolean;
-  supports_instruction: boolean;
-  supports_auto_assign: boolean;
-  supports_mail_wake: boolean;
-  supports_auto_start: boolean;
-  supports_auto_resume: boolean;
-  can_dispatch: boolean;
-  mailbox_scope: "self";
-  history_scope: "project" | "self";
-}
-
 /** 会话消息 + 它在当前会话里的投影序号。会话的顺序就是这个序号：读取方按它排序、
  *  去重，渲染顺序就永远不会取决于分页请求的先后。 */
 export type SessionWindowMessage = SessionMessage & { ordinal: number; turn?: SessionTurnSummary };

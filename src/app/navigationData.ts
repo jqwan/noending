@@ -2,7 +2,7 @@ import { scheduleTemplates, sessionSchedules } from "../features/schedules/resou
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
 import { ideasResource } from "../features/ideas/resources";
 import { api } from "../api";
-import { prepareSessionPermissions, sessionDetailCache } from "../features/sessions/sessionDetailCache";
+import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
 import { sessionDisplayTitle } from "../features/sessions/sessionDisplay";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
@@ -141,7 +141,6 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     add(desktopAuthorization.ensure(route.agent));
     if (sectionExpanded("agent", "sessions")) add(toolSessions.ensure(route.agent));
   }
-  if (route.view === "session") add(prepareSessionPermissions(route.sessionId));
   if (route.view === "session" && route.entry !== "conversation") {
     add(mailboxes.all.ensure(route.sessionId));
   }

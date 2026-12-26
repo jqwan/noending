@@ -33,7 +33,16 @@ impl Client {
             assert!(guidance.contains("inbox_receive") && guidance.contains("workspace_tools"));
             assert!(guidance.contains("并行") && guidance.contains("持续跟进"));
             assert!(guidance.contains("📩") && guidance.contains("想法"));
-            assert!(guidance.contains("凭证") && guidance.chars().count() <= 90);
+            assert!(guidance.chars().count() <= 90);
+            for term in [
+                "默认用接口",
+                "用户本次明确授权",
+                "核心数据库",
+                "恢复快照",
+                "身份凭证",
+            ] {
+                assert!(guidance.contains(term), "missing guidance for {term}");
+            }
         } else {
             assert!(!external);
         }

@@ -10,7 +10,6 @@ import { viewState } from "../../hooks/useViewState";
 import type {
   LocalDeletePreview,
   SessionDetail,
-  SessionPermissions,
 } from "../../types";
 
 vi.mock("../../api", () => ({
@@ -24,7 +23,6 @@ vi.mock("../../api", () => ({
     launchEmbeddedResume: vi.fn(), launchExternalResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
-    getSessionPermissions: vi.fn(),
     getProjectFileRoots: vi.fn(),
     listProjectFiles: vi.fn(),
     revealSessionSource: vi.fn(),
@@ -81,7 +79,9 @@ it("browses all roots of the session workspace's current project", async () => {
     { id: "second", canonical_path: "/library", exists: true },
   ] } as never);
   vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
-  await renderDetail(d);
+  const { navigate } = await renderDetail(d);
+  fireEvent.click(screen.getByRole("button", { name: "现项目" }));
+  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "current", initialTitle: "现项目" });
   fireEvent.click(await screen.findByRole("button", { name: "文件" }));
   expect(api.getProjectFileRoots).toHaveBeenCalledWith("current");
   expect(await screen.findByRole("button", { name: "/library" })).toBeTruthy();
@@ -119,7 +119,7 @@ it("shows message statistics and access to history and mail", async () => {
   expect(screen.getByRole("button", { name: "聊天" })).toBeTruthy();
 });
 
-it("shows tasks and progress independently of the collapsed permissions and hides ended tasks by default", async () => {
+it("shows tasks and progress and hides ended tasks by default", async () => {
   const { navigate } = await renderDetail(detail(session("lead"), { managed_tasks: [
     { id: "release", title: "发版计划", status: "active", completed: 2, total: 5 },
     { id: "later", title: "等待验收", status: "paused", completed: 0, total: 0 },
@@ -127,7 +127,6 @@ it("shows tasks and progress independently of the collapsed permissions and hide
     { id: "cancel", title: "取消上线", status: "cancelled", completed: 0, total: 1 },
   ] }));
   const tasks = within(screen.getByRole("region", { name: "负责任务" }));
-  expect(api.getSessionPermissions).not.toHaveBeenCalled();
   tasks.getByText("进行中");
   tasks.getByText("已暂停");
   expect(tasks.getByRole("progressbar").getAttribute("value")).toBe("2");
@@ -153,73 +152,6 @@ it("shows assigned items in the session side panel and opens their task detail",
   expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "task-worker", initialTitle: "跨设备验收",
     itemId: "item-check", dispatchId: "dispatch-check" });
   expect(invoke).toHaveBeenCalledWith("session_task_work", { sessionId: "worker" });
-});
-
-it("reads session permissions on demand and shows their current sources and scopes", async () => {
-  const agent: SessionPermissions = {
-    session_id: "s1", agent_id: "agent-one", project_id: "agent-project", project_name: "Ned", history_scope: "project",
-    plugin_enabled: true, task_scope: "workspace", mailbox_scope: "self", can_lead: true, can_dispatch: true,
-    supports_instruction: true, supports_auto_assign: false, supports_mail_wake: true, supports_auto_start: true,
-    supports_auto_resume: false,
-  };
-  vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("权限投影暂不可用")).mockResolvedValue(agent);
-  const { navigate } = await renderDetail(detail(session("s1")));
-  expect(api.getSessionPermissions).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "会话权限" }));
-  const permissions = within(screen.getByRole("region", { name: "会话权限" }));
-  expect((await permissions.findByRole("alert")).textContent).toContain("权限投影暂不可用");
-  fireEvent.click(permissions.getByRole("button", { name: "重试读取" }));
-  fireEvent.click(await permissions.findByRole("button", { name: "Ned" }));
-  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "agent-project", fromAgents: true });
-  permissions.getByRole("button", { name: "复制智能体 ID" });
-  expect(permissions.queryByText("agent-one")).toBeNull();
-  permissions.getByText("历史消息");
-  permissions.getByText("工作区全部任务");
-  permissions.getByText("仅接受指定");
-  for (const label of ["信箱", "任务管理", "指定派工", "自动派工", "派工"]) {
-    expect(permissions.queryByText(label)).toBeNull();
-  }
-  const refresh = () => fireEvent.click(permissions.getByRole("button", { name: "刷新会话权限" }));
-  vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    ...agent, agent_id: null, project_id: "p", project_name: "普通项目", history_scope: "project",
-    task_scope: "workspace", supports_auto_assign: true, supports_auto_resume: true,
-  });
-  refresh();
-  await permissions.findByText("指定或项目自动分配");
-  permissions.getByText("工作区全部任务");
-  expect(permissions.queryByText("身份")).toBeNull();
-  expect(screen.queryByRole("region", { name: "负责任务" })).toBeNull();
-  permissions.getByText("来信唤醒、续接、新建会话");
-  fireEvent.click(permissions.getByRole("button", { name: "普通项目" }));
-  expect(navigate).toHaveBeenCalledWith({ view: "project", projectId: "p" });
-
-  vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    ...agent, agent_id: null, project_id: null, project_name: null, history_scope: "self",
-    task_scope: "workspace", can_dispatch: true, supports_instruction: false, supports_auto_start: false,
-  });
-  refresh();
-  await permissions.findByText("来信唤醒");
-  permissions.getByText("仅本会话");
-  permissions.getByText("工作区全部任务");
-  for (const label of ["派工", "接单方式", "智能体"]) {
-    expect(permissions.queryByText(label)).toBeNull();
-  }
-
-  vi.mocked(api.getSessionPermissions).mockResolvedValue({
-    ...agent, agent_id: null, project_id: "noending-system", project_name: null, history_scope: "self",
-    task_scope: "none", can_lead: false, can_dispatch: false,
-    supports_instruction: false, supports_mail_wake: false, supports_auto_start: false,
-  });
-  refresh();
-  await waitFor(() => expect(permissions.queryByText("自动操作")).toBeNull());
-  permissions.getByText("仅本会话");
-  expect(permissions.queryByText("任务查阅")).toBeNull();
-
-  vi.mocked(api.getSessionPermissions).mockResolvedValue({ ...agent, plugin_enabled: false });
-  refresh();
-  await permissions.findByText("NoEnding 插件已停用");
-  expect(permissions.queryByText("历史消息")).toBeNull();
-  expect(permissions.queryByText("工作区全部任务")).toBeNull();
 });
 
 // 执行信息

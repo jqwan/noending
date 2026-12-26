@@ -8,7 +8,6 @@ import { showToast } from "../../components/Toast";
 import type { Project, SessionDetail, SessionTask } from "../../types";
 import { taskStatus } from "../../taskLabels";
 import TaskProgress from "../workstreams/TaskProgress";
-import SessionPermissionsSection from "./SessionPermissionsSection";
 import { agentDisplayLabel, formatDateTime, projectCellFor, sessionDisplayTitle, NO_CWD, UNTITLED_SESSION } from "./SessionTable";
 
 function SessionTasks({ tasks, navigate }: { tasks: SessionTask[]; navigate: (route: Route) => void }) {
@@ -176,7 +175,6 @@ export default function SessionDetailPanel({ detail, navigate }: {
     </Field>
 </SessionProperties>
 {!!detail.managed_tasks?.length && <SessionTasks tasks={detail.managed_tasks} navigate={navigate} />}
-<SessionPermissionsSection detail={detail} navigate={navigate} />
 <DetailIdentifiers label="标识与统计">
     <Field label="会话统计">
       <span className="row" style={{ gap: 12, flexWrap: "wrap" }}>

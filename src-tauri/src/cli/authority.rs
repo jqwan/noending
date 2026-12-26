@@ -189,12 +189,8 @@ pub(crate) struct Permissions {
     pub project: Option<String>,
 }
 
-/// Shared by the GUI and the authenticated caller. Route support is not a
-/// reservation: actual delivery rechecks trust, installation, locks and activity.
-pub(crate) fn collaboration_capabilities(
-    db: &Db,
-    a: &Access,
-) -> crate::error::Result<serde_json::Value> {
+/// Delivery rechecks trust, installation, locks and activity.
+fn collaboration_capabilities(db: &Db, a: &Access) -> crate::error::Result<serde_json::Value> {
     use crate::{adapters, packages::official, workspace::dispatch};
     let conn = db.read();
     let row = Db::get_session_conn(&conn, &a.session)?

@@ -122,7 +122,7 @@ done
 
 「设置」支持浅色、深色或跟随系统。在「数据存储目录」中可查看、复制或打开当前的工作区和数据库路径。新工作区默认位于用户主目录的 `~/.noending/`（Windows 为 `%USERPROFILE%\.noending\`），位置固定。
 
-[工作区存储](docs/development/storage.md)使用 SQLite。原生会话记录仍由运行工具管理。会话须通过授权接口访问工作区，禁止直接读写内部数据和凭据。参见[工作区数据与凭据](docs/guides/agents.md#工作区数据与凭据)。
+[工作区存储](docs/development/storage.md)使用 SQLite。原生会话记录仍由运行工具管理。默认通过接口访问。直接读写的授权范围见[工作区数据与凭据](docs/guides/agents.md#工作区数据与凭据)。
 
 ## CLI、MCP 与内置技能
 

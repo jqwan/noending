@@ -14,8 +14,6 @@ import SettingsView from "../features/settings/SettingsView";
 import PackagesView from "../features/packages/PackagesView";
 import TemplateBoard from "../features/agents/TemplateBoard";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
-import SessionPermissionsSection from "../features/sessions/SessionPermissionsSection";
-import { DetailLayout, DetailPanelProvider } from "../components/DetailLayout";
 import { useSessionFiles } from "../features/sessions/useSessionFiles";
 import TerminalMailbox from "../features/sessions/TerminalMailbox";
 import { setPackageCatalogCache } from "../features/packages/packageDetailCache";
@@ -25,7 +23,7 @@ vi.mock("../api", () => ({ api: {
   getProjectDetail: vi.fn(), listSessionSchedules: vi.fn(),
   getSessionTerminalStates: vi.fn(), listSessions: vi.fn(), desktopLaunchStatus: vi.fn(),
   getToolStatus: vi.fn(), listIngestSources: vi.fn(), getIngestionStatus: vi.fn(), getSessionCountsByTool: vi.fn(), getToolLatestActivities: vi.fn(),
-  getSessionPermissions: vi.fn(), getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(),
+  getSessionDetail: vi.fn(), getProjectFileRoots: vi.fn(), listProjectCards: vi.fn(), getDefaultTool: vi.fn(), taskRead: vi.fn(),
   getOperationStatus: vi.fn(), getWorkspaceSettings: vi.fn(), backgroundStatus: vi.fn().mockResolvedValue({ keep_running: true, start_on_login: false, login_configurable: true, development: false, version: "0.1.0", pid: 123 }),
   listPackages: vi.fn(), mailboxList: vi.fn(), listAgentTemplates: vi.fn(), listAgentBoardProfiles: vi.fn(), listIdeas: vi.fn(), listProjects: vi.fn(),
   listScheduleTemplates: vi.fn(), listWorkstreamCards: vi.fn(),
@@ -85,64 +83,6 @@ it("prepares the selected tool's authorization and session list only for its det
   expect(desktopAuthorization.get("codex")?.connected).toBe(true);
   expect(api.listSessions).toHaveBeenCalledWith(undefined, "codex");
   expect(api.listPackages).not.toHaveBeenCalled();
-});
-
-function permissionSnapshot(id: string, name: string) {
-  return {
-    session_id: id, agent_id: "profile-" + id, project_id: "project-" + id, project_name: name,
-    history_scope: "project", task_scope: "workspace", mailbox_scope: "self",
-    plugin_enabled: true, can_lead: true, supports_auto_assign: false, supports_instruction: true,
-    supports_mail_wake: true, supports_auto_start: true, supports_auto_resume: false,
-    can_dispatch: false,
-  } satisfies import("../types").SessionPermissions;
-}
-
-it("renders expanded permissions on the first frame of each session while refresh is pending", async () => {
-  localStorage.setItem("noending.view.details.session.sections.session-permissions", "true");
-  vi.mocked(api.getSessionDetail).mockImplementation(async id => ({
-    session: { id, title: id, agent: "codex" },
-  } as never));
-  const reads = new Set<string>();
-  vi.mocked(api.getSessionPermissions).mockImplementation(async id => {
-    if (reads.has(id)) return pending();
-    reads.add(id);
-    return permissionSnapshot(id, "agent-" + id);
-  });
-  for (const entry of [undefined, "conversation"] as const) {
-    const sessionId = entry ?? "overview";
-    await prepareNavigation({ view: "session", sessionId, entry });
-    const view = render(<DetailPanelProvider kind="session">
-      <DetailLayout panel={<SessionPermissionsSection detail={sessionDetailCache.get(sessionId)!} navigate={vi.fn()} />}>正文</DetailLayout>
-    </DetailPanelProvider>);
-    expect(screen.getByText("agent-" + sessionId)).toBeTruthy();
-    expect(screen.queryByText("正在读取会话权限…")).toBeNull();
-    view.unmount();
-  }
-});
-
-it("allows navigation and retries when the initial permission read fails", async () => {
-  viewState.set("details.session.sections.session-permissions", true);
-  vi.mocked(api.getSessionDetail).mockResolvedValue({ session: { id: "retry", agent: "codex" } } as never);
-  vi.mocked(api.getSessionPermissions).mockRejectedValueOnce(new Error("暂不可用"))
-    .mockResolvedValue(permissionSnapshot("retry", "recovered"));
-  await prepareNavigation({ view: "session", sessionId: "retry" });
-  expect(api.getSessionPermissions).toHaveBeenCalledTimes(1);
-  render(<DetailPanelProvider kind="session">
-    <DetailLayout panel={<SessionPermissionsSection detail={sessionDetailCache.get("retry")!} navigate={vi.fn()} />}>正文</DetailLayout>
-  </DetailPanelProvider>);
-  expect(await screen.findByText("recovered")).toBeTruthy();
-});
-
-it("skips permission preloads for a collapsed section, closed panel or active file view", async () => {
-  vi.mocked(api.getSessionDetail).mockImplementation(async id => ({ session: { id, agent: "codex" } } as never));
-  await prepareNavigation({ view: "session", sessionId: "collapsed" });
-  viewState.set("details.session.sections.session-permissions", true);
-  viewState.set("details.session.panel", false);
-  await prepareNavigation({ view: "session", sessionId: "closed" });
-  viewState.set("details.session.panel", true);
-  viewState.set("details.session:reading.files", true);
-  await prepareNavigation({ view: "session", sessionId: "reading" });
-  expect(api.getSessionPermissions).not.toHaveBeenCalled();
 });
 
 it("prepares file tabs before switching sessions and isolates each session’s reader", async () => {

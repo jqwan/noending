@@ -683,6 +683,20 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
         project_permissions("manager", &ordinary_id)["can_launch"],
         true
     );
+    // Disabling the plugin also revokes the lead's cross-project launch rights.
+    f.db()
+        .set_setting("plugins.noending.codex", "disabled")
+        .unwrap();
+    let disabled = super::access::Access::load(f.db(), &f.home, "manager").unwrap();
+    assert!(!disabled.can_launch_in(&ordinary_id));
+    assert!(!disabled.manages_task("shared"));
+    f.db()
+        .set_setting("plugins.noending.codex", "enabled")
+        .unwrap();
+    assert_eq!(
+        project_permissions("manager", &ordinary_id)["can_launch"],
+        true
+    );
     f.db()
         .write()
         .execute(

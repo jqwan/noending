@@ -11,7 +11,7 @@ import type {
   AddProjectPathResult,
   RecentWorkspacePath, WorkspaceSettings,
 
-  Session, SessionListItem, SessionDetail, SessionPermissions,
+  Session, SessionListItem, SessionDetail,
   SessionMessageMark, SessionMessageWindow, TurnIntermediates,
   WorkstreamCardData,
 } from "./types";
@@ -165,7 +165,6 @@ export const api = {
     return result;
   },
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
-  getSessionPermissions: (sessionId: string) => invoke<SessionPermissions>("get_session_permissions", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),
   /** 在系统默认浏览器打开 http(s) 链接（后端只放行 http/https）。 */

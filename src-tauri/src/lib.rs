@@ -392,7 +392,6 @@ pub fn run() {
             commands::agent::list_agent_templates,
             commands::agent::save_agent_template,
             commands::agent::delete_agent_template,
-            commands::agent::get_session_permissions,
             commands::agent::list_agent_board_profiles,
             remote::peers::workspace_links,
             remote::peers::workspace_link_edit,
