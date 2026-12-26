@@ -35,7 +35,7 @@ fn project_only_launch_resolves_registered_directory_and_receipt_belongs_to_requ
     let db = crate::storage::Db::open(&home.db_path).unwrap();
     let dir = root.path().join("project space");
     std::fs::create_dir(&dir).unwrap();
-    let cwd = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let cwd = crate::workspace::resolver::physical_directory(dir.to_str().unwrap()).unwrap();
     db.write().execute_batch("INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','1','1'),('other','Other','1','1');").unwrap();
     let path =
         crate::storage::workspace::insert_workspace_path_conn(&db.write(), &cwd, "p").unwrap();
