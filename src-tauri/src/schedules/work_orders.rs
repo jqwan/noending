@@ -144,9 +144,11 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
             }
             return dispatch::await_readiness(db, &d.id);
         }
-        Ok(None) | Err(_) if d.automatic => {
+        Err(e) if d.automatic || dispatch::issue::common(&e).is_some() => {
+            dispatch::automatic::launch_failed(db, &d.id, &e)?;
+        }
+        Ok(None) if d.automatic => {
             dispatch::automatic::unsubmitted(db, &d.id)?;
-            return Ok(true);
         }
         Ok(None) | Err(AppError::TerminalAwaitingIdentity) | Err(AppError::SessionOccupied(_)) => {
             let registry = app.state::<TerminalRegistry>();
@@ -154,9 +156,6 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
                 Some(reason) => dispatch::waiting(db, &d.id, reason),
                 None => dispatch::await_readiness(db, &d.id),
             };
-        }
-        Err(AppError::DirectoryConfirmationRequired) => {
-            return dispatch::waiting(db, &d.id, "等待用户确认目录")
         }
         Err(e) => {
             dispatch::finish(db, &d.id, "failed", &e.to_string())?;

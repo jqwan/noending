@@ -14,7 +14,7 @@ pub(super) struct Progress {
     waiting: bool,
 }
 pub(super) fn export(c: &Connection, link: &str) -> Result<BTreeMap<String, Progress>> {
-    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL
+    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,k.attempt,k.accepted_at,k.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason
  FROM dispatches d JOIN dispatch_control k ON d.id=k.dispatch_id
  WHERE d.task_id IS NULL AND d.workspace_id=? AND d.closure IS NULL")?;
     let entries = q.query_map([link], |r| {
@@ -24,7 +24,12 @@ pub(super) fn export(c: &Connection, link: &str) -> Result<BTreeMap<String, Prog
                 session: r.get(1)?,
                 attempt: r.get(2)?,
                 accepted_at: r.get(3)?,
-                issue: r.get(4)?,
+                issue: dispatch::issue::cause(
+                    &r.get::<_, String>(6)?,
+                    &r.get::<_, String>(4)?,
+                    &r.get::<_, String>(7)?,
+                )
+                .to_owned(),
                 waiting: r.get(5)?,
             },
         ))
@@ -78,7 +83,7 @@ pub(super) fn apply(
     if p.accepted_at.is_some() && target.is_empty() {
         return Err(denied());
     }
-    let issue = dispatch::automatic::public_issue(&p.issue);
+    let issue = dispatch::issue::public(&p.issue);
     let changed=c.execute("UPDATE dispatch_control SET attempt=?2,accepted_at=coalesce(accepted_at,?3),issue=?4 WHERE dispatch_id=?1 AND (attempt!=?2 OR (accepted_at IS NULL AND ?3 IS NOT NULL) OR issue!=?4)",
  params![id,p.attempt,p.accepted_at,issue])?>0;
     if rebind {

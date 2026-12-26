@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
 mod monitor;
-pub(crate) use monitor::{follow_recovery, limited, public_issue, Monitor};
+pub(crate) use monitor::{follow_recovery, limited, Monitor};
 
 fn denied() -> crate::error::AppError {
     other("permission_denied: 项目未关联、设备离线或会话已变化")
@@ -318,7 +318,8 @@ fn blocked(c: &Connection, kind: &str, subject: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE kind=? AND subject=? AND scope='' AND expires>unixepoch())",params![kind,subject],|r|r.get(0))?)
 }
 fn model(db: &Db, tool: AgentTool) -> Result<String> {
-    let opts = crate::agent_runtime::runtime_overrides_for_launch(db, tool)?;
+    let opts = crate::agent_runtime::runtime_overrides_for_launch(db, tool)
+        .map_err(|e| crate::error::AppError::ToolConfiguration(e.to_string()))?;
     Ok(format!(
         "{}:{}:{}",
         tool.as_str(),
@@ -467,7 +468,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         AgentTool::parse(&o.selection.tool)
     }
     .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
-    .ok_or_else(|| other("unsupported_target: 无可用工具"))?;
+    .ok_or_else(|| crate::error::AppError::ToolUnavailable("无可用工具".into()))?;
     let tool = agent.as_str();
     let key = model(db, agent)?;
     let installed = db
@@ -490,7 +491,9 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         || blocked(&db.read(), "tool", tool)?
         || blocked(&db.read(), "model", &key)?
     {
-        return Err(other("工具或模型暂不可用"));
+        return Err(crate::error::AppError::ToolUnavailable(
+            "工具或模型暂不可用".into(),
+        ));
     }
     let paths = db.list_workspace_paths_for_project(&o.project)?;
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
@@ -513,7 +516,9 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
             p.id.clone(),
         )
     });
-    let path = usable.first().ok_or_else(|| other("没有可用项目目录"))?;
+    let path = usable
+        .first()
+        .ok_or_else(|| crate::error::AppError::DirectoryUnavailable("没有可用项目目录".into()))?;
     db.tx(|c|{
  o.valid(c)?;
  if !ordinary(c,&o.project)? {return Err(denied())}
@@ -544,10 +549,21 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
             )?;
             Ok(())
         }
-        Err(_) => {
+        Err(crate::error::AppError::AgentLaunchUncertain(_)) => dispatch_uncertain(db, &o.id),
+        Err(error) => {
+            if let Some(reason) = issue::common(&error) {
+                return blocked_launch(db, &o.id, reason, true);
+            }
             // No terminal identity was bound. Even if an orphan process saw
             // the wake signal it has no recipient row and cannot claim work.
-            db.tx(|c| reject(c, &o.id, "新建会话失败，未绑定接收方", true))?;
+            db.tx(|c| {
+                reject(
+                    c,
+                    &o.id,
+                    Failure::Worker("新建会话失败，未绑定接收方"),
+                    true,
+                )
+            })?;
 
             Ok(())
         }
@@ -556,14 +572,30 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
 
 /// Only the workspace owning the destination can certify a pre-submit failure.
 /// Changing an unclaimed target never makes an attempted letter executable twice.
-fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
-    let row=c.query_row("SELECT d.exclusion_scope,k.attempt,d.target_session_id,d.message_id FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
- WHERE d.id=?1 AND d.active=1 AND k.selection IS NOT NULL AND k.accepted_at IS NULL AND d.feedback='none'
- AND d.project_id NOT LIKE 'peer:%' AND ((d.delivery='queued' AND d.attempted_at IS NULL)
- OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.terminal_id IS NULL))",params![id,unbound],
- |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
-    let Some((scope, attempt, to, mid)) = row else {
+enum Failure {
+    Worker(&'static str),
+    Shared(&'static str),
+}
+
+fn reject(c: &Connection, id: &str, failure: Failure, unbound: bool) -> Result<()> {
+    let row = c.query_row(
+        "SELECT d.exclusion_scope,k.attempt,d.target_session_id,d.message_id,
+                k.selection IS NOT NULL,d.resumed
+         FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
+         WHERE d.id=?1 AND d.active=1 AND k.accepted_at IS NULL AND d.feedback='none'
+           AND d.project_id NOT LIKE 'peer:%' AND (
+             (d.delivery='queued' AND d.attempted_at IS NULL)
+             OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND k.terminal_id IS NULL))",
+        params![id,unbound], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?,
+            r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,bool>(4)?, r.get::<_,bool>(5)?))
+    ).optional()?;
+    let Some((scope, attempt, to, mid, automatic, resumed)) = row else {
         return Ok(());
+    };
+    let issue = match failure {
+        Failure::Shared(reason) if !resumed => return fail(c, id, reason),
+        Failure::Worker(reason) if automatic => reason,
+        _ => return Ok(()),
     };
     if !to.is_empty() {
         c.execute(
@@ -582,20 +614,45 @@ fn reject(c: &Connection, id: &str, issue: &str, unbound: bool) -> Result<()> {
         )?;
         record(c, id, "dispatch_retry")
     } else {
-        c.execute(
-            "UPDATE dispatch_control SET issue=?2 WHERE dispatch_id=?1",
-            params![id, issue],
-        )?;
-        c.execute(
-            "UPDATE dispatches SET active=0,delivery='failed',reason=?2,updated_at=?3 WHERE id=?1",
-            params![id, issue, now()],
-        )?;
-        record(c, id, "dispatch_delivery")
+        fail(c, id, issue)
     }
 }
 
+fn fail(c: &Connection, id: &str, reason: &str) -> Result<()> {
+    c.execute(
+        "UPDATE dispatch_control SET issue=?2 WHERE dispatch_id=?1",
+        params![id, reason],
+    )?;
+    c.execute(
+        "UPDATE dispatches SET active=0,delivery='failed',reason=?2,updated_at=?3 WHERE id=?1",
+        params![id, reason, now()],
+    )?;
+    record(c, id, "dispatch_delivery")
+}
+
+fn blocked_launch(db: &Db, id: &str, reason: &'static str, unbound: bool) -> Result<()> {
+    db.tx(|c| reject(c, id, Failure::Shared(reason), unbound))
+}
+
 pub(crate) fn unsubmitted(db: &Db, id: &str) -> Result<()> {
-    db.tx(|c| reject(c, id, "无法向候选会话安全投递", false))
+    retry_worker(db, id, "无法向候选会话安全投递")
+}
+
+fn retry_worker(db: &Db, id: &str, reason: &'static str) -> Result<()> {
+    db.tx(|c| reject(c, id, Failure::Worker(reason), false))
+}
+
+/// Called only when no prompt has been submitted or reserved.
+pub(crate) fn launch_failed(db: &Db, id: &str, e: &crate::error::AppError) -> Result<()> {
+    if let Some(reason) = issue::common(e) {
+        return blocked_launch(db, id, reason, false);
+    }
+    let reason = match e {
+        crate::error::AppError::SessionOccupied(_) => "会话已被占用",
+        crate::error::AppError::TerminalAwaitingIdentity => "原终端未就绪",
+        _ => "会话启动失败",
+    };
+    retry_worker(db, id, reason)
 }
 
 /// Only the scheduler may call this after observing that the exact reserved
@@ -619,7 +676,12 @@ pub(crate) fn stopped_unsubmitted(db: &Db, id: &str, session: &str) -> Result<bo
             VALUES('','session',?1,unixepoch()+86400)",
             [session],
         )?;
-        reject(c, id, "无提示续接已退出，确认未写入", false)?;
+        reject(
+            c,
+            id,
+            Failure::Worker("无提示续接已退出，确认未写入"),
+            false,
+        )?;
         Ok(true)
     })
 }
@@ -666,7 +728,7 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
                 db.tx(|c|{
                     c.execute("UPDATE dispatch_control SET terminal_id=NULL WHERE dispatch_id=?1 AND terminal_id=?2
                         AND EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND active=1 AND target_session_id='' AND delivery='sending')",params![id,tid])?;
-                    reject(c,&id,"新建会话失败，未绑定接收方",true)
+                    reject(c,&id,Failure::Worker("新建会话失败，未绑定接收方"),true)
                 })?;
                 changed = true;
             } else if expired || current.is_some_and(|t| !t.live) {
@@ -701,10 +763,10 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
 // for another existing session of the same agent.
 fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<bool> {
     if !ordinary(&db.read(), &o.project)? {
-        db.tx(|c| reject(c, &o.id, "暂无可用会话", false))?;
+        blocked_launch(db, &o.id, "暂无可用会话", false)?;
         return Ok(false);
     }
-    if launch().is_err() {
+    if let Err(error) = launch() {
         let pending: bool = db
             .read()
             .query_row(
@@ -717,7 +779,12 @@ fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<b
         if pending {
             dispatch_uncertain(db, &o.id)?
         } else {
-            db.tx(|c| reject(c, &o.id, "没有可用的工具或安全项目目录", false))?;
+            blocked_launch(
+                db,
+                &o.id,
+                issue::common(&error).unwrap_or("没有可用的工具或安全项目目录"),
+                false,
+            )?;
         }
     }
     Ok(true)
@@ -725,7 +792,7 @@ fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<b
 
 fn dispatch_uncertain(db: &Db, id: &str) -> Result<()> {
     db.tx(|c|{
- transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='无法核实新会话身份，请检查启动和绑定',updated_at=?2 WHERE id=?1 AND active=1 AND delivery='sending' RETURNING id",params![id,now()])?;
+ transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='无法核实新会话身份',updated_at=?2 WHERE id=?1 AND active=1 AND delivery='sending' RETURNING id",params![id,now()])?;
  Ok(())
  })
 }
@@ -875,7 +942,7 @@ mod tests {
         let sent = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
         let order = &sent["assignments"][0];
         let id = order["dispatch_id"].as_str().unwrap();
-        for _ in 0..2 {
+        {
             let o = Order::load(&db.read(), id).unwrap();
             assert!(o.candidates(&db.read()).unwrap().is_empty());
             assert!(
@@ -888,6 +955,7 @@ mod tests {
         assert_eq!(view["dispatches"][0]["delivery"], "failed");
         assert_eq!(view["dispatches"][0]["active"], false);
         assert_eq!(view["dispatches"][0]["issue"], "暂无可用会话");
+        assert_eq!(view["dispatches"][0]["attempt"], 1);
     }
 
     #[test]
@@ -1256,6 +1324,92 @@ mod tests {
             );
         }
         review("j");
+    }
+
+    #[test]
+    fn directory_and_runtime_failures_retire_one_order_without_excluding_the_worker() {
+        use crate::error::AppError;
+        for (error, cause) in [
+            (AppError::DirectoryConfirmationRequired, "工作目录未受信任"),
+            (
+                AppError::DirectoryUnavailable("private path".into()),
+                "项目工作目录不可用",
+            ),
+            (AppError::DirectoryRefused, "运行工具拒绝信任工作目录"),
+            (
+                AppError::ToolUnavailable("private path".into()),
+                "运行工具不可用",
+            ),
+            (
+                AppError::ToolConfiguration("private config".into()),
+                "运行工具配置不可用",
+            ),
+        ] {
+            let (_dir, db, _) = dispatch::tests::fixture();
+            let order = send(&db, "i");
+            test_bind(&db, mid(&order), "x").unwrap();
+            let d = dispatch::next(&db).unwrap().unwrap();
+            launch_failed(&db, &d.id, &error).unwrap();
+            Monitor::default()
+                .poll(&db, &[], &Default::default())
+                .unwrap();
+            assert!(dispatch::pending(&db).unwrap().is_empty());
+            assert!(db.mailbox_read("x", mid(&order)).is_err());
+            assert!(dispatch::alerts::sweep(&db).unwrap());
+            assert!(!dispatch::alerts::sweep(&db).unwrap());
+            let mail = db
+                .mailbox_list("s", "all", None, 10)
+                .unwrap()
+                .items
+                .remove(0);
+            assert_eq!(mail.body, format!("T · I · 投递失败 · {cause}"));
+            let detail =
+                task_space::read(&db, Some("s"), "task_get", &json!({"task_id":"t"})).unwrap();
+            let round = &detail["dispatches"][0];
+            assert_eq!(round["attempt"], 1);
+            assert_eq!(round["delivery"], "failed");
+            assert_eq!(round["issue"], cause);
+            // Reusing the same worker on another item must remain possible.
+            let next = send(&db, "j");
+            test_bind(&db, mid(&next), "x").unwrap();
+            let next = dispatch::next(&db).unwrap().unwrap();
+            dispatch::claim(&db, &next, false).unwrap();
+            launch_failed(&db, &next.id, &error).unwrap();
+            assert_eq!(
+                db.read()
+                    .query_row(
+                        "SELECT delivery FROM dispatches WHERE id=?",
+                        [&next.id],
+                        |r| r.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                "sending"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_new_launch_does_not_create_a_second_terminal() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let order = send(&db, "i");
+        let id = order["dispatch_id"].as_str().unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET delivery='sending',attempted_at=? WHERE id=?",
+                params![now(), id],
+            )
+            .unwrap();
+        blocked_launch(
+            &db,
+            id,
+            issue::common(&crate::error::AppError::DirectoryRefused).unwrap(),
+            true,
+        )
+        .unwrap();
+        let view = task_space::read(&db, Some("s"), "task_get", &json!({"task_id":"t"})).unwrap();
+        assert_eq!(view["dispatches"][0]["delivery"], "failed");
+        assert_eq!(view["dispatches"][0]["attempt"], 1);
+        assert_eq!(mails(&db, &order), 0);
     }
 
     #[test]

@@ -49,7 +49,11 @@ impl From<crate::error::AppError> for CliError {
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "invalid_json",
             AppError::DirectoryConfirmationRequired => "directory_confirmation_required",
-            AppError::Other(_)
+            AppError::DirectoryRefused
+            | AppError::DirectoryUnavailable(_)
+            | AppError::ToolUnavailable(_)
+            | AppError::ToolConfiguration(_)
+            | AppError::Other(_)
             | AppError::SessionOccupied(_)
             | AppError::TerminalAwaitingIdentity => "operation_rejected",
             AppError::AgentLaunchUncertain(_) => "delivery_uncertain",

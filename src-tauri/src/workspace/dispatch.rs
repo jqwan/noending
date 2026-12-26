@@ -2,6 +2,7 @@
 //! Only the runtime may claim a pending order, immediately before touching the writer.
 pub(crate) mod alerts;
 pub(crate) mod automatic;
+pub(crate) mod issue;
 use crate::{
     error::{other, Result},
     storage::{new_id, now, Db},
@@ -688,7 +689,7 @@ pub(crate) fn await_readiness(db: &Db, id: &str) -> Result<bool> {
         transitions(
             c,
             "UPDATE dispatches SET delivery='failed',active=0,updated_at=?3,
- reason='未发送，无法确认原终端就绪。请检查登录、目录信任和插件，在原会话完成一轮对话后重新派发',
+ reason='原终端未就绪',
  proof='连续 60 秒未能确认首发条件，未写入'
  WHERE id=?1 AND reason=?2 AND active=1 AND delivery='queued' AND attempted_at IS NULL
  AND julianday(updated_at)<=julianday(?3,'-60 seconds') RETURNING id",
@@ -754,8 +755,8 @@ pub(crate) fn finish(db: &Db, id: &str, state: &str, proof: &str) -> Result<()> 
     }
     // A queue receipt is durable, never an invitation to send again.
     db.tx(|c|transitions(c,"UPDATE dispatches SET delivery=?2,proof=?3,updated_at=?4,
- reason=CASE ?2 WHEN 'uncertain' THEN '写入结果不明，需人工核实'
- WHEN 'failed' THEN CASE WHEN ?3 LIKE 'unsupported_target:%' THEN '请在原会话手动打开内嵌终端，核对后重新派发' ELSE '无法向原会话提交，请检查终端和目录' END
+ reason=CASE ?2 WHEN 'uncertain' THEN '终端写入结果不明'
+ WHEN 'failed' THEN CASE WHEN ?3 LIKE 'unsupported_target:%' THEN '会话不支持终端续接' ELSE '无法向会话提交指令' END
  WHEN 'revoked' THEN '发前复核未通过' WHEN 'queued' THEN '已提交，等待查收原信或回信' ELSE '' END,
  confirmed_at=CASE WHEN ?2='delivered' THEN ?4 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
@@ -765,7 +766,7 @@ pub(crate) fn finish(db: &Db, id: &str, state: &str, proof: &str) -> Result<()> 
 }
 
 pub(crate) fn recover(db: &Db) -> Result<()> {
-    db.tx(|c|transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='上次写入中断，需核实，禁止自动重发',updated_at=? WHERE delivery='sending' RETURNING id",[now()]))?;
+    db.tx(|c|transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='上次写入中断',updated_at=? WHERE delivery='sending' RETURNING id",[now()]))?;
     Ok(())
 }
 
@@ -777,7 +778,7 @@ pub(crate) fn confirm(db: &Db) -> Result<bool> {
         let expired = transitions(
             c,
             "UPDATE dispatches SET delivery='uncertain',updated_at=?1,
-                reason='已提交但 2 分钟内未收到查收确认或回信，请检查原会话，禁止自动重发'
+                reason='两分钟内未收到送达确认'
              WHERE active=1 AND delivery='queued' AND attempted_at IS NOT NULL AND confirmed_at IS NULL
              AND NOT (proof='peer_waiting' AND EXISTS(SELECT 1 FROM task_peer_cache p WHERE dispatches.project_id LIKE 'peer:'||p.link||':%' AND unixepoch()-p.seen BETWEEN 0 AND 15))
              AND julianday(updated_at)<=julianday(?1,'-120 seconds') RETURNING id",

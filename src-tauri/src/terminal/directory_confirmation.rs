@@ -23,6 +23,7 @@ fn native(agent: AgentTool, roots: &Roots, cwd: &Path) -> Result<Decision> {
     })
 }
 
+// Only a manual decision for an unregistered directory is tied to that directory.
 fn key(cwd: &Path) -> Result<String> {
     let cwd = cwd.canonicalize()?;
     if !cwd.is_dir() || cwd.parent().is_none() {
@@ -57,15 +58,15 @@ fn shared(db: &Db, cwd: &Path) -> Result<Option<bool>> {
 
 // Match the actual working directory, never an ancestor or another directory
 // of the same project. Windows normalizes verbatim paths in path_identity_of.
-fn registered_path(db: &Db, cwd: &Path) -> Result<Option<String>> {
+fn registered(db: &Db, cwd: &Path) -> Result<bool> {
     use crate::storage::workspace::{get_project_conn, get_workspace_path_conn};
     let conn = db.read();
-    let lookup = |path: &Path| -> Result<Option<String>> {
+    let lookup = |path: &Path| -> Result<bool> {
         let Some(id) = path.to_str().and_then(crate::workspace::path_identity_of) else {
-            return Ok(None);
+            return Ok(false);
         };
         let Some(row) = get_workspace_path_conn(&conn, &id)? else {
-            return Ok(None);
+            return Ok(false);
         };
         if !get_project_conn(&conn, &row.project_id)?.is_some_and(|p| p.visibility == "normal")
             || Path::new(&row.canonical_path)
@@ -74,12 +75,12 @@ fn registered_path(db: &Db, cwd: &Path) -> Result<Option<String>> {
                 .as_deref()
                 != Some(cwd)
         {
-            return Ok(None);
+            return Ok(false);
         }
-        Ok(Some(id))
+        Ok(true)
     };
-    if let Some(id) = lookup(cwd)? {
-        return Ok(Some(id));
+    if lookup(cwd)? {
+        return Ok(true);
     }
     #[cfg(target_os = "macos")]
     for alias in ["tmp", "var", "etc"] {
@@ -88,23 +89,7 @@ fn registered_path(db: &Db, cwd: &Path) -> Result<Option<String>> {
             return lookup(&Path::new("/").join(alias).join(rest));
         }
     }
-    Ok(None)
-}
-
-// Keep the first physical identity independently of manual confirmations.
-// Removing a registration removes eligibility; replacing a path requires
-// confirmation. Concurrent first launches must agree on the same directory.
-fn matches_registered_directory(db: &Db, path_id: &str, cwd: &Path) -> Result<bool> {
-    let slot = format!("terminal.discovered.{path_id}");
-    let physical = key(cwd)?;
-    if let Some(saved) = db.get_setting(&slot)? {
-        return Ok(saved == physical);
-    }
-    db.write().execute(
-        "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,?2)",
-        rusqlite::params![slot, physical],
-    )?;
-    Ok(db.get_setting(&slot)? == Some(physical))
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,19 +100,17 @@ pub(super) enum Decision {
 }
 
 fn decision(db: &Db, roots: &Roots, agent: AgentTool, cwd: &Path) -> Result<Decision> {
-    let own = native(agent, roots, cwd)?;
+    let own = native(agent, roots, cwd).map_err(|e| AppError::ToolConfiguration(e.to_string()))?;
     if own == Decision::Refused {
         return Ok(own);
     }
+    // FileScope pins the current launch. Registration survives a remount,
+    // even when the OS assigns another device number to the same volume.
+    if registered(db, cwd)? {
+        return Ok(Decision::Approved);
+    }
     if let Some(accepted) = shared(db, cwd)? {
         return Ok(if accepted {
-            Decision::Approved
-        } else {
-            Decision::Ask
-        });
-    }
-    if let Some(id) = registered_path(db, cwd)? {
-        return Ok(if matches_registered_directory(db, &id, cwd)? {
             Decision::Approved
         } else {
             Decision::Ask
@@ -177,10 +160,10 @@ pub(crate) fn confirm_desktop(
     let cwd = &scope.cwd;
     let roots = Roots::current()?;
     let _lock = PROMPT.lock().map_err(|_| other("目录确认暂不可用。"))?;
-    let id = key(cwd)?;
     if decision(db, &roots, prepared.agent, cwd)? != Decision::Ask {
         return Ok(());
     }
+    let id = key(cwd)?;
     let message = format!(
         "{}\n\n允许 Codex、Claude Code、Pi 和 Antigravity 在内嵌终端中加载此目录的配置和扩展。各工具明确拒绝的目录仍按原设置处理。",
         cwd.display()
@@ -211,7 +194,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn automatic_trust_respects_prior_decisions_and_detects_replaced_directories() {
+    fn registered_roots_survive_remount_without_trusting_children_or_overriding_refusals() {
         use crate::{domain::Project, storage::workspace};
         use AgentTool::*;
         let tmp = tempfile::tempdir().unwrap();
@@ -259,21 +242,22 @@ mod tests {
                 assert!(approved(&db, &roots, tool, path).unwrap());
             }
         }
+        let legacy = format!(
+            "terminal.discovered.{}",
+            crate::workspace::path_identity_of(cwd.to_str().unwrap()).unwrap()
+        );
+        assert!(db.get_setting(&legacy).unwrap().is_none());
+        db.set_setting(&legacy, "terminal.directory.previous-device")
+            .unwrap();
+        assert!(approved(&db, &roots, Codex, &cwd).unwrap());
         drop(db);
         let db = Db::open(&file).unwrap();
         assert!(approved(&db, &roots, Codex, &cwd).unwrap());
+        assert!(db.get_setting(&legacy).unwrap().is_none());
         assert!(matches!(
             approved(&db, &roots, Codex, &child),
             Err(AppError::DirectoryConfirmationRequired)
         ));
-        db.set_setting(&key(&cwd).unwrap(), "reset").unwrap();
-        assert!(matches!(
-            approved(&db, &roots, Codex, &cwd),
-            Err(AppError::DirectoryConfirmationRequired)
-        ));
-        assert!(approved(&db, &roots, Codex, &sibling).unwrap());
-        db.set_setting(&key(&cwd).unwrap(), "confirmed").unwrap();
-        assert!(approved(&db, &roots, Codex, &cwd).unwrap());
         fs::write(
             roots.pi.join("trust.json"),
             json!({(sibling.to_str().unwrap()):false}).to_string(),
@@ -282,8 +266,16 @@ mod tests {
         assert!(!approved(&db, &roots, Pi, &sibling).unwrap());
         fs::rename(&sibling, base.join("retired")).unwrap();
         fs::create_dir(&sibling).unwrap();
+        assert!(approved(&db, &roots, Codex, &sibling).unwrap());
+        assert!(!approved(&db, &roots, Pi, &sibling).unwrap());
+        db.write()
+            .execute(
+                "UPDATE projects SET visibility='archived' WHERE id='ordinary'",
+                [],
+            )
+            .unwrap();
         assert!(matches!(
-            approved(&db, &roots, Codex, &sibling),
+            approved(&db, &roots, Codex, &cwd),
             Err(AppError::DirectoryConfirmationRequired)
         ));
     }

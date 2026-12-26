@@ -112,7 +112,7 @@ impl NativeState {
             if !crate::terminal::directory_confirmation::approved(db, &roots, agent, &scope.cwd)?
                 && agent != AgentTool::Pi
             {
-                return Err(other("运行工具未信任此目录，请先在对应工具中确认。"));
+                return Err(crate::error::AppError::DirectoryRefused);
             }
             Self::initialize(
                 db,
@@ -1452,8 +1452,8 @@ impl Prepared {
             (AgentTool::Codex, None) => None,
             (AgentTool::Codex, _) => {
                 if !supports_codex_events(&executable, state, &path, node_bin.as_deref()) {
-                    return Err(other(
-                        "无法确认 Codex 支持本地事件服务，请检查安装或升级 Codex CLI。",
+                    return Err(crate::error::AppError::ToolUnavailable(
+                        "无法确认 Codex 支持本地事件服务，请检查安装或升级 Codex CLI。".into(),
                     ));
                 }
                 Some(codex_events::launch_args(

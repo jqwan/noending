@@ -377,6 +377,56 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
     assert_eq!(info["dispatches"][0]["delivery"], "failed");
 }
 #[test]
+fn a_remote_launch_block_reports_only_the_safe_cause_once() {
+    let a = Site::new("lead");
+    let b = Site::new("worker");
+    a.project("https://example.org/demo");
+    b.project("https://example.org/demo");
+    a.work(&b);
+    b.work(&a);
+    a.work(&b);
+    let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
+    let task = a.change(
+        "task_create",
+        json!({"title":"work","items":[{"title":"check"}],"project_ids":[remote]}),
+    );
+    let order = a.change(
+        "task_assign",
+        json!({"task_id":task["id"],"assignments":[{
+            "instruction":"private instruction","item_id":task["items"][0]["id"],"project_id":remote
+        }]}),
+    );
+    let mid = order["assignments"][0]["message_id"].as_str().unwrap();
+    b.work(&a);
+    dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
+    let d = dispatch::next(&b.db).unwrap().unwrap();
+    dispatch::automatic::launch_failed(
+        &b.db,
+        &d.id,
+        &crate::error::AppError::ToolConfiguration("private path".into()),
+    )
+    .unwrap();
+    a.work(&b);
+    assert!(dispatch::alerts::sweep(&a.db).unwrap());
+    let letter = a.read();
+    assert_eq!(
+        letter["body"],
+        "work · check · 投递失败 · 运行工具配置不可用"
+    );
+    let detail = task_space::read(
+        &a.db,
+        Some(&a.session),
+        "task_get",
+        &json!({"task_id":task["id"]}),
+    )
+    .unwrap();
+    assert_eq!(detail["dispatches"][0]["issue"], "运行工具配置不可用");
+    assert_eq!(detail["dispatches"][0]["attempt"], 1);
+    a.work(&b);
+    assert!(!dispatch::alerts::sweep(&a.db).unwrap());
+}
+
+#[test]
 fn project_dispatch_resolves_on_receiver_and_first_frame_can_include_feedback() {
     let a = Site::new("lead");
     let b = Site::new("worker");

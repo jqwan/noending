@@ -135,9 +135,7 @@ fn action_hint<'a>(
             .push("交接用 task_get {task_id} 核对，仍由本会话负责且进行中才接续，先核实在途工作。");
     }
     if alerts {
-        hints.push(
-            "dispatch_refs 逐行对应异常。用 task_get {task_id} 核对对应派工，投递不明勿重发。",
-        );
+        hints.push("dispatch_refs 逐行对应 task_get 中的派工轮次。");
     }
     if upgrade {
         hints.push("核对 service_status、工作区和互联，受派时回复原派工信，结果不明勿重复安装。");

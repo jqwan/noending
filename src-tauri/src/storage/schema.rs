@@ -168,6 +168,11 @@ fn fingerprint(definition: &str) -> String {
 /// Reconciliation, not migration: it inserts missing rows only, creates no
 /// schema, and never overwrites registered custom sources.
 pub fn reconcile_runtime_defaults(conn: &Connection) -> Result<()> {
+    // Retired directory stamps used a device number that can change at reboot.
+    conn.execute(
+        "DELETE FROM settings WHERE key GLOB 'terminal.discovered.*'",
+        [],
+    )?;
     for agent in crate::domain::AgentTool::all() {
         for root in crate::platform::paths::agent_ingest_roots(*agent) {
             conn.execute(

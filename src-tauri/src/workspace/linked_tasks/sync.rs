@@ -576,7 +576,9 @@ fn accept_conn(
             continue;
         }
         changed|=dispatch::transitions(c,"UPDATE dispatches SET delivery=?2,updated_at=?3,
- reason=CASE ?2 WHEN 'delivered' THEN '' WHEN 'uncertain' THEN '对端需核实，禁止自动重发' ELSE '对端未能投递，请核对会话和项目' END,
+ reason=CASE WHEN ?2='delivered' THEN '' ELSE coalesce(
+   (SELECT nullif(issue,'') FROM dispatch_control WHERE dispatch_id=dispatches.id),
+   CASE WHEN ?2='uncertain' THEN '未收到送达确认' ELSE '对端未能投递' END) END,
  proof='个人互联对端投递回执',confirmed_at=CASE WHEN ?2='delivered' THEN ?3 END,
  active=CASE WHEN ?2 IN ('failed','revoked') THEN 0 ELSE active END
  WHERE message_id=?1 AND task_id IS NOT NULL AND project_id LIKE ?4 AND active=1 AND attempted_at IS NOT NULL

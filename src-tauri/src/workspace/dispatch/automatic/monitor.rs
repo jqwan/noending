@@ -5,26 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EXIT: &str = "执行终端已退出，先核实工作进度";
-const FAILED: &str = "执行中断，先核实工作进度";
-const WAIT: &str = "执行会话等待确认";
-const STALE: &str = "长时间未观察到进展，请核实";
-const LIMIT: &str = "模型限流，等待恢复";
-const OFFLINE: &str = "对端暂时离线，等待恢复";
-pub(crate) fn public_issue(issue: &str) -> &'static str {
-    match issue {
-        EXIT => EXIT,
-        FAILED => FAILED,
-        WAIT => WAIT,
-        STALE => STALE,
-        LIMIT => LIMIT,
-        "新建会话失败，未绑定接收方" => "对端新建会话失败",
-        "没有可用的工具或安全项目目录" => "对端暂无可用工具或安全目录",
-        "无法向候选会话安全投递" => "对端无法安全投递",
-        "" => "",
-        _ => "对端执行异常，请核实",
-    }
-}
+use crate::workspace::dispatch::issue::{EXIT, FAILED, LIMIT, OFFLINE, STALE, WAIT};
 pub(crate) fn limited(db: &Db, session: &str, terminal: &str) -> Result<()> {
     db.tx(|c| limit_conn(c, session, terminal))
 }
@@ -136,7 +117,7 @@ fn observe(
         let key: String = r.get(12)?;
         let attempted: Option<String> = r.get(13)?;
         if state == "failed" {
-            if !remote && !to.is_empty() && !scope.is_empty() {
+            if issue.is_empty() && !remote && !to.is_empty() && !scope.is_empty() {
                 c.execute("INSERT OR IGNORE INTO dispatch_exclusions(scope,kind,subject) VALUES(?,'session',?)",params![scope,to])?;
             }
             continue;

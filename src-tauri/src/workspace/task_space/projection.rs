@@ -120,7 +120,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
 }
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop,d.reason"
+        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop"
     } else {
         ""
     };
@@ -131,40 +131,23 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
                     CASE WHEN d.project_id='' OR d.project_id LIKE 'peer:%:' THEN NULL ELSE d.project_id END AS project_id,d.delivery,d.feedback,d.active,d.approved,
                     d.stop_verified,d.created_at,d.updated_at,d.attempted_at,d.confirmed_at,
                     dc.selection IS NOT NULL AS automatic,coalesce(dc.attempt,1) AS attempt,
-                    dc.accepted_at,coalesce(dc.issue,'') AS issue{private}
+                    dc.accepted_at,coalesce(dc.issue,'') AS issue,d.reason{private}
              FROM dispatch_state d LEFT JOIN dispatch_control dc ON dc.dispatch_id=d.id
              WHERE d.task_id=?1 AND (?2 IS NULL OR d.id=?2) ORDER BY d.created_at,d.round"
         ),
         params![id, only],
     )?;
     for d in &mut rounds {
-        // Never forward free-form diagnostics or a private delivery reason as an issue.
-        if !matches!(
-            d["issue"].as_str(),
-            Some(
-                "" | "暂无可用会话"
-                    | "投递失败"
-                    | "投递存疑"
-                    | "送达 5 分钟未接单"
-                    | "进程退出"
-                    | "长时间未反馈"
-                    | "工具不可用"
-                    | "执行终端已退出，先核实工作进度"
-                    | "执行中断，先核实工作进度"
-                    | "执行会话等待确认"
-                    | "长时间未观察到进展，请核实"
-                    | "模型限流，等待恢复"
-                    | "对端暂时离线，等待恢复"
-                    | "对端新建会话失败"
-                    | "对端暂无可用工具或安全目录"
-                    | "对端无法安全投递"
-                    | "对端执行异常，请核实"
-                    | "新建会话失败，未绑定接收方"
-                    | "没有可用的工具或安全项目目录"
-                    | "无法向候选会话安全投递"
-            )
-        ) {
-            d["issue"] = json!("派工异常");
+        let cause = dispatch::issue::cause(
+            field(d, "delivery")?,
+            d["issue"].as_str().unwrap_or_default(),
+            d["reason"].as_str().unwrap_or_default(),
+        );
+        d["issue"] = json!(cause);
+        if !user {
+            if let Some(row) = d.as_object_mut() {
+                row.remove("reason");
+            }
         }
         let fields = if user {
             ",m.id AS message_id,m.body,m.feedback"

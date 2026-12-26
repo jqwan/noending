@@ -21,7 +21,8 @@ struct Alert {
     // Remember each distinct exception even if an issue clears
     // and later recurs. Never copy private diagnostics into the inbox.
     notified: BTreeSet<String>,
-    pending: Vec<(String, &'static str)>,
+    pending: Vec<String>,
+    summary: String,
 }
 
 fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
@@ -30,7 +31,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
     let mut stmt = c.prepare(
         "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,k.issue,k.notified,
                 d.delivery='delivered' AND k.accepted_at IS NULL
-                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title
+                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason
          FROM dispatch_state d JOIN dispatch_control k ON k.dispatch_id=d.id
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
@@ -49,21 +50,35 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
         let task: String = row.get(1)?;
         let history: String = row.get(5)?;
         let notified: BTreeSet<String> = serde_json::from_str(&history)?;
-        let mut pending = Vec::new();
-        match row.get::<_, String>(3)?.as_str() {
-            "failed" => pending.push(("failed".into(), "投递失败")),
-            "uncertain" => pending.push(("uncertain".into(), "投递存疑")),
-            "delivered" if row.get::<_, Option<bool>>(6)? == Some(true) => {
-                pending.push(("unaccepted".into(), "送达 5 分钟未接单"));
-            }
-            _ => {}
-        }
+        let delivery: String = row.get(3)?;
         let issue: String = row.get(4)?;
+        let reason: String = row.get(9)?;
+        let mut pending = Vec::new();
+        let label = match delivery.as_str() {
+            "failed" => {
+                pending.push("failed".into());
+                "投递失败"
+            }
+            "uncertain" => {
+                pending.push("uncertain".into());
+                "投递存疑"
+            }
+            "delivered" if row.get::<_, Option<bool>>(6)? == Some(true) => {
+                pending.push("unaccepted".into());
+                "送达 5 分钟未接单"
+            }
+            _ => "执行异常",
+        };
         if !issue.trim().is_empty() {
-            let key = format!("issue-{:x}", Sha256::digest(issue.trim()));
-            pending.push((key, "执行异常"));
+            pending.push(format!("issue-{:x}", Sha256::digest(issue.trim())));
         }
-        pending.retain(|(key, _)| !notified.contains(key));
+        pending.retain(|key| !notified.contains(key));
+        let cause = super::issue::cause(&delivery, &issue, &reason);
+        let summary = if cause.is_empty() || cause == "派工异常" || cause == label {
+            label.to_owned()
+        } else {
+            format!("{label} · {cause}")
+        };
         if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
             by_lead.entry(lead).or_default().push(Alert {
                 task,
@@ -71,6 +86,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
                 dispatch: row.get(2)?,
                 notified,
                 pending,
+                summary,
             });
         }
     }
@@ -85,12 +101,10 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
             let mut fields = LetterFields::titled("派工异常");
             let mut digest = Sha256::new();
             for alert in &alerts {
-                let mut reasons = Vec::new();
-                for (key, label) in &alert.pending {
+                for key in &alert.pending {
                     digest.update(serde_json::to_vec(&(&alert.dispatch, key))?);
-                    reasons.push(*label);
                 }
-                lines.push(format!("{} · {}", alert.title, reasons.join("、")));
+                lines.push(format!("{} · {}", alert.title, alert.summary));
                 fields.dispatch_refs.push(DispatchRef {
                     task_id: alert.task.clone(),
                     dispatch_id: alert.dispatch.clone(),
@@ -101,7 +115,7 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                 insert_notice_with_fields(c, &lead, &event, &lines.join("\n"), Some(&fields))?;
             sent |= fresh;
             for mut alert in alerts {
-                for (key, _) in alert.pending {
+                for key in alert.pending {
                     alert.notified.insert(key);
                 }
                 c.execute(
@@ -161,7 +175,8 @@ mod tests {
         assert!(!sweep(&db).unwrap());
 
         assert!(mail.dispatch_id.is_none() && mail.reply_to.is_none());
-        assert!(mail.body.contains("投递失败") && mail.body.contains("投递存疑"));
+        assert!(mail.body.contains("投递失败 · 无法向会话提交指令"));
+        assert!(mail.body.contains("投递存疑 · 未收到送达确认"));
         assert_eq!(mail.fields.subject.as_deref(), Some("派工异常"));
         assert!(!mail.body.contains(&failed) && !mail.body.contains(&uncertain));
         let refs = &mail.fields.dispatch_refs;
@@ -246,6 +261,13 @@ mod tests {
             assert_eq!(sweep(&db).unwrap(), fresh);
         }
         assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 3);
+        let reports = db.mailbox_list("s", "all", None, 10).unwrap().items;
+        assert!(reports
+            .iter()
+            .any(|m| m.body.ends_with("执行异常 · 进程退出")));
+        assert!(reports
+            .iter()
+            .any(|m| m.body.ends_with("执行异常 · 长时间未反馈")));
     }
 
     #[test]

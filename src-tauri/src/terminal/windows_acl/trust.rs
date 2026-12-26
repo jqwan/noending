@@ -174,11 +174,11 @@ impl Projection {
                 cmd.args.insert(0, "--no-approve".into());
                 return Ok(None);
             }
-            return Err(other("运行工具已明确拒绝信任这个工作目录。"));
+            return Err(crate::error::AppError::DirectoryRefused);
         }
         match native_trust(agent, roots, cwd)? {
             Some(true) => return Ok(None),
-            Some(false) => return Err(other("目录信任已变化，请重新打开终端。")),
+            Some(false) => return Err(crate::error::AppError::DirectoryRefused),
             None => {}
         }
         let dir = cwd

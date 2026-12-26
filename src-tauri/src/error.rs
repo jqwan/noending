@@ -12,6 +12,14 @@ pub enum AppError {
     TerminalAwaitingIdentity,
     #[error("请先在本机 NoEnding 打开此目录的内嵌终端并确认信任。")]
     DirectoryConfirmationRequired,
+    #[error("运行工具明确拒绝信任该工作目录")]
+    DirectoryRefused,
+    #[error("{0}")]
+    DirectoryUnavailable(String),
+    #[error("{0}")]
+    ToolUnavailable(String),
+    #[error("{0}")]
+    ToolConfiguration(String),
     /// Ownership changed before spawn or input. Rediscovery is safe.
     #[error("{0}")]
     SessionOccupied(&'static str),

@@ -258,18 +258,7 @@ pub(crate) fn active_session(conn: &Connection, session: &str) -> Result<bool> {
     Ok(active)
 }
 
-pub(crate) fn require_terminal(db: &Db, session_id: &str) -> Result<()> {
-    let states =
-        crate::launcher::availability::terminal_resume_states(db, &[session_id.to_owned()])?;
-    let state = &states[session_id];
-    if state.available {
-        Ok(())
-    } else {
-        Err(other(
-            state.reason.as_deref().unwrap_or("此会话无法在终端运行"),
-        ))
-    }
-}
+pub(crate) use crate::launcher::availability::require_terminal;
 
 fn write_schedule(
     conn: &Connection,

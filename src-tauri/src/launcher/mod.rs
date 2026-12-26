@@ -186,8 +186,8 @@ impl SessionLauncher {
         runtime_override: Option<&AgentRuntimeOverrides>,
     ) -> Result<PreparedLaunch> {
         if !crate::agent_runtime::store::launch_enabled(db, agent)? {
-            return Err(other(
-                "该 运行工具 已关闭用于新建会话，请在 运行工具 设置中启用",
+            return Err(crate::error::AppError::ToolUnavailable(
+                "该运行工具已关闭用于新建会话".into(),
             ));
         }
         let resolution = resolve_new_cwd(cwd)?;
@@ -270,7 +270,8 @@ impl SessionLauncher {
             crate::adapters::ResumeRoute::Desktop(open) => Some(open),
             crate::adapters::ResumeRoute::Refused(reason) => return Err(other(reason)),
         };
-        let runtime = crate::agent_runtime::runtime_overrides_for_launch(db, session.agent)?;
+        let runtime = crate::agent_runtime::runtime_overrides_for_launch(db, session.agent)
+            .map_err(|e| crate::error::AppError::ToolConfiguration(e.to_string()))?;
         let fingerprint = compute_state_fingerprint_in(
             db,
             "resume",
@@ -615,7 +616,9 @@ fn compute_state_fingerprint_with_runtime(
     // up silently. Only the intent is hashed — NoEnding has no resolved
     // default to hash.
     if mode == "new" && !crate::agent_runtime::store::launch_enabled(db, agent)? {
-        return Err(other("该 运行工具 已关闭用于新建会话"));
+        return Err(crate::error::AppError::ToolUnavailable(
+            "该运行工具已关闭用于新建会话".into(),
+        ));
     }
     let archive_project = if mode == "new" {
         archive_launch_identity(
@@ -744,7 +747,8 @@ fn resolve_install(
     match db.get_installation(agent)? {
         Some(i) if std::path::Path::new(&i.executable_path).exists() => Ok(i),
         _ => {
-            let i = crate::platform::exec_resolver::resolve(agent)?;
+            let i = crate::platform::exec_resolver::resolve(agent)
+                .map_err(|e| crate::error::AppError::ToolUnavailable(e.to_string()))?;
             let _ = db.save_installation(&i);
             Ok(i)
         }
@@ -785,7 +789,9 @@ pub fn resolve_new_cwd(explicit: Option<&str>) -> Result<CwdResolution> {
         .ok_or_else(|| other("请先选择项目的工作目录"))?;
     let cwd = expand_tilde(raw);
     if !std::path::Path::new(&cwd).is_absolute() || !is_usable_directory(&cwd) {
-        return Err(other(format!("指定的工作目录不存在或当前不可用（{cwd}）")));
+        return Err(crate::error::AppError::DirectoryUnavailable(format!(
+            "指定的工作目录不存在或当前不可用（{cwd}）"
+        )));
     }
     Ok(CwdResolution::explicit(cwd))
 }
@@ -801,7 +807,7 @@ fn resolve_resume_cwd(session: &crate::domain::Session) -> Result<CwdResolution>
         return Err(other("该会话没有记录工作目录，无法在终端续接"));
     };
     if !std::path::Path::new(cwd).is_absolute() || !is_usable_directory(cwd) {
-        return Err(other(format!(
+        return Err(crate::error::AppError::DirectoryUnavailable(format!(
             "原工作目录不存在或当前不可用（{cwd}），无法继续该会话"
         )));
     }

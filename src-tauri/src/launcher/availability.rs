@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::domain::{Session, SourceAvailability};
-use crate::error::{other, Result};
+use crate::error::{other, AppError, Result};
 use crate::storage::Db;
 
 /// Shared by the real resume preparation and the UI's availability projection.
@@ -44,30 +44,7 @@ pub fn terminal_resume_states(
         if states.contains_key(id) {
             continue;
         }
-        let check = (|| -> Result<()> {
-            let session = db.get_session(id)?.ok_or_else(|| other("会话不存在"))?;
-            let adapter = crate::adapters::adapter_for(session.agent);
-            if !adapter.has_terminal_cli()
-                || !matches!(
-                    adapter.continue_route(&session),
-                    crate::adapters::ResumeRoute::Terminal
-                )
-            {
-                return Err(other("该会话格式不支持在终端中继续"));
-            }
-            validate_resume_session(&session)?;
-            super::resolve_resume_cwd(&session)?;
-            let install = installations
-                .entry(session.agent.as_str())
-                .or_insert_with(|| {
-                    super::resolve_install(db, session.agent)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                });
-            install.as_ref().map_err(|reason| other(reason.clone()))?;
-            crate::agent_runtime::runtime_overrides_for_launch(db, session.agent)?;
-            Ok(())
-        })();
+        let check = check_terminal(db, id, &mut installations);
         states.insert(
             id.clone(),
             TerminalResumeState {
@@ -77,4 +54,41 @@ pub fn terminal_resume_states(
         );
     }
     Ok(states)
+}
+
+// Keep typed launch errors for dispatch. Only the UI projection needs display strings.
+pub(crate) fn require_terminal(db: &Db, id: &str) -> Result<()> {
+    check_terminal(db, id, &mut HashMap::new())
+}
+
+fn check_terminal(
+    db: &Db,
+    id: &str,
+    installations: &mut HashMap<&'static str, std::result::Result<(), String>>,
+) -> Result<()> {
+    let session = db.get_session(id)?.ok_or_else(|| other("会话不存在"))?;
+    let adapter = crate::adapters::adapter_for(session.agent);
+    if !adapter.has_terminal_cli()
+        || !matches!(
+            adapter.continue_route(&session),
+            crate::adapters::ResumeRoute::Terminal
+        )
+    {
+        return Err(other("该会话格式不支持在终端中继续"));
+    }
+    validate_resume_session(&session)?;
+    super::resolve_resume_cwd(&session)?;
+    let install = installations
+        .entry(session.agent.as_str())
+        .or_insert_with(|| {
+            super::resolve_install(db, session.agent)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    install
+        .as_ref()
+        .map_err(|reason| AppError::ToolUnavailable(reason.clone()))?;
+    crate::agent_runtime::runtime_overrides_for_launch(db, session.agent)
+        .map_err(|e| AppError::ToolConfiguration(e.to_string()))?;
+    Ok(())
 }

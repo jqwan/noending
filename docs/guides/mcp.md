@@ -206,7 +206,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 {"name":"task_assign","arguments":{"task_id":"TASK_ID","assignments":[{"item_id":"ITEM_A","instruction":"修复断线后阅读位置丢失的问题，附回归测试。","project_id":"PROJECT_ID"},{"item_id":"ITEM_B","instruction":"修复窄屏下工具栏溢出的问题，附验证结果。","project_id":"peer:LINK_ID:PROJECT_ID"}]},"request_id":"assign-1"}
 ```
 
-自动派工确认未发出时最多再试一次，保留本轮复核约束。可能已发出时勿重投。派后先自办，按临时进度、求助信、送验信和异常通知跟进。无事且久无反馈时才主动用 `task_get` 查 `dispatches`。
+仅会话自身导致的确定未发出可自动重试一次，保留本轮复核约束。目录或工具配置问题不自动重试。可能已发出时勿重投。派后先自办，按临时进度、求助信、送验信和异常通知跟进。无事且久无反馈时才主动用 `task_get` 查 `dispatches`。
 
 任务的 `status` 支持 `draft`、`active`、`paused`、`cancelled`，交付后为 `completed`。归档单独使用 `visibility:"archived"`。更新期限传 RFC 3339 时间，清空用 `due_at:null`。
 
