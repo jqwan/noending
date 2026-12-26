@@ -50,53 +50,52 @@ fn outcome(turn: &Value, expected: &str) -> Option<Outcome> {
     match turn["status"].as_str()? {
         "completed" => Some(Outcome::Completed),
         "interrupted" => Some(Outcome::Interrupted),
-        "failed" => {
-            let e = &turn["error"];
-            let info = &e["codexErrorInfo"];
-            // Only structured failures on the expected turn are attributable.
-            // A permission denial (403), stderr, or "429" in a prompt is not.
-            let status = e["statusCode"]
-                .as_u64()
-                .or_else(|| info["httpConnectionFailed"]["httpStatusCode"].as_u64());
-            let code = e["code"].as_str();
-            Some(
-                if status == Some(429)
-                    || matches!(
-                        info.as_str(),
-                        Some("usageLimitExceeded" | "rateLimitExceeded")
-                    )
-                    || matches!(code, Some("rate_limit_exceeded" | "usage_limit_reached"))
-                {
-                    Outcome::Limited
-                } else if status == Some(401)
-                    || info == "unauthorized"
-                    || matches!(
-                        code,
-                        Some("invalid_api_key" | "token_expired" | "authentication_error")
-                    )
-                {
-                    Outcome::Authentication
-                } else if matches!(status, Some(408 | 502..=504))
-                    || matches!(
-                        info.as_str(),
-                        Some(
-                            "serverOverloaded" | "responseStreamDisconnected" | "connectionFailed"
-                        )
-                    )
-                    || matches!(code, Some("connection_error" | "request_timeout"))
-                {
-                    Outcome::Network
-                } else {
-                    Outcome::Failed
-                },
-            )
-        }
+        "failed" => Some(failure(&turn["error"])),
         _ => None,
     }
 }
 
+fn failure(error: &Value) -> Outcome {
+    let info = &error["codexErrorInfo"];
+    // Codex wraps the upstream status in the transport error variant.
+    // A retry limit alone says nothing about why the attempts failed.
+    let connection = [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ]
+    .into_iter()
+    .find_map(|kind| info.get(kind).filter(|v| v.is_object()));
+    let detail = connection.unwrap_or(&info["responseTooManyFailedAttempts"]);
+    let status = error["statusCode"]
+        .as_u64()
+        .or_else(|| detail["httpStatusCode"].as_u64());
+    match status {
+        Some(429) => return Outcome::Limited,
+        Some(401) => return Outcome::Authentication,
+        Some(408 | 502..=504) => return Outcome::Network,
+        Some(403) => return Outcome::Failed,
+        None if connection.is_some() && detail["httpStatusCode"].is_null() => {
+            return Outcome::Network
+        }
+        _ => {}
+    }
+    // Never interpret stderr, prompts or free-form error messages as a signal.
+    match (info.as_str(), error["code"].as_str()) {
+        (Some("usageLimitExceeded" | "rateLimitExceeded"), _)
+        | (_, Some("rate_limit_exceeded" | "usage_limit_reached")) => Outcome::Limited,
+        (Some("unauthorized"), _)
+        | (_, Some("invalid_api_key" | "token_expired" | "authentication_error")) => {
+            Outcome::Authentication
+        }
+        (Some("serverOverloaded" | "responseStreamDisconnected" | "connectionFailed"), _)
+        | (_, Some("connection_error" | "request_timeout")) => Outcome::Network,
+        _ => Outcome::Failed,
+    }
+}
+
 #[test]
-fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
+fn runtime_faults_require_a_structured_failure_for_this_turn() {
     let row = json!({"id":"a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
     assert_eq!(outcome(&row, "a"), Some(Outcome::Limited));
     assert_eq!(outcome(&row, "b"), None);
@@ -104,6 +103,30 @@ fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
         (
             json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}),
             Outcome::Authentication,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":401}}}),
+            Outcome::Authentication,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":429}}}),
+            Outcome::Limited,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}),
+            Outcome::Network,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":503}}}),
+            Outcome::Network,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":403}}}),
+            Outcome::Failed,
+        ),
+        (
+            json!({"codexErrorInfo":{"responseTooManyFailedAttempts":{}}}),
+            Outcome::Failed,
         ),
         (json!({"statusCode":403}), Outcome::Failed),
         (json!({"statusCode":503}), Outcome::Network),
@@ -115,7 +138,8 @@ fn limit_is_only_inferred_from_structured_failure_for_this_turn() {
     ] {
         assert_eq!(
             outcome(&json!({"id":"a","status":"failed","error":error}), "a"),
-            Some(expected)
+            Some(expected),
+            "{error}"
         );
     }
     assert_eq!(
