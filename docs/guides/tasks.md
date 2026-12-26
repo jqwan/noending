@@ -59,7 +59,7 @@ Codex、Claude Code、Antigravity CLI 和 Pi 都支持这两种方式。自动�
 
 互联会话送验后，负责会话验收并把轮次结束状态同步到执行设备。执行端确认收尾后才能重新选择该会话。投递存疑、仍在执行或被外部程序占用时，先核实原会话。
 
-排查自动派工时，在**执行设备**的 NoEnding Home 下查看 `logs/dispatch/YYYY-MM-DD.jsonl`（UTC）。按工作指令的 `message_id` 查找，`skipped` 按本机会话 ID 记录筛选原因。常见的 `excluded_this_round` 表示本轮排除，`active_order` 表示已有派工，`unverified_stop` 表示未确认收尾，`writer_busy` 表示存在写入冲突风险，`writer_unknown` 表示占用检查失败，`manual_input` 表示有手动输入。日志仅记录筛选时实际跳过的候选，不包含指令正文或文件路径，写入时清理超过 14 天的日志。
+排查自动派工时，在**执行设备**的 NoEnding Home 下查看 `logs/dispatch/YYYY-MM-DD.jsonl`（UTC）。按工作指令的 `message_id` 查找，`skipped` 按本机会话 ID 记录筛选原因。常见的 `excluded_this_round` 表示本轮排除，`active_order` 表示已有派工，`unverified_stop` 表示未确认收尾，`writer_busy` 表示存在写入冲突风险，`writer_unknown` 表示占用检查失败，`manual_input` 表示有手动输入。同一调度连续筛选时，候选和跳过原因都未变化就不重复写入当天的日志。日志仅记录筛选时实际跳过的候选，不包含指令正文或文件路径，写入时清理超过 14 天的日志。
 
 正式调度由负责会话发起，每个事项同时只允许一轮有效调度。派工不会关联目标项目，也不会授予额外的任务、历史、私信或文件访问权限。单独配对的信箱和访客设备不能用于派工。
 

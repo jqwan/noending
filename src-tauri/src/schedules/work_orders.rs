@@ -47,7 +47,7 @@ fn pass(
         let _ = app.emit("tasks-changed", ());
         let _ = app.emit("cli-data-changed", ());
     }
-    let planned = dispatch::automatic::plan(app, db)?;
+    let planned = dispatch::automatic::plan(app, db, monitor)?;
     // Snapshot pending IDs first. Once removed, a restored PTY is already bound.
     let restoring = crate::background::recovery::pending_sessions(app)?;
     let live = app.state::<TerminalRegistry>().list();

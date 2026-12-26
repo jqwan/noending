@@ -107,6 +107,7 @@ const OFFLINE_GRACE: Duration = Duration::from_secs(45);
 #[derive(Default)]
 pub(crate) struct Monitor {
     offline_since: BTreeMap<String, Instant>,
+    pub(super) last_skips: BTreeMap<String, (chrono::NaiveDate, u64)>,
 }
 impl Monitor {
     pub(crate) fn poll(

@@ -406,15 +406,14 @@ fn check_worker(
     s: &crate::domain::Session,
     writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
 ) -> Check<String> {
-    let key = if registry.has_live(&s.id) {
+    let live = registry.has_live(&s.id);
+    let key = if live {
         registry.automatic_readiness(&s.id)?;
         let terminal = registry.for_session(&s.id).ok_or("runtime_unknown")?;
         registry
             .launch_runtime(&terminal.terminal_id)
             .ok_or("runtime_unknown")?
     } else {
-        check_resume(registry, s, writers)?;
-        crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")?;
         model(db, s.agent).map_err(|_| "model_unavailable")?
     };
     if let Some(reason) =
@@ -422,29 +421,47 @@ fn check_worker(
     {
         return Err(reason);
     }
+    // A closed session would use today's launch settings. Avoid inspecting
+    // writers, transcripts and installations until that runtime can run.
+    if !live {
+        check_resume(registry, s, writers)?;
+        crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")?;
+    }
     Ok(key)
 }
 
 type Skipped = std::collections::BTreeMap<String, String>;
 
-fn log_skips(dir: &std::path::Path, order: &Order, skipped: &Skipped) {
+fn log_skips(monitor: &mut Monitor, dir: &std::path::Path, order: &Order, skipped: &Skipped) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     if skipped.is_empty() {
+        monitor.last_skips.remove(&order.id);
         return;
     }
     let at = chrono::Utc::now();
+    // The same waiting order can be scanned every two seconds. Keep only a
+    // fingerprint of the sorted reasons, and retry failed writes next pass.
+    let mut hash = DefaultHasher::new();
+    skipped.hash(&mut hash);
+    let stamp = (at.date_naive(), hash.finish());
+    if monitor.last_skips.get(&order.id) == Some(&stamp) {
+        return;
+    }
     // Local identifiers and fixed reason codes only. Do not forward peer diagnostics.
-    let _ = crate::diagnostic_log::append_record(
+    if crate::diagnostic_log::append_record(
         &dir.join("dispatch"),
         at.date_naive(),
         &json!({"at":at.to_rfc3339(),"dispatch_id":order.id,"message_id":order.mid,"skipped":skipped}),
-    );
+    ).is_ok() {
+        monitor.last_skips.insert(order.id.clone(), stamp);
+    }
 }
 
-fn select(app: &AppHandle, db: &Db, order: &Order) -> Result<bool> {
+fn select(app: &AppHandle, db: &Db, order: &Order, monitor: &mut Monitor) -> Result<bool> {
     let mut skipped = Skipped::new();
     let result = select_worker(app, db, order, &mut skipped);
     if let Some(home) = crate::commands::noending_home(app) {
-        log_skips(&home.logs_dir, order, &skipped);
+        log_skips(monitor, &home.logs_dir, order, &skipped);
     }
     result
 }
@@ -796,7 +813,7 @@ pub(crate) fn stopped_unsubmitted(db: &Db, id: &str, session: &str) -> Result<bo
     })
 }
 
-pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
+pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bool> {
     let registry = app.state::<TerminalRegistry>();
     let terminals = registry.list();
     let ids = {
@@ -817,6 +834,10 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut changed = false;
+    // Bound diagnostics to this pass (at most 32 orders).
+    monitor
+        .last_skips
+        .retain(|id, _| ids.iter().any(|(current, _, _)| current == id));
     let mut launches = 0;
     for (id, terminal, expired) in ids {
         let o = match Order::load(&db.read(), &id) {
@@ -853,7 +874,7 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
             continue;
         }
         let _permit = crate::background::begin_terminal(Some(app))?;
-        match select(app, db, &o) {
+        match select(app, db, &o, monitor) {
             Ok(true) => changed = true,
             Err(_) => {
                 unsubmitted(db, &id)?;
@@ -1297,6 +1318,27 @@ mod tests {
     }
 
     #[test]
+    fn closed_workers_skip_process_inspection_during_runtime_cooldown() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let registry = TerminalRegistry::new(None);
+        let mut session = db.get_session("x").unwrap().unwrap();
+        session.agent = AgentTool::Pi;
+        session.root_native_session_id = new_id();
+        let key = model(&db, session.agent).unwrap();
+        availability::record(&db.write(), &key, availability::Fault::Network).unwrap();
+        let mut writers = None;
+        let result = check_worker(&db, &registry, &session, &mut writers);
+        assert!(writers.is_none(), "an unavailable runtime cannot resume");
+        assert_eq!(result, Err("network_cooldown"));
+        availability::clear(&db.write(), &key).unwrap();
+        // An unknown writer must still prevent resume after recovery.
+        assert_eq!(
+            check_worker(&db, &registry, &session, &mut Some(None)),
+            Err("writer_unknown")
+        );
+    }
+
+    #[test]
     fn closed_codex_candidates_require_a_matching_plain_or_compressed_head() {
         let (dir, db, _) = dispatch::tests::fixture();
         let registry = TerminalRegistry::new(None);
@@ -1450,7 +1492,10 @@ mod tests {
                 .unwrap();
             (ids, skipped)
         };
-        assert_eq!(scan().1["x"], "active_order");
+        let active = scan().1;
+        assert_eq!(active["x"], "active_order");
+        let mut monitor = Monitor::default();
+        log_skips(&mut monitor, dir.path(), &order, &active);
         let update = |set: &str| {
             assert_eq!(
                 db.write()
@@ -1466,13 +1511,20 @@ mod tests {
         let (ids, skipped) = scan();
         assert!(ids.is_empty(), "a local order still requires proof");
         assert_eq!(skipped["x"], "unverified_stop");
-        log_skips(dir.path(), &order, &skipped);
+        log_skips(&mut monitor, dir.path(), &order, &skipped);
+        log_skips(&mut monitor, dir.path(), &order, &scan().1);
         let entry = std::fs::read_dir(dir.path().join("dispatch"))
             .unwrap()
             .next()
             .unwrap()
             .unwrap();
-        let record: Value = serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+        let log = std::fs::read_to_string(entry.path()).unwrap();
+        assert_eq!(
+            log.lines().count(),
+            2,
+            "log changes, not every scheduler pass"
+        );
+        let record: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(record["message_id"], mid(&next));
         assert_eq!(record["dispatch_id"], order.id);
         assert_eq!(record["skipped"], json!({"x":"unverified_stop"}));
