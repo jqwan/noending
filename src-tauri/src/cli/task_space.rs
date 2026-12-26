@@ -55,8 +55,8 @@ struct Assignment {
     instruction: String,
     project_id: Option<String>,
     tool: Option<String>,
-    /// Sessions to skip this round for automatic assignment by project_id only.
-    exclude_session_ids: Option<Vec<String>>,
+    /// Project assignments only. Set true for independent review after implementation.
+    independent_review: Option<bool>,
     session_id: Option<String>,
     revision: Option<i64>,
 }
@@ -98,7 +98,7 @@ operations! {
     "item_update","Rename or change status at the current revision. Use active to start or reopen, completed for your own work, cancelled to cancel. Resolve outstanding assignments first.",true,true,ItemUpdate {
         task_id:String,item_id:String,revision:i64,title:Option<String>,status:Option<ItemStatus>
     };
-    "task_assign","Provide item_id, instruction and either project_id (linked project, own siblings for internal tasks) or session_id (explicit). External assignees of internal tasks receive only instruction. Check each result.",true,true,TaskAssign {
+    "task_assign","支持批量。每项传 item_id、instruction 和 project_id 自动派工，或传 session_id 指定会话。独立复核在项目派工项加 independent_review:true。逐项核对结果。",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
     "task_append","Add instructions to an accepted round before review. The worker reports against the original dispatch_id.",true,true,TaskAppend {
@@ -273,24 +273,4 @@ impl Scope {
                 "agent_health" | "agent_session_start" | "agent_session_status"
             )
     }
-}
-
-#[test]
-fn task_assign_preserves_exclusions_per_assignment() {
-    use serde_json::json;
-
-    let assignments = json!([
-        {"instruction":"check","item_id":"a","project_id":"p","exclude_session_ids":["s1","s2"]},
-        {"instruction":"check","item_id":"b","project_id":"p"},
-        {"instruction":"check","item_id":"c","session_id":"s1"}
-    ]);
-    let Command::TaskSpaceWrite { name, args } = command(
-        "task_assign",
-        json!({"task_id":"t","assignments":assignments}),
-    )
-    .unwrap() else {
-        panic!("expected a task assignment request")
-    };
-    assert_eq!(name, "task_assign");
-    assert_eq!(args["assignments"], assignments);
 }

@@ -314,23 +314,16 @@ pub(crate) fn automatic_project(
     c: &Connection,
     task: &str,
     project: &str,
-    excluded: &[&str],
-) -> Result<BTreeSet<String>> {
+    needs_exclusions: bool,
+) -> Result<()> {
     linked(c, task, project)?;
     let (link, id) = parts(project)?;
     let (_, d) = online(c, link)?;
-    let ids = excluded
-        .iter()
-        .map(|address| match parts(address) {
-            Ok((peer, session)) if peer == link => Ok(session.to_owned()),
-            _ => Err(other("invalid_arguments: 请使用目标设备的完整互联会话 ID")),
-        })
-        .collect::<Result<BTreeSet<_>>>()?;
-    if !excluded.is_empty() && !d.session_exclusions {
-        return Err(other("unsupported_target: 请升级对端后再按会话排除派工"));
+    if needs_exclusions && !d.session_exclusions {
+        return Err(other("unsupported_target: 请升级对端后再派发独立复核"));
     }
     if !d.automatic || !d.projects.contains_key(id) {
         return Err(other("unsupported_target: 请升级并连接对端后再自动派工"));
     }
-    Ok(ids)
+    Ok(())
 }

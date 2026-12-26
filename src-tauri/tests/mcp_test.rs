@@ -2310,13 +2310,13 @@ fn project_unlink_revokes_shared_task_reads_and_preserves_personal_rights() {
         "tool",
         "session_id",
         "revision",
-        "exclude_session_ids",
+        "independent_review",
     ] {
         assert!(assignment["properties"][key].is_object(), "{key}");
     }
     // Reach the domain version check without relying on a live pool of idle sessions.
     let automatic = json!({"task_id":task,"version":0,"assignments":[{
-        "instruction":"check","item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"],"exclude_session_ids":["worker"]
+        "instruction":"check","item_id":item["item_id"],"project_id":path.project_id,"tool":"codex","revision":item["revision"],"independent_review":true
     }]});
     assert_eq!(
         manager.call("task_assign", automatic)["error"]["code"],

@@ -436,32 +436,17 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     let workspace = field(args, "workspace_id")?;
     let auto = args["project_id"].as_str();
     let to = args["target_session_id"].as_str().unwrap_or_default();
-    let excluded = match &args["exclude_session_ids"] {
-        Value::Null => Vec::new(),
-        Value::Array(ids) if auto.is_some() => ids
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| !s.is_empty() && s.trim() == *s && !s.contains(char::is_control))
-                    .ok_or_else(|| other("invalid_arguments: exclude_session_ids 需要有效会话 ID"))
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => {
-            return Err(other(
-                "invalid_arguments: exclude_session_ids 仅用于项目自动派工，须为会话 ID 数组",
-            ))
-        }
-    };
     let selection = auto
-        .map(|project| -> Result<_> {
-            let tool = args["tool"].as_str();
-            let exclude_session_ids =
-                automatic::validate(tx, task, item, session, project, tool, &excluded)?;
-            Ok(automatic::Selection {
-                tool: tool.unwrap_or_default().into(),
-                exclude_session_ids,
-                remote_task_id: None,
-            })
+        .map(|project| {
+            automatic::selection(
+                tx,
+                task,
+                item,
+                session,
+                project,
+                args["tool"].as_str(),
+                args["independent_review"].as_bool().unwrap_or(false),
+            )
         })
         .transpose()?;
     let (project, tool, native, path) = if let Some(project) = auto {

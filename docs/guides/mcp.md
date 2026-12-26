@@ -191,7 +191,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `task_transfer` | `{task_id,version,lead_session_id,text}` 当前负责会话立即交给另一条有效会话，普通项目接手须已关联。内部任务仅限同一智能体内交接。交接信的 `subject` 含任务标题，`task_id` 单独返回，正文是 `text` 原文。成功回执含 `task_id,lead_session_id,version,handoff_sent`，原会话失去读取权限后仍可用 `request_get` 核对这份不含正文的回执 |
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
-| `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,exclude_session_ids?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和 `exclude_session_ids`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
+| `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,independent_review?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和布尔值 `independent_review`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
 | `task_append` | `{task_id,dispatch_id,instruction}` 仅负责人可向已接单且未送验的本轮追加要求，限 64 KiB。远程 `queued` 表示待同步。收件方查收后按同一 `dispatch_id` 报告 |
 | `task_report` | `{dispatch_id,action:"progress"\|"help"\|"submit",message}` 仅本轮执行会话可用。`progress` 用不超过 500 字的单行文本更新内存中的 `items[].progress`；`help` 发求助信，负责人用 `mailbox_reply` 答复；`submit` 发送验信并锁定本轮。后两者正文最多 64 KiB。送验后不可重复送验、求助或报进度；补充说明用普通 `mailbox_send`，不改变任务状态。`request_id` 放 `workspace_write` 外层 |
 | `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮送验信 ID，不传 `revision`。通过时省略 `text`。退回时必填 `text`，作为下一轮工作信正文原样发给原会话 |
@@ -200,13 +200,13 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 指定 `session_id` 时可选具备执行能力的其他非系统会话，包括未关联项目、无项目和其他智能体的会话。派工不会授予额外的任务、历史、私信或文件权限。指定 `project_id` 时无需先查 `task_targets`。共享任务在关联普通项目内选择，支持个人互联项目。内部任务只在同一智能体的其他会话中选择，明确指定其他接收方时只发送工作正文，不附内部标题。
 
-独立复核时，在对应的 `assignments[]` 项传 `exclude_session_ids`（字符串数组）排除开发会话。不传则照常分配。仅接受目标工作区的会话 ID，互联项目与会话的连接 ID 必须一致，例如下例第二项。
+多个事项可以批量自动派发。需要独立复核时，等开发完成后另派复核事项，在该项增加 `independent_review: true`。复核会跳过本任务中已接过非复核工作的会话，范围按派发时的接单记录确定。
 
 ```json
-{"name":"task_assign","arguments":{"task_id":"TASK_ID","assignments":[{"item_id":"ITEM_A","instruction":"修复重连后阅读位置丢失的问题，附回归测试。","session_id":"SESSION_ID"},{"item_id":"ITEM_B","instruction":"独立复核重连后阅读位置是否恢复，附窄屏验证结果。","project_id":"peer:LINK_ID:PROJECT_ID","exclude_session_ids":["peer:LINK_ID:DEV_SESSION_ID"]}]},"request_id":"assign-1"}
+{"name":"task_assign","arguments":{"task_id":"TASK_ID","assignments":[{"item_id":"ITEM_A","instruction":"修复断线后阅读位置丢失的问题，附回归测试。","project_id":"PROJECT_ID"},{"item_id":"ITEM_B","instruction":"修复窄屏下工具栏溢出的问题，附验证结果。","project_id":"peer:LINK_ID:PROJECT_ID"}]},"request_id":"assign-1"}
 ```
 
-自动派工确认未发出时最多再试一次，仍沿用本轮排除名单。可能已发出时勿重投。派后先自办，按临时进度、求助信、送验信和异常通知跟进。无事且久无反馈时才主动用 `task_get` 查 `dispatches`。
+自动派工确认未发出时最多再试一次，保留本轮复核约束。可能已发出时勿重投。派后先自办，按临时进度、求助信、送验信和异常通知跟进。无事且久无反馈时才主动用 `task_get` 查 `dispatches`。
 
 任务的 `status` 支持 `draft`、`active`、`paused`、`cancelled`，交付后为 `completed`。归档单独使用 `visibility:"archived"`。更新期限传 RFC 3339 时间，清空用 `due_at:null`。
 

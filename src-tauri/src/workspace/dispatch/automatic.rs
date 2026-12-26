@@ -3,6 +3,7 @@
 use super::*;
 use crate::workspace::{linked_tasks, task_space};
 use crate::{domain::AgentTool, terminal::TerminalRegistry};
+use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
 mod monitor;
@@ -59,31 +60,84 @@ pub(super) fn check_bound_session(
     Ok(())
 }
 
-pub(super) fn validate(
+fn validate(c: &Connection, task: &str, item: &str, lead: &str) -> Result<()> {
+    if !task_space::can_manage_task_conn(c, lead, task)?
+        || !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workstreams w JOIN task_items i ON w.id=i.task_id
+         WHERE w.id=? AND w.status='active' AND w.visibility='normal'
+         AND i.id=? AND i.status IN ('pending','active'))",
+            params![task, item],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+// Freeze the accepted participants when the lead requests the review. A
+// returned round always goes back to the same worker as its original round.
+// Count that original once, so rework cannot turn a reviewer into a developer.
+fn participants(c: &Connection, task: &str, project: &str) -> Result<BTreeSet<String>> {
+    let mut q = c.prepare(
+        "SELECT DISTINCT d.target_session_id FROM dispatches d
+         JOIN dispatch_control k ON k.dispatch_id=d.id
+         WHERE d.task_id=? AND d.target_session_id!=''
+           AND (k.accepted_at IS NOT NULL OR d.review_reply_id IS NOT NULL)
+           AND coalesce(json_extract(k.selection,'$.independent_review'),0)=0
+           AND NOT EXISTS (SELECT 1 FROM dispatches prev WHERE prev.item_id=d.item_id
+             AND prev.round=d.round-1 AND prev.approved=0 AND prev.target_session_id=d.target_session_id)"
+    )?;
+    // Only the receiving device's own session IDs may travel on its link.
+    let device = project.rsplit_once(':').map(|(prefix, _)| prefix);
+    let mut ids = BTreeSet::new();
+    for row in q.query_map([task], |r| r.get::<_, String>(0))? {
+        let address = row?;
+        match (device, address.rsplit_once(':')) {
+            (Some(link), Some((owner, id))) if owner == link => {
+                ids.insert(id.to_owned());
+            }
+            (None, None) => {
+                ids.insert(address);
+            }
+            _ => {}
+        }
+    }
+    Ok(ids)
+}
+
+pub(super) fn selection(
     c: &Connection,
     task: &str,
     item: &str,
     lead: &str,
     project: &str,
     tool: Option<&str>,
-    excluded: &[&str],
-) -> Result<std::collections::BTreeSet<String>> {
+    independent_review: bool,
+) -> Result<Selection> {
+    validate(c, task, item, lead)?;
     if tool.is_some_and(|t| !matches!(t, "codex" | "claude_code" | "pi" | "antigravity")) {
         return Err(other("unsupported_target: 此工具不支持自动派工"));
     }
-    if !task_space::can_manage_task_conn(c,lead,task)? || !c.query_row(
- "SELECT EXISTS(SELECT 1 FROM workstreams w JOIN task_items i ON w.id=i.task_id WHERE w.id=? AND w.status='active' AND w.visibility='normal' AND i.id=? AND i.status IN ('pending','active'))",params![task,item],|r|r.get::<_,bool>(0))?{return Err(denied())}
+    let exclude_session_ids = if independent_review {
+        participants(c, task, project)?
+    } else {
+        Default::default()
+    };
     if project.starts_with("peer:") {
         if task_space::agent_project_for_task(c, task)?.is_some() {
             return Err(denied());
         }
-        return linked_tasks::automatic_project(c, task, project, excluded);
+        linked_tasks::automatic_project(c, task, project, !exclude_session_ids.is_empty())?;
+    } else {
+        project_scope(c, Some(task), project)?;
     }
-    if excluded.iter().any(|s| s.contains(':')) {
-        return Err(other("invalid_arguments: 本地项目只能排除本地会话"));
-    }
-    project_scope(c, Some(task), project)?;
-    Ok(excluded.iter().map(|id| (*id).to_owned()).collect())
+    Ok(Selection {
+        tool: tool.unwrap_or_default().into(),
+        independent_review,
+        exclude_session_ids,
+        remote_task_id: None,
+    })
 }
 
 // NULL selects a named session. Even an unrestricted automatic order
@@ -91,10 +145,12 @@ pub(super) fn validate(
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Selection {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) independent_review: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub tool: String,
-    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub exclude_session_ids: std::collections::BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclude_session_ids: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_task_id: Option<String>,
 }
@@ -129,11 +185,19 @@ impl Order {
  [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
-        if let (Some(task),Some(item))=(&self.task,&self.item){
- validate(c,task,item,&self.lead,&self.project,None,&[])?;
- let row=Db::get_session_conn(c,&self.lead)?.ok_or_else(denied)?;
- if !crate::packages::official::enabled_conn(c,row.agent)?{return Err(denied())}
- }else if !ordinary(c,&self.project)? || !c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",[&self.link],|r|r.get::<_,bool>(0))?{return Err(denied())}
+        if let (Some(task), Some(item)) = (&self.task, &self.item) {
+            validate(c, task, item, &self.lead)?;
+            project_scope(c, self.task.as_deref(), &self.project)?;
+            let row = Db::get_session_conn(c, &self.lead)?.ok_or_else(denied)?;
+            if !crate::packages::official::enabled_conn(c, row.agent)? {
+                return Err(denied());
+            }
+        } else if !ordinary(c, &self.project)? || !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",
+            [&self.link], |r| r.get::<_,bool>(0),
+        )? {
+            return Err(denied());
+        }
         Ok(())
     }
     fn candidates(&self, c: &Connection) -> Result<Vec<String>> {
@@ -997,11 +1061,9 @@ mod tests {
             json!({"project_id":"q"}),
             json!({"session_id":"x","project_id":"p"}),
             json!({"session_id":"x","tool":"codex"}),
-            json!({"session_id":"x","exclude_session_ids":["y"]}),
-            json!({"project_id":"p","exclude_session_ids":"x"}),
-            json!({"project_id":"p","exclude_session_ids":["x",1]}),
-            json!({"project_id":"p","exclude_session_ids":[" x"]}),
-            json!({"project_id":"p","exclude_session_ids":["peer:other:x"]}),
+            json!({"session_id":"x","independent_review":true}),
+            json!({"project_id":"p","independent_review":"true"}),
+            json!({"project_id":"p","exclude_session_ids":["x"]}),
             json!({"project_id":"p","tool":"bad"}),
             json!({}),
         ] {
@@ -1095,12 +1157,36 @@ mod tests {
     }
 
     #[test]
-    fn exclusions_survive_retry_but_do_not_spread_to_other_items_or_rounds() {
+    fn independent_review_skips_accepted_workers_only_and_keeps_the_rule_on_retry() {
         let (_dir, db, _) = dispatch::tests::fixture();
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('z','codex','nz','p','test','/z')",[]).unwrap();
+        let issue = |to: &str| {
+            let args = json!({"task_id":"t","assignments":[{"item_id":"i","session_id":to,"instruction":"work"}]});
+            task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
+                ["assignments"][0]
+                .clone()
+        };
+        let stop = |order: &Value| {
+            task_space::write(
+                &db,
+                Some("s"),
+                "task_stop",
+                &json!({"task_id":"t",
+                "dispatch_id":order["dispatch_id"],"verified_stop":"checked"}),
+                &new_id(),
+            )
+            .unwrap();
+        };
+        // A cancelled assignment never made z a participant.
+        stop(&issue("z"));
+        let dev = issue("x");
+        let delivery = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &delivery, false).unwrap();
+        assert!(acknowledge(&db, "x", mid(&dev)).unwrap());
+        stop(&dev);
         let args = json!({"task_id":"t","assignments":[
-            {"instruction":"check","item_id":"i","project_id":"p","tool":"codex","exclude_session_ids":["x","x"]},
-            {"instruction":"check","item_id":"j","project_id":"p","exclude_session_ids":[]}
+            {"instruction":"check","item_id":"i","project_id":"p","tool":"codex","independent_review":true},
+            {"instruction":"check","item_id":"j","project_id":"p","independent_review":false}
         ]});
         let key = new_id();
         let write = || task_space::write(&db, Some("s"), "task_assign", &args, &key).unwrap();
@@ -1118,27 +1204,6 @@ mod tests {
             .poll(&db, &registry.list(), &Default::default())
             .unwrap();
         assert_eq!(pool(), ["z"]);
-        let raw: String = db
-            .read()
-            .query_row(
-                "SELECT selection FROM dispatch_control WHERE dispatch_id=?",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&raw).unwrap(),
-            json!({"tool":"codex","exclude_session_ids":["x"]})
-        );
-        let unrestricted: String = db
-            .read()
-            .query_row(
-                "SELECT selection FROM dispatch_control WHERE dispatch_id=?",
-                [other["dispatch_id"].as_str().unwrap()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(unrestricted, "{}");
         assert!(test_bind(&db, mid(review), "x").is_err());
         assert_eq!(mails(&db, review), 0);
         test_bind(&db, mid(review), "z").unwrap();
@@ -1150,18 +1215,47 @@ mod tests {
         assert!(test_bind(&db, mid(review), "x").is_err());
 
         test_bind(&db, mid(other), "x").unwrap();
-        for order in [review, other] {
-            task_space::write(
-                &db,
-                Some("s"),
-                "task_stop",
-                &json!({"task_id":"t","dispatch_id":order["dispatch_id"]}),
-                &new_id(),
-            )
-            .unwrap();
-        }
+        stop(review);
+        stop(other);
         let next = send(&db, "i");
         test_bind(&db, mid(&next), "x").unwrap();
+    }
+
+    #[test]
+    fn a_reviewer_can_review_again_after_return_and_approval() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let write = |op: &str, args: Value| {
+            task_space::write(&db, Some("s"), op, &args, &new_id()).unwrap()
+        };
+        let review = |item: &str| {
+            let batch = write(
+                "task_assign",
+                json!({"task_id":"t","assignments":[{
+                    "item_id":item, "instruction":"check", "project_id":"p", "independent_review":true
+                }]}),
+            );
+            test_bind(&db, mid(&batch["assignments"][0]), "x").unwrap();
+        };
+        review("i");
+        for approved in [false, true] {
+            let d = dispatch::next(&db).unwrap().unwrap();
+            assert_eq!(d.target_session_id, "x");
+            dispatch::claim(&db, &d, false).unwrap();
+            let reply = db
+                .report_for_test(
+                    "x",
+                    &d.message_id,
+                    "verified",
+                    crate::mailbox::Feedback::Review,
+                )
+                .unwrap();
+            write(
+                "task_review",
+                json!({"task_id":"t","item_id":"i","reply_id":reply.id,
+                "approved":approved,"text":(!approved).then_some("recheck")}),
+            );
+        }
+        review("j");
     }
 
     #[test]
@@ -1270,18 +1364,10 @@ mod tests {
     #[test]
     fn new_work_requires_the_exact_terminal_and_path_before_any_read() {
         let (_dir, db, _) = dispatch::tests::fixture();
-        let args = json!({"task_id":"t","assignments":[{"instruction":"check","item_id":"i","project_id":"p","exclude_session_ids":["z"]}]});
-        let o = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap()
-            ["assignments"][0]
-            .clone();
+        let o = send(&db, "i");
         let id = o["dispatch_id"].as_str().unwrap();
-        db.write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path)
-            VALUES('z','codex','nz','p','test','/z');
-            UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET terminal_id='a'").unwrap();
+        db.write().execute_batch("UPDATE dispatches SET tool='codex',path_id='p',attempted_at='x',delivery='sending';UPDATE dispatch_control SET terminal_id='a'").unwrap();
         let order = Order::load(&db.read(), id).unwrap();
-        assert!(db
-            .tx(|c| order.bind(c, "z", Some("a"), "codex:test"))
-            .is_err());
         assert!(db
             .tx(|c| order.bind(c, "x", Some("b"), "codex:test"))
             .is_err());

@@ -184,7 +184,7 @@ fn export_conn(
                 conflict(
                     c,
                     &r.get::<_, String>(0)?,
-                    "对端不支持排除会话，请核实原调度",
+                    "对端不支持独立复核，请核实原调度",
                 )?;
                 continue;
             }
@@ -312,6 +312,7 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
             tool: auto.tool.clone(),
             exclude_session_ids: auto.exclude_session_ids.clone(),
             remote_task_id: Some(auto.scope.clone()),
+            ..Default::default()
         };
         c.execute(
             "UPDATE dispatch_control SET selection=?2 WHERE dispatch_id=?1",

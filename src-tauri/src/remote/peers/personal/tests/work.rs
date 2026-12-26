@@ -736,8 +736,37 @@ fn automatic_dispatch_reuses_remote_session_only_after_approval_sync() {
     assert_eq!(delivery.target_session_id, worker.session);
 }
 
+// Start with a genuine addressed round so both peers see the same participant.
+fn complete_peer_work(a: &Site, b: &Site, task: &Value, remote: &Value) {
+    let item = &task["items"].as_array().unwrap().last().unwrap()["id"];
+    let peer = remote.as_str().unwrap().rsplit_once(':').unwrap().0;
+    let batch = a.change(
+        "task_assign",
+        json!({"task_id":task["id"],"assignments":[{
+            "item_id":item,"session_id":format!("{peer}:{}", b.session),"instruction":"implement"
+        }]}),
+    );
+    let mid = batch["assignments"][0]["message_id"].as_str().unwrap();
+    b.work(a);
+    let delivery = dispatch::next(&b.db).unwrap().unwrap();
+    assert_eq!(delivery.message_id, mid);
+    dispatch::claim(&b.db, &delivery, false).unwrap();
+    dispatch::finish(&b.db, &delivery.id, "delivered", "mock").unwrap();
+    assert_eq!(b.read()["sender_authority"]["actionable"], true);
+    b.report(mid, "done", "submit").unwrap();
+    a.work(b);
+    let reply = a.read();
+    assert_eq!(reply["feedback"], "review");
+    a.change(
+        "task_review",
+        json!({"task_id":task["id"],"item_id":item,"reply_id":reply["id"],"approved":true}),
+    );
+    b.work(a);
+    a.work(b);
+}
+
 #[test]
-fn exclusions_require_peer_support_and_filter_on_the_receiving_workspace() {
+fn independent_review_requires_peer_support_and_filters_the_actual_worker() {
     let a = Site::new("lead");
     let b = Site::new("worker");
     a.project("https://example.org/demo");
@@ -747,38 +776,30 @@ fn exclusions_require_peer_support_and_filter_on_the_receiving_workspace() {
         VALUES(?1,'codex',?1,'test','/alternate',?2)",params![alternate,project]).unwrap();
     a.work(&b);
     b.work(&a);
-    a.work_with(&b, false);
+    a.work(&b);
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
     let task = a.change(
         "task_create",
-        json!({"title":"Review","items":[{"title":"check"}],"project_ids":[remote]}),
+        json!({"title":"Review","items":[{"title":"check"},{"title":"implement"}],"project_ids":[remote]}),
     );
+    complete_peer_work(&a, &b, &task, &remote);
+    a.work_with(&b, false);
     let peer = remote.as_str().unwrap().rsplit_once(':').unwrap().0;
-    let excluded = format!("{peer}:{}", b.session);
-    let assign = |id: &str| {
+    let assign = || {
         a.change(
             "task_assign",
             json!({"task_id":task["id"],"assignments":[{
-                "instruction":"check","item_id":task["items"][0]["id"],"project_id":remote,"exclude_session_ids":[id]
+                "instruction":"check","item_id":task["items"][0]["id"],"project_id":remote,"independent_review":true
             }]}),
         )["assignments"][0]
             .clone()
     };
-    assert!(assign(&excluded)["error"]
+    assert!(assign()["error"]
         .as_str()
         .unwrap()
         .contains("unsupported_target"));
     a.work(&b);
-    for wrong in [
-        b.session.clone(),
-        format!("peer:{}:{}", new_id(), b.session),
-    ] {
-        assert!(assign(&wrong)["error"]
-            .as_str()
-            .unwrap()
-            .contains("invalid_arguments"));
-    }
-    let sent = assign(&excluded);
+    let sent = assign();
     assert_eq!(sent["delivery"], "queued", "{sent}");
     let mid = sent["message_id"].as_str().unwrap();
     b.work(&a);
@@ -795,7 +816,12 @@ fn exclusions_require_peer_support_and_filter_on_the_receiving_workspace() {
     )
     .unwrap();
     assert_eq!(
-        detail["dispatches"][0]["target_session_id"],
+        detail["dispatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == sent["dispatch_id"])
+            .unwrap()["target_session_id"],
         format!("{peer}:{alternate}")
     );
 }
@@ -810,15 +836,11 @@ fn constrained_orders_fail_closed_on_peer_downgrade_or_conflicting_receipts() {
     b.work(&a);
     a.work(&b);
     let remote = linked_tasks::projects(&a.db.read()).unwrap()[0]["id"].clone();
-    let excluded = format!(
-        "{}:{}",
-        remote.as_str().unwrap().rsplit_once(':').unwrap().0,
-        b.session
-    );
-    let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"}],"project_ids":[remote]}));
+    let task = a.change("task_create",json!({"title":"work","items":[{"title":"before"},{"title":"after"},{"title":"receipt"},{"title":"implement"}],"project_ids":[remote]}));
+    complete_peer_work(&a, &b, &task, &remote);
     let assign = |i: usize| {
         a.change("task_assign",json!({"task_id":task["id"],"assignments":[{
-        "instruction":"check","item_id":task["items"][i]["id"],"project_id":remote,"exclude_session_ids":[excluded]
+        "instruction":"check","item_id":task["items"][i]["id"],"project_id":remote,"independent_review":true
     }]}))["assignments"][0]["message_id"].as_str().unwrap().to_owned()
     };
     let state = |mid: &str| {

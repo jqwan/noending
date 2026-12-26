@@ -264,12 +264,14 @@ mod tests {
                 .unwrap()
         });
         assert_eq!(assignment["required"], json!(["item_id", "instruction"]));
-        let exclusions = &assignment["properties"]["exclude_session_ids"];
-        assert_eq!(exclusions["items"]["type"], "string");
+        assert!(assignment["properties"]
+            .get("exclude_session_ids")
+            .is_none());
+        assert!(assignment["properties"]["independent_review"].is_object());
 
-        let mut op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[
+        let op = json!({"kind":"write","name":"task_assign","arguments":{"task_id":"t","assignments":[
             {"instruction":"check","item_id":"i","session_id":"s"},
-            {"instruction":"check","item_id":"j","project_id":"p","tool":"codex","exclude_session_ids":["s"]}
+            {"instruction":"check","item_id":"j","project_id":"p","tool":"codex","independent_review":true}
         ]}});
         assert!(matches!(
             request(op.clone(), manager).unwrap(),
@@ -279,10 +281,14 @@ mod tests {
             request(op.clone(), Scope::default()).err().unwrap().code,
             "permission_denied"
         );
-        for invalid in [json!("s"), json!(["s", 1])] {
-            op["arguments"]["assignments"][1]["exclude_session_ids"] = invalid;
+        for (key, invalid) in [
+            ("exclude_session_ids", json!(["s"])),
+            ("independent_review", json!("true")),
+        ] {
+            let mut invalid_op = op.clone();
+            invalid_op["arguments"]["assignments"][1][key] = invalid;
             assert_eq!(
-                request(op.clone(), manager).err().unwrap().code,
+                request(invalid_op, manager).err().unwrap().code,
                 "invalid_arguments"
             );
         }

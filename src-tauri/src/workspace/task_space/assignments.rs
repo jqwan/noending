@@ -45,12 +45,16 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
     let instruction = field(entry, "instruction")?;
     let session = entry.get("session_id").is_some_and(|v| !v.is_null());
     let project = entry.get("project_id").is_some_and(|v| !v.is_null());
+    if entry.get("exclude_session_ids").is_some() {
+        return Err(other("invalid_arguments: 派工不接受自定义排除名单"));
+    }
     if session == project
-        || (session && (!entry["tool"].is_null() || !entry["exclude_session_ids"].is_null()))
+        || (session && (!entry["tool"].is_null() || !entry["independent_review"].is_null()))
         || (!entry["tool"].is_null() && !entry["tool"].is_string())
+        || (!entry["independent_review"].is_null() && !entry["independent_review"].is_boolean())
     {
         return Err(other(
-            "invalid_arguments: session_id 和 project_id 二选一，tool 和 exclude_session_ids 仅用于项目自动派工",
+            "invalid_arguments: session_id 和 project_id 二选一，tool 和布尔值 independent_review 仅用于项目自动派工",
         ));
     }
     field(entry, if session { "session_id" } else { "project_id" })?;
@@ -80,7 +84,7 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
         "dispatch_create",
         &json!({"task_id":task,"version":version,"workspace_id":workspace,
         "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],
-        "exclude_session_ids":entry["exclude_session_ids"],"instruction":instruction}),
+        "independent_review":entry["independent_review"],"instruction":instruction}),
     )
 }
 
