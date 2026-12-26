@@ -3,7 +3,7 @@
 use super::{dispatch, linked_tasks, worktree_git as git};
 use crate::{
     commands::{run_on_blocking_worker, AppState},
-    error::{other, Result},
+    error::{other, AppError, Result},
     storage::{new_id, now, workspace as paths, Db},
     terminal::TerminalRegistry,
 };
@@ -226,10 +226,37 @@ pub(super) fn check(c: &Connection, mid: &str) -> Result<()> {
         return Ok(());
     };
     if t.state != "ready" || t.root.is_none() {
-        return Err(other("隔离工作树未就绪"));
+        return Err(AppError::WorktreeUnavailable("隔离工作树未就绪".into()));
     }
-    let (repo, path) = t.paths(c)?;
-    git::verify(&repo, &path, &t.branch, &t.base)
+    t.paths(c)
+        .and_then(|(repo, path)| git::verify(&repo, &path, &t.branch, &t.base))
+        .map_err(|err| match err {
+            AppError::Db(_) => err,
+            _ => AppError::WorktreeUnavailable(err.to_string()),
+        })
+}
+
+// Preparation and last-minute revalidation share a failure path. Never
+// turn a possible write into a retry or blame the selected worker.
+pub(crate) fn fail_unattempted(db: &Db, mid: &str, cause: &str) -> Result<bool> {
+    db.tx(|c| {
+        let changed = dispatch::transitions(
+            c,
+            "UPDATE dispatches SET active=0,delivery='failed',issue=?1,reason=?1,updated_at=?2
+             WHERE message_id=?3 AND active=1 AND delivery='queued'
+             AND attempted_at IS NULL AND accepted_at IS NULL RETURNING id",
+            params![dispatch::issue::WORKTREE, now(), mid],
+        )?;
+        if changed {
+            // Only the execution device keeps the detailed diagnostic.
+            c.execute(
+                "UPDATE item_worktrees SET state='retained',reason=?
+                WHERE message_id=? AND state IN ('pending','ready')",
+                params![format!("{}：{cause}", dispatch::issue::WORKTREE), mid],
+            )?;
+        }
+        Ok(changed)
+    })
 }
 
 #[tauri::command]
@@ -330,17 +357,7 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
     if let Some(t) = next {
         let mid = t.mid.clone();
         if let Err(e) = prepare(db, t) {
-            let reason = format!("隔离工作树准备失败：{e}");
-            db.tx(|c| {
-                c.execute("UPDATE item_worktrees SET state='retained',reason=?
-                    WHERE message_id=? AND state='pending'",params![reason,mid])?;
-                // Only the execution device keeps the detailed diagnostic.
-                dispatch::transitions(c,
-                    "UPDATE dispatches SET active=0,delivery='failed',issue=?1,reason=?1,updated_at=?2
-                     WHERE message_id=?3 AND active=1 AND attempted_at IS NULL RETURNING id",
-                    params![dispatch::issue::WORKTREE,now(),mid],
-                )
-            })?;
+            fail_unattempted(db, &mid, &e.to_string())?;
         }
         return Ok(true);
     }
@@ -428,4 +445,4 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -635,12 +635,13 @@ impl Db {
                 (session.to_owned(), None, None, required)
             }
             LocalTarget::Reply(original, feedback, required) => {
-                if feedback.is_some()
-                    && !crate::workspace::dispatch::can_report(&tx, current, original)?
-                {
-                    return Err(other(
-                        "invalid_state: 送验或受阻必须回复本人当前有效的工作指令",
-                    ));
+                if let Some(kind) = feedback {
+                    if !crate::workspace::dispatch::can_send_feedback(&tx, current, original, kind)?
+                    {
+                        return Err(other(
+                            "invalid_state: 送验或受阻必须回复本人当前有效的工作指令",
+                        ));
+                    }
                 }
                 require_id(original)?;
                 reply_checkpoint(&tx, current, original, feedback)?;

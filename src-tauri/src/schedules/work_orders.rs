@@ -6,7 +6,10 @@ use crate::{
     error::{other, AppError, Result},
     storage::Db,
     terminal::{notifications::WorkReceipt, TerminalRegistry},
-    workspace::dispatch::{self, Delivery},
+    workspace::{
+        dispatch::{self, Delivery},
+        item_worktrees,
+    },
 };
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -88,6 +91,9 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
             return Ok(true);
         }
         Ok(false) => return dispatch::waiting(db, &d.id, "用户已退出托管，等待手动恢复"),
+        Err(AppError::WorktreeUnavailable(reason)) => {
+            return item_worktrees::fail_unattempted(db, &d.message_id, &reason)
+        }
         Err(_) if d.automatic => {
             dispatch::automatic::unsubmitted(db, &d.id)?;
             return Ok(true);
@@ -141,6 +147,9 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         }
         Err(_) if claimed => {
             dispatch::finish(db, &d.id, "uncertain", "写入结果不明，禁止自动重发")?
+        }
+        Err(AppError::WorktreeUnavailable(reason)) => {
+            return item_worktrees::fail_unattempted(db, &d.message_id, &reason)
         }
         Err(_) if reserved => {
             if stopped_unwritten(app, db, d)? {

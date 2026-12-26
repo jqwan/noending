@@ -51,6 +51,7 @@ impl From<crate::error::AppError> for CliError {
             AppError::DirectoryConfirmationRequired => "directory_confirmation_required",
             AppError::DirectoryRefused
             | AppError::DirectoryUnavailable(_)
+            | AppError::WorktreeUnavailable(_)
             | AppError::ToolUnavailable(_)
             | AppError::ToolConfiguration(_)
             | AppError::Other(_)

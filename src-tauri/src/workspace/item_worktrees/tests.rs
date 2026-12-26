@@ -23,7 +23,7 @@ fn git_at(path: &Path, args: &[&str]) {
     );
 }
 
-fn setup() -> (tempfile::TempDir, Db, PathBuf) {
+pub(in crate::workspace) fn setup() -> (tempfile::TempDir, Db, PathBuf) {
     let (dir, db, _) = dispatch::tests::fixture();
     let repo = dir.path().join("测试 项目");
     std::fs::create_dir(&repo).unwrap();
@@ -61,10 +61,39 @@ fn return_preserves_checkout_and_cleanup_waits_for_merge() {
         assert_ne!(path, p);
         assert!(cleanup(&db, &terminals, "p", here["root_id"].as_str().unwrap()).is_err());
         dispatch::claim(&db, &d, false).unwrap();
+        // A late check must not mark a possibly delivered order as safe to retry.
+        assert!(!fail_unattempted(&db, &d.message_id, "stale preflight").unwrap());
         dispatch::finish(&db, &d.id, "delivered", "ack").unwrap();
         let page = crate::mailbox::receive::batch(&db, "x", &d.id).unwrap();
         assert_eq!(page["items"][0]["worktree"]["path"], here["path"], "{page}");
         if round == 1 {
+            use crate::mailbox::Feedback;
+            git_at(path, &["switch", "--detach"]);
+            assert!(db
+                .reply_feedback("s2", &d.message_id, "wrong worker", Some(Feedback::Blocked))
+                .is_err());
+            assert!(db
+                .reply_feedback("x", &d.message_id, "wrong branch", Some(Feedback::Review))
+                .is_err());
+            let question = db
+                .reply_feedback(
+                    "x",
+                    &d.message_id,
+                    "checkout changed",
+                    Some(Feedback::Blocked),
+                )
+                .unwrap();
+            git_at(path, &["switch", here["branch"].as_str().unwrap()]);
+            task_space::write(
+                &db,
+                Some("s"),
+                "task_append",
+                &json!({"reply_to":question.id,"instruction":"restored"}),
+                &new_id(),
+            )
+            .unwrap();
+            let answer = crate::mailbox::receive::batch(&db, "x", "restored").unwrap();
+            assert_eq!(answer["items"][0]["worktree"]["path"], here["path"]);
             std::fs::write(path.join("result"), "work").unwrap();
         } else {
             git_at(path, &["add", "result"]);
@@ -107,4 +136,35 @@ fn collision_never_adopts_an_existing_directory_or_delivers_on_main() {
     assert!(dispatch::next(&db).unwrap().is_none());
     assert!(check(&db.read(), mid).is_err());
     assert!(db.read().query_row("SELECT NOT active AND delivery='failed' AND reason!='' FROM dispatches WHERE message_id=?",[mid],|r|r.get::<_,bool>(0)).unwrap());
+}
+
+#[test]
+fn branch_change_before_delivery_retires_only_the_unwritten_order() {
+    let (_dir, db, _) = setup();
+    let order = assign(&db);
+    let mid = order["message_id"].as_str().unwrap();
+    tick(&db, &TerminalRegistry::new(None)).unwrap();
+    let delivery = dispatch::next(&db).unwrap().unwrap();
+    let here = info(&db.read(), mid).unwrap().unwrap();
+    let path = Path::new(here["path"].as_str().unwrap());
+    git_at(path, &["switch", "-c", "user-branch"]);
+    std::fs::write(path.join("draft"), "keep").unwrap();
+    let Err(AppError::WorktreeUnavailable(reason)) = dispatch::eligible(&db, &delivery) else {
+        panic!("invalid checkout must be distinguished from worker failure")
+    };
+    assert!(fail_unattempted(&db, mid, &reason).unwrap());
+    assert!(!fail_unattempted(&db, mid, "duplicate").unwrap());
+    assert!(dispatch::next(&db).unwrap().is_none());
+    assert!(db
+        .read()
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE subject='x')",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    assert!(list(&db, "p").unwrap()[0]["reason"]
+        .as_str()
+        .is_some_and(|s| s.contains(&reason)));
+    assert_eq!(std::fs::read_to_string(path.join("draft")).unwrap(), "keep");
 }

@@ -872,6 +872,22 @@ pub(super) fn should_monitor(c: &Connection, id: &str, feedback: &str) -> Result
         .unwrap_or(false))
 }
 
+/// An accepted worker must be able to report a missing checkout. Keep all
+/// session, grant, round and submission checks; only help needs no Git access.
+pub(crate) fn can_send_feedback(
+    c: &Connection,
+    session: &str,
+    message: &str,
+    kind: crate::mailbox::Feedback,
+) -> Result<bool> {
+    match kind {
+        crate::mailbox::Feedback::Blocked => {
+            Ok(current_instruction(c, session, message, true)? && !submitted(c, message)?)
+        }
+        crate::mailbox::Feedback::Review => can_report(c, session, message),
+    }
+}
+
 pub(crate) fn can_report(c: &Connection, session: &str, message: &str) -> Result<bool> {
     Ok(valid_instruction(c, session, message, true)? && !submitted(c, message)?)
 }

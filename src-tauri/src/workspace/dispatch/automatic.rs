@@ -879,6 +879,16 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
 
 // All project types exhaust existing candidates before launching a new session.
 fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<()> {
+    // A cold launch carries the prompt before the session has an identity.
+    // The checkout may have changed while the order waited for a model.
+    let ready = crate::workspace::item_worktrees::check(&db.read(), &o.mid);
+    match ready {
+        Err(crate::error::AppError::WorktreeUnavailable(reason)) => {
+            crate::workspace::item_worktrees::fail_unattempted(db, &o.mid, &reason)?;
+            return Ok(());
+        }
+        other => other?,
+    }
     if let Err(error) = launch() {
         if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
             if let Ok((agent, key)) = launch_model(db, o) {
@@ -982,6 +992,30 @@ mod tests {
             )
             .unwrap()
     }
+    #[test]
+    fn invalidated_checkout_stops_before_launch_without_penalizing_candidates() {
+        use crate::workspace::item_worktrees;
+        let (_dir, db, repo) = item_worktrees::tests::setup();
+        let args = json!({"task_id":"t","assignments":[{"item_id":"i","project_id":"p","instruction":"work","isolated":true}]});
+        let result = task_space::write(&db, Some("s"), "task_assign", &args, &new_id()).unwrap();
+        let id = result["assignments"][0]["dispatch_id"].as_str().unwrap();
+        let order = Order::load(&db.read(), id).unwrap();
+        item_worktrees::tick(&db, &TerminalRegistry::new(None)).unwrap();
+        let info = item_worktrees::info(&db.read(), &order.mid)
+            .unwrap()
+            .unwrap();
+        let path = std::path::Path::new(info["path"].as_str().unwrap());
+        let moved = path.with_file_name("moved");
+        std::fs::rename(path, &moved).unwrap();
+        fallback(&db, &order, || {
+            panic!("a lost checkout must never start a worker")
+        })
+        .unwrap();
+        assert!(db.read().query_row("SELECT active=0 AND attempt=1 AND delivery='failed' AND issue=? AND attempted_at IS NULL FROM dispatches",[issue::WORKTREE],|r|r.get::<_,bool>(0)).unwrap());
+        assert!(moved.is_dir() && repo.is_dir());
+        assert!(dispatch::next(&db).unwrap().is_none());
+    }
+
     #[test]
     fn agent_automatic_work_revalidates_existing_siblings_on_retry_claim_and_read() {
         let (_dir, db, _) = dispatch::tests::fixture();

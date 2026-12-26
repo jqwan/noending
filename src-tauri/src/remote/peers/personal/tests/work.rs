@@ -1345,6 +1345,20 @@ fn isolated_peer_order_preserves_wire_and_retains_rework_until_the_final_verdict
     };
     deliver(mid);
     owner.work(&worker);
+    isolated_git(&path, &["switch", "--detach"]);
+    assert!(worker.report(mid, "invalid submission", "submit").is_err());
+    worker.report(mid, "branch changed", "help").unwrap();
+    owner.work(&worker);
+    let help = owner.receive_work();
+    assert_eq!(help["type"], "help");
+    isolated_git(&path, &["switch", info["branch"].as_str().unwrap()]);
+    owner.change(
+        "task_append",
+        json!({"reply_to":help["id"],"instruction":"restored"}),
+    );
+    worker.work(&owner);
+    assert_eq!(worker.receive_work()["type"], "answer");
+    owner.work(&worker);
     std::fs::write(path.join("tracked.txt"), "work in progress\n").unwrap();
     worker.report(mid, "first submission", "submit").unwrap();
     owner.work(&worker);

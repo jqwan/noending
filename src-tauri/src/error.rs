@@ -16,6 +16,8 @@ pub enum AppError {
     DirectoryRefused,
     #[error("{0}")]
     DirectoryUnavailable(String),
+    #[error("隔离工作树不可用：{0}")]
+    WorktreeUnavailable(String),
     #[error("{0}")]
     ToolUnavailable(String),
     #[error("{0}")]

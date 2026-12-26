@@ -587,11 +587,13 @@ pub(crate) fn enqueue_with_event(
         if !uuid(id) {
             return Err(invalid());
         }
-        if feedback.is_some() && !crate::workspace::dispatch::can_report(&db.read(), session, id)? {
-            return Err(CliError::new(
-                "invalid_state",
-                "送验或受阻必须回复本人当前有效的工作指令",
-            ));
+        if let Some(kind) = feedback {
+            if !crate::workspace::dispatch::can_send_feedback(&db.read(), session, id, kind)? {
+                return Err(CliError::new(
+                    "invalid_state",
+                    "送验或受阻必须回复本人当前有效的工作指令",
+                ));
+            }
         }
     }
     if let Some(result) =
