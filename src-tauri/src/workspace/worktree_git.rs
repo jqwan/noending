@@ -1,0 +1,939 @@
+//! Local Git operations for task checkouts. The caller owns the project,
+//! dispatch and session checks. Never adopt or recursively delete a directory.
+use crate::{
+    error::{other, Result},
+    platform::{exec_resolver::resolve_executable, paths::normalize_external_path},
+};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const RESERVED: &str = ".noending-worktrees";
+const LIMIT: usize = 8 * 1024 * 1024;
+const FOREIGN: &str = "工作树目录或 Git 归属已变更，已停止操作";
+const DIRTY: &str = "工作树有修改、未跟踪或忽略的文件，请先保存并整理";
+const BUSY: &str = "工作树仍被进程占用或无法核实占用，请关闭相关终端和编辑器后重试";
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .filter(|s| !s.contains(['\n', '\r']))
+        .ok_or_else(|| other("工作树路径编码无效或包含换行"))
+}
+
+fn physical_dir(path: &Path) -> Result<PathBuf> {
+    let actual = normalize_external_path(&path.canonicalize()?);
+    if !path.is_absolute()
+        || !actual.is_dir()
+        || actual != normalize_external_path(path)
+        || path.components().any(|c| c == Component::ParentDir)
+    {
+        return Err(other(FOREIGN));
+    }
+    Ok(actual)
+}
+
+fn valid_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn destination(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<PathBuf> {
+    let parent = repo.parent().ok_or_else(|| other(FOREIGN))?.join(RESERVED);
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(other(FOREIGN));
+    }
+    let path = normalize_external_path(path);
+    let safe = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    };
+    if parent == repo
+        || path.parent() != Some(&parent)
+        || !path.file_name().and_then(|n| n.to_str()).is_some_and(safe)
+        || path.file_name().and_then(|n| n.to_str()) != branch.strip_prefix("noending/")
+        || !valid_oid(base)
+    {
+        return Err(other("工作树路径、临时分支或基准提交无效"));
+    }
+    if parent.try_exists()? {
+        physical_dir(&parent)?;
+    }
+    Ok(path)
+}
+
+// Git output can contain arbitrary file names. Drain both pipes concurrently,
+// bound memory, and never treat a truncated listing as evidence for removal.
+fn run(cmd: &mut Command, seconds: u64, reason: &str) -> Result<(i32, Vec<u8>, bool)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| other(reason))?;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut data = Vec::new();
+        (&mut stdout)
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut data)?;
+        std::io::copy(&mut stdout, &mut std::io::sink())?;
+        Ok::<_, std::io::Error>(data)
+    });
+    let err = std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                #[cfg(target_os = "macos")]
+                // SAFETY: the unreaped child leads the private process group created above.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(other(format!("{reason}（命令超时或无法确认退出）")));
+            }
+        }
+    };
+    let data = out.join().map_err(|_| other(reason))??;
+    let diagnostic = err.join().map_err(|_| other(reason))?? > 0;
+    if data.len() > LIMIT {
+        return Err(other("工作树检查结果过大，无法安全处理"));
+    }
+    Ok((
+        status.code().ok_or_else(|| other(reason))?,
+        data,
+        diagnostic,
+    ))
+}
+
+struct Git(PathBuf);
+
+impl Git {
+    fn locate() -> Result<Self> {
+        resolve_executable("git")
+            .filter(|p| {
+                p.is_absolute()
+                    && (!cfg!(windows)
+                        || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            })
+            .map(Self)
+            .ok_or_else(|| other("找不到本机 Git"))
+    }
+
+    fn command(&self, cwd: &Path) -> Command {
+        let mut cmd = Command::new(&self.0);
+        // In particular, a parent process may have exported GIT_DIR,
+        // GIT_INDEX_FILE, command-line config or alternate object stores.
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .current_dir(cwd)
+            .envs(super::resolver::GIT_ENV)
+            .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(["--no-pager", "--literal-pathspecs"])
+            // A regular executable cannot contain hook files.
+            .arg("-c")
+            .arg(format!("core.hooksPath={}", self.0.display()));
+        for setting in [
+            "core.fsmonitor=false",
+            "core.untrackedCache=false",
+            "submodule.recurse=false",
+            "gc.auto=0",
+            "maintenance.auto=false",
+            "log.showSignature=false",
+            "color.ui=false",
+        ] {
+            cmd.args(["-c", setting]);
+        }
+        cmd
+    }
+
+    fn bytes(&self, cwd: &Path, args: &[&str], reason: &str) -> Result<Vec<u8>> {
+        let timeout = match args {
+            ["worktree", "add" | "remove", ..] => 60,
+            _ => super::resolver::GIT_TIMEOUT_SECS,
+        };
+        let (code, bytes, _) = run(self.command(cwd).args(args), timeout, reason)?;
+        if code != 0 {
+            return Err(other(reason));
+        }
+        Ok(bytes)
+    }
+
+    fn text(&self, cwd: &Path, args: &[&str], reason: &str) -> Result<String> {
+        let bytes = self.bytes(cwd, args, reason)?;
+        let text = String::from_utf8(bytes).map_err(|_| other(reason))?;
+        Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    fn config(&self, dir: &Path) -> Result<()> {
+        let keys = self.bytes(
+            dir,
+            &["config", "--no-includes", "--null", "--name-only", "--list"],
+            "无法读取 Git 配置",
+        )?;
+        for key in keys.split(|c| *c == 0) {
+            let name = String::from_utf8_lossy(key).to_ascii_lowercase();
+            if name.starts_with("filter.")
+                || name.starts_with("includeif.")
+                || matches!(
+                    name.as_str(),
+                    "include.path" | "core.worktree" | "extensions.partialclone"
+                )
+            {
+                return Err(other(
+                    "仓库使用外部过滤器、配置引用、重定向或部分克隆，无法自动管理工作树",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn checkout(&self, dir: &Path) -> Result<Checkout> {
+        let marker = dir.join(".git");
+        let meta = marker
+            .symlink_metadata()
+            .map_err(|_| other("请选择已有提交的 Git 仓库根目录"))?;
+        if !(meta.is_dir() || meta.is_file()) {
+            return Err(other(FOREIGN));
+        }
+        self.config(dir)?;
+        let info = self.text(
+            dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--git-common-dir",
+            ],
+            FOREIGN,
+        )?;
+        let mut lines = info.lines();
+        let mut next = || physical_dir(Path::new(lines.next().ok_or_else(|| other(FOREIGN))?));
+        let root = next()?;
+        let admin = next()?;
+        let common = next()?;
+        if root != dir || lines.next().is_some() || !common.ends_with(".git") {
+            return Err(other(FOREIGN));
+        }
+        if admin == common {
+            if !meta.is_dir() || common != marker {
+                return Err(other(FOREIGN));
+            }
+        } else {
+            let main = common.parent().ok_or_else(|| other(FOREIGN))?;
+            if admin.parent() != Some(common.join("worktrees").as_path())
+                || !super::archive_git::linked(main, &dir.canonicalize()?)
+            {
+                return Err(other(FOREIGN));
+            }
+        }
+        let full = self.text(
+            dir,
+            &["symbolic-ref", "--quiet", "HEAD"],
+            "当前 HEAD 已分离，请先切换到本地分支",
+        )?;
+        let branch = full
+            .strip_prefix("refs/heads/")
+            .ok_or_else(|| other(FOREIGN))?
+            .to_owned();
+        let head = self.commit(dir, "HEAD")?;
+        Ok(Checkout {
+            admin,
+            common,
+            head,
+            branch,
+        })
+    }
+
+    fn commit(&self, repo: &Path, rev: &str) -> Result<String> {
+        let sha = self.text(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{rev}^{{commit}}"),
+            ],
+            "无法确认提交，仓库可能尚无提交或本机缺少基准提交",
+        )?;
+        if !valid_oid(&sha) {
+            return Err(other("无法核实 Git 提交"));
+        }
+        Ok(sha)
+    }
+}
+
+struct Checkout {
+    common: PathBuf,
+    admin: PathBuf,
+    head: String,
+    branch: String,
+}
+
+pub(crate) fn inspect(repo: &Path) -> Result<(String, String)> {
+    let source = Git::locate()?.checkout(&physical_dir(repo)?)?;
+    Ok((source.head, source.branch))
+}
+
+pub(crate) fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    let git = Git::locate()?;
+    let repo = physical_dir(repo)?;
+    let path = destination(&repo, path, branch, base)?;
+    let source = git.checkout(&repo)?;
+    if git.commit(&repo, base)? != base {
+        return Err(other("基准不是本机完整提交，请先同步仓库"));
+    }
+    let parent = path.parent().unwrap();
+    if !parent.try_exists()? {
+        match fs::create_dir(parent) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    physical_dir(parent)?;
+    if path.symlink_metadata().is_ok() || path.try_exists()? {
+        return Err(other("工作树路径已存在，不能复用或覆盖"));
+    }
+    git.bytes(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            branch,
+            "--",
+            utf8(&path)?,
+            base,
+        ],
+        "无法创建工作树，请检查分支冲突、磁盘空间和目录权限",
+    )?;
+    let created = checked(&git, &source, &path, branch, base)?;
+    if created.head != base {
+        return Err(other("工作树初始提交已变更"));
+    }
+    Ok(())
+}
+
+fn checked(
+    git: &Git,
+    source: &Checkout,
+    path: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<Checkout> {
+    let work = git.checkout(&physical_dir(path)?)?;
+    if work.common != source.common
+        || work.admin == source.admin
+        || work.admin == work.common
+        || work.branch != branch
+        || work.head.len() != base.len()
+    {
+        return Err(other(FOREIGN));
+    }
+    git.bytes(
+        path,
+        &["merge-base", "--is-ancestor", base, &work.head],
+        "工作树已偏离原基准，无法安全复用或清理",
+    )?;
+    Ok(work)
+}
+
+pub(crate) fn verify(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    let git = Git::locate()?;
+    let repo = physical_dir(repo)?;
+    let path = destination(&repo, path, branch, base)?;
+    checked(&git, &git.checkout(&repo)?, &path, branch, base)?;
+    Ok(())
+}
+
+// A worktree's private Git directory is removed with it. Do not discard an
+// interrupted operation, private refs, a lock or an unfamiliar local file.
+fn check_admin(admin: &Path) -> Result<()> {
+    let mut dirs = vec![admin.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            #[cfg(windows)]
+            check_handle(&path)?;
+            let relative = path.strip_prefix(admin).map_err(other)?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() && (relative == Path::new("logs") || relative.starts_with("refs")) {
+                dirs.push(path);
+            } else if !kind.is_file()
+                || ![
+                    "HEAD",
+                    "ORIG_HEAD",
+                    "logs/HEAD",
+                    "index",
+                    "commondir",
+                    "gitdir",
+                    "COMMIT_EDITMSG",
+                    "FETCH_HEAD",
+                ]
+                .iter()
+                .any(|name| relative == Path::new(name))
+            {
+                return Err(other(
+                    "工作树存在锁、进行中的 Git 操作或额外管理文件，请先核实",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+// A Windows process holds its working directory open without sharing delete
+// access. Test for incompatible handles before Git removes even the first file.
+#[cfg(windows)]
+fn check_handle(path: &Path) -> Result<()> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    if path.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(other(FOREIGN));
+    }
+    fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| other(BUSY))?;
+    Ok(())
+}
+
+fn idle(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // lsof also reports a cwd with no open file. A failed traversal can
+        // return exit 1 just like "no matches", but carries a diagnostic.
+        let (code, matches, warnings) = run(
+            Command::new("/usr/sbin/lsof")
+                .stdin(Stdio::null())
+                .args(["-nP", "-Fp", "+D"])
+                .arg(path),
+            12,
+            BUSY,
+        )?;
+        if code != 1 || !matches.is_empty() || warnings {
+            return Err(other(BUSY));
+        }
+    }
+    #[cfg(windows)]
+    check_handle(path)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        for entry in fs::read_dir("/proc")? {
+            let proc = entry?.path();
+            if proc
+                .join("cwd")
+                .read_link()
+                .is_ok_and(|p| p.starts_with(path))
+                || fs::read_dir(proc.join("fd")).is_ok_and(|entries| {
+                    entries
+                        .flatten()
+                        .any(|e| e.path().read_link().is_ok_and(|p| p.starts_with(path)))
+                })
+            {
+                return Err(other(BUSY));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn status_clean(git: &Git, path: &Path) -> Result<()> {
+    let status = git.bytes(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        DIRTY,
+    )?;
+    if !status.is_empty() {
+        return Err(other(DIRTY));
+    }
+    Ok(())
+}
+
+fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
+    status_clean(git, path)?;
+    // A clean porcelain result alone misses assume-unchanged, skip-worktree,
+    // empty directories and special files. Match the entire physical tree.
+    let index = git.bytes(path, &["ls-files", "-v", "--stage", "-z"], DIRTY)?;
+    let mut expected = HashSet::from([PathBuf::from(".git")]);
+    for entry in index.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let (info, name) = std::str::from_utf8(entry)
+            .map_err(other)?
+            .split_once('\t')
+            .ok_or_else(|| other(DIRTY))?;
+        if !info.starts_with("H ") || info.starts_with("H 160000 ") || !info.ends_with(" 0") {
+            return Err(other("工作树含子模块、冲突或跳过检查的文件，请手动核实"));
+        }
+        let file = Path::new(name);
+        for p in file.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            if !expected.insert(p.to_owned()) {
+                break;
+            }
+        }
+    }
+    let mut dirs = vec![path.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let p = entry.path();
+            if !expected.remove(p.strip_prefix(path).map_err(other)?) {
+                return Err(other(DIRTY));
+            }
+            #[cfg(windows)]
+            check_handle(&p)?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                dirs.push(p);
+            } else if !(kind.is_file() || kind.is_symlink()) {
+                return Err(other(DIRTY));
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return Err(other(DIRTY));
+    }
+    // Rehash against a fresh index. The original index can cache stale
+    // metadata (same size and timestamp), so never refresh it in place.
+    let tmp = tempfile::tempdir()?;
+    for args in [["read-tree", head], ["update-index", "--really-refresh"]] {
+        let (code, _, _) = run(
+            git.command(path)
+                .env("GIT_INDEX_FILE", tmp.path().join("index"))
+                .args(args),
+            60,
+            DIRTY,
+        )?;
+        if code != 0 {
+            return Err(other(DIRTY));
+        }
+    }
+    Ok(())
+}
+
+fn merged(git: &Git, path: &Path, work: &Checkout, target: &str) -> Result<String> {
+    let reason = "原目标分支不存在、已重定向或与临时分支相同";
+    let reference = format!("refs/heads/{target}");
+    git.bytes(path, &["check-ref-format", &reference], reason)?;
+    if work.branch.eq_ignore_ascii_case(target)
+        || git.text(
+            path,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                "--verify",
+                "--end-of-options",
+                &reference,
+            ],
+            reason,
+        )? != reference
+    {
+        return Err(other(reason));
+    }
+    let tip = git.commit(path, &reference)?;
+    git.bytes(
+        path,
+        &["merge-base", "--is-ancestor", &work.head, &tip],
+        "工作树提交尚未合并到原目标分支",
+    )?;
+    // Reset/amend can leave commits reachable only from the two reflogs
+    // that removal would destroy. Keep the checkout for manual recovery.
+    let reason = "工作树历史中存在无法确认已合并的提交，请先核实";
+    let mut history = HashSet::new();
+    for name in ["HEAD", &format!("refs/heads/{}", work.branch)] {
+        let log = git.text(path, &["reflog", "show", "--format=%H", name], reason)?;
+        for sha in log.lines() {
+            if !valid_oid(sha) {
+                return Err(other(reason));
+            }
+            history.insert(sha.to_owned());
+        }
+    }
+    let commits: Vec<_> = history.iter().map(String::as_str).collect();
+    for batch in commits.chunks(128) {
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend_from_slice(batch);
+        args.extend(["--not", &tip, "--"]);
+        if !git.bytes(path, &args, reason)?.is_empty() {
+            return Err(other(reason));
+        }
+    }
+    Ok(tip)
+}
+
+fn branch_users(git: &Git, repo: &Path, branch: &str) -> Result<usize> {
+    let list = git.bytes(repo, &["worktree", "list", "--porcelain", "-z"], FOREIGN)?;
+    let needle = format!("branch refs/heads/{branch}");
+    Ok(list
+        .split(|&b| b == 0)
+        .filter(|line| line.eq_ignore_ascii_case(needle.as_bytes()))
+        .count())
+}
+
+pub(crate) fn cleanup(
+    repo: &Path,
+    path: &Path,
+    branch: &str,
+    base: &str,
+    target: &str,
+) -> Result<()> {
+    let git = Git::locate()?;
+    let repo = physical_dir(repo)?;
+    let path = destination(&repo, path, branch, base)?;
+    let source = git.checkout(&repo)?;
+    let work = checked(&git, &source, &path, branch, base)?;
+    if source
+        .common
+        .join(format!("refs/heads/{branch}.lock"))
+        .try_exists()?
+        || source.common.join("packed-refs.lock").try_exists()?
+    {
+        return Err(other("仓库正在更新分支，请稍后重试"));
+    }
+    for state in [
+        "index.lock",
+        "HEAD.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        if source.admin.join(state).try_exists()? {
+            return Err(other("原仓库存在进行中的 Git 操作，请稍后重试"));
+        }
+    }
+    check_admin(&work.admin)?;
+    let tip = merged(&git, &path, &work, target)?;
+    clean(&git, &path, &work.head)?;
+    idle(&work.admin)?;
+    idle(&path)?;
+    if branch_users(&git, &repo, branch)? != 1
+        || checked(&git, &source, &path, branch, base)?.head != work.head
+        || git.commit(&repo, &format!("refs/heads/{target}"))? != tip
+    {
+        return Err(other("分支或工作树在检查期间发生变化，请重新核实"));
+    }
+    check_admin(&work.admin)?;
+    // Checking open handles and history can take time. Recheck ignored
+    // files too, since Git's own removal check omits them.
+    status_clean(&git, &path)?;
+    git.bytes(
+        &repo,
+        &["worktree", "remove", "--", utf8(&path)?],
+        "Git 未能安全移除工作树，请检查占用或未保存的文件",
+    )?;
+
+    // Compare both refs in one transaction. Never delete a branch that moved
+    // while Git was removing the checkout or followed a symbolic ref.
+    let reason = "目录已移除，分支发生变化或仍被占用，临时分支已保留";
+    if branch_users(&git, &repo, branch)? != 0 {
+        return Err(other(reason));
+    }
+    use std::io::{Seek, Write};
+    let mut input = tempfile::tempfile()?;
+    write!(
+        input,
+        "verify refs/heads/{target}\0{tip}\0delete refs/heads/{branch}\0{}\0",
+        work.head
+    )?;
+    input.rewind()?;
+    let (code, _, _) = run(
+        git.command(&repo)
+            .args(["update-ref", "--no-deref", "--stdin", "-z"])
+            .stdin(input),
+        15,
+        reason,
+    )?;
+    if code != 0 {
+        return Err(other(reason));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BRANCH: &str = "noending/ccc07a94-9a8d-4f6b-8608-27846e569171";
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        repo: PathBuf,
+        tree: PathBuf,
+        base: String,
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Git::locate()
+            .unwrap()
+            .command(dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root =
+                normalize_external_path(&tmp.path().canonicalize().unwrap()).join("项目 集合");
+            fs::create_dir(&root).unwrap();
+            let repo = root.join("本地 repo");
+            let tree = root
+                .join(RESERVED)
+                .join(BRANCH.strip_prefix("noending/").unwrap());
+            fs::create_dir(&repo).unwrap();
+            git(&repo, &["init", "-b", "main"]);
+            assert!(inspect(&repo).is_err());
+            fs::write(repo.join(".gitignore"), "*.tmp\n").unwrap();
+            fs::write(repo.join("测试 文件"), "one\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-m", "initial"]);
+            let (base, branch) = inspect(&repo).unwrap();
+            assert_eq!(branch, "main");
+            Self {
+                _tmp: tmp,
+                repo,
+                tree,
+                base,
+            }
+        }
+
+        fn create(&self) {
+            create(&self.repo, &self.tree, BRANCH, &self.base).unwrap();
+        }
+        fn cleanup(&self) -> Result<()> {
+            cleanup(&self.repo, &self.tree, BRANCH, &self.base, "main")
+        }
+        fn retained(&self) {
+            assert!(self.cleanup().is_err());
+            assert!(self.tree.join(".git").is_file());
+            assert_eq!(inspect(&self.tree).unwrap().1, BRANCH);
+        }
+    }
+
+    #[test]
+    fn frozen_checkout_reuses_dirty_work_and_only_reclaims_merged_branch() {
+        let f = Fixture::new();
+        let main = f.repo.join("测试 文件");
+        fs::write(&main, "new main\n").unwrap();
+        git(&f.repo, &["commit", "-am", "advance main"]);
+        fs::write(&main, "local only\n").unwrap();
+        f.create();
+        let file = f.tree.join("测试 文件");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(&main).unwrap(), "local only\n");
+        assert_eq!(inspect(&f.repo).unwrap().1, "main");
+        assert!(create(&f.repo, &f.tree, BRANCH, &f.base).is_err());
+        fs::write(f.tree.join("feature"), "result").unwrap();
+        verify(&f.repo, &f.tree, BRANCH, &f.base).unwrap();
+        f.retained();
+        git(&f.tree, &["add", "feature"]);
+        f.retained();
+        git(&f.tree, &["commit", "-m", "feature"]);
+        f.retained();
+        git(&f.repo, &["merge", "--no-edit", BRANCH]);
+        assert!(cleanup(&f.repo, &f.tree, BRANCH, &f.base, BRANCH).is_err());
+        f.cleanup().unwrap();
+        assert!(!f.tree.exists());
+        assert!(Git::locate()
+            .unwrap()
+            .commit(&f.repo, &format!("refs/heads/{BRANCH}"))
+            .is_err());
+        assert_eq!(fs::read_to_string(&main).unwrap(), "local only\n");
+        assert_eq!(
+            fs::read_to_string(f.repo.join("feature")).unwrap(),
+            "result"
+        );
+    }
+
+    #[test]
+    fn ignored_untracked_hidden_changes_and_operations_survive_cleanup() {
+        let f = Fixture::new();
+        f.create();
+        for name in ["notes.tmp", "-notes", "测试 文件"] {
+            let file = f.tree.join(name);
+            if name == "测试 文件" {
+                git(&f.tree, &["update-index", "--assume-unchanged", "--", name]);
+            }
+            fs::write(&file, "unpublished").unwrap();
+            f.retained();
+            assert_eq!(fs::read_to_string(&file).unwrap(), "unpublished");
+            if name == "测试 文件" {
+                git(
+                    &f.tree,
+                    &["update-index", "--no-assume-unchanged", "--", name],
+                );
+                fs::write(&file, "one\n").unwrap();
+            } else {
+                fs::remove_file(file).unwrap();
+            }
+        }
+        let admin = Git::locate().unwrap().checkout(&f.tree).unwrap().admin;
+        for name in ["index.lock", "MERGE_HEAD", "locked", "private-note"] {
+            let file = admin.join(name);
+            fs::write(&file, "keep").unwrap();
+            f.retained();
+            fs::remove_file(file).unwrap();
+        }
+        let lock = f.repo.join(".git/index.lock");
+        fs::write(&lock, "busy").unwrap();
+        f.retained();
+        fs::remove_file(lock).unwrap();
+        let held = fs::File::open(f.tree.join("测试 文件")).unwrap();
+        assert!(f.cleanup().unwrap_err().to_string().contains("占用"));
+        drop(held);
+        f.cleanup().unwrap();
+    }
+
+    #[test]
+    fn rejects_foreign_checkout_changed_pointer_branch_and_missing_base() {
+        let f = Fixture::new();
+        let bad = "0".repeat(f.base.len());
+        assert!(create(&f.repo, &f.tree, BRANCH, &bad).is_err());
+        assert!(create(&f.repo, &f.tree, "main", &f.base).is_err());
+        assert!(create(&f.repo, &f.repo.join("other"), BRANCH, &f.base).is_err());
+        assert!(!f.tree.exists());
+        f.create();
+        let work = Git::locate().unwrap().checkout(&f.tree).unwrap();
+        let back = work.admin.join("gitdir");
+        let original = fs::read(&back).unwrap();
+        fs::write(&back, utf8(&f.repo.join(".git")).unwrap()).unwrap();
+        assert!(verify(&f.repo, &f.tree, BRANCH, &f.base).is_err());
+        assert!(f.cleanup().is_err());
+        fs::write(back, original).unwrap();
+        git(&f.tree, &["switch", "-c", "someone-else"]);
+        assert!(verify(&f.repo, &f.tree, BRANCH, &f.base).is_err());
+        assert!(f.cleanup().is_err());
+        git(&f.tree, &["switch", BRANCH]);
+        let foreign = f.repo.with_file_name("foreign");
+        fs::create_dir(&foreign).unwrap();
+        git(&foreign, &["init", "-b", "main"]);
+        git(&foreign, &["commit", "--allow-empty", "-m", "other"]);
+        assert!(verify(&foreign, &f.tree, BRANCH, &f.base).is_err());
+        assert!(cleanup(&foreign, &f.tree, BRANCH, &f.base, "main").is_err());
+        assert!(f.tree.exists());
+    }
+
+    #[test]
+    fn never_executes_checkout_hooks_or_repository_filters() {
+        let f = Fixture::new();
+        let hook = f.repo.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho unsafe > hook-ran\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git(&f.repo, &["config", "filter.private.smudge", "echo unsafe"]);
+        assert!(create(&f.repo, &f.tree, BRANCH, &f.base).is_err());
+        assert!(!f.tree.exists());
+        git(&f.repo, &["config", "--unset", "filter.private.smudge"]);
+        f.create();
+        assert!(!f.tree.join("hook-ran").exists());
+        f.cleanup().unwrap();
+    }
+
+    #[test]
+    fn reset_does_not_lose_a_commit_still_reachable_through_the_reflog() {
+        let f = Fixture::new();
+        f.create();
+        git(&f.tree, &["commit", "--allow-empty", "-m", "recoverable"]);
+        let (saved, _) = inspect(&f.tree).unwrap();
+        git(&f.tree, &["reset", "--keep", &f.base]);
+        assert!(f.cleanup().unwrap_err().to_string().contains("历史"));
+        assert_eq!(
+            Git::locate().unwrap().commit(&f.tree, "HEAD@{1}").unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn accepts_linked_source_and_requires_the_original_base_and_target() {
+        let f = Fixture::new();
+        let linked = f.repo.with_file_name("来源 checkout");
+        git(
+            &f.repo,
+            &["worktree", "add", "-b", "source", utf8(&linked).unwrap()],
+        );
+        create(&linked, &f.tree, BRANCH, &f.base).unwrap();
+        git(&linked, &["commit", "--allow-empty", "-m", "new base"]);
+        let (later, branch) = inspect(&linked).unwrap();
+        assert!(verify(&linked, &f.tree, BRANCH, &later).is_err());
+        assert!(cleanup(&linked, &f.tree, BRANCH, &f.base, "missing").is_err());
+        cleanup(&linked, &f.tree, BRANCH, &f.base, &branch).unwrap();
+        assert_eq!(inspect(&linked).unwrap(), (later, branch));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_container_does_not_receive_a_checkout() {
+        let f = Fixture::new();
+        let other = f.repo.with_file_name("elsewhere");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, f.tree.parent().unwrap()).unwrap();
+        assert!(create(&f.repo, &f.tree, BRANCH, &f.base).is_err());
+        assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+    }
+}

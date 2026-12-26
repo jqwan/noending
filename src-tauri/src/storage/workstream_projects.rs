@@ -59,6 +59,12 @@ pub fn workstreams_for_project(conn: &Connection, id: &str) -> Result<Vec<Workst
 }
 
 pub fn purge_workstream_data_conn(conn: &Connection, id: &str) -> Result<()> {
+    // The project retains any unmerged directories as normal linked paths.
+    conn.execute(
+        "DELETE FROM item_worktrees WHERE origin='' AND item_id IN
+        (SELECT id FROM task_items WHERE task_id=?1)",
+        [id],
+    )?;
     conn.execute("DELETE FROM workstreams WHERE id=?1", [id])?;
     Ok(())
 }

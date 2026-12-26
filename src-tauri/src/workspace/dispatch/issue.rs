@@ -2,6 +2,7 @@
 //! Raw launch diagnostics can contain paths, arguments and private text.
 use crate::error::AppError;
 
+pub(crate) const WORKTREE: &str = "隔离工作树准备失败";
 pub(super) const EXIT: &str = "执行终端已退出";
 pub(super) const FAILED: &str = "执行中断";
 pub(super) const WAIT: &str = "执行会话等待确认";
@@ -29,6 +30,7 @@ pub(crate) fn common(error: &AppError) -> Option<&'static str> {
 pub(crate) fn public(issue: &str) -> &str {
     match issue {
         ""
+        | WORKTREE
         | EXIT
         | FAILED
         | WAIT

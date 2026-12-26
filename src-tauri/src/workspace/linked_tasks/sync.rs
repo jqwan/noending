@@ -1,7 +1,7 @@
 //! Pull-only extension to the authenticated personal mail exchange.
 //! The owner retains task state. The receiving device stores just an addressed
 //! delivery and its immutable letter, never a replica of a task or its grants.
-use super::super::{dispatch, task_space};
+use super::super::{dispatch, item_worktrees, task_space};
 use super::*;
 use crate::storage::{new_id, now};
 use dispatch::automatic::Selection;
@@ -10,6 +10,8 @@ use dispatch::automatic::Selection;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Update {
     pub revision: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    worktree_closed: BTreeSet<String>,
     snapshot: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transient_progress: Option<BTreeMap<String, crate::workspace::task_progress::RemoteProgress>>,
@@ -28,6 +30,8 @@ struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Order {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree: Option<item_worktrees::Wire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto: Option<Auto>,
     message: String,
@@ -85,9 +89,13 @@ pub(crate) fn invalidate(db: &Db, grant: Option<&str>) -> Result<()> {
 const CHECK_LIMIT: usize = 64;
 pub(crate) fn stop_checks(db: &Db, grant: &str) -> Result<String> {
     let c = db.read();
-    let mut q=c.prepare("SELECT d.message_id FROM dispatches d JOIN task_peer_cache h ON d.workspace_id=h.link
- WHERE h.grant_id=?1 AND d.task_id IS NULL AND d.stop_verified=0 AND d.delivery IN ('delivered','uncertain')
- ORDER BY random() LIMIT ?2")?;
+    let mut q = c.prepare(
+        "SELECT d.message_id FROM dispatches d JOIN task_peer_cache h ON d.workspace_id=h.link
+ WHERE h.grant_id=?1 AND d.task_id IS NULL
+ AND ((d.stop_verified=0 AND d.delivery IN ('delivered','uncertain'))
+ OR EXISTS(SELECT 1 FROM item_worktrees w WHERE w.message_id=d.message_id AND w.finished=0))
+ ORDER BY random() LIMIT ?2",
+    )?;
     let ids = q
         .query_map(params![grant, CHECK_LIMIT], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -106,6 +114,30 @@ fn confirmed_stops(c: &Connection, link: &str, checks: &str) -> Result<BTreeSet<
         "SELECT message_id FROM dispatches WHERE task_id IS NOT NULL
  AND project_id LIKE ?1 AND active=0 AND stop_verified=1
  AND message_id IN (SELECT value FROM json_each(?2))",
+    )?;
+    let rows = q.query_map(
+        params![format!("peer:{link}:%"), serde_json::to_string(&ids)?],
+        |r| r.get(0),
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn confirmed_worktrees(c: &Connection, link: &str, checks: &str) -> Result<BTreeSet<String>> {
+    if checks.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let ids: Vec<_> = checks.split(',').collect();
+    if ids.len() > CHECK_LIMIT || ids.iter().any(|id| !uuid(id)) {
+        return Err(denied());
+    }
+    let mut q = c.prepare(
+        "SELECT d.message_id FROM dispatches d
+        JOIN item_worktrees w ON w.message_id=d.message_id
+        JOIN task_items i ON i.id=d.item_id JOIN workstreams t ON t.id=d.task_id
+        WHERE d.task_id IS NOT NULL AND d.project_id LIKE ?1 AND w.state='remote'
+        AND d.active=0 AND d.stop_verified=1
+        AND (d.approved=1 OR i.status='cancelled' OR t.status='cancelled')
+        AND d.message_id IN (SELECT value FROM json_each(?2))",
     )?;
     let rows = q.query_map(
         params![format!("peer:{link}:%"), serde_json::to_string(&ids)?],
@@ -147,6 +179,9 @@ fn export_conn(
     let (agent_labels, known) = known
         .strip_prefix("agent1.")
         .map_or((false, known), |s| (true, s));
+    let (worktrees, known) = known
+        .strip_prefix("isolation1.")
+        .map_or((false, known), |s| (true, s));
     // Only opt-in readers can decode the extra fields in strict snapshots.
     let exclusions = modern && exclusions;
     let mut orders = vec![];
@@ -182,6 +217,12 @@ fn export_conn(
         if l != link || !uuid(&from) || ((automatic || !p.is_empty()) && !uuid(p)) {
             continue;
         }
+        let mid: String = r.get(0)?;
+        let worktree = item_worktrees::outgoing(c, &mid)?;
+        if worktree.is_some() && !worktrees {
+            conflict(c, &mid, "对端不支持隔离派工，请升级两端并核实原调度")?;
+            continue;
+        }
         let auto = if automatic {
             let selection: Selection = r.get(9)?;
             if !exclusions && !selection.exclude_session_ids.is_empty() {
@@ -206,6 +247,7 @@ fn export_conn(
             None
         };
         orders.push(Order {
+            worktree,
             auto,
             message: r.get(0)?,
             from,
@@ -252,6 +294,7 @@ fn export_conn(
     directory.session_exclusions = exclusions;
     directory.supplements = supplements;
     directory.answers = answers;
+    directory.isolated_worktrees = worktrees;
     let data = Snapshot {
         directory,
         progress: if modern {
@@ -265,6 +308,11 @@ fn export_conn(
     };
     let revision = hash(&serde_json::to_string(&data)?);
     Ok(Update {
+        worktree_closed: if worktrees {
+            confirmed_worktrees(c, link, checks)?
+        } else {
+            BTreeSet::new()
+        },
         transient_progress: if transient {
             Some(crate::workspace::task_progress::export_conn(c, link)?)
         } else {
@@ -301,7 +349,18 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     }
     // A locally issued message ID, a replay against another device or an old
     // tombstone is never overwritten. This also preserves an answered round.
-    if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE message_id=?1 UNION ALL SELECT 1 FROM mailbox_messages WHERE id=?1)",[message],|r|r.get::<_,bool>(0))?{return Ok(false)}
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM dispatches WHERE message_id=?1 UNION ALL SELECT 1 FROM mailbox_messages WHERE id=?1)",[message],|r|r.get::<_,bool>(0))? {
+        // A replay may not add, remove or replace the isolation contract.
+        let saved: Option<String> = c.query_row(
+            "SELECT json_extract(m.headers,'$.worktree') FROM dispatches d
+             JOIN mailbox_messages m ON m.id=d.message_id
+             WHERE d.message_id=?1 AND d.task_id IS NULL AND d.workspace_id=?2",
+            params![message, link], |r| r.get(0)).optional()?.flatten();
+        let saved: Option<item_worktrees::Wire> = saved
+            .map(|raw| serde_json::from_str(&raw)).transpose()?;
+        if saved != order.worktree { return Err(denied()); }
+        return Ok(false)
+    }
     let sender = format!("peer:{link}:{from}");
     if let Some(auto) = auto {
         if !to.is_empty()
@@ -316,6 +375,9 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         }
         let id = new_id();
         let valid = local.projects.contains_key(project);
+        if !valid && order.worktree.is_some() {
+            return Err(denied());
+        }
         if valid {
             dispatch::insert_instruction(
                 c,
@@ -335,6 +397,9 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
         };
         c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at,selection)
         VALUES(?1,?2,?3,?4,'',?5,'','','',?6,?7,?8,?9,?9,?10)", params![id,round,link,sender,project,message,if valid{"queued"}else{"failed"},valid,now(),selection.encode()?])?;
+        if valid {
+            receive_worktree(c, link, order)?;
+        }
         return Ok(true);
     }
     let target = local
@@ -344,6 +409,9 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     // Freeze the actual local project and path, including unbound sessions.
     // These values never leave the worker's device.
     let accepted = target.is_some();
+    if !accepted && order.worktree.is_some() {
+        return Err(denied());
+    }
     let (project, tool, native, path) = if accepted {
         dispatch::explicit_target(c, to)?
     } else {
@@ -364,7 +432,19 @@ fn receive(c: &Connection, link: &str, order: &Order, local: &Directory) -> Resu
     c.execute("INSERT INTO dispatches(id,round,workspace_id,sender_session_id,target_session_id,project_id,native_id,tool,path_id,message_id,delivery,active,created_at,updated_at)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)",
  params![new_id(),round,link,sender,to,project,native,tool,path,message,if accepted{"queued"}else{"failed"},accepted,stamp])?;
+    if accepted {
+        receive_worktree(c, link, order)?;
+    }
     Ok(true)
+}
+
+fn receive_worktree(c: &Connection, link: &str, order: &Order) -> Result<()> {
+    if let Some(wire) = &order.worktree {
+        item_worktrees::incoming(c, &order.message, link, wire)?;
+        c.execute("UPDATE mailbox_messages SET headers=json_set(coalesce(headers,'{}'),'$.worktree',json(?2)) WHERE id=?1",
+            params![order.message,serde_json::to_string(wire)?])?;
+    }
+    Ok(())
 }
 
 fn receive_supplements(c: &Connection, link: &str, order: &Order) -> Result<bool> {
@@ -425,6 +505,79 @@ mod tests {
     use crate::workspace::task_progress;
 
     #[test]
+    fn worktree_replays_cannot_add_remove_or_change_the_original_contract() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Db::open(&temp.path().join("test.db")).unwrap();
+        let worker = new_id();
+        let project = new_id();
+        db.write()
+            .execute(
+                "INSERT INTO projects(id,name,created_at,updated_at) VALUES(?1,'fixture','x','x')",
+                [&project],
+            )
+            .unwrap();
+        db.write().execute("INSERT INTO workspace_paths(id,project_id,canonical_path) VALUES(?1,?1,'/synthetic-fixture')", [&project]).unwrap();
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id) VALUES(?1,'codex',?1,'test','test',?2)", params![worker,project]).unwrap();
+        let link = new_id();
+        db.write().execute("INSERT INTO remote_mail_links(namespace,peer_id,epoch,remote_epoch,next_seq,through_seq) VALUES('personal-mail',?1,?2,?3,0,0)", params![link,new_id(),new_id()]).unwrap();
+        let local = directory(&db.read()).unwrap();
+        let wire = item_worktrees::Wire {
+            item_id: new_id(),
+            base_commit: "1".repeat(40),
+            branch: format!("noending/{}", new_id()),
+        };
+        for isolated in [false, true] {
+            let mut order = Order {
+                worktree: isolated.then(|| wire.clone()),
+                auto: None,
+                message: new_id(),
+                from: new_id(),
+                to: worker.clone(),
+                project: project.clone(),
+                binding: local.sessions[&worker].binding.clone(),
+                round: 1,
+                subject: None,
+                body: "implement".into(),
+                supplements: vec![],
+            };
+            assert!(db.tx(|c| receive(c, &link, &order, &local)).unwrap());
+            assert!(!db.tx(|c| receive(c, &link, &order, &local)).unwrap());
+            if isolated {
+                // A rework round moves the mutable latest-message pointer;
+                // the original immutable letter still authenticates this replay.
+                db.write()
+                    .execute(
+                        "UPDATE item_worktrees SET message_id=?2 WHERE message_id=?1",
+                        params![order.message, new_id()],
+                    )
+                    .unwrap();
+                assert!(!db.tx(|c| receive(c, &link, &order, &local)).unwrap());
+            }
+            for replacement in [
+                None,
+                Some(item_worktrees::Wire {
+                    item_id: new_id(),
+                    ..wire.clone()
+                }),
+            ] {
+                if replacement == order.worktree {
+                    continue;
+                }
+                order.worktree = replacement;
+                assert!(db.tx(|c| receive(c, &link, &order, &local)).is_err());
+                order.worktree = isolated.then(|| wire.clone());
+            }
+        }
+        assert_eq!(
+            db.read()
+                .query_row("SELECT count(*) FROM dispatches", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
     fn task_progress_imported_worker_exports_only_the_latest_note() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("noending.db")).unwrap();
@@ -437,6 +590,7 @@ mod tests {
         let snapshot = Snapshot {
             directory: Directory::default(),
             orders: vec![Order {
+                worktree: None,
                 auto: None,
                 message: original.clone(),
                 from: new_id(),
@@ -453,6 +607,7 @@ mod tests {
             progress: BTreeMap::new(),
         };
         let incoming = Update {
+            worktree_closed: BTreeSet::new(),
             revision: hash(&serde_json::to_string(&snapshot).unwrap()),
             snapshot: Some(snapshot),
             transient_progress: None,
@@ -490,12 +645,30 @@ mod tests {
 
 pub(crate) fn accept(db: &Db, grant: &str, link: &str, name: &str, update: Update) -> Result<bool> {
     let Update {
+        worktree_closed,
         revision,
         snapshot,
         transient_progress,
     } = update;
     db.tx(|c| {
-        let changed = accept_conn(c, grant, link, name, revision, snapshot)?;
+        let mut changed = accept_conn(c, grant, link, name, revision, snapshot)?;
+        if worktree_closed.len() > CHECK_LIMIT || worktree_closed.iter().any(|id| !uuid(id)) {
+            return Err(denied());
+        }
+        for mid in worktree_closed {
+            // Missing orders, submitted reports and ordinary stop receipts do
+            // not authorize worktree cleanup. Only this owner's final verdict does.
+            let id: Option<String> = c.query_row("SELECT d.id FROM dispatches d
+                JOIN item_worktrees w ON w.message_id=d.message_id
+                WHERE d.message_id=?1 AND d.workspace_id=?2 AND d.task_id IS NULL
+                AND d.active=0 AND w.finished=0", params![mid, link], |r| r.get(0)).optional()?;
+            if let Some(id) = id {
+                c.execute("UPDATE dispatches SET verified_stop='peer_confirmed',updated_at=?2 WHERE id=?1 AND stop_verified=0", params![id,now()])?;
+                dispatch::exclude_unaccepted_stop(c, &id)?;
+                item_worktrees::finish_peer(c, link, &mid)?;
+                changed = true;
+            }
+        }
         crate::workspace::task_progress::accept_conn(
             c,
             link,

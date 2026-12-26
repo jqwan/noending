@@ -320,6 +320,23 @@ fn validate(conn: &Connection) -> Result<()> {
             ][..],
         ),
         (
+            "item_worktrees",
+            &[
+                "origin",
+                "item_id",
+                "project_id",
+                "message_id",
+                "repo_id",
+                "base_commit",
+                "target",
+                "branch",
+                "root_id",
+                "state",
+                "reason",
+                "finished",
+            ][..],
+        ),
+        (
             "dispatches",
             &[
                 "task_id",
@@ -546,6 +563,21 @@ const CURRENT_SCHEMA: &str = r#"
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS tasks_lead ON workstreams(lead_session_id,status);
+    CREATE TABLE IF NOT EXISTS item_worktrees (
+      origin TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      message_id TEXT NOT NULL UNIQUE,
+      repo_id TEXT NOT NULL,
+      base_commit TEXT NOT NULL,
+      target TEXT NOT NULL,
+      branch TEXT NOT NULL UNIQUE,
+      root_id TEXT UNIQUE,
+      state TEXT NOT NULL CHECK(state IN ('pending','ready','remote','retained','removing')),
+      reason TEXT,
+      finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
+      PRIMARY KEY(origin,item_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS task_items (
       id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL REFERENCES workstreams(id) ON DELETE CASCADE,

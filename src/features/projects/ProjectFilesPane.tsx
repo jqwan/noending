@@ -2,6 +2,9 @@ import { FileSource, type ProjectFileSource } from "./projectFileSource";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
+import GitChanges, { GitMark } from "../git/GitChanges";
+import { useFileGit, useFileRoot } from "../git/useFileGit";
+import CustomSelect from "../../components/CustomSelect";
 import CompactPath from "../../components/CompactPath";
 import { submitsOnEnter } from "../../components/common";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
@@ -19,6 +22,7 @@ import "./projectFiles.css";
 type FileAddress = { rootId: string; path: string[] };
 type TreeContext = {
   projectId: string;
+  mark: (rootId: string, path: string[]) => string | undefined;
   selected: string | undefined;
   route: Map<string, string>;
   expanded: Record<string, boolean>;
@@ -124,6 +128,7 @@ function DirectoryListing({ rootId, path, tree }: FileAddress & { tree: TreeCont
             onClick={() => onSelect(address)}>
             <Icon name="file" />
             <ProjectFileName name={entry.name} />
+            <GitMark code={tree.mark(rootId, address.path)} />
           </button>
         )}
       </li>;
@@ -175,6 +180,7 @@ function DirectoryBranch({ tree, rootId, parentPath, name, title, rootLabel, mis
       <Icon name={expanded ? "chevronDown" : "chevronRight"} className="project-files-chevron" />
       <Icon name={expanded ? "folderOpen" : "folder"} />
       <span className="project-files-name">{rootLabel ?? <bdi dir="ltr">{name}</bdi>}</span>
+      {name && <GitMark code={tree.mark(rootId, path)} />}
       {missing && <span className="badge warn">上次检查缺失</span>}
     </button>
     <div id={listingId} className="project-files-branch" style={indentation(path.length)} hidden={!expanded}>
@@ -192,6 +198,7 @@ export interface ProjectFileOpenRequest {
 }
 
 interface ProjectFilesPaneProps {
+  visible?: boolean;
   reads?: ProjectFileSource;
   project: ProjectFileRoots;
   scopeKey: string;
@@ -234,17 +241,30 @@ function directoryForCwd(roots: WorkspacePath[], cwd: string | null | undefined)
 
 export function ProjectFilesPane(props: ProjectFilesPaneProps) {
   return <FileSource.Provider value={props.reads}>
-    <ScopedProjectFilesPane key={JSON.stringify([props.project.project.id, props.scopeKey])} {...props} />
+    <ScopedProjectFilesPane key={JSON.stringify([props.project.project.id, props.scopeKey, Boolean(props.reads)])} {...props} />
   </FileSource.Provider>;
 }
 
-function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathActions }: ProjectFilesPaneProps) {
+function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd, request, pathActions }: ProjectFilesPaneProps) {
   const projectId = project.project.id;
   const roots = useMemo(() => [...project.workspace_paths].sort((a, b) =>
     Number(b.git_kind === "main") - Number(a.git_kind === "main")
     || a.canonical_path.localeCompare(b.canonical_path)), [project.workspace_paths]);
   const rootIds = JSON.stringify(roots.map(root => root.id));
-  const readingKey = `project.files.reading.${JSON.stringify([projectId, scopeKey])}`;
+  const initialRoot = roots.find(root => root.exists) ?? roots[0];
+  const cwdRoot = useMemo(() => directoryForCwd(roots, cwd), [roots, cwd]);
+  const choice = useFileRoot(projectId, scopeKey, visible && !reads, cwdRoot?.rootId ?? initialRoot?.id);
+  const selectedDirectory = roots.find(item => item.id === choice.selected);
+  const waitingForRoot = !!choice.active && choice.selected === choice.active && !selectedDirectory;
+  const root = selectedDirectory ?? roots.find(item => item.id === choice.active) ?? initialRoot;
+  const rootId = root?.id ?? "";
+  const treeRoots = waitingForRoot ? [] : !reads && (choice.active || choice.preferred) ? [root] : roots;
+  const git = useFileGit(projectId, rootId, visible && !reads && choice.resolved && !waitingForRoot);
+  const [changes, setChanges] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const showingChanges = !!(changes && !reads && !waitingForRoot && git.status);
+  const baseKey = `project.files.reading.${JSON.stringify([projectId, scopeKey])}`;
+  const readingKey = choice.active ? `${baseKey}.worktree.${choice.active}` : baseKey;
   const [reading, setReading] = useViewState(readingKey, emptyReading);
   const [recent, setRecent] = useViewState<FileAddress[]>(`${readingKey}.recent`, []);
   const [expanded, setExpanded] = useViewState<Record<string, boolean>>(`project.files.tree.${projectId}`, {});
@@ -259,7 +279,7 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
   const [lookup, setLookup] = useState<LocationLookup | null>(null);
   const locating = useLoadingDelay(lookup !== null);
   const [lookupResult, setLookupResult] = useState<LookupState | null>(null);
-  const [handledRequest, setHandledRequest] = useViewState<number | null>(`${readingKey}.request`, null);
+  const [handledRequest, setHandledRequest] = useViewState<number | null>(`${baseKey}.request`, null);
   const [jump, setJump] = useState<FileJump | null>(null);
   const startedRequest = useRef<number | undefined>(undefined);
   const treeRef = useRef<HTMLDivElement>(null);
@@ -271,12 +291,11 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
   const route = useMemo(() => current ? fileRoute(current) : new Map<string, string>(), [current?.rootId, current?.path]);
   const scrollKey = `${readingKey}.scroll.${selected}`;
   const selectedRoot = current && roots.find(root => root.id === current.rootId);
-  const initialRoot = roots.find(root => root.exists) ?? roots[0];
   const showReader = Boolean(reading.showReader && selectedRoot);
 
   const defaultExpanded = useMemo(() => {
     const defaults = new Set<string>();
-    const preferred = directoryForCwd(roots, cwd) ?? (initialRoot && { rootId: initialRoot.id, path: ROOT_PATH });
+    const preferred = cwdRoot?.rootId === rootId ? cwdRoot : { rootId, path: ROOT_PATH };
     for (const directory of [preferred, current && { rootId: current.rootId, path: current.path.slice(0, -1) }]) {
       if (!directory) continue;
       for (let depth = 0; depth <= directory.path.length; depth++) {
@@ -284,7 +303,7 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
       }
     }
     return defaults;
-  }, [roots, cwd, initialRoot, current]);
+  }, [rootId, cwdRoot, current]);
 
   function dismissLookup() {
     if (lookup?.sequence !== undefined) setHandledRequest(lookup.sequence);
@@ -303,6 +322,8 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
   }
 
   function openFile(location: FileLocation, explicitPosition: boolean) {
+    setChanges(false);
+    if (location.rootId !== rootId) choice.select(location.rootId);
     if (explicitPosition) expandTo(location);
     setRecent(old => [location, ...old.filter(item => fileKey(item) !== fileKey(location))].slice(0, 5));
     const content = previewRef.current?.querySelector<HTMLElement>(".project-files-content");
@@ -348,6 +369,7 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
     if (!entry) return;
     dismissLookup();
     setPathOpen(false);
+    choice.select(entry.location.rootId);
     expandTo(entry.location);
     nextFocus.current = "location";
     setJump(entry);
@@ -360,6 +382,15 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
     setLookup(value);
   }
 
+  // An outstanding path lookup belongs to the assignment that started it.
+  const previousReadingKey = useRef(readingKey);
+  useLayoutEffect(() => {
+    if (previousReadingKey.current === readingKey) return;
+    previousReadingKey.current = readingKey;
+    dismissLookup();
+    setJump(null);
+  }, [readingKey]);
+
   const requestSequence = request?.sequence;
   const requestText = request?.text;
   const requestCwd = request?.cwd;
@@ -367,6 +398,7 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
     if (requestSequence === undefined || requestText === undefined
       || handledRequest === requestSequence || startedRequest.current === requestSequence) return;
     startedRequest.current = requestSequence;
+    setChanges(false);
     setPathOpen(false);
     setPathInput(requestText);
     startLookup({ text: requestText, cwd: requestCwd === undefined ? cwd : requestCwd, sequence: requestSequence });
@@ -428,11 +460,32 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
 
   const tree: TreeContext = {
     projectId, selected, route, expanded, defaultExpanded,
+    mark: (id, path) => !reads && rootId === id ? git.marks.get(path.join("/")) : undefined,
     onToggle: (key, state) => setExpanded(old => ({ ...old, [key]: state })),
     onSelect: address => openFile({ ...address, line: 1, column: 1 }, false),
   };
 
   if (roots.length === 0) return <EmptyState title="此项目尚未登记工作目录" />;
+
+  function changeRoot(id: string) {
+    if (id === rootId && !waitingForRoot) return;
+    choice.select(id);
+    dismissLookup();
+    setReading(emptyReading);
+    setTreeHidden(false);
+    setJump(null);
+    // A root choice is local to this pane. Do not expand it in other sessions.
+    setExpanded(old => {
+      const next = { ...old };
+      delete next[fileKey({ rootId: id, path: ROOT_PATH })];
+      return next;
+    });
+  }
+
+  function refresh(tree: boolean) {
+    git.refresh();
+    if (tree) setRevision(n => n + 1);
+  }
 
   const recentFiles = selectedRoot ? [] : recent.flatMap(item => {
     const root = roots.find(candidate => candidate.id === item.rootId);
@@ -445,6 +498,27 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
     onClick={() => pathOpen ? closePath() : setPathOpen(true)}><Icon name="folderOpen" /><span>打开路径…</span></button>;
 
   return <div className="project-files-pane">
+    {!reads && (roots.length > 1 || waitingForRoot || git.status || git.error || choice.error) && <div className="git-toolbar">
+      {(roots.length > 1 || waitingForRoot) && <CustomSelect ariaLabel="工作目录" value={waitingForRoot ? "" : rootId}
+        placeholder="等待事项工作树" prefix={!waitingForRoot && rootId === choice.active ? <Icon name="git" /> : undefined}
+        onChange={changeRoot}
+        options={roots.map(item => ({ value: item.id, label: item.canonical_path, icon: item.id === choice.active ? "git" : "folder" }))}
+        renderLabel={path => <CompactPath path={path} />} />}
+      {choice.error && <button type="button" className="btn ghost small icon-button" aria-label="重试读取事项工作树"
+        title={choice.error} onClick={choice.retry}><Icon name="info" /></button>}
+      {!waitingForRoot && git.status && <div className="settings-seg" role="group" aria-label="文件视图">
+        <button type="button" className={!changes ? "on" : ""} aria-pressed={!changes} onClick={() => setChanges(false)}>目录</button>
+        <button type="button" className={changes ? "on" : ""} aria-pressed={changes} aria-label="变更"
+          title={git.status.branch || "分离 HEAD"} onClick={() => setChanges(true)}>
+          <Icon name="git" />变更 {git.status.changes.length}{git.status.truncated && "+"}
+        </button>
+      </div>}
+      {!waitingForRoot && (git.status || git.error) && <button type="button" className="btn ghost small icon-button" disabled={git.loading}
+        aria-label="刷新 Git 状态" title={git.error || "刷新 Git 状态和文件目录"} onClick={() => refresh(true)}>
+        <Icon name={git.error ? "info" : "refresh"} />
+      </button>}
+    </div>}
+    {waitingForRoot && <Notice tone="info">正在等待事项工作树登记到项目目录。</Notice>}
     {pathActions === undefined && pathAction}
     {pathActions && createPortal(pathAction, pathActions)}
     <div id={pathFormId} hidden={!pathOpen} className="project-files-lookup" onKeyDown={event => {
@@ -455,7 +529,7 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
     }}>
       <form className="project-files-location" onSubmit={event => {
         event.preventDefault();
-        if (pathInput.trim()) startLookup({ text: pathInput, cwd });
+        if (pathInput.trim()) startLookup({ text: pathInput, cwd: choice.active || rootId !== (cwdRoot?.rootId ?? initialRoot?.id) ? root.canonical_path : cwd });
       }}>
         <input ref={pathField} aria-label="项目文件位置" type="text" placeholder="粘贴文件路径，可带行号" value={pathInput}
           onChange={event => { dismissLookup(); setPathInput(event.target.value); }}
@@ -481,7 +555,9 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
       正在定位文件…
       <button type="button" className="btn small ghost" onClick={closePath}>取消</button>
     </div>}
-    <div className="project-files" data-reading={showReader} data-empty={!selectedRoot} data-tree-hidden={Boolean(treeHidden && selectedRoot)}>
+    {showingChanges && git.status && <GitChanges key={rootId} projectId={projectId} rootId={rootId} scopeKey={scopeKey}
+      status={git.status} visible={visible} loading={git.loading} refresh={refresh} />}
+    <div className="project-files" hidden={showingChanges || waitingForRoot} data-reading={showReader} data-empty={!selectedRoot} data-tree-hidden={Boolean(treeHidden && selectedRoot)}>
       <div className="project-files-tree" id={treeId} role="region" aria-label="文件目录"
         tabIndex={treeFocused ? -1 : 0} ref={treeRef} onKeyDown={navigateFileTree}
         onFocus={event => {
@@ -501,8 +577,8 @@ function ScopedProjectFilesPane({ reads, project, scopeKey, cwd, request, pathAc
             <Icon name="file" /><CompactPath path={label} />
           </button>)}
         </div>}
-        <ul aria-label="工作目录">
-          {roots.map(root => <DirectoryBranch key={root.id} rootId={root.id} parentPath={ROOT_PATH}
+        <ul aria-label="工作目录" key={revision}>
+          {treeRoots.map(root => <DirectoryBranch key={root.id} rootId={root.id} parentPath={ROOT_PATH}
             tree={tree} title={root.canonical_path} rootLabel={<CompactPath path={root.canonical_path} />}
             missing={!root.exists} />)}
         </ul>

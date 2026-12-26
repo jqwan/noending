@@ -86,9 +86,9 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const inPanel = (target: Element | null) => element.current?.contains(target) || heading?.contains(target);
   const focusFilePane = () => {
     const pane = element.current;
-    const preview = pane?.querySelector<HTMLElement>('.project-files[data-reading="true"] .project-files-preview');
+    const preview = pane?.querySelector<HTMLElement>('.project-files:not([hidden])[data-reading="true"] .project-files-preview');
     const target = preview?.querySelector<HTMLElement>(".project-files-content") ?? preview?.querySelector<HTMLElement>(".project-files-reader")
-      ?? pane?.querySelector<HTMLElement>(".project-files-tree") ?? (heading ?? pane)?.querySelector<HTMLElement>("[data-file-focus]");
+      ?? pane?.querySelector<HTMLElement>(".project-files:not([hidden]) > .project-files-tree") ?? (heading ?? pane)?.querySelector<HTMLElement>("[data-file-focus]");
     // 切回已滚动的目录时让焦点留在切换按钮，避免目录把首行滚回视口。
     if (target?.classList.contains("project-files-tree") && target.scrollTop && inPanel(origin.current)) {
       origin.current?.focus({ preventScroll: true });
@@ -226,7 +226,7 @@ function DetailSidePanel({ children, alternate, label = "详情栏" }: {
     {fileView && "placeholder" in files.context &&
       <div className="detail-panel-scroll" role="status">{files.context.placeholder}</div>}
     {mounted && <div className="detail-panel-file-view" hidden={!fileView}>
-      <ProjectFilesPane {...mounted} request={files?.request} pathActions={fileView ? pathActions : null} />
+      <ProjectFilesPane {...mounted} visible={!!fileView} request={files?.request} pathActions={fileView ? pathActions : null} />
     </div>}
     <BadgeContext.Provider value={badge}>
       <SectionKindContext.Provider value={panel.group}>

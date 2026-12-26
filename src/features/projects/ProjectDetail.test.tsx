@@ -3,6 +3,7 @@ import { viewState } from "../../hooks/useViewState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProjectDetail from "./ProjectDetail";
+import { cleanupItemWorktree, listItemWorktrees } from "./itemWorktrees";
 import { clearProjectDetailCache } from "./projectDetailCache";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import { api } from "../../api";
@@ -40,6 +41,11 @@ vi.mock("../../api", () => ({
   },
 }));
 
+vi.mock("./itemWorktrees", () => ({
+  listItemWorktrees: vi.fn(),
+  cleanupItemWorktree: vi.fn(),
+}));
+
 const navigate = vi.fn();
 
 it("keeps project skills visible on return and after a failed fresh read", async () => {
@@ -61,6 +67,8 @@ it("keeps project skills visible on return and after a failed fresh read", async
 });
 
 beforeEach(() => {
+  vi.mocked(listItemWorktrees).mockReset().mockResolvedValue([]);
+  vi.mocked(cleanupItemWorktree).mockReset().mockResolvedValue(undefined);
   localStorage.clear();
   viewState.clear();
   clearReadResources();
@@ -171,6 +179,29 @@ function agentProject(): ProjectDetailData & { agent: NonNullable<ProjectDetailD
 }
 
 describe("ProjectDetail", () => {
+  it("marks item worktrees and offers cleanup only for inactive ones", async () => {
+    vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+    vi.mocked(listItemWorktrees).mockResolvedValue([
+      { root_id: "wp-main", path: "/z/main/worktree", branch: "noending/active",
+        base_commit: "abc", item_id: "i1", session_id: "s1", active: true, reason: null },
+      { root_id: "wp-linked", path: "/a/linked/worktree", branch: "noending/old",
+        base_commit: "abc", item_id: "i2", session_id: null, active: false, reason: "分支尚未合并" },
+    ]);
+    render(<ProjectDetail projectId="p1" navigate={navigate} />);
+
+    const paths = within(await screen.findByRole("region", { name: "工作目录" }));
+    expect(await paths.findAllByText("临时工作树")).toHaveLength(2);
+    expect(paths.getByText("执行中")).toBeTruthy();
+    expect(paths.getByText("待清理")).toBeTruthy();
+    expect(paths.getByText("分支尚未合并")).toBeTruthy();
+    fireEvent.click(paths.getByRole("button", { name: "清理临时工作树" }));
+    const dialog = within(screen.getByRole("dialog", { name: "清理临时工作树？" }));
+    expect(dialog.getByText("/a/linked/worktree")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "清理" }));
+    await waitFor(() => expect(cleanupItemWorktree).toHaveBeenCalledWith("p1", "wp-linked"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "清理临时工作树？" })).toBeNull());
+  });
+
   it("checks deferred paths on project entry and all project paths on explicit refresh", async () => {
     const detail = mockDetail();
     vi.mocked(api.getProjectDetail).mockResolvedValue(detail);

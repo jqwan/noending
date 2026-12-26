@@ -4,7 +4,7 @@ use crate::{
     error::Result,
     schedules,
     storage::{mailbox::REMINDABLE, now, Db},
-    workspace::dispatch,
+    workspace::{dispatch, item_worktrees},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -32,7 +32,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn value(&self) -> Value {
+    fn value(&self, c: &Connection) -> Result<Value> {
         let mut result = json!({"items":self.items,"more":self.more});
         // Classify on output only. Changing guidance must not change receipt digests.
         let mut hints = Vec::new();
@@ -54,8 +54,26 @@ impl Batch {
                 "mail" | "reply" if letter.reply_required => super::REPLY_HINT,
                 _ => continue,
             };
-            if !hints.contains(&hint) {
-                hints.push(hint);
+            if !hints.iter().any(|s| s == hint) {
+                hints.push(hint.to_owned());
+            }
+            // Answers reference a help letter too, but the worktree belongs to
+            // the original order. Resolve it afresh even on receipt replay.
+            let original = match kind {
+                "assignment" => Some(&letter.id),
+                "supplement" | "answer" => letter.fields.supplement_to.as_ref(),
+                _ => None,
+            };
+            let Some(original) = original else { continue };
+            if let Some(tree) = item_worktrees::info(c, original)? {
+                let hint = match tree["path"].as_str().filter(|p| !p.is_empty()) {
+                    Some(path) => format!("原信 {original} 的隔离工作树为「{path}」。仅在该目录修改、测试和提交，不得回退到主目录。"),
+                    None => format!("原信 {original} 的隔离工作树不可用。停止操作并向负责人求助，勿改用主目录。"),
+                };
+                if !hints.contains(&hint) {
+                    hints.push(hint);
+                }
+                item["worktree"] = tree;
             }
         }
         if !hints.is_empty() {
@@ -64,7 +82,7 @@ impl Batch {
         if let Some(ms) = self.retry_after_ms {
             result["retry_after_ms"] = json!(ms);
         }
-        result
+        Ok(result)
     }
 
     fn digest(&self) -> Result<Vec<u8>> {
@@ -135,7 +153,7 @@ pub(crate) fn receipt(c: &Connection, session: &str, id: &str) -> CliResult<Opti
             ));
         }
     }
-    Ok(Some(page.value()))
+    Ok(Some(page.value(c)?))
 }
 
 fn binding(c: &Connection, session: &str) -> Result<bool> {
@@ -169,9 +187,10 @@ pub(crate) fn batch(db: &Db, session: &str, id: &str) -> CliResult<Value> {
         return Ok(old);
     }
     let result = collect(&tx, session, chrono::Utc::now().timestamp())?;
+    let value = result.value(&tx)?;
     result.save(&tx, session, id)?;
     tx.commit()?;
-    Ok(result.value())
+    Ok(value)
 }
 
 #[derive(serde::Serialize)]
@@ -328,7 +347,7 @@ mod tests {
         db.mailbox_reply_local("x", &original.id, "done").unwrap();
         assert!(db.mailbox_unread_ids("x").unwrap().is_empty());
         assert_eq!(
-            db.tx(|c| collect(c, "x", 120)).unwrap().value()["items"],
+            db.tx(|c| collect(c, "x", 120)?.value(c)).unwrap()["items"],
             json!([])
         );
         let saved = db.mailbox_read("x", &original.id).unwrap();
@@ -341,7 +360,7 @@ mod tests {
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
         let d = dispatch::next(&db).unwrap().unwrap();
-        let receive = |id: &str| db.tx(|c| collect(c, id, 120)).unwrap().value();
+        let receive = |id: &str| db.tx(|c| collect(c, id, 120)?.value(c)).unwrap();
         assert_eq!(receive("x")["items"], json!([]));
         dispatch::claim(&db, &d, false).unwrap();
         let mail = db
@@ -358,6 +377,8 @@ mod tests {
         assert_eq!(a.len(), 4, "{page}");
         assert_eq!(a[0]["id"], d.message_id);
         let hint = page["hint"].as_str().unwrap();
+        assert!(!hint.contains("工作树"));
+        assert!(a.iter().all(|item| item.get("worktree").is_none()));
         for key in [
             "reply_required=true",
             "mailbox_reply",
@@ -399,13 +420,173 @@ mod tests {
             )
             .unwrap());
     }
+
+    // Use a real, disposable checkout so acceptance runs the same Git
+    // ownership checks as production, including when the lead returns work.
+    fn isolated_repo(db: &Db) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let repo =
+            crate::platform::paths::normalize_external_path(&root.path().canonicalize().unwrap())
+                .join("项目 甲");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["commit", "--allow-empty", "-m", "base"],
+        ] {
+            let mut git = std::process::Command::new("git");
+            for (key, _) in std::env::vars_os() {
+                if key
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("GIT_")
+                {
+                    git.env_remove(key);
+                }
+            }
+            let output = git
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        crate::storage::workspace::insert_workspace_path_conn(
+            &db.write(),
+            repo.to_str().unwrap(),
+            "p",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn isolated_order_and_follow_ups_resolve_the_current_worktree_on_replay() {
+        use crate::{mailbox::Feedback, storage::new_id, workspace::task_space};
+        let (_dir, db, mut args) = fixture();
+        let _repo = isolated_repo(&db);
+        let registry = crate::terminal::TerminalRegistry::new(None);
+        args["isolated"] = true.into();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        assert!(item_worktrees::tick(&db, &registry).unwrap());
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        db.mailbox_send("x", Some("s"), "普通信").unwrap();
+        let page = batch(&db, "x", "order").unwrap();
+        let order = &page["items"][0];
+        assert_eq!(order["type"], "assignment");
+        assert_eq!(order["body"], args["instruction"]);
+        let tree = &order["worktree"];
+        assert_eq!(tree["item_id"], "i");
+        let path = tree["path"].as_str().unwrap();
+        let (base, branch) =
+            crate::workspace::worktree_git::inspect(std::path::Path::new(path)).unwrap();
+        assert_eq!(tree["branch"], branch);
+        assert_eq!(tree["base_commit"], base);
+        assert_eq!(tree["root_id"], crate::workspace::path_identity(path));
+        assert!(page["items"][1].get("worktree").is_none());
+        let hint = page["hint"].as_str().unwrap();
+        assert!(hint.contains(path) && hint.contains("仅在该目录修改、测试和提交"));
+
+        let question = db
+            .report_for_test("x", &d.message_id, "范围？", Feedback::Blocked)
+            .unwrap();
+        for append in [
+            json!({"task_id":"t","dispatch_id":d.id,"instruction":"追加"}),
+            json!({"reply_to":question.id,"instruction":"答复"}),
+        ] {
+            task_space::write(&db, Some("s"), "task_append", &append, &new_id()).unwrap();
+        }
+        let follow = batch(&db, "x", "follow").unwrap();
+        assert_eq!(follow["items"][0]["type"], "supplement");
+        assert_eq!(follow["items"][1]["type"], "answer");
+        for item in follow["items"].as_array().unwrap() {
+            assert_eq!(item["worktree"], order["worktree"]);
+        }
+        assert_eq!(follow["hint"].as_str().unwrap().matches(path).count(), 1);
+
+        // Replaying the same receipt must not expose an unavailable directory.
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='pending' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
+        for id in ["order", "follow"] {
+            let replay = batch(&db, "x", id).unwrap();
+            assert!(replay["items"][0]["worktree"]["path"].is_null());
+            assert!(!replay["hint"].as_str().unwrap().contains(path));
+            assert!(replay["hint"].as_str().unwrap().contains("勿改用主目录"));
+        }
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='ready' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(batch(&db, "x", "order").unwrap(), page);
+        assert_eq!(batch(&db, "x", "follow").unwrap(), follow);
+
+        let submission = db
+            .report_for_test("x", &d.message_id, "完成", Feedback::Review)
+            .unwrap();
+        let review = json!({"task_id":"t","item_id":"i","reply_id":submission.id,"approved":false,"text":"补测"});
+        task_space::write(&db, Some("s"), "task_review", &review, &new_id()).unwrap();
+        assert!(item_worktrees::tick(&db, &registry).unwrap());
+        let next = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &next, false).unwrap();
+        let returned = batch(&db, "x", "rework").unwrap();
+        let rework = &returned["items"][0];
+        assert_ne!(next.message_id, d.message_id);
+        assert_eq!(rework["id"], next.message_id);
+        assert_eq!(rework["body"], "补测");
+        assert_eq!(&rework["worktree"], tree);
+        assert!(returned["hint"].as_str().unwrap().contains(path));
+        for session in [None, Some("s"), Some("x")] {
+            let detail =
+                task_space::read(&db, session, "task_get", &json!({"task_id":"t"})).unwrap();
+            assert_eq!(detail["items"][0]["worktree"], rework["worktree"]);
+            assert!(detail["items"][1].get("worktree").is_none());
+            assert!(detail["dispatches"][0].get("worktree").is_none());
+            assert_eq!(detail["dispatches"][1]["worktree"], rework["worktree"]);
+            if session.is_some() {
+                assert!(!detail.to_string().contains(&next.message_id));
+            }
+        }
+        let other = task_space::read(&db, Some("y"), "task_get", &json!({"task_id":"t"})).unwrap();
+        assert_eq!(other["items"][0]["worktree"]["branch"], branch);
+        assert!(other["items"][0]["worktree"]["root_id"].is_null());
+        assert!(other["dispatches"][1]["worktree"]["path"].is_null());
+        assert!(!task_space::shared_conn(&db.read(), "t")
+            .unwrap()
+            .to_string()
+            .contains("worktree"));
+    }
+
     #[test]
     fn late_binding_reports_more_without_guessing_a_recipient() {
         let (_dir, db, args) = fixture();
         db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
             .unwrap();
         db.write().execute_batch("UPDATE dispatches SET selection='{}',target_session_id='', delivery='sending',attempted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 seconds')").unwrap();
-        let poll = |session: &str| db.tx(|c| collect(c, session, 120)).unwrap().value();
+        let poll = |session: &str| db.tx(|c| collect(c, session, 120)?.value(c)).unwrap();
         assert_eq!(
             poll("x"),
             json!({"items":[],"more":true,"retry_after_ms":1500})

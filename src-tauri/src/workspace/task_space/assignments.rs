@@ -48,6 +48,12 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
     if entry.get("exclude_session_ids").is_some() {
         return Err(other("invalid_arguments: 派工不接受自定义排除名单"));
     }
+    if entry
+        .get("isolated")
+        .is_some_and(|v| !v.is_boolean() && !v.is_null())
+    {
+        return Err(other("invalid_arguments: isolated 必须为布尔值"));
+    }
     if session == project
         || (session && (!entry["tool"].is_null() || !entry["independent_review"].is_null()))
         || (!entry["tool"].is_null() && !entry["tool"].is_string())
@@ -84,7 +90,7 @@ fn queue(c: &Connection, task: &str, lead: &str, version: i64, entry: &Value) ->
         "dispatch_create",
         &json!({"task_id":task,"version":version,"workspace_id":workspace,
         "item_id":item,"revision":revision,"target_session_id":entry["session_id"],"project_id":entry["project_id"],"tool":entry["tool"],
-        "independent_review":entry["independent_review"],"instruction":instruction}),
+        "independent_review":entry["independent_review"],"isolated":entry["isolated"],"instruction":instruction}),
     )
 }
 

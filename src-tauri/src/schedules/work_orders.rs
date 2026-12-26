@@ -40,6 +40,10 @@ fn pass(
     if !crate::background::ready(app) {
         return Ok(());
     }
+    if crate::workspace::item_worktrees::tick(db, &app.state::<TerminalRegistry>())? {
+        let _ = app.emit("tasks-changed", ());
+        let _ = app.emit("cli-data-changed", ());
+    }
     let planned = dispatch::automatic::plan(app, db)?;
     // Snapshot pending IDs first. Once removed, a restored PTY is already bound.
     let restoring = crate::background::recovery::pending_sessions(app)?;

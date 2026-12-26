@@ -99,6 +99,27 @@ struct FileScope {
     excluded_directories: HashSet<(u64, u64)>,
 }
 
+/// Git operates recursively. A root with protected subtrees cannot safely
+/// expose a repository-wide status, diff or mutation.
+pub(crate) fn git_root(
+    db: &Db,
+    home: &NoEndingHome,
+    project_id: &str,
+    root_id: &str,
+) -> Result<PathBuf> {
+    let scope = FileScope::open(db, home, project_id, root_id)?;
+    if scope
+        .excluded_paths
+        .iter()
+        .any(|p| within(Path::new(p), &scope.root_path.to_string_lossy()))
+    {
+        return Err(other(
+            "工作目录包含受保护的子目录或其他项目，不能执行 Git 操作",
+        ));
+    }
+    Ok(scope.root_path)
+}
+
 impl FileScope {
     fn open(db: &Db, home: &NoEndingHome, project_id: &str, root_id: &str) -> Result<Self> {
         let rows = db.list_workspace_paths()?;
@@ -148,7 +169,8 @@ impl FileScope {
             .map(|other| other.to_string_lossy().into_owned())
             .collect();
         let archives = base.join("agents");
-        let own = crate::storage::agent_profiles::path_for_project(&db.read(), project_id)?
+        let archive_id = crate::storage::agent_profiles::path_for_project(&db.read(), project_id)?;
+        let own = archive_id
             .and_then(|id| {
                 rows.iter()
                     .find(|r| r.id == id && r.project_id == project_id)
@@ -160,7 +182,14 @@ impl FileScope {
                 };
                 path.parent()
                     .is_some_and(|parent| key(parent) == key(&archives))
-                    && within(&root_path, &path.to_string_lossy())
+                    && (within(&root_path, &path.to_string_lossy())
+                        || (root_path.parent()
+                            == Some(archives.join(".noending-worktrees").as_path())
+                            && super::item_worktrees::managed(&db.read(), &row.id)
+                                .unwrap_or(false)
+                            && root_path
+                                .canonicalize()
+                                .is_ok_and(|dir| super::archive_git::linked(&path, &dir))))
             });
         // Desktop file browsing never inherits a terminal grant. An agent's
         // own registered archive is the sole exception inside the vault.

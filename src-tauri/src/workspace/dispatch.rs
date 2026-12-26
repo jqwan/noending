@@ -219,7 +219,7 @@ fn target(
     explicit_target(c, to)
 }
 
-// One eligibility check for the picker, peer inventory, permission card and
+// One eligibility check for the picker, peer inventory, MCP permissions and
 // actual delivery. Do not query the session and plugin tables per candidate.
 pub(super) enum TargetScope<'a> {
     Explicit(&'a str),
@@ -251,6 +251,7 @@ pub(super) fn visit_targets(
         LEFT JOIN projects p ON p.id=w.project_id LEFT JOIN project_agents a ON a.project_id=p.id
         WHERE s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
         AND (s.workspace_path_id IS NULL OR (p.id!='noending-system' AND p.visibility='normal'))
+        AND NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id)
         AND s.agent_tool IN ('codex','pi','claude_code','antigravity') AND {filter} ORDER BY s.id"
     ))?;
     let mut rows = match scope {
@@ -478,6 +479,14 @@ pub(crate) fn change(tx: &Connection, session: &str, name: &str, args: &Value) -
     tx.execute("INSERT INTO dispatches(id,task_id,item_id,round,sender_session_id,target_session_id,project_id,message_id,created_at,updated_at,workspace_id,tool,native_id,path_id,selection)
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12,?13,?14)",
  params![id,task,item,round,session,to,project,mid,at,workspace,tool,native,path,selection])?;
+    super::item_worktrees::reserve(
+        tx,
+        item,
+        &mid,
+        &project,
+        session,
+        args["isolated"].as_bool(),
+    )?;
     Ok(
         json!({"automatic":auto.is_some(),"dispatch_id":id,"item_id":item,"message_id":mid,"round":round,"target_session_id":to,"delivery":"queued","feedback":"none","active":true}),
     )
@@ -534,6 +543,7 @@ pub(crate) fn pending(db: &Db) -> Result<Vec<Delivery>> {
     let mut st=c.prepare("SELECT d.id,d.target_session_id,d.message_id,d.native_id,d.tool,d.resumed,d.selection IS NOT NULL
  FROM dispatches d
  WHERE d.active=1 AND d.target_session_id!='' AND d.target_session_id NOT LIKE 'peer:%'
+ AND NOT EXISTS (SELECT 1 FROM item_worktrees wt WHERE wt.message_id=d.message_id AND wt.state!='ready')
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND d.delivery='queued' AND d.attempted_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM dispatches x WHERE x.active=1 AND x.target_session_id=d.target_session_id
@@ -560,6 +570,7 @@ pub(crate) fn next(db: &Db) -> Result<Option<Delivery>> {
 }
 
 fn verify(c: &Connection, d: &Delivery, sending: bool) -> Result<()> {
+    super::item_worktrees::check(c, &d.message_id)?;
     if d.instruction != prompt() {
         return Err(other("invalid_state: 工作指令已变化"));
     }
@@ -729,6 +740,7 @@ pub(crate) fn finish(db: &Db, id: &str, state: &str, proof: &str) -> Result<()> 
 }
 
 pub(crate) fn recover(db: &Db) -> Result<()> {
+    db.write().execute("UPDATE item_worktrees SET state='retained',reason='上次清理中断，请核实工作树' WHERE state='removing'",[])?;
     db.tx(|c|transitions(c,"UPDATE dispatches SET delivery='uncertain',reason='上次写入中断',updated_at=? WHERE delivery='sending' RETURNING id",[now()]))?;
     Ok(())
 }
@@ -848,6 +860,9 @@ pub(super) fn valid_instruction(
     let Some((task, item, sender, workspace, dest, automatic)) = round else {
         return Ok(false);
     };
+    if super::item_worktrees::check(c, message).is_err() {
+        return Ok(false);
+    }
     if automatic && automatic::check_bound_session(c, task.as_deref(), &dest.0, session).is_err() {
         return Ok(false);
     }

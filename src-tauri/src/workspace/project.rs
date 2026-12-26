@@ -542,7 +542,7 @@ fn cleanable_missing_paths(db: &Db, project_id: &str) -> Result<Vec<(String, Str
         let mut statement = conn.prepare(
             "SELECT id,canonical_path FROM workspace_paths WHERE project_id=?1 AND exists_on_disk=0
              AND NOT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=workspace_paths.id)
-             AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=workspace_paths.id) ORDER BY id",
+             AND NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=workspace_paths.id OR repo_id=workspace_paths.id) AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=workspace_paths.id) ORDER BY id",
         )?;
         let rows = statement.query_map([project_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -574,7 +574,7 @@ pub fn clean_missing_project_paths(db: &Db, project_id: &str) -> Result<usize> {
                 "DELETE FROM workspace_paths WHERE id=?1 AND project_id=?2
                  AND canonical_path=?3 AND exists_on_disk=0
                  AND NOT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=?1)
-                 AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=?1)",
+                 AND NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=?1 OR repo_id=?1) AND NOT EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=?1)",
                 rusqlite::params![id, project_id, path],
             )?;
         }
@@ -776,6 +776,8 @@ pub fn delete_projects_permanently(
         }
         for id in &plan.ids {
             revoke_project_queue(tx, id)?;
+            // Never remove checkouts as a side effect of deleting a project.
+            tx.execute("DELETE FROM item_worktrees WHERE project_id=?1", [id])?;
             tx.execute("DELETE FROM project_agents WHERE project_id=?1", [id])?;
             tx.execute("DELETE FROM workspace_paths WHERE project_id=?1", [id])?;
             tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
@@ -1233,6 +1235,10 @@ pub fn merge_projects_conn(conn: &Connection, a: &str, b: &str) -> Result<MergeO
         pick_canonical(&left, &right)
     };
     revoke_project_queue(conn, &loser.id)?;
+    conn.execute(
+        "UPDATE item_worktrees SET project_id=? WHERE project_id=?",
+        rusqlite::params![survivor.id, loser.id],
+    )?;
     let mut moved = Vec::new();
     for path in list_workspace_paths_for_project_conn(conn, &loser.id)? {
         reassign_workspace_path_project_conn(conn, &path.id, &survivor.id)?;

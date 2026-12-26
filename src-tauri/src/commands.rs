@@ -13,6 +13,7 @@ use crate::error::{other, Result};
 use crate::storage::Db;
 
 pub mod agent;
+pub mod git;
 pub mod ingestion;
 pub mod packages;
 pub mod project;

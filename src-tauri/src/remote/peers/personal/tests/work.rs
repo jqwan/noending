@@ -36,6 +36,10 @@ impl Site {
         self.work_with(other, true);
     }
     fn work_with(&self, other: &Self, exclusions: bool) {
+        self.work_features(other, exclusions, true);
+    }
+    fn work_features(&self, other: &Self, exclusions: bool, isolation: bool) {
+        let isolation = if isolation { "isolation1." } else { "" };
         let revision: String = self
             .db
             .read()
@@ -54,7 +58,7 @@ impl Site {
             Some(&self.device.id),
             None,
             Some((
-                &format!("w1:auto.subject.append.progress1.answer1.agent1.{revision}:"),
+                &format!("w1:auto.subject.append.progress1.answer1.agent1.{isolation}{revision}:"),
                 vec![],
                 exclusions,
                 &linked_tasks::stop_checks(&self.db, &self.device.id).unwrap(),
@@ -1072,4 +1076,497 @@ fn constrained_orders_fail_closed_on_peer_downgrade_or_conflicting_receipts() {
     b.work(&a);
     a.work(&b);
     assert_eq!(state(&receipt).0, "uncertain");
+}
+
+#[test]
+fn isolated_peer_targets_require_negotiation_and_one_matching_local_repository() {
+    let owner = Site::new("owner");
+    let worker = Site::new("worker");
+    let local = owner.project("git@example.org:me/isolated.git");
+    let remote_id = worker.project("https://example.org/me/isolated");
+    owner.work_features(&worker, true, false);
+    worker.work(&owner);
+    owner.work_features(&worker, true, false);
+    let remote = linked_tasks::projects(&owner.db.read()).unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session = format!("{}:{}", remote.rsplit_once(':').unwrap().0, worker.session);
+    assert!(
+        linked_tasks::isolation_source(&owner.db.read(), &remote).is_err(),
+        "an old peer must not silently receive nonisolated work"
+    );
+    let task = owner.change(
+        "task_create",
+        json!({"title":"legacy refusal","items":[{"title":"isolate"}]}),
+    );
+    let refused = owner.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][0]["id"],"session_id":session,"instruction":"check","isolated":true
+    }]}));
+    assert!(
+        refused["assignments"][0]["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("升级")),
+        "{refused}"
+    );
+    assert!(dispatch::pending(&owner.db).unwrap().is_empty());
+    owner.work(&worker);
+    assert_eq!(
+        linked_tasks::isolation_source(&owner.db.read(), &remote).unwrap(),
+        local
+    );
+    assert_eq!(
+        linked_tasks::isolation_source(&owner.db.read(), &session).unwrap(),
+        local
+    );
+    let other = Site::new("unrelated");
+    other.project("https://example.org/other/repository");
+    other.work(&worker);
+    worker.work(&other);
+    other.work(&worker);
+    let unrelated = linked_tasks::projects(&other.db.read()).unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(linked_tasks::isolation_source(&other.db.read(), &unrelated).is_err());
+    owner
+        .db
+        .write()
+        .execute(
+            "UPDATE workspace_paths SET canonical_path='/private-first'",
+            [],
+        )
+        .unwrap();
+    owner.project("ssh://git@example.org/me/isolated.git");
+    assert!(
+        linked_tasks::isolation_source(&owner.db.read(), &remote).is_err(),
+        "ambiguous local repositories must not be guessed"
+    );
+    owner
+        .db
+        .write()
+        .execute("UPDATE task_peer_cache SET seen=0", [])
+        .unwrap();
+    assert!(linked_tasks::isolation_source(&owner.db.read(), &remote).is_err());
+    assert!(remote.ends_with(&remote_id));
+}
+
+// Real Git repositories and independent databases exercise the actual linked
+// order boundary; no installed workspace or native CLI history is involved.
+fn isolated_git(repo: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.join("no-global-gitconfig"))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn register_repository(site: &Site, path: &std::path::Path) -> String {
+    let project = site.project("https://example.org/me/worktree-fixture");
+    let path = crate::platform::paths::normalize_external_path(&path.canonicalize().unwrap());
+    let path = path.to_str().unwrap();
+    let root = crate::workspace::path_identity(path);
+    site.db.tx(|c| {
+        c.execute("UPDATE git_identities SET common_dir=?2 WHERE id=?1", params![project, format!("{path}/.git")])?;
+        c.execute("INSERT INTO workspace_paths(id,canonical_path,project_id,git_state,git_kind) VALUES(?1,?2,?3,'ok','main')", params![root,path,project])?;
+        c.execute("UPDATE sessions SET workspace_path_id=?1,cwd=?2 WHERE id=?3", params![root,path,site.session])?;
+        c.execute("DELETE FROM workspace_paths WHERE id=?1", [&project])?;
+        Ok(())
+    }).unwrap();
+    project
+}
+
+fn repository_pair(owner: &Site, worker: &Site) -> (String, String, String) {
+    let repo = owner._dir.path().join("项目 repo");
+    std::fs::create_dir(&repo).unwrap();
+    isolated_git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+    isolated_git(&repo, &["add", "tracked.txt"]);
+    isolated_git(&repo, &["commit", "-m", "base"]);
+    let base = isolated_git(&repo, &["rev-parse", "HEAD"]);
+    let checkout = worker._dir.path().join("执行 repo");
+    isolated_git(
+        worker._dir.path(),
+        &[
+            "clone",
+            "--no-local",
+            repo.to_str().unwrap(),
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let a = register_repository(owner, &repo);
+    let b = register_repository(worker, &checkout);
+    owner.work(worker);
+    worker.work(owner);
+    owner.work(worker);
+    (a, b, base)
+}
+
+#[test]
+fn isolated_peer_order_preserves_wire_and_retains_rework_until_the_final_verdict() {
+    let owner = Site::new("owner");
+    let worker = Site::new("worker");
+    let (local, _, base) = repository_pair(&owner, &worker);
+    let remote = linked_tasks::projects(&owner.db.read()).unwrap()[0]["id"].clone();
+    let task = owner.change(
+        "task_create",
+        json!({"title":"isolated", "project_ids":[local,remote],"items":[{"title":"implement"},{"title":"downgrade"}]}),
+    );
+    let target = format!(
+        "{}:{}",
+        remote.as_str().unwrap().rsplit_once(':').unwrap().0,
+        worker.session
+    );
+    let batch = owner.change("task_assign", json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][0]["id"],"session_id":target,"instruction":"implement","isolated":true
+    }]}));
+    let order = &batch["assignments"][0];
+    assert!(order["dispatch_id"].is_string(), "{batch}");
+    let mid = order["message_id"].as_str().unwrap();
+    worker.work(&owner);
+    worker.work(&owner);
+    assert!(
+        dispatch::next(&worker.db).unwrap().is_none(),
+        "pending checkout must not expose the instruction"
+    );
+    let wire = worker
+        .db
+        .read()
+        .query_row(
+            "SELECT json_extract(headers,'$.worktree') FROM mailbox_messages WHERE id=?1",
+            [mid],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap();
+    let wire: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(wire["base_commit"], base);
+    assert_eq!(wire["item_id"], task["items"][0]["id"]);
+    assert!(wire["branch"].as_str().unwrap().starts_with("noending/"));
+    assert!(wire.get("path").is_none());
+    assert_eq!(
+        worker
+            .db
+            .read()
+            .query_row(
+                "SELECT count(*) FROM item_worktrees WHERE message_id=?1",
+                [mid],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    let link: String = owner
+        .db
+        .read()
+        .query_row("SELECT link FROM task_peer_cache", [], |r| r.get(0))
+        .unwrap();
+    let packet = serde_json::to_value(
+        linked_tasks::export(
+            &owner.db,
+            &link,
+            "auto.subject.append.progress1.answer1.agent1.isolation1.",
+            true,
+            "",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!packet
+        .to_string()
+        .contains(owner._dir.path().to_str().unwrap()));
+    assert!(!packet
+        .to_string()
+        .contains(worker._dir.path().to_str().unwrap()));
+    let incoming_link: String = worker
+        .db
+        .read()
+        .query_row("SELECT link FROM task_peer_cache", [], |r| r.get(0))
+        .unwrap();
+    linked_tasks::accept(
+        &worker.db,
+        &worker.device.id,
+        &incoming_link,
+        "owner",
+        serde_json::from_value(packet).unwrap(),
+    )
+    .unwrap();
+    let registry = crate::terminal::TerminalRegistry::new(None);
+    crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+    let info = crate::workspace::item_worktrees::info(&worker.db.read(), mid)
+        .unwrap()
+        .unwrap();
+    let path = std::path::PathBuf::from(info["path"].as_str().expect("prepared path"));
+    assert!(path.join("tracked.txt").is_file());
+    let deliver = |mid: &str| {
+        let d = dispatch::next(&worker.db).unwrap().unwrap();
+        assert_eq!(d.message_id, mid);
+        dispatch::claim(&worker.db, &d, false).unwrap();
+        dispatch::finish(&worker.db, &d.id, "delivered", "fixture").unwrap();
+        assert_eq!(worker.receive_work()["id"], mid);
+    };
+    deliver(mid);
+    owner.work(&worker);
+    std::fs::write(path.join("tracked.txt"), "work in progress\n").unwrap();
+    worker.report(mid, "first submission", "submit").unwrap();
+    owner.work(&worker);
+    let reply = owner.receive_work();
+    let rejected = owner.change("task_review", json!({
+        "task_id":task["id"],"item_id":task["items"][0]["id"],"reply_id":reply["id"],"approved":false,"text":"finish it"
+    }));
+    let rework = rejected["assignment"]["message_id"]
+        .as_str()
+        .expect("rework message");
+    worker.work(&owner);
+    crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+    assert_eq!(
+        crate::workspace::item_worktrees::info(&worker.db.read(), rework)
+            .unwrap()
+            .unwrap()["root_id"],
+        info["root_id"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("tracked.txt")).unwrap(),
+        "work in progress\n"
+    );
+    assert_eq!(
+        worker
+            .db
+            .read()
+            .query_row(
+                "SELECT finished FROM item_worktrees WHERE message_id=?1",
+                [rework],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        false
+    );
+    deliver(rework);
+    worker.report(rework, "completed", "submit").unwrap();
+    owner.work(&worker);
+    let reply = owner.receive_work();
+    owner.change("task_review", json!({
+        "task_id":task["id"],"item_id":task["items"][0]["id"],"reply_id":reply["id"],"approved":true
+    }));
+    assert!(
+        !worker
+            .db
+            .read()
+            .query_row(
+                "SELECT finished FROM item_worktrees WHERE message_id=?1",
+                [rework],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        "unsynced verdict must not authorize cleanup"
+    );
+    worker.work(&owner);
+    assert!(worker
+        .db
+        .read()
+        .query_row(
+            "SELECT finished FROM item_worktrees WHERE message_id=?1",
+            [rework],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    assert!(linked_tasks::stop_checks(&worker.db, &worker.device.id)
+        .unwrap()
+        .is_empty());
+    assert!(path.is_dir());
+    isolated_git(&path, &["add", "tracked.txt"]);
+    isolated_git(&path, &["commit", "-m", "finished work"]);
+    let repo = worker._dir.path().join("执行 repo");
+    isolated_git(
+        &repo,
+        &["merge", "--ff-only", info["branch"].as_str().unwrap()],
+    );
+    crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+    assert!(
+        !path.exists(),
+        "only confirmed, merged, clean work may be removed"
+    );
+    let downgraded = owner.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][1]["id"],"session_id":target,"instruction":"check","isolated":true
+    }]}));
+    let downgraded_mid = downgraded["assignments"][0]["message_id"]
+        .as_str()
+        .expect("isolated order before downgrade");
+    let old = serde_json::to_value(
+        linked_tasks::export(
+            &owner.db,
+            &link,
+            "auto.subject.append.progress1.answer1.agent1.",
+            true,
+            "",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        old["snapshot"]["orders"].as_array().unwrap().is_empty(),
+        "downgrade must not strip worktree and send ordinary work"
+    );
+    assert!(old.get("worktree_closed").is_none());
+    assert_eq!(
+        owner
+            .db
+            .read()
+            .query_row(
+                "SELECT proof FROM dispatches WHERE message_id=?1",
+                [downgraded_mid],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "peer_conflict"
+    );
+}
+
+#[test]
+fn isolated_peer_cancel_confirmation_survives_an_earlier_stop_without_a_final_verdict() {
+    for delivered in [false, true] {
+        let owner = Site::new("owner");
+        let worker = Site::new("worker");
+        let (local, _, _) = repository_pair(&owner, &worker);
+        let remote = linked_tasks::projects(&owner.db.read()).unwrap()[0]["id"].clone();
+        let task = owner.change(
+            "task_create",
+            json!({"title":"cancel", "project_ids":[local,remote],"items":[{"title":"implement"}]}),
+        );
+        let batch = owner.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][0]["id"],"project_id":remote,"instruction":"implement","isolated":true
+    }]}));
+        let order = &batch["assignments"][0];
+        let mid = order["message_id"]
+            .as_str()
+            .expect("isolated automatic order");
+        worker.work(&owner);
+        let registry = crate::terminal::TerminalRegistry::new(None);
+        crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+        let info = crate::workspace::item_worktrees::info(&worker.db.read(), mid)
+            .unwrap()
+            .unwrap();
+        let path = std::path::PathBuf::from(info["path"].as_str().expect("prepared checkout"));
+        assert!(path.is_dir());
+        if delivered {
+            dispatch::automatic::test_bind(&worker.db, mid, &worker.session).unwrap();
+            let delivery = dispatch::next(&worker.db).unwrap().unwrap();
+            dispatch::claim(&worker.db, &delivery, false).unwrap();
+            dispatch::finish(&worker.db, &delivery.id, "delivered", "fixture").unwrap();
+            assert_eq!(worker.receive_work()["id"], mid);
+            owner.work(&worker);
+        }
+        owner.change("task_stop",json!({"task_id":task["id"],"dispatch_id":order["dispatch_id"],"verified_stop":"confirmed no worker was started"}));
+        worker.work(&owner);
+        assert_eq!(
+            worker
+                .db
+                .read()
+                .query_row(
+                    "SELECT stop_verified FROM dispatches WHERE message_id=?1",
+                    [mid],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap(),
+            delivered
+        );
+
+        assert!(
+            !worker
+                .db
+                .read()
+                .query_row(
+                    "SELECT finished FROM item_worktrees WHERE message_id=?1",
+                    [mid],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap(),
+            "stop alone is not a final verdict"
+        );
+        assert!(linked_tasks::stop_checks(&worker.db, &worker.device.id)
+            .unwrap()
+            .split(',')
+            .any(|id| id == mid));
+        crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+        assert!(path.is_dir());
+        let current = task_space::read(
+            &owner.db,
+            Some(&owner.session),
+            "task_get",
+            &json!({"task_id":task["id"]}),
+        )
+        .unwrap();
+        owner.change("item_update",json!({"task_id":task["id"],"item_id":task["items"][0]["id"],"revision":current["items"][0]["revision"],"status":"cancelled"}));
+        worker.work(&owner);
+        assert!(worker
+            .db
+            .read()
+            .query_row(
+                "SELECT finished FROM item_worktrees WHERE message_id=?1",
+                [mid],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        crate::workspace::item_worktrees::tick(&worker.db, &registry).unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn isolated_peer_missing_base_commit_fails_before_delivery_and_preserves_the_main_checkout() {
+    let owner = Site::new("owner");
+    let worker = Site::new("worker");
+    let (local, _, _) = repository_pair(&owner, &worker);
+    let repo = owner._dir.path().join("项目 repo");
+    std::fs::write(repo.join("new-base.txt"), "not present on worker\n").unwrap();
+    isolated_git(&repo, &["add", "new-base.txt"]);
+    isolated_git(&repo, &["commit", "-m", "new owner base"]);
+    let absent = isolated_git(&repo, &["rev-parse", "HEAD"]);
+    let remote = linked_tasks::projects(&owner.db.read()).unwrap()[0]["id"].clone();
+    let task = owner.change("task_create", json!({"title":"missing base", "project_ids":[local,remote],"items":[{"title":"implement"}]}));
+    let batch = owner.change("task_assign",json!({"task_id":task["id"],"assignments":[{
+        "item_id":task["items"][0]["id"],"project_id":remote,"instruction":"implement","isolated":true
+    }]}));
+    let mid = batch["assignments"][0]["message_id"]
+        .as_str()
+        .expect("isolated automatic order");
+    worker.work(&owner);
+    let repo = worker._dir.path().join("执行 repo");
+    let before = isolated_git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(before, absent);
+    crate::workspace::item_worktrees::tick(
+        &worker.db,
+        &crate::terminal::TerminalRegistry::new(None),
+    )
+    .unwrap();
+    assert!(dispatch::next(&worker.db).unwrap().is_none());
+    let (state, reason): (String, Option<String>) = worker
+        .db
+        .read()
+        .query_row(
+            "SELECT state,reason FROM item_worktrees WHERE message_id=?1",
+            [mid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_ne!(state, "ready");
+    assert!(reason.is_some_and(|value| !value.trim().is_empty()));
+    assert_eq!(isolated_git(&repo, &["rev-parse", "HEAD"]), before);
+    assert!(!repo.join("new-base.txt").exists());
 }

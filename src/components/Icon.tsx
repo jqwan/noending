@@ -39,6 +39,7 @@ const paths = {
   folderOpen: `${folderTop}V7M2 7v8l2-7h12l-2 7H2`,
   project: "M9 2l7 4-7 4-7-4ZM2 6v6l7 4 7-4V6M9 10v6",
   projectOpen: "M9 6l-6-3.5-2 3.5 6 3.5 2-3.5 2 3.5 6-3.5-2-3.5-6 3.5ZM3 8v4l6 3.5 6-3.5V8M9 6v9.5",
+  gitPlus: "M5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM5 6v6M5 12a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM5 11a4.5 4.5 0 0 1 4.5-4.5M13.5 4v5M11 6.5h5",
   git: "M5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM5 6v6M5 12a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM13 4.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM5 11a4.5 4.5 0 0 1 4.5-4.5h2",
   chat: chatOutline,
   chatPlus: `${chatOutline}M9 5v5M6.5 7.5h5`,

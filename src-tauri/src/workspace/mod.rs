@@ -45,6 +45,7 @@ pub mod files;
 pub mod home;
 pub(crate) mod ideas;
 pub mod identity;
+pub(crate) mod item_worktrees;
 pub(crate) mod linked_tasks;
 pub mod probe;
 pub mod project;
@@ -56,6 +57,7 @@ pub(crate) mod task_space;
 pub(crate) mod vault;
 pub mod wiring;
 pub mod workstream;
+pub(crate) mod worktree_git;
 
 pub use identity::{
     auto_project_name, basename, expand_tilde, home_dir, is_within, normalize_path,

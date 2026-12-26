@@ -57,6 +57,8 @@ struct Assignment {
     tool: Option<String>,
     /// 开发后独立复核才设 true，仅限项目派工。
     independent_review: Option<bool>,
+    /// 需要独立修改 Git 仓库时设 true。按事项创建临时工作树，保留会话原目录。
+    isolated: Option<bool>,
     session_id: Option<String>,
     revision: Option<i64>,
 }
@@ -98,7 +100,7 @@ operations! {
     "item_update","按 revision 改名或改状态。active 开始或重开，completed 自办完成，cancelled 取消。先处理未决派工。",true,true,ItemUpdate {
         task_id:String,item_id:String,revision:i64,title:Option<String>,status:Option<ItemStatus>
     };
-    "task_assign","逐项选 project_id 自动派工或 session_id 指定会话。支持批量，逐项核对结果。",true,true,TaskAssign {
+    "task_assign","逐项选 project_id 自动派工或 session_id 指定会话。隔离开发用 isolated:true。支持批量，逐项核对结果。",true,true,TaskAssign {
         task_id:String,assignments:Vec<Assignment>,version:Option<i64>
     };
     "task_append","instruction 写答复或变化。答复只传求助信 id 作 reply_to，主动追加传 task_id 和 dispatch_id。",true,true,TaskAppend {

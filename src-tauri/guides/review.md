@@ -3,6 +3,7 @@
 `task_list {mine:true,pending_changes:true}` 查待跟进任务。`task_get` 的 `items[].progress` 仅含最新临时进度。标记已核对时单独用 `task_update`，`reviewed_through` 填已核实的 `activity_cursor`。
 
 - 答复求助用 `task_append {reply_to:求助信id,instruction:答复}`。只验收本轮正式送验信，核对成果与验证范围。
+- 隔离事项在 `task_get` 的 `items[].worktree` 和当前 `dispatches[].worktree` 中核对分支、基准提交及成果。本机目录看 `path`，远端路径不返回。负责人按授权合并，打回复用原工作树。未合并或仍有改动的工作树会保留，勿强删。
 - `task_review {task_id,item_id,reply_id,approved}` 的 `reply_id` 填送验信 id。通过省略 `text`。打回只写差距和可独立执行的补做要求，原会话收到新一轮工作信，不附旧正文。目标失效会回滚。
 - 异常信按 `dispatch_refs` 逐行核对任务和轮次。结果不明勿重发。确需撤销或改派时用 `task_stop`，已尝试投递须核实原执行停止并在 `verified_stop` 写明依据。
 

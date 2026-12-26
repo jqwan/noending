@@ -211,6 +211,7 @@ impl Order {
             )?;
         }
         let mut q=c.prepare("SELECT s.id, CASE
+ WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) THEN 'temporary_worktree'
  WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
@@ -475,6 +476,9 @@ fn reserve_launch(
     let archives = archives.to_string_lossy();
     let physical_archives = physical_directory(&archives);
     for path in paths {
+        if super::super::item_worktrees::managed(&db.read(), &path.id)? {
+            continue;
+        }
         let dir = std::path::Path::new(&path.canonical_path);
         if !dir.is_absolute() || !dir.is_dir() {
             continue;
@@ -728,6 +732,7 @@ pub(crate) fn plan(app: &AppHandle, db: &Db) -> Result<bool> {
         let c = db.read();
         let mut stmt=c.prepare("SELECT d.id,d.terminal_id,julianday(d.updated_at)<=julianday('now','-90 seconds') FROM dispatches d
  WHERE d.selection IS NOT NULL AND d.active=1 AND d.target_session_id='' AND d.project_id NOT LIKE 'peer:%'
+ AND NOT EXISTS (SELECT 1 FROM item_worktrees wt WHERE wt.message_id=d.message_id AND wt.state!='ready')
  AND (d.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM task_peer_cache p WHERE p.link=d.workspace_id AND unixepoch()-p.seen BETWEEN 0 AND 15))
  AND (d.delivery='sending' OR (d.delivery='queued' AND d.attempted_at IS NULL))
  ORDER BY d.delivery DESC,d.updated_at,d.rowid LIMIT 32")?;

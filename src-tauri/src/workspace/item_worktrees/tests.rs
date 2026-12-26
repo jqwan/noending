@@ -1,0 +1,110 @@
+use super::*;
+use crate::workspace::task_space;
+fn git_at(path: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=unused",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn setup() -> (tempfile::TempDir, Db, PathBuf) {
+    let (dir, db, _) = dispatch::tests::fixture();
+    let repo = dir.path().join("测试 项目");
+    std::fs::create_dir(&repo).unwrap();
+    let repo = super::super::resolver::physical_directory(repo.to_str().unwrap()).unwrap();
+    let id = paths::insert_workspace_path_conn(&db.write(), &repo, "p").unwrap();
+    db.write()
+        .execute("UPDATE sessions SET workspace_path_id=? WHERE id='x'", [id])
+        .unwrap();
+    let p = PathBuf::from(repo);
+    git_at(&p, &["init", "-b", "main"]);
+    git_at(&p, &["commit", "--allow-empty", "-m", "start"]);
+    (dir, db, p)
+}
+fn assign(db: &Db) -> Value {
+    task_space::write(db,Some("s"),"task_assign",&json!({"task_id":"t","assignments":[{"item_id":"i","session_id":"x","instruction":"开发","isolated":true}]}),&new_id()).unwrap()["assignments"][0].clone()
+}
+#[test]
+fn return_preserves_checkout_and_cleanup_waits_for_merge() {
+    let (_dir, db, p) = setup();
+    let terminals = TerminalRegistry::new(None);
+    let first = assign(&db);
+    assert_eq!(first["round"], 1, "{first}");
+    let mut location = Value::Null;
+    for round in 1..=2 {
+        assert!(dispatch::next(&db).unwrap().is_none());
+        assert!(tick(&db, &terminals).unwrap());
+        let d = dispatch::next(&db).unwrap().unwrap();
+        let here = info(&db.read(), &d.message_id).unwrap().unwrap();
+        let path = Path::new(here["path"].as_str().unwrap());
+        if round == 1 {
+            location = here.clone()
+        } else {
+            assert_eq!(here, location)
+        }
+        assert_ne!(path, p);
+        assert!(cleanup(&db, &terminals, "p", here["root_id"].as_str().unwrap()).is_err());
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::finish(&db, &d.id, "delivered", "ack").unwrap();
+        let page = crate::mailbox::receive::batch(&db, "x", &d.id).unwrap();
+        assert_eq!(page["items"][0]["worktree"]["path"], here["path"], "{page}");
+        if round == 1 {
+            std::fs::write(path.join("result"), "work").unwrap();
+        } else {
+            git_at(path, &["add", "result"]);
+            git_at(path, &["commit", "-m", "result"]);
+        }
+        let reply = db
+            .report_for_test("x", &d.message_id, "done", crate::mailbox::Feedback::Review)
+            .unwrap();
+        task_space::write(&db,Some("s"),"task_review",&json!({"task_id":"t","item_id":"i","reply_id":reply.id,"approved":round==2,"text":(round!=2).then_some("retest")}),&new_id()).unwrap();
+    }
+    assert!(!p.join("result").exists());
+    assert!(tick(&db, &terminals).unwrap());
+    let rows = list(&db, "p").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]["reason"].is_string());
+    assert!(!tick(&db, &terminals).unwrap());
+    let root = location["root_id"].as_str().unwrap();
+    git_at(
+        &p,
+        &["merge", "--ff-only", location["branch"].as_str().unwrap()],
+    );
+    assert!(cleanup(&db, &terminals, "q", root).is_err());
+    cleanup(&db, &terminals, "p", root).unwrap();
+    assert!(!Path::new(location["path"].as_str().unwrap()).exists());
+    assert!(list(&db, "p").unwrap().is_empty());
+    assert!(p.join("result").exists());
+}
+
+#[test]
+fn collision_never_adopts_an_existing_directory_or_delivers_on_main() {
+    let (_dir, db, repo) = setup();
+    let assignment = assign(&db);
+    let mid = assignment["message_id"].as_str().unwrap();
+    let w = info(&db.read(), mid).unwrap().unwrap();
+    let dir = location(&repo, w["branch"].as_str().unwrap()).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("keep"), "user").unwrap();
+    assert!(tick(&db, &TerminalRegistry::new(None)).unwrap());
+    assert!(dir.join("keep").exists());
+    assert!(dispatch::next(&db).unwrap().is_none());
+    assert!(check(&db.read(), mid).is_err());
+    assert!(db.read().query_row("SELECT NOT active AND delivery='failed' AND reason!='' FROM dispatches WHERE message_id=?",[mid],|r|r.get::<_,bool>(0)).unwrap());
+}

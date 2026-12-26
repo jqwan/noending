@@ -96,6 +96,7 @@ pub fn project_cards(
     {
         let mut st = conn.prepare(
             "SELECT project_id, canonical_path FROM workspace_paths
+             WHERE NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=workspace_paths.id)
              ORDER BY project_id, CASE WHEN git_kind = 'main' THEN 0 ELSE 1 END, canonical_path",
         )?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;

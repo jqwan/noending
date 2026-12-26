@@ -9,6 +9,8 @@ import { viewState } from "../../hooks/useViewState";
 import type { ProjectFilePreview, ProjectFileRoots } from "../../types";
 import { ProjectFilesPane } from "./ProjectFilesPane";
 
+vi.mock("../git/gitApi", () => ({ gitApi: { status: vi.fn().mockResolvedValue(null) } }));
+vi.mock("./itemWorktrees", () => ({ listItemWorktrees: vi.fn().mockResolvedValue([]) }));
 vi.mock("../../api", () => ({
   api: { getProjectFileRoots: vi.fn(), listProjectFiles: vi.fn(), readProjectFile: vi.fn(), getProjectFileRevision: vi.fn(), locateProjectFile: vi.fn() },
 }));
@@ -117,7 +119,7 @@ it.each(["project", "session"])("keeps the loaded %s file view ready across deta
   Object.defineProperty(content, "clientHeight", { value: 260 });
   content.scrollTop = 2400;
   fireEvent.click(screen.getByRole("button", { name: "资料" }));
-  fireEvent.click(files);
+  await act(async () => { fireEvent.click(files); });
   expect(within(content).getByRole("button", { name: "第 121 行" })).toBeTruthy();
   expect(api.listProjectFiles).toHaveBeenCalledTimes(1);
   expect(api.readProjectFile).toHaveBeenCalledTimes(1);

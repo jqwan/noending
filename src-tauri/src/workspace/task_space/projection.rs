@@ -256,6 +256,48 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
 pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {
     detail(c, id, false)
 }
+
+// Only local task_get needs the execution directory. Keep the original letter
+// ID out of session responses, and never attach a reused tree to a past round.
+fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> Result<()> {
+    let mut stmt = c.prepare(
+        "SELECT d.item_id,d.message_id,d.target_session_id FROM dispatches d
+         JOIN item_worktrees w ON w.message_id=d.message_id AND w.item_id=d.item_id
+         WHERE d.task_id=? AND d.active=1",
+    )?;
+    let mut rows = stmt.query([field(task, "id")?])?;
+    let mut trees = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let Some(mut tree) = crate::workspace::item_worktrees::info(c, &row.get::<_, String>(1)?)?
+        else {
+            continue;
+        };
+        if let Some(who) = session {
+            if task["lead_session_id"] != who && row.get::<_, String>(2)? != who {
+                tree = json!({"item_id":tree["item_id"],"branch":tree["branch"],
+                    "base_commit":tree["base_commit"],"path":null,"root_id":null});
+            }
+        }
+        trees.insert(row.get::<_, String>(0)?, tree);
+    }
+    if trees.is_empty() {
+        return Ok(());
+    }
+    for round in task["dispatches"].as_array_mut().ok_or_else(invalid)? {
+        if round["active"] == true {
+            if let Some(tree) = trees.get(field(round, "item_id")?) {
+                round["worktree"] = tree.clone();
+            }
+        }
+    }
+    for item in task["items"].as_array_mut().ok_or_else(invalid)? {
+        if let Some(tree) = trees.remove(field(item, "id")?) {
+            item["worktree"] = tree;
+        }
+    }
+    Ok(())
+}
+
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let default_project = if let Some(who) = session {
         if !valid_lead(c, who)? {
@@ -408,6 +450,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         }
         "task_get" => {
             let mut t = detail(c, id, session.is_none())?;
+            attach_worktrees(c, &mut t, session)?;
             t["workspace_id"] = json!(c.query_row(
                 "SELECT value FROM settings WHERE key='dispatch.workspace_id'",
                 [],

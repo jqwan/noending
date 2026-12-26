@@ -61,6 +61,8 @@ struct Directory {
     supplements: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     answers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    isolated_worktrees: bool,
     projects: BTreeMap<String, Project>,
     sessions: BTreeMap<String, Candidate>,
 }
@@ -148,6 +150,7 @@ fn directory(c: &Connection) -> Result<Directory> {
         session_exclusions: false,
         supplements: false,
         answers: false,
+        isolated_worktrees: false,
     })
 }
 fn online(c: &Connection, link: &str) -> Result<(String, Directory)> {
@@ -341,4 +344,38 @@ pub(crate) fn automatic_project(
         return Err(other("unsupported_target: 请升级并连接对端后再自动派工"));
     }
     Ok(())
+}
+
+/// Resolve a peer project or exact session to one local repository identity.
+/// An unavailable capability never falls back to an ordinary dispatch.
+pub(crate) fn isolation_source(c: &Connection, address: &str) -> Result<String> {
+    let (link, id) = parts(address)?;
+    let (_, dir) = online(c, link)?;
+    if !dir.isolated_worktrees {
+        return Err(other(
+            "unsupported_target: 请升级并连接对端后再派发隔离事项",
+        ));
+    }
+    let project = dir
+        .projects
+        .get(id)
+        .or_else(|| {
+            dir.sessions
+                .get(id)
+                .and_then(|s| dir.projects.get(&s.project))
+        })
+        .ok_or_else(denied)?;
+    let repo = project
+        .repo
+        .as_ref()
+        .ok_or_else(|| other("invalid_state: 对端项目没有可匹配的仓库"))?;
+    let matching: Vec<_> = local_projects(c)?
+        .into_iter()
+        .filter(|(_, local)| local.repo.as_ref() == Some(repo))
+        .map(|(id, _)| id)
+        .collect();
+    match matching.as_slice() {
+        [id] => Ok(id.clone()),
+        _ => Err(other("invalid_state: 隔离派工需要唯一匹配的本地仓库项目")),
+    }
 }
