@@ -294,10 +294,15 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
         }
         let read=c.execute("UPDATE mailbox_messages SET read_at=?,revision=revision+1 WHERE recipient_session_id=? AND id=? AND read_at IS NULL",params![stamp,session,id])?;
         if read == 1 && item.fields.answer_to.is_some() {
-            // Time spent waiting for the lead is not time spent executing.
-            c.execute("UPDATE dispatches SET last_progress=?1,issue=''
-                WHERE message_id=?2 AND target_session_id=?3 AND active=1 AND accepted_at IS NOT NULL",
-                params![stamp,item.fields.supplement_to,session])?;
+            // Reading the answer resumes execution. Advance the lead's
+            // cursor in the same transaction as the read and stall timer.
+            dispatch::transitions(
+                c,
+                "UPDATE dispatches SET last_progress=?1,issue=''
+                 WHERE message_id=?2 AND target_session_id=?3 AND active=1
+                   AND accepted_at IS NOT NULL RETURNING id",
+                params![stamp, item.fields.supplement_to, session],
+            )?;
         }
     }
     let waiting = binding(c, session)?;

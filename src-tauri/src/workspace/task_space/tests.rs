@@ -717,12 +717,24 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     )
     .unwrap();
     assert_eq!(blocked(false), true);
-    let incoming = crate::mailbox::receive::batch(db, "technical", "read-answer").unwrap();
+    let cursor = || {
+        read(db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap()["activity_cursor"]
+            .as_i64()
+            .unwrap()
+    };
+    let before = cursor();
+    let receive = || crate::mailbox::receive::batch(db, "technical", "read-answer").unwrap();
+    let incoming = receive();
     assert_eq!(incoming["items"][0]["id"], ordinary.id);
     assert_eq!(incoming["items"][0]["type"], "mail");
     assert_eq!(incoming["items"][1]["id"], answer["message_id"]);
     assert_eq!(incoming["items"][1]["type"], "answer");
     assert_eq!(blocked(true), false);
+    // Only the first read changes the lead's task snapshot. Neither the
+    // ordinary letter in this batch nor a replay should advance it.
+    assert_eq!(cursor(), before + 1);
+    assert_eq!(receive(), incoming);
+    assert_eq!(cursor(), before + 1);
     let more = db
         .reply_feedback(
             "technical",
