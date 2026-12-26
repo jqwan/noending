@@ -1,7 +1,11 @@
 //! Extra contact information is available only on the same-account mail pull.
 //! It is descriptive, never an authority, sender, receiver or local task key.
 use super::*;
-use crate::{agent, domain::AgentTool, terminal::TerminalSummary};
+use crate::{
+    agent::{self, ContactState as State},
+    domain::AgentTool,
+    terminal::TerminalSummary,
+};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -17,17 +21,6 @@ pub(super) struct Detail {
     tool: AgentTool,
     state: State,
     last_activity_at: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum State {
-    Busy,
-    Waiting,
-    Idle,
-    Running,
-    External,
-    Unknown,
 }
 
 impl Detail {
@@ -63,12 +56,7 @@ fn live_states(terminals: &[TerminalSummary]) -> BTreeMap<&str, State> {
         let Some(id) = terminal.session_id.as_deref() else {
             continue;
         };
-        let state = match json!(terminal.activity.state).as_str() {
-            Some("working") => State::Busy,
-            Some("waiting") => State::Waiting,
-            Some("idle" | "completed" | "failed" | "interrupted") => State::Idle,
-            _ => State::Running,
-        };
+        let state = State::from(terminal.activity.state);
         states.entry(id).or_insert(state);
     }
     states

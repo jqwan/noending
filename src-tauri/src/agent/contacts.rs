@@ -1,6 +1,7 @@
 //! Local directory projection. Neither the profile nor an outbound request
 //! can publish a session, select a default, or supply a runtime state.
 use super::profiles;
+use crate::terminal::activity::{ActivityState, DispatchActivity};
 use crate::{
     adapters::{antigravity, codex, AgentAdapter, ResumeRoute},
     domain::{AgentTool, Session, WorkspacePath},
@@ -9,6 +10,7 @@ use crate::{
     workspace::{home::NoEndingHome, path_identity_of},
 };
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use uuid::Uuid;
@@ -116,26 +118,50 @@ pub(super) fn sessions(
     Ok(rows)
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ContactState {
+    Busy,
+    Waiting,
+    Idle,
+    Running,
+    #[serde(skip_deserializing)]
+    NotRunning,
+    External,
+    Unknown,
+}
+
+impl From<ActivityState> for ContactState {
+    fn from(state: ActivityState) -> Self {
+        match state.dispatch_activity() {
+            DispatchActivity::Ready => Self::Idle,
+            DispatchActivity::Working => Self::Busy,
+            DispatchActivity::Waiting => Self::Waiting,
+            // A live process after interruption does not imply readiness.
+            DispatchActivity::Unknown
+            | DispatchActivity::Failed
+            | DispatchActivity::Interrupted => Self::Running,
+        }
+    }
+}
+
 pub(crate) fn contact_state(
     session: &Session,
     terminals: Option<&[Value]>,
     observable: bool,
-) -> &'static str {
+) -> ContactState {
     if let Some(t) = terminals
         .unwrap_or_default()
         .iter()
         .find(|t| t["live"] == true && t["session_id"] == session.id)
     {
-        return match t["activity"]["state"].as_str() {
-            Some("working") => "busy",
-            Some("waiting") => "waiting",
-            Some("idle" | "completed" | "failed" | "interrupted") => "idle",
-            _ => "running",
-        };
+        let activity: ActivityState =
+            serde_json::from_value(t["activity"]["state"].clone()).unwrap_or_default();
+        return activity.into();
     }
     // Writer presence does not establish whether the model is idle.
     if Uuid::parse_str(&session.root_native_session_id).is_err() {
-        return "unknown";
+        return ContactState::Unknown;
     }
     let loaded = match session.agent {
         #[cfg(target_os = "macos")]
@@ -149,12 +175,12 @@ pub(crate) fn contact_state(
         {
             antigravity::cli_writer_active(session)
         }
-        _ => return "unknown",
+        _ => return ContactState::Unknown,
     };
     match loaded {
-        Ok(true) => "external",
-        Ok(false) if observable && terminals.is_some() => "not_running",
-        _ => "unknown",
+        Ok(true) => ContactState::External,
+        Ok(false) if observable && terminals.is_some() => ContactState::NotRunning,
+        _ => ContactState::Unknown,
     }
 }
 

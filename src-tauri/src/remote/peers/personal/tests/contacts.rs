@@ -63,10 +63,23 @@ fn personal_cards_refresh_without_resending_sessions_and_do_not_confer_authority
     assert_eq!(card["state"], "running");
     assert_eq!(card["last_activity_at"], "2026-12-12T10:00:00Z");
     assert!(card.get("work").is_none());
-    let steady = b.pull_directory(&a, vec![terminal]);
+    let steady = b.pull_directory(&a, vec![terminal.clone()]);
     assert!(steady["agents"].is_null());
     assert!(steady["details"]["entries"].is_null());
     assert_eq!(card, b.routes()["contacts"][0]);
+    for (activity, expected) in [
+        (crate::terminal::activity::ActivityState::Completed, "idle"),
+        (crate::terminal::activity::ActivityState::Failed, "running"),
+        (
+            crate::terminal::activity::ActivityState::Interrupted,
+            "running",
+        ),
+    ] {
+        let mut updated = terminal.clone();
+        updated.activity.state = activity;
+        b.pull_directory(&a, vec![updated]);
+        assert_eq!(b.routes()["contacts"][0]["state"], expected);
+    }
     let changed = b.pull_directory(&a, vec![]);
     assert!(changed["agents"].is_null());
     assert_ne!(changed["details"]["revision"], first["details"]["revision"]);

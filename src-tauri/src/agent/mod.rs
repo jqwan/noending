@@ -3,7 +3,7 @@
 //! launcher, ingestion, project and Skill loading services.
 mod contacts;
 pub(crate) use contacts::{
-    contact_state, project_contacts, valid_contact_directory, ContactProfile,
+    contact_state, project_contacts, valid_contact_directory, ContactProfile, ContactState,
 };
 mod files;
 pub(crate) mod guide_files;

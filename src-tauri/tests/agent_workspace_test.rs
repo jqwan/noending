@@ -348,7 +348,9 @@ fn agent_project_uses_one_identity_for_all_registered_directories() {
         .unwrap()
         .0;
     assert_ne!(sid, alternate_session);
-    let ordinary = tempfile::tempdir().unwrap();
+    // Use the same physical temp parent as the archive. On Windows TEMP
+    // can be a short alias. A redirected member must still fail validation.
+    let ordinary = tempfile::tempdir_in(f.root.parent().unwrap()).unwrap();
     let additional_dir = ordinary.path().join("additional-workspace");
     std::fs::create_dir(&additional_dir).unwrap();
     let projection = f.layer.projection();
@@ -397,9 +399,13 @@ fn agent_project_uses_one_identity_for_all_registered_directories() {
         resolved["agent"]["archive_directory"],
         profile.workspace_path.canonical_path
     );
+    let member = resolve(&additional_path.canonical_path);
     assert_eq!(
-        resolve(&additional_path.canonical_path)["agent"],
-        resolved["agent"]
+        member["agent"],
+        resolved["agent"],
+        "registered={additional_path:?}, physical={:?}, match={:?}",
+        additional_dir.canonicalize(),
+        member["matched_by"]
     );
 
     let mut member =
