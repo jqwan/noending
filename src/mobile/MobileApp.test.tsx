@@ -520,14 +520,16 @@ it("keeps answered letters in mobile history and counts only outstanding mail", 
 
 it("shows actionable replies on mobile without counting ordinary waiting rounds or exposing write actions", async () => {
   const { api } = mock();
-  const counts = { total: 2, completed: 0, blocked: 0, review: 0 };
+  const counts = { total: 3, completed: 0, blocked: 0, review: 0 };
   const target = { id: "t", title: "联测反馈", description: "", counts: { ...counts, replies: 1 } };
   vi.mocked(api.tasks).mockResolvedValue([target, { id: "s", title: "等待执行", description: "", counts }]);
   const round = { id:"a", item_id:"one", round:1, target_session_id:"target", active:true, delivery:"delivered" as const };
   vi.mocked(api.task).mockResolvedValue({
     ...target,
-    items: [{id:"one",title:"有新反馈的事项",self_completed:false}, {id:"two",title:"等待中事项",self_completed:false}],
-    dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none", accepted_at:"2026-12-21T10:30:00Z"}],
+    items: [{id:"one",title:"有新反馈的事项",self_completed:false}, {id:"two",title:"等待中事项",self_completed:false},
+      {id:"three",title:"求助已答复",status:"active",self_completed:false,resumed_after_help:true}],
+    dispatches: [{...round, target_session_id:"peer:abcd1234-xyz:98765432-xyz", feedback:"replied"}, {...round, id:"b", item_id:"two", feedback:"none", accepted_at:"2026-12-21T10:30:00Z"},
+      {...round, id:"c", item_id:"three", feedback:"replied", accepted_at:"2026-12-21T10:30:00Z", issue:"执行终端已退出"}],
   });
   render(<MobileApp api={api} />);
   fireEvent.click(await screen.findByRole("button", {name:"任务"}));
@@ -541,6 +543,10 @@ it("shows actionable replies on mobile without counting ordinary waiting rounds 
   fireEvent.click(record.getByRole("button",{name:/已接单.*执行详情/}));
   record.getByText("已投递 · 已接单");
   record.getByText("会话 target");
+  const resumed = within(screen.getByText("求助已答复").closest("article")!);
+  fireEvent.click(resumed.getByText("执行轮次"));
+  resumed.getByRole("button", { name:/第 1 轮，进行中/ });
+  resumed.getByText("异常 · 执行终端已退出");
   fireEvent.click(screen.getByRole("button", { name:"需关注 1" }));
   expect(screen.queryByText("等待中事项")).toBeNull();
   expect(screen.getByText("有新反馈的事项")).toBeTruthy();

@@ -735,6 +735,7 @@ fn task_projection(conn: &rusqlite::Connection, id: &str, detail: bool) -> CliRe
                         "revision",
                         "status",
                         "blocked",
+                        "resumed_after_help",
                         "self_completed",
                     ],
                 )
@@ -958,6 +959,15 @@ mod tests {
             assert!(!list.to_string().contains(text));
             assert!(!summary.to_string().contains(text));
         }
+        db.write().execute_batch(
+            "UPDATE mailbox_messages SET headers=json_object('answer_read','now') WHERE feedback='blocked';
+             UPDATE dispatches SET accepted_at='now',issue='执行终端已退出' WHERE id='dispatch';"
+        ).unwrap();
+        let resumed = task_detail(&db, &task).unwrap();
+        assert_eq!(resumed["items"][0]["resumed_after_help"], true);
+        assert_eq!(resumed["dispatches"][0]["issue"], "执行终端已退出");
+        assert!(resumed["dispatches"][0].get("replies").is_none());
+        assert_eq!(tasks(&db, Some("p")).unwrap()[0]["counts"]["replies"], 0);
         db.write()
             .execute(
                 "UPDATE workstreams SET visibility='archived' WHERE id=?1",

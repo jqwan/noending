@@ -234,10 +234,10 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         0
     );
     a.work(&b);
-    assert_eq!(
-        read("task_get", json!({"task_id":task})).unwrap()["items"][0]["blocked"],
-        false
-    );
+    let resumed = read("task_get", json!({"task_id":task})).unwrap();
+    assert_eq!(resumed["items"][0]["blocked"], false);
+    assert_eq!(resumed["items"][0]["resumed_after_help"], true);
+    assert_eq!(resumed["counts"]["replies"], 0);
     assert!(
         monitor.poll(&b.db, &[], &Default::default()).unwrap(),
         "exit after help is read"

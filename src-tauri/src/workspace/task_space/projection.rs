@@ -12,8 +12,9 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
     let mut blocked = 0;
+    let mut help = 0;
     let mut st = c.prepare(&format!(
-        "SELECT status,count(*),sum(blocked) FROM {} WHERE task_id=? GROUP BY status",
+        "SELECT status,count(*),sum(blocked),sum(has_help) FROM {} WHERE task_id=? GROUP BY status",
         task_flow::ITEMS
     ))?;
     let mut rows = st.query([id])?;
@@ -23,6 +24,7 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
         counts[status] = n.into();
         total += n;
         blocked += row.get::<_, i64>(2)?;
+        help += row.get::<_, i64>(3)?;
     }
     counts["total"] = total.into();
     counts["blocked"] = blocked.into();
@@ -37,7 +39,9 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     counts["checks"] = checks.into();
-    counts["replies"] = replies.into();
+    // Read answers remain in round history but need no further attention.
+    let resumed = help - blocked;
+    counts["replies"] = (replies - resumed).into();
     Ok((counts, pending))
 }
 
@@ -64,6 +68,7 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
                             | "late"
                             | "stop_verified"
                             | "blocked"
+                            | "resumed_after_help"
                             | "self_completed"
                             | "approved"
                             | "automatic"
@@ -230,7 +235,8 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
     t["items"] = Value::Array(rows(
         c,
         &format!(
-            "SELECT id,task_id,title,status,blocked,self_completed,revision,created_at,updated_at
+            "SELECT id,task_id,title,status,blocked,has_help AND NOT blocked AS resumed_after_help,
+                    self_completed,revision,created_at,updated_at
              FROM {} WHERE task_id=? ORDER BY created_at,id",
             task_flow::ITEMS
         ),

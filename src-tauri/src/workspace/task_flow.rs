@@ -23,6 +23,7 @@ pub(crate) const ITEMS: &str = "(
                WHERE accepted.item_id=i.id AND accepted.accepted_revision=i.revision
            ) AS self_completed,
            CASE WHEN m.feedback='review' THEN 'review' ELSE i.status END AS status,
+           m.feedback IS 'blocked' AS has_help,
            CASE WHEN m.feedback='blocked' THEN NOT (
               json_extract(m.headers,'$.answer_read') IS NOT NULL
               OR EXISTS(SELECT 1 FROM mailbox_messages a WHERE (a.reply_to=m.id OR

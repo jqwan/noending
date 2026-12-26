@@ -694,7 +694,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let mut review = json!({"task_id":task,"item_id":item,"approved":false,"reply_id":reply.id,"text":"补测断网\n  保持断点。  "});
     assert!(write(db, Some(&peer), "task_review", &review, &new_id()).is_err());
     phase("active");
-    let blocked = || {
+    let blocked = |resumed: bool| {
         let t = read(db, Some(&peer), "task_get", &json!({"task_id":task})).unwrap();
         let row = t["items"]
             .as_array()
@@ -703,11 +703,12 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
             .find(|i| i["id"] == *item)
             .unwrap();
         assert!(!t.to_string().contains("私有阻碍"));
-        assert_eq!(t["counts"]["replies"], 1);
+        assert_eq!(t["counts"]["replies"], i64::from(!resumed));
+        assert_eq!(row["resumed_after_help"] == true, resumed);
         assert_eq!(t["counts"]["blocked"], i64::from(row["blocked"] == true));
         row["blocked"].clone()
     };
-    assert_eq!(blocked(), true);
+    assert_eq!(blocked(false), true);
     assert!(w("task_review", &review).is_err());
     assert!(db.mailbox_reply_local(&lead, &reply.id, "wrong").is_err());
     let answer = w(
@@ -715,13 +716,13 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
         &json!({"reply_to":reply.id,"instruction":"已确认"}),
     )
     .unwrap();
-    assert_eq!(blocked(), true);
+    assert_eq!(blocked(false), true);
     let incoming = crate::mailbox::receive::batch(db, "technical", "read-answer").unwrap();
     assert_eq!(incoming["items"][0]["id"], ordinary.id);
     assert_eq!(incoming["items"][0]["type"], "mail");
     assert_eq!(incoming["items"][1]["id"], answer["message_id"]);
     assert_eq!(incoming["items"][1]["type"], "answer");
-    assert_eq!(blocked(), false);
+    assert_eq!(blocked(true), false);
     let more = db
         .reply_feedback(
             "technical",
@@ -733,7 +734,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     assert!(!more.reply_required && more.reply_to.is_some());
     assert_eq!(more.feedback.as_deref(), Some("review"));
     let revision = phase("review");
-    assert_eq!(blocked(), false);
+    assert_eq!(blocked(false), false);
     let self_review = json!({"task_id":task,"item_id":item,"revision":revision,"approved":true,"text":"禁止自办绕过派工"});
     assert!(w("task_review", &self_review).is_err());
     assert!(write(db, None, "task_review", &self_review, &new_id()).is_err());

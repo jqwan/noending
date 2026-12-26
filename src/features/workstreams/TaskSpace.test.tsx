@@ -192,13 +192,13 @@ it("shows late replies in their own round and never offers to resend uncertain w
 
 it("follows automatic allocation, acceptance and exceptions until a reply or terminal state takes priority", () => {
   const navigate = vi.fn();
-  const view = (changes: Partial<Dispatch>, status: FlowItem["status"] = changes.accepted_at ? "active" : "pending") => {
+  const view = (changes: Partial<Dispatch>, status: FlowItem["status"] = changes.accepted_at ? "active" : "pending", resumed_after_help = false) => {
     const round: Dispatch = {
       id: "order", round: 1, item_id: "one", sender_session_id: "lead", target_session_id: "worker",
       created_at, active: true, delivery: "delivered", feedback: "none", accepted_at: null,
       automatic: true, attempt: 1, issue: "", ...changes,
     };
-    return <TaskFlow task={{ ...task, lead_session_id:"lead", items:[{...item,status}], dispatches: [round] }} initialItem="one" navigate={navigate} />;
+    return <TaskFlow task={{ ...task, lead_session_id:"lead", items:[{...item,status,resumed_after_help}], dispatches: [round] }} initialItem="one" navigate={navigate} />;
   };
   const ui = render(view({ target_session_id: "", delivery: "queued" }));
   const log = within(screen.getByText("第 1 轮").closest("li")!);
@@ -234,7 +234,7 @@ it("follows automatic allocation, acceptance and exceptions until a reply or ter
   expect(log.getByText("接单").querySelector("time")?.dateTime).toBe(accepted.accepted_at);
 
   const reply = { message_id: "ordinary", body: "【送验】仅为示例", late: false, created_at };
-  ui.rerender(view({ ...accepted, feedback: "replied", replies: [{...reply, feedback:"blocked"}] }));
+  ui.rerender(view({ ...accepted, feedback: "replied", replies: [{...reply, feedback:"blocked"}] }, "active", true));
   log.getByRole("button", {name:/第 1 轮，进行中/, expanded:true});
   log.getByText("异常 · 执行会话离线");
   ui.rerender(view({ ...accepted, feedback: "replied", replies: [reply] }));

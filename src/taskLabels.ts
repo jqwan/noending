@@ -17,7 +17,7 @@ export function dispatchTarget(address: string) {
 
 export type TaskItem = {
   id: string; title: string; status?: keyof typeof itemStatus;
-  blocked?: boolean; self_completed: boolean;
+  blocked?: boolean; resumed_after_help?: boolean; self_completed: boolean;
 };
 
 export function itemCompletion(item: TaskItem) {
@@ -30,7 +30,6 @@ export type DispatchState = {
   automatic?: boolean;
   attempt?: 1 | 2;
   issue?: string;
-  replies?: { feedback?: string | null; late: boolean }[];
   delivery: keyof typeof deliveries;
   feedback: keyof typeof feedback;
   active: boolean;
@@ -52,12 +51,9 @@ function awaitingReply(d: DispatchState) {
     && d.delivery !== "failed" && d.delivery !== "revoked";
 }
 
-// A read answer clears the item's blocked flag. The earlier help reply
-// stays in the history but no longer describes the current execution.
+// Shared views never receive the private reply history.
 function resumedAfterHelp(d: DispatchState, item?: TaskItem) {
-  return d.active && d.feedback === "replied" && !!d.accepted_at &&
-    item?.status === "active" && !item.blocked &&
-    d.replies?.some(r => !r.late && r.feedback === "blocked");
+  return d.active && d.feedback === "replied" && !!item?.resumed_after_help;
 }
 
 export function dispatchIssue(d: DispatchState, item?: TaskItem) {
