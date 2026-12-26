@@ -15,6 +15,7 @@ use std::{
     net::TcpStream,
     path::Path,
     sync::{Arc, Mutex},
+    task::Poll,
     time::Duration,
 };
 use tauri::Manager;
@@ -283,7 +284,7 @@ impl Route {
                 let mut r = record.lock().unwrap();
                 if r.summary.live
                     && r.summary.identity_revision == summary.identity_revision
-                    && r.summary.activity.revision == summary.activity.revision
+                    && r.summary.activity.same_signal_as(&summary.activity)
                 {
                     r.summary.activity.apply(&ActivitySignal {
                         state: ActivityState::Working,
@@ -318,13 +319,14 @@ fn watch_completion(
         r.summary.live
             && r.summary.identity_revision == expected.identity_revision
             && r.summary.session_id == expected.session_id
-            && r.summary.activity.revision == expected.activity.revision
+            && r.summary.activity.same_signal_as(&expected.activity)
             && r.summary.activity.state == ActivityState::Working
     };
     let _ = std::thread::Builder::new()
         .name("codex-event-completion".into())
         .spawn(move || {
             let mut delay = 2;
+            let mut retries = 3;
             loop {
                 std::thread::sleep(Duration::from_secs(delay));
                 delay = (delay + 2).min(10);
@@ -342,8 +344,15 @@ fn watch_completion(
                 ) else {
                     continue;
                 };
-                let Some(status) = client.outcome(&turn) else {
-                    return;
+                // Thread status can become idle before the turn list catches
+                // up. Retry the read only, rechecking the binding each time.
+                let status = match client.outcome(&turn) {
+                    Poll::Ready(Some(status)) => status,
+                    Poll::Pending if retries > 0 => {
+                        retries -= 1;
+                        continue;
+                    }
+                    _ => return,
                 };
                 use crate::workspace::dispatch::automatic::{availability::Fault, observe_runtime};
                 let observation = match status {

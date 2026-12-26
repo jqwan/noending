@@ -55,6 +55,9 @@ pub struct TerminalActivity {
     /// Monotonic even across native session switches. Guards late read receipts.
     pub revision: u64,
     pub unread: bool,
+    /// Read receipts advance the UI revision without superseding a native event.
+    #[serde(skip)]
+    signal_revision: u64,
     #[serde(skip)]
     turn_id: Option<String>,
     #[serde(skip)]
@@ -65,8 +68,13 @@ impl TerminalActivity {
     pub fn reset(&mut self) {
         *self = Self {
             revision: self.revision + 1,
+            signal_revision: self.revision + 1,
             ..Self::default()
         };
+    }
+
+    pub(super) fn same_signal_as(&self, snapshot: &Self) -> bool {
+        self.signal_revision == snapshot.signal_revision
     }
 
     pub(super) fn matches_turn(&self, signal: &ActivitySignal) -> bool {
@@ -106,6 +114,7 @@ impl TerminalActivity {
         }
         self.state = signal.state;
         self.revision += 1;
+        self.signal_revision = self.revision;
         if signal.state == ActivityState::Completed {
             self.unread = true;
         }
@@ -134,7 +143,41 @@ impl TerminalActivity {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityState, DispatchActivity};
+    use super::{ActivitySignal, ActivityState, DispatchActivity, TerminalActivity};
+
+    #[test]
+    fn reading_previous_output_does_not_cancel_the_current_turn_observer() {
+        use ActivityState::*;
+        let mut activity = TerminalActivity::default();
+        let signal = |id: &str, state| ActivitySignal {
+            state,
+            starts_turn: state == Working,
+            turn_id: Some(id.into()),
+        };
+        activity.apply(&signal("previous", Working));
+        activity.apply(&signal("previous", Completed));
+        let previous = activity.clone();
+        activity.apply(&signal("event", Working));
+        let watching = activity.clone();
+        assert!(!activity.mark_seen(previous.revision));
+        assert!(activity.mark_seen(watching.revision));
+        assert_ne!(activity.revision, watching.revision);
+        assert!(activity.same_signal_as(&watching));
+        assert!(!activity.same_signal_as(&previous));
+        assert!(activity.apply(&signal("event", Completed)));
+        assert!(activity.unread);
+        assert!(!activity.same_signal_as(&watching));
+        let sending = activity.clone();
+        assert!(activity.mark_seen(sending.revision));
+        assert!(activity.same_signal_as(&sending));
+        activity.apply(&signal("next", Working));
+        assert!(!activity.same_signal_as(&sending));
+        let running = activity.clone();
+        activity.apply(&signal("next", Waiting));
+        assert!(!activity.same_signal_as(&running));
+        activity.apply(&signal("next", Working));
+        assert!(!activity.same_signal_as(&running));
+    }
 
     #[test]
     fn dispatch_activity_shares_ready_and_execution_classification() {

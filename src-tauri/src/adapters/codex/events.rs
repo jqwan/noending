@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::{
     io,
     path::Path,
+    task::Poll,
     time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket};
@@ -283,13 +284,20 @@ impl Turn {
     }
     /// After prepare rechecked the loaded, idle thread, confirm the most
     /// recent turn without fetching its messages. Idle alone is insufficient.
-    pub(crate) fn outcome(mut self, turn_id: &str) -> Option<Outcome> {
-        let page=self.rpc(3,"thread/turns/list",json!({"threadId":self.thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})).ok()?;
-        outcome(&page["data"][0], turn_id)
-    }
-    #[cfg(test)]
-    fn completed(self, turn_id: &str) -> bool {
-        matches!(self.outcome(turn_id), Some(Outcome::Completed))
+    /// Pending allows a fresh read. A different turn ends observation.
+    pub(crate) fn outcome(mut self, turn_id: &str) -> Poll<Option<Outcome>> {
+        let Ok(page) = self.rpc(
+            3,
+            "thread/turns/list",
+            json!({"threadId":self.thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
+        ) else {
+            return Poll::Pending;
+        };
+        let turn = &page["data"][0];
+        if turn.is_null() || (turn["id"] == turn_id && turn["status"] == "inProgress") {
+            return Poll::Pending;
+        }
+        Poll::Ready(outcome(turn, turn_id))
     }
 
     // Past this boundary even a timeout can mean the turn already ran.
@@ -328,7 +336,7 @@ mod tests {
         let source = home.join("session.jsonl");
         let server = std::thread::scope(|scope| {
             let worker=scope.spawn(||{
-                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack","other","unfinished","finished"]{
+                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack","other","lost-read","empty","unfinished","finished"]{
                     let start=Instant::now();
                     let stream=loop{
                         if let Ok((s,_))=listener.accept(){break s}
@@ -349,10 +357,15 @@ mod tests {
                     let path=if case=="wrong-path"{&link}else{&source};
                     let status=match case{"notLoaded"|"active"=>case,_=>"idle"};
                     ws.send(Message::text(json!({"id":2,"result":{"thread":{"id":id,"path":path,"status":{"type":status}}}}).to_string())).unwrap();
-                    if matches!(case,"other"|"unfinished"|"finished") {
+                    if matches!(case,"other"|"lost-read"|"empty"|"unfinished"|"finished") {
                         let request=read(&mut ws);
                         assert_eq!(request["method"],"thread/turns/list");
                         assert_eq!(request["params"],json!({"threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}));
+                        if case=="lost-read" { continue }
+                        if case=="empty" {
+                            ws.send(Message::text(json!({"id":3,"result":{"data":[]}}).to_string())).unwrap();
+                            continue
+                        }
                         let id = if case=="other" {"stale"} else {"start"};
                         let status = if case=="unfinished" {"inProgress"} else {"completed"};
                         ws.send(Message::text(json!({"id":3,"result":{"data":[{"id":id,"status":status}]}}).to_string())).unwrap();
@@ -383,12 +396,24 @@ mod tests {
                 panic!()
             };
             assert!(lost.submit().is_err());
-            for expected in [false, false, true] {
+            use std::task::Poll::{Pending, Ready};
+            let mut observed = Vec::new();
+            for _ in 0..5 {
                 let Destination::Ready(client) = get() else {
                     panic!()
                 };
-                assert_eq!(client.completed("start"), expected);
+                observed.push(client.outcome("start"));
             }
+            assert_eq!(
+                observed,
+                [
+                    Ready(None),
+                    Pending,
+                    Pending,
+                    Pending,
+                    Ready(Some(Outcome::Completed))
+                ]
+            );
             worker.join()
         });
         server.unwrap();
