@@ -203,17 +203,20 @@ fn observe(
             }
         } else if to.is_empty() || attempted.is_none() || restoring.contains(&to) {
             continue;
-        } else if matches!(issue.as_str(), LIMIT | AUTH | NETWORK)
-            && current.is_some()
-            && (activity == Some(DispatchActivity::Failed)
-                || availability::blocked(c, &key)?.is_some())
-        {
-            // Don't translate a model fault into a session exclusion.
-            continue;
-        } else if current.is_some() {
-            next = match activity {
-                Some(DispatchActivity::Failed | DispatchActivity::Interrupted) => FAILED,
-                Some(DispatchActivity::Waiting) => WAIT,
+        } else if let Some(state) = activity {
+            next = match state {
+                // A cooldown controls future assignments. It must not hide a
+                // new approval request or interruption on this terminal.
+                DispatchActivity::Waiting => WAIT,
+                DispatchActivity::Interrupted => FAILED,
+                _ if matches!(issue.as_str(), LIMIT | AUTH | NETWORK)
+                    && (state == DispatchActivity::Failed
+                        || availability::blocked(c, &key)?.is_some()) =>
+                {
+                    // Do not penalize a session for the model failure itself.
+                    continue;
+                }
+                DispatchActivity::Failed => FAILED,
                 _ => "",
             }
         } else if terminal.is_some() && !to.is_empty() {
@@ -599,10 +602,61 @@ mod tests {
                     .unwrap(),
                 0
             );
+            // A subsequent approval request needs a response even while
+            // the model is still excluded from new automatic assignments.
+            let waiting = [live_terminal(ActivityState::Waiting)];
+            assert!(
+                monitor.poll(&db, &waiting, &BTreeSet::new()).unwrap(),
+                "the previous {fault:?} must not hide a new approval request"
+            );
+            assert_eq!(
+                db.read()
+                    .query_row("SELECT issue FROM dispatches", [], |r| r
+                        .get::<_, String>(0))
+                    .unwrap(),
+                WAIT
+            );
+            assert!(!monitor.poll(&db, &waiting, &BTreeSet::new()).unwrap());
+            assert!(monitor
+                .poll(
+                    &db,
+                    &[live_terminal(ActivityState::Working)],
+                    &BTreeSet::new()
+                )
+                .unwrap());
+            assert_eq!(availability::blocked(&db.read(), key).unwrap(), Some(fault));
             observe_runtime(&db, "x", "old", None).unwrap();
             assert_eq!(availability::blocked(&db.read(), key).unwrap(), None);
             assert!(dispatch::next(&db).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn interruption_during_cooldown_is_reported_once_without_redelivery() {
+        let (_dir, db) = accepted_order();
+        let key = "codex:p:m";
+        db.write()
+            .execute("UPDATE dispatches SET model=?", [key])
+            .unwrap();
+        observe_runtime(&db, "x", "old", Some(Fault::Network)).unwrap();
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        let mut monitor = Monitor::default();
+        let interrupted = [live_terminal(ActivityState::Interrupted)];
+        assert!(monitor.poll(&db, &interrupted, &BTreeSet::new()).unwrap());
+        assert_eq!(
+            db.read()
+                .query_row("SELECT issue FROM dispatches", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            FAILED
+        );
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        assert_eq!(
+            availability::blocked(&db.read(), key).unwrap(),
+            Some(Fault::Network)
+        );
+        assert!(dispatch::next(&db).unwrap().is_none());
     }
 
     #[test]
