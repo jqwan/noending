@@ -241,16 +241,19 @@ fn evidence(db: &Db, tool: AgentTool, key: &str) -> State {
             if q.reset_at.is_some_and(|at| at <= now) {
                 continue;
             }
-            let applies = match &q.model {
-                Some(m) => availability::key(tool, None, Some(m)) == key,
-                None => tool == AgentTool::Codex && key == availability::key(tool, None, None),
-            };
-            if applies {
-                match q.allowed {
-                    Some(false) => return State::Unavailable,
-                    Some(true) => ready = true,
-                    None => {}
+            if availability::key(tool, None, q.model.as_deref()) != key {
+                continue;
+            }
+            // AGY reports a shared balance without identifying the default
+            // model. It supports a readiness hint, never proof of success.
+            match q.allowed {
+                Some(false) => return State::Unavailable,
+                Some(true) => ready = true,
+                None if tool == AgentTool::Antigravity && q.model.is_none() => {
+                    ready |= q.remaining_percent.is_some_and(|p| p > 0.0)
+                        || q.remaining_count.is_some_and(|n| n > 0);
                 }
+                None => {}
             }
         }
     }
@@ -478,39 +481,96 @@ mod tests {
         db.set_setting(&setting(TOOL), &serde_json::to_string(models).unwrap())
             .unwrap();
     }
-    fn snapshot(db: &Db, allowed: Option<bool>, age: i64) {
-        db.model_cache.samples.lock().unwrap().insert(
-            "codex",
-            Sample {
+
+    #[test]
+    fn only_antigravity_default_uses_a_fresh_positive_shared_balance() {
+        use AgentTool::{Antigravity, Codex};
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let check = |tool: AgentTool, row: &Quota, age: i64| {
+            let sample = Sample {
                 checked_at: Some(now_s() - age),
-                rows: vec![Quota {
-                    remaining_percent: Some(0.0),
-                    allowed,
-                    ..Default::default()
-                }],
+                rows: vec![row.clone()],
                 ..Default::default()
-            },
+            };
+            db.model_cache
+                .samples
+                .lock()
+                .unwrap()
+                .insert(tool.as_str(), sample);
+            report(&db, tool).unwrap()["choices"][0]["state"].clone()
+        };
+        let mut row = Quota {
+            remaining_percent: Some(100.0),
+            ..Default::default()
+        };
+        assert_eq!(check(Codex, &row, 0), "unknown");
+        assert_eq!(check(Antigravity, &row, 0), "ready");
+        assert_eq!(
+            evidence(&db, Antigravity, "antigravity::custom"),
+            State::Unknown
+        );
+        assert_eq!(check(Antigravity, &row, FRESH + 1), "unknown");
+        row.reset_at = Some(now_s());
+        assert_eq!(check(Antigravity, &row, 0), "unknown");
+        row.reset_at = None;
+        row.remaining_percent = Some(0.0);
+        assert_eq!(check(Antigravity, &row, 0), "unknown");
+        row.allowed = Some(true);
+        assert_eq!(check(Codex, &row, 0), "ready");
+
+        let mut units = Quota {
+            remaining_count: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(check(Antigravity, &units, 0), "ready");
+        units.allowed = Some(false);
+        for tool in [Codex, Antigravity] {
+            assert_eq!(check(tool, &units, 0), "unavailable");
+            assert_eq!(check(tool, &units, FRESH + 1), "unknown");
+        }
+        assert!(db.model_cache.begin(Codex, false));
+        assert!(!db.model_cache.begin(Codex, true));
+        units.model = Some("custom".into());
+        assert_eq!(check(Antigravity, &units, 0), "unknown");
+        assert_eq!(
+            evidence(&db, Antigravity, "antigravity::custom"),
+            State::Unavailable
         );
     }
+
     #[test]
-    fn permission_is_scoped_fresh_and_independent_of_percentages() {
+    fn antigravity_default_accepts_verified_feedback_without_affecting_named_models() {
+        use availability::{Fault, Observation};
         let (_dir, db, _) = dispatch::tests::fixture();
-        let state = || report(&db, TOOL).unwrap()["choices"][0]["state"].clone();
-        snapshot(&db, None, 0);
+        let tool = AgentTool::Antigravity;
+        db.write()
+            .execute(
+                "UPDATE sessions SET agent_tool='antigravity' WHERE id='x'",
+                [],
+            )
+            .unwrap();
+        let key = availability::key(tool, None, None);
+        let observe = |native, signal: Observation| {
+            observe_runtime(
+                &db,
+                "x",
+                "test",
+                signal.with_launch(Some(native), Some(&key)),
+            )
+            .unwrap();
+        };
+        let state = || report(&db, tool).unwrap()["choices"][0]["state"].clone();
+        observe("stale", Observation::Success);
         assert_eq!(state(), "unknown");
-        snapshot(&db, Some(true), 0);
-        assert_eq!(state(), "ready");
-        snapshot(&db, Some(false), 0);
-        assert_eq!(state(), "unavailable");
-        assert_eq!(evidence(&db, TOOL, "codex::other"), State::Unknown);
-        db.model_cache.observed("codex::other", true);
-        assert_eq!(evidence(&db, TOOL, "codex::other"), State::Available);
-        snapshot(&db, Some(false), FRESH + 1);
-        assert_eq!(state(), "unknown");
-        assert!(!db.model_cache.sample(TOOL).refreshing);
-        assert!(db.model_cache.begin(TOOL, false));
-        assert!(!db.model_cache.begin(TOOL, true));
+        for fault in [Fault::Limit, Fault::Auth] {
+            observe("nx", Observation::Failure(fault));
+            assert_eq!(state(), "unavailable");
+            assert_eq!(reason(&db, tool, "antigravity::custom").unwrap(), None);
+            observe("nx", Observation::Success);
+            assert_eq!(state(), "available");
+        }
     }
+
     #[test]
     fn readiness_is_model_specific_and_a_recent_success_wins_until_a_failure() {
         let (_dir, db, _) = dispatch::tests::fixture();
