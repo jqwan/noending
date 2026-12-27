@@ -18,6 +18,8 @@ pub enum AppError {
     DirectoryUnavailable(String),
     #[error("隔离工作树不可用：{0}")]
     WorktreeUnavailable(String),
+    #[error("派工模型已不可用")]
+    DispatchModelChanged,
     #[error("{0}")]
     ToolUnavailable(String),
     #[error("{0}")]

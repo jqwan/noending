@@ -95,7 +95,7 @@ beforeEach(() => {
   vi.mocked(api.getDispatchTools).mockReset().mockResolvedValue([]);
   vi.mocked(api.setDispatchTools).mockReset().mockImplementation(async tools => tools);
   vi.mocked(api.getModelAvailability).mockReset().mockImplementation(async agent => ({
-    agent, models: [], choices: [{ model: agent + "-model", provider: null, state: "unknown", reason: null }],
+    agent, models: [], disabled: [], choices: [{ model: agent + "-model", provider: null, state: "unknown", reason: null }],
     quotas: [], checked_at: null, note: null,
   }));
   vi.mocked(api.listGuideFiles).mockReset().mockResolvedValue([]);
@@ -404,8 +404,8 @@ describe("AgentToolsView", () => {
     expect(api.getModelAvailability).not.toHaveBeenCalledWith(expect.anything(), true);
     fireEvent.click(card.getByRole("button", { name: "刷新 Codex 模型可用性" }));
     await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("codex", true));
-    fireEvent.click(card.getByRole("button", { name: /派工候选模型/ }));
-    const dialog = await screen.findByRole("dialog", { name: /Codex · 派工候选模型/ });
+    fireEvent.click(card.getByRole("button", { name: /派工模型/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Codex · 派工模型/ });
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(navigate).not.toHaveBeenCalled();

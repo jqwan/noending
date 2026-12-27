@@ -168,8 +168,8 @@ export const api = {
   setDispatchTools: (tools: AgentTool[]) => invoke<AgentTool[]>("set_dispatch_tools", { tools }),
   getModelAvailability: (agent: AgentTool, refresh = false) =>
     invoke<import("./types").ModelAvailability>("get_model_availability", { agent, refresh }),
-  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[]) =>
-    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models }),
+  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[], disabled: import("./types").DispatchModel[]) =>
+    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models, disabled }),
   getSessionDispatchStatus: (sessionId: string) => invoke<import("./types").SessionDispatchStatus>("get_session_dispatch_status", { sessionId }),
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),

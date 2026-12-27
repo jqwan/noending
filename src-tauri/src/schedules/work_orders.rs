@@ -178,6 +178,9 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Err(AppError::WorktreeUnavailable(reason)) => {
             return item_worktrees::fail_unattempted(db, &d.message_id, &reason)
         }
+        Err(AppError::DispatchModelChanged) if d.automatic => {
+            return dispatch::automatic::models::release_unattempted(db, d);
+        }
         Err(_) if reserved => {
             if stopped_unwritten(app, db, d)? {
                 return Ok(true);

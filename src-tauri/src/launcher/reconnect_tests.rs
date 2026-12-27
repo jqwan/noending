@@ -127,6 +127,12 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
         registry.launch_runtime(new_id).as_deref(),
         Some("codex::one-time-model")
     );
+    assert_eq!(
+        crate::agent_runtime::store::last_launch(&db, &sid, "reconnect-fixture", AgentTool::Codex)
+            .unwrap()
+            .as_deref(),
+        Some("codex::one-time-model")
+    );
     assert!(launcher
         .prepare_resume_in(&db, &sid, &workspace)
         .unwrap()

@@ -617,14 +617,24 @@ pub(crate) fn verify_submission(db: &Db, d: &Delivery) -> Result<()> {
     Ok(())
 }
 
+// Check the persisted choice in the same transaction as the claim. A
+// preference edit may have landed after selection but before this write.
+fn verify_claim(c: &Connection, d: &Delivery) -> Result<()> {
+    verify(c, d, false)?;
+    if unmanaged(c, &d.target_session_id)? {
+        return Err(other("用户已退出托管"));
+    }
+    if d.automatic {
+        automatic::models::verify_choice(c, d)?;
+    }
+    Ok(())
+}
+
 /// Reserve the launch only. Without an attempted_at the order remains
 /// invisible to inbox_receive until the original terminal is ready.
 pub(crate) fn reserve_native_resume(db: &Db, d: &Delivery) -> Result<()> {
     db.tx(|c| {
-        verify(c, d, false)?;
-        if unmanaged(c, &d.target_session_id)? {
-            return Err(other("用户已退出托管"));
-        }
+        verify_claim(c, d)?;
         let changed = c.execute(
             "UPDATE dispatches SET resumed=1 WHERE id=? AND resumed=0",
             [&d.id],
@@ -638,8 +648,7 @@ pub(crate) fn reserve_native_resume(db: &Db, d: &Delivery) -> Result<()> {
 
 pub(crate) fn claim(db: &Db, d: &Delivery, resume: bool) -> Result<()> {
     db.tx(|c|{
- verify(c,d,false)?;
- if unmanaged(c,&d.target_session_id)? {return Err(other("用户已退出托管"))}
+ verify_claim(c,d)?;
  // Only claim a cold launch here when it actually carries the prompt.
  let changed=c.execute("UPDATE dispatches SET delivery='sending',reason='',updated_at=?2,attempted_at=?2,
  resumed=?4

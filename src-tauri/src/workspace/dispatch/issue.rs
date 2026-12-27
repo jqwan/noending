@@ -14,6 +14,7 @@ pub(super) const OFFLINE: &str = "对端暂时离线";
 const TRUST: &str = "工作目录未受信任";
 const REFUSED: &str = "运行工具拒绝信任工作目录";
 const DIRECTORY: &str = "项目工作目录不可用";
+pub(super) const MODEL_DISABLED: &str = "禁用规则下没有明确可用的派工模型";
 pub(super) const NOT_ALLOWED: &str = "指定工具未参与自动派工";
 pub(super) const TOOL: &str = "运行工具不可用";
 pub(super) const CONFIG: &str = "运行工具配置不可用";
@@ -45,6 +46,7 @@ pub(crate) fn public(issue: &str) -> &str {
         | TRUST
         | REFUSED
         | DIRECTORY
+        | MODEL_DISABLED
         | NOT_ALLOWED
         | TOOL
         | CONFIG
