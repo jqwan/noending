@@ -90,6 +90,10 @@ const mockIngestStatus: IngestTaskStatus = {
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.getModelAvailability).mockReset().mockImplementation(async agent => ({
+    agent, models: [], choices: [{ model: agent + "-model", provider: null, state: "unknown", reason: null }],
+    quotas: [], checked_at: null, note: null,
+  }));
   vi.mocked(api.listGuideFiles).mockReset().mockResolvedValue([]);
   vi.mocked(api.applyGuideTemplate).mockReset();
   vi.mocked(api.revealGuideFile).mockClear();
@@ -333,23 +337,25 @@ describe("AgentToolsView", () => {
     expect(api.reconcileAll).not.toHaveBeenCalled();
   });
 
-  it("opens one all-tool availability overview from the board top bar", async () => {
-    vi.mocked(api.getModelAvailability).mockImplementation(async agent => ({
-      agent, models: [], choices: [{ model: null, provider: null, state: "unknown", reason: "尚未核对" }],
-      quotas: [], checked_at: null, note: null,
-    }));
-    render(<AgentToolsView navigate={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "打开模型可用性" }));
-    expect(await screen.findByRole("heading", { name: "模型可用性" })).toBeTruthy();
-    await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledTimes(4));
-    expect(new Set(vi.mocked(api.getModelAvailability).mock.calls.map(([agent, refresh]) => `${agent}:${refresh}`)))
-      .toEqual(new Set(["codex:false", "claude_code:false", "antigravity:false", "pi:false"]));
-    expect(screen.getByText("Codex")).toBeTruthy();
-    expect(screen.getByText("Claude Code")).toBeTruthy();
-    expect(screen.getByText("Antigravity")).toBeTruthy();
-    expect(screen.getByText("Pi")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "刷新额度与Pi模型可用性" }));
-    await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("pi", true));
+  it("shows local model status on installed TUI cards and rows without opening tool details", async () => {
+    const navigate = vi.fn();
+    render(<AgentToolsView navigate={navigate} />);
+    const card = within(await screen.findByRole("group", { name: "Codex 模型可用性" }));
+    expect(card.getByText("codex-model")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Pi 模型可用性" })).toBeNull();
+    expect(api.getToolRuntimeSettings).not.toHaveBeenCalled();
+    expect(api.getModelAvailability).not.toHaveBeenCalledWith(expect.anything(), true);
+    fireEvent.click(card.getByRole("button", { name: "刷新 Codex 模型可用性" }));
+    await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("codex", true));
+    fireEvent.click(card.getByRole("button", { name: /派工候选模型/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Codex · 派工候选模型/ });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+    await screen.findByText("codex-model");
+    fireEvent.click(screen.getByRole("button", { name: "桌面端" }));
+    expect(screen.queryByText("codex-model")).toBeNull();
   });
 
   it("restores the catalog after restart, replaces successful results and keeps them on failure", async () => {
@@ -435,6 +441,7 @@ describe("AgentToolsView", () => {
     expect(screen.getByText("Codex CLI v0.1.0")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "卡片视图" }));
     expect(screen.getByRole("button", { name: "卡片视图" }).getAttribute("aria-pressed")).toBe("true");
+    await screen.findByText("codex-model");
   });
 
   it("offers history controls without launch settings for ingestion-only agents", async () => {

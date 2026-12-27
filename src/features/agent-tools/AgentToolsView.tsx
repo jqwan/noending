@@ -16,7 +16,7 @@ import { onEvent, EVT_SYNCED, type Route } from "../../app/routes";
 import { agentToolsCache, clearAgentToolsCache, toolStatusResource } from "./agentToolsCache";
 
 import AgentToolConfiguration from "./AgentToolConfiguration";
-import ModelAvailabilityOverview from "./ModelAvailability";
+import { ModelAvailabilityTool } from "./ModelAvailability";
 import DesktopAuthorizationStatus from "./DesktopAuthorizationStatus";
 import AgentToolPackagesSection from "../packages/AgentToolPackagesSection";
 import AgentToolIcon from "../../components/AgentToolIcon";
@@ -73,10 +73,14 @@ export function extractVersion(raw?: string | null): string {
   return match ? match[0] : raw.trim();
 }
 
-function formatCliStatus(agent: AgentTool, entry?: AgentToolStatusEntry): string {
-  if (!entry?.terminal_cli) {
-    return "无终端 CLI";
-  }
+function ToolBadge({ surface, entry }: { surface: SurfaceMode; entry?: AgentToolStatusEntry }) {
+  if (surface === "desktop") return <span className={`badge ${entry?.desktop_app_present ? "accent" : ""}`}>桌面端</span>;
+  const disabled = entry?.detected && !entry.launch_enabled;
+  return <span className={`badge ${entry?.detected && !disabled ? "accent" : ""}`}>{disabled ? "启动已停用" : "TUI"}</span>;
+}
+
+function surfaceStatus(agent: AgentTool, surface: SurfaceMode, entry?: AgentToolStatusEntry): string {
+  if (surface === "desktop") return `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`;
   if (!entry?.detected) {
     return "未检测到CLI";
   }
@@ -150,7 +154,6 @@ export default function AgentToolsView({
   const [surface, setSurface] = useViewPreference<SurfaceMode>("agent-tools.surface", "tui", preferenceValues("tui", "desktop"));
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>(() => agentToolsCache.sessionCounts ?? {});
   const [latestActivities, setLatestActivities] = useState<Partial<Record<AgentTool, string>>>(() => agentToolsCache.latestActivities ?? {});
-  const [modelAvailabilityOpen, setModelAvailabilityOpen] = useState(false);
   const board = useBoard("agent-tools", [byRecent, byName, { value: "sessions", label: "会话数", desc: true }], surface);
   const { sort, query: searchQuery, viewMode, match, reverse } = board;
   const scrollRef = useViewScroll("agent-tools.scroll." + surface, toolStatus !== null);
@@ -531,17 +534,6 @@ export default function AgentToolsView({
     );
   }
 
-  if (modelAvailabilityOpen) {
-    return <div className="main board-page agents-page detail-page">
-      <PageHeader title="模型可用性" icon={<Icon name="chart" />} actions={<button type="button"
-        className="btn ghost icon-button" aria-label="返回运行工具" title="返回运行工具"
-        onClick={() => setModelAvailabilityOpen(false)}><Icon name="arrowLeft" /></button>} />
-      <div className="board-scroll">
-        <div className="agents-content"><ModelAvailabilityOverview /></div>
-      </div>
-    </div>;
-  }
-
   return (
     <div className="main board-page agents-page">
       <PageHeader
@@ -566,9 +558,7 @@ export default function AgentToolsView({
                 <Icon name="desktop" />
               </button>
             </div>}
-        actions={<>
-            <button type="button" className="btn ghost small" aria-label="打开模型可用性"
-              onClick={() => setModelAvailabilityOpen(true)}>模型可用性</button>
+        actions={
             <button
               className="btn ghost icon-button"
               disabled={running || sources.length === 0}
@@ -578,7 +568,6 @@ export default function AgentToolsView({
             >
               <Icon name="refresh" className={running ? "spinning" : ""} />
             </button>
-          </>
         }
       />
 
@@ -631,76 +620,40 @@ export default function AgentToolsView({
               )
             ) : null
           ) : viewMode === "cards" ? (
-            <div className="ws-grid board-grid" key="agents-cards">
+            <div className="ws-grid board-grid agent-tools-grid" key="agents-cards">
               {visibleAgents.map((agent) => {
                 const entry = toolStatus?.[agent];
                 const agentSources = sources.filter((s) => s.agent === agent);
                 const hasCli = Boolean(entry?.terminal_cli);
-                const hasDesktop = Boolean(entry?.desktop_app);
 
                 return (
                   <article
                     key={`card-${agent}`}
                     id={`agent-card-${agent}`}
-                    className="ws-card full agent-card"
-                    tabIndex={0}
-                    role="button"
-                    aria-label={`查看 ${AGENT_TOOL_LABELS[agent]} 运行工具详情`}
-                    onClick={() => navigate({ view: "agent-tools", agent })}
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        navigate({ view: "agent-tools", agent });
-                      }
-                    }}
+                    className="ws-card full agent-card" aria-label={AGENT_TOOL_LABELS[agent]}
                   >
-                    <header className="ws-card-head">
-                      <h3 className="ws-card-title" title={AGENT_TOOL_LABELS[agent]}>
-                        <AgentToolIcon agent={agent} size={16} />
-                        <span className="truncate">{AGENT_TOOL_LABELS[agent]}</span>
-                      </h3>
-                      <div className="board-stats">
-                        <span title="会话">
-                          <Icon name="chat" />
-                          {sessionCounts[agent] ?? 0}<span>会话</span>
-                          <span className="sr-only">{sessionCounts[agent] ?? 0} 个会话</span>
+                    <button type="button" className="agent-card-open board-card-open"
+                      aria-label={`查看 ${AGENT_TOOL_LABELS[agent]} 运行工具详情`}
+                      onClick={() => navigate({ view: "agent-tools", agent })}>
+                      <span className="ws-card-head">
+                        <span className="ws-card-title">
+                          <AgentToolIcon agent={agent} size={16} />
+                          <span className="truncate">{AGENT_TOOL_LABELS[agent]}</span>
                         </span>
-                      </div>
-                    </header>
-
-                    <div className="ws-card-body">
-                      {!hasCli && !hasDesktop && <span className="badge" title="仅同步历史会话">仅同步</span>}
-                      <div className="agent-card-status-line">
-                        <span className="small truncate" title={formatCliStatus(agent, entry)}>
-                          {formatCliStatus(agent, entry)}
-                        </span>
-                        {hasCli && (
-                          <span
-                            className={`badge ${entry?.detected ? "accent" : ""}`}
-                            title={entry?.detected ? "TUI 已就绪" : "未检测到 TUI"}
-                          >
-                            TUI
+                        <span className="board-stats">
+                          <span title="会话">
+                            <Icon name="chat" />
+                            {sessionCounts[agent] ?? 0}<span>会话</span>
+                            <span className="sr-only">{sessionCounts[agent] ?? 0} 个会话</span>
                           </span>
-                        )}
-                      </div>
-                      <div className="agent-card-status-line">
-                        <span className="small truncate" title={hasDesktop ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）` : "未配置桌面应用"}>
-                          {hasDesktop
-                            ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`
-                            : "未配置桌面应用"}
                         </span>
-                        {hasDesktop && (
-                          <span
-                            className={`badge ${entry?.desktop_app_present ? "accent" : ""}`}
-                            title={entry?.desktop_app_present ? `已检测到 ${entry?.desktop_app ?? "桌面应用"}` : "未检测到桌面应用"}
-                          >
-                            桌面端
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
+                      </span>
+                      <span className="agent-card-status-line">
+                        <span className="truncate">{surfaceStatus(agent, surface, entry)}</span>
+                        <ToolBadge entry={entry} surface={surface} />
+                      </span>
+                    </button>
+                    {surface === "tui" && entry?.detected && <ModelAvailabilityTool agent={agent} />}
                     <footer className="ws-card-meta">
                       <span className="muted small">
                         {agentSources.length === 0
@@ -736,12 +689,11 @@ export default function AgentToolsView({
               })}
             </div>
           ) : (
-            <div className="agent-list" key="agents-list">
+            <div className="agent-list agent-tools-list" key="agents-list">
               {visibleAgents.map((agent) => {
                 const entry = toolStatus?.[agent];
                 const agentSources = sources.filter((s) => s.agent === agent);
                 const hasCli = Boolean(entry?.terminal_cli);
-                const hasDesktop = Boolean(entry?.desktop_app);
 
                 return (
                   <article
@@ -759,35 +711,10 @@ export default function AgentToolsView({
                       <span className="agent-list-title" title={AGENT_TOOL_LABELS[agent]}>
                         <AgentToolIcon agent={agent} size={16} />
                         <span>{AGENT_TOOL_LABELS[agent]}</span>
-                        {hasCli && (
-                          <span
-                            className={`badge ${entry?.detected ? "accent" : ""}`}
-                            title={entry?.detected ? "TUI 已就绪" : "未检测到 TUI"}
-                          >
-                            TUI
-                          </span>
-                        )}
-                        {hasDesktop && (
-                          <span
-                            className={`badge ${entry?.desktop_app_present ? "accent" : ""}`}
-                            title={entry?.desktop_app_present ? `已检测到 ${entry?.desktop_app ?? "桌面应用"}` : "未检测到桌面应用"}
-                          >
-                            桌面端
-                          </span>
-                        )}
-                        {!hasCli && !hasDesktop && (
-                          <span className="badge" title="仅同步历史会话">
-                            仅同步
-                          </span>
-                        )}
+                        <ToolBadge entry={entry} surface={surface} />
                       </span>
                       <span className="agent-list-meta">
-                        <span>{formatCliStatus(agent, entry)}</span>
-                        <span>
-                          {hasDesktop
-                            ? `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`
-                            : "未配置桌面应用"}
-                        </span>
+                        <span>{surfaceStatus(agent, surface, entry)}</span>
                         <span>{sessionCounts[agent] ?? 0} 个会话</span>
                         <span>
                           {agentSources.length === 0
@@ -796,6 +723,7 @@ export default function AgentToolsView({
                         </span>
                       </span>
                     </button>
+                    {surface === "tui" && entry?.detected && <ModelAvailabilityTool agent={agent} />}
                     <div className="agent-list-actions" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"

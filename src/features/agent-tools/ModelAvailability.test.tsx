@@ -4,6 +4,7 @@ import { api } from "../../api";
 import type { AgentRuntimeDiscovery, AgentTool, DispatchModel, ModelAvailability } from "../../types";
 import { ModelAvailabilityTool } from "./ModelAvailability";
 
+vi.mock("./useAgentRuntime", () => ({ useAgentRuntime: () => ({ options: catalog }) }));
 vi.mock("../../api", () => ({ api: { getModelAvailability: vi.fn(), setDispatchModels: vi.fn() } }));
 
 const catalog: AgentRuntimeDiscovery = {
@@ -35,11 +36,25 @@ it("shows the specific model state, reason and quota remaining/reset data", asyn
     quotas: [{ group: "Codex", window: "5h", remaining_percent: 23, remaining_count: 4,
       reset_at: 1_798_000_000, model: "example", allowed: false }],
   });
-  render(<ModelAvailabilityTool agent="codex" catalog={null} />);
+  render(<ModelAvailabilityTool agent="codex" />);
   expect(await screen.findByText("不可用")).toBeTruthy();
   expect(screen.getByText("额度已用完")).toBeTruthy();
   expect(screen.getByRole("progressbar", { name: "Codex 5h 剩余比例" })).toHaveProperty("value", 23);
+  fireEvent.click(screen.getByRole("button", { name: /Codex · 派工候选模型/ }));
   expect(screen.getByText(/剩余 23% · 4 · 重置/)).toBeTruthy();
+});
+
+it("summarizes the first eligible candidate and keeps the full list available", async () => {
+  const state = availability("codex", ["blocked", "fallback"].map(model => ({ model, provider: null })));
+  state.choices[0].state = "unavailable";
+  state.choices[0].reason = "额度受限";
+  state.choices[1].state = "unknown";
+  vi.mocked(api.getModelAvailability).mockResolvedValue(state);
+  render(<ModelAvailabilityTool agent="codex" />);
+  expect(await screen.findByText("fallback")).toBeTruthy();
+  expect(screen.queryByText("额度受限")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /派工候选模型/ }));
+  expect(screen.getByText("额度受限")).toBeTruthy();
 });
 
 it("keeps a dirty candidate draft through quota refresh and explicitly saves its order", async () => {
@@ -48,7 +63,7 @@ it("keeps a dirty candidate draft through quota refresh and explicitly saves its
   const saved = availability("codex", [{ model: "beta", provider: null }, { model: "gamma", provider: null }]);
   vi.mocked(api.getModelAvailability).mockResolvedValueOnce(initial).mockResolvedValueOnce(refreshed);
   vi.mocked(api.setDispatchModels).mockResolvedValue(saved);
-  render(<ModelAvailabilityTool agent="codex" catalog={catalog} />);
+  render(<ModelAvailabilityTool agent="codex" />);
   await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("codex", false));
   fireEvent.click(screen.getByRole("button", { name: /Codex · 派工候选模型/ }));
 
@@ -60,7 +75,7 @@ it("keeps a dirty candidate draft through quota refresh and explicitly saves its
   expect(screen.getByRole("button", { name: "上移 gamma" })).toBeTruthy();
   expect(screen.getByText("有未保存更改")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "刷新额度与Codex模型可用性" }));
+  fireEvent.click(screen.getByRole("button", { name: "刷新 Codex 模型可用性" }));
   await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("codex", true));
   expect(screen.getByRole("button", { name: "下移 beta" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "上移 gamma" })).toBeTruthy();
@@ -76,7 +91,7 @@ it("keeps a dirty candidate draft through quota refresh and explicitly saves its
 it("allows Pi to add a manual model with an optional provider and keeps empty models as follow-default", async () => {
   vi.mocked(api.getModelAvailability).mockResolvedValue(availability("pi"));
   vi.mocked(api.setDispatchModels).mockResolvedValue(availability("pi", [{ model: "custom", provider: "my-provider" }]));
-  render(<ModelAvailabilityTool agent="pi" catalog={null} />);
+  render(<ModelAvailabilityTool agent="pi" />);
   await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("pi", false));
   fireEvent.click(screen.getByRole("button", { name: /Pi · 派工候选模型/ }));
   expect(await screen.findByText("当前跟随工具默认模型。")).toBeTruthy();

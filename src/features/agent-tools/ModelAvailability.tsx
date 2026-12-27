@@ -4,20 +4,11 @@ import { DetailLoading } from "../../components/DetailSection";
 import Notice from "../../components/Notice";
 import CustomSelect from "../../components/CustomSelect";
 import Icon from "../../components/Icon";
-import AgentToolIcon from "../../components/AgentToolIcon";
+import { createPortal } from "react-dom";
+import { Modal } from "../../components/common";
 import type { AgentRuntimeDiscovery, AgentTool, DispatchModel, ModelAvailability } from "../../types";
 import { AGENT_TOOL_LABELS } from "../../types";
 import { useAgentRuntime } from "./useAgentRuntime";
-
-type Props = {
-  agent: AgentTool;
-  catalog: AgentRuntimeDiscovery | null;
-  catalogLoading?: boolean;
-  catalogError?: string;
-  onRefreshCatalog?: () => Promise<void>;
-};
-
-const MODEL_AGENTS: AgentTool[] = ["codex", "antigravity", "claude_code", "pi"];
 
 function modelKey(model: DispatchModel) {
   return `${model.provider ?? ""}\u0000${model.model}`;
@@ -54,7 +45,7 @@ function quotaRemaining(quota: ModelAvailability["quotas"][number]) {
   return values.length ? `剩余 ${values.join(" · ")}` : quota.allowed === true ? "可用" : quota.allowed === false ? "受限" : "剩余情况未知";
 }
 
-export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, catalogError, onRefreshCatalog }: Props) {
+export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
   const [availability, setAvailability] = useState<ModelAvailability | null>(null);
   const [draft, setDraft] = useState<DispatchModel[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -68,6 +59,8 @@ export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, 
   const [manualProvider, setManualProvider] = useState("");
   const [editError, setEditError] = useState("");
   const request = useRef(0);
+  const runtime = useAgentRuntime(agent, editing);
+  const { options: catalog, loading: catalogLoading, error: catalogError } = runtime;
 
   const load = useCallback(async (refresh = false) => {
     const token = ++request.current;
@@ -77,7 +70,6 @@ export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, 
       const result = await api.getModelAvailability(agent, refresh);
       if (request.current === token) {
         setAvailability(result);
-        if (!refresh) { setDraft(result.models); setDirty(false); }
       }
     } catch (reason) {
       if (request.current === token) setError(String(reason));
@@ -141,44 +133,82 @@ export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, 
 
   const name = AGENT_TOOL_LABELS[agent];
 
-  return <div className="agent-model-availability-tool" aria-label={`${AGENT_TOOL_LABELS[agent]} 模型可用性`}>
-    <header className="agent-model-heading">
-      <h3><AgentToolIcon agent={agent} size={16} />{name}</h3>
-      {availability?.checked_at && <span className="muted small">{checkedTime(availability.checked_at)} 更新</span>}
-      <button type="button" className="btn ghost small icon-button" aria-label={`刷新额度与${name}模型可用性`}
-        title="刷新可用性" disabled={loading || refreshing || saving} onClick={() => void load(true)}>
-        <Icon name="refresh" className={refreshing ? "spinning" : ""} />
+  if (!availability) return loading ? <DetailLoading>正在读取模型状态…</DetailLoading> :
+    <Notice role="alert">{error} <button className="btn ghost small" onClick={() => void load()}>重试</button></Notice>;
+
+  const choices = availability.choices;
+  const first = choices.find(c => c.state !== "unavailable") ?? choices[0];
+  const label = first && [first.provider, modelName(first, catalog)].filter(Boolean).join(" / ");
+  const refresh = <button type="button" className="btn ghost small icon-button"
+    aria-label={`刷新 ${name} 模型可用性`} disabled={refreshing || saving}
+    title={`刷新模型可用性 · ${checkedTime(availability.checked_at)}`} onClick={() => void load(true)}>
+    <Icon name="refresh" className={refreshing ? "spinning" : ""} />
+  </button>;
+  const openEditor = () => {
+    setDraft(availability.models);
+    setDirty(false);
+    setManualOpen(false);
+    setManualModel("");
+    setManualProvider("");
+    setEditError("");
+    setEditing(true);
+  };
+
+  return <div className="agent-model-summary" role="group" aria-label={`${name} 模型可用性`}>
+    <div className="agent-model-line">
+      <button className="agent-model-toggle board-card-open" aria-haspopup="dialog"
+        aria-label={`${name} · 派工候选模型`} title={`${label || name} · 查看额度与派工候选模型`} onClick={openEditor}>
+        <Icon name="sliders" />
+        <span className="truncate">{label || "派工候选模型"}</span>
+        {choices.length > 1 && <span className="muted small">+{choices.length - 1}</span>}
       </button>
-    </header>
-    {error && <Notice role="alert">{error}{!availability && <button type="button" className="btn ghost small" onClick={() => void load()}>重试</button>}</Notice>}
-    {loading && !availability && <DetailLoading>正在读取已保存的候选配置…</DetailLoading>}
-    {availability && <>
-      {availability.choices.map(choice => <div key={JSON.stringify([choice.provider, choice.model])}>
+      {first && <span className={statusClass(first.state)} title={first.reason ??
+        (first.state === "unknown" ? "暂无明确判断，派工仍可尝试" : undefined)}>{statusLabel(first.state)}</span>}
+      {!editing && refresh}
+    </div>
+    {first?.reason && <span className="muted small">{first.reason}</span>}
+    {availability.quotas.slice(0, 2).map((q, index) => {
+      const title = [q.group, q.window, quotaRemaining(q), q.reset_at && `重置 ${checkedTime(q.reset_at)}`].filter(Boolean).join(" · ");
+      return <div className="agent-quota-inline small" key={index} title={title}>
+        <span className="truncate">{q.group === name ? q.window : `${q.group} · ${q.window}`}</span>
+        {q.remaining_percent != null && <progress max="100" value={q.remaining_percent} aria-label={`${q.group} ${q.window} 剩余比例`} />}
+        <span>{quotaRemaining(q)}</span>
+      </div>;
+    })}
+    {availability.quotas.length > 2 && <button className="link small" onClick={openEditor}>全部 {availability.quotas.length} 项额度</button>}
+    {availability.note && <span className="muted small agent-model-note">{availability.note}</span>}
+    {!availability.checked_at && !availability.note && (agent === "codex" || agent === "antigravity") &&
+      <button type="button" className="link small" disabled={refreshing || saving} onClick={() => void load(true)}>
+        {refreshing ? "读取中…" : "读取剩余额度"}
+      </button>}
+    {!editing && error && <Notice role="alert">{error}</Notice>}
+    {editing && createPortal(<Modal title={`${name} · 派工候选模型`} closeDisabled={saving} onClose={() => setEditing(false)}>
+      <div className="agent-model-breakdown">
         <div className="agent-model-line">
-          <span>{modelName(choice, catalog)}{choice.provider && <span className="muted"> · {choice.provider}</span>}</span>
-          <span className={statusClass(choice.state)}>{statusLabel(choice.state)}</span>
+          <strong>模型可用性</strong>
+          {availability.checked_at != null && <span className="muted small">{checkedTime(availability.checked_at)} 更新</span>}
+          {refresh}
         </div>
-        {choice.reason && <div className="muted small">{choice.reason}</div>}
-      </div>)}
-      {availability.quotas.map((quota, index) => <div className="agent-quota" key={index}>
-        <div className="agent-model-line small">
-          <span title={quota.model ?? undefined}>{quota.group} · {quota.window}</span>
-          <span className="muted">{quotaRemaining(quota)}{quota.reset_at != null && ` · 重置 ${checkedTime(quota.reset_at)}`}</span>
-        </div>
-        {quota.remaining_percent != null && <progress max="100" value={quota.remaining_percent}
-          aria-label={`${quota.group} ${quota.window} 剩余比例`} />}
-      </div>)}
-      {availability.note && <span className="muted small">{availability.note}</span>}
-      {!availability.checked_at && !availability.note && (agent === "codex" || agent === "antigravity") &&
-        <button type="button" className="btn small" disabled={refreshing || saving} onClick={() => void load(true)}>
-          {refreshing ? "读取中…" : "读取剩余额度"}
-        </button>}
-      <button type="button" className="btn ghost small agent-model-toggle" aria-expanded={editing}
-        aria-label={`${name} · 派工候选模型`} onClick={() => setEditing(open => !open)}>
-        <Icon name="sliders" />派工候选模型
-        <span className="muted">{dirty ? "有未保存更改" : draft.length ? `${draft.length} 个候选` : "跟随工具默认"}</span>
-      </button>
-      {editing && <div>
+        {error && <Notice role="alert">{error}</Notice>}
+        {availability.choices.map(choice => <div key={JSON.stringify([choice.provider, choice.model])}>
+          <div className="agent-model-line">
+            <span>{modelName(choice, catalog)}{choice.provider && <span className="muted"> · {choice.provider}</span>}</span>
+            <span className={statusClass(choice.state)}>{statusLabel(choice.state)}</span>
+          </div>
+          {choice.reason && <div className="muted small">{choice.reason}</div>}
+        </div>)}
+        {availability.quotas.map((quota, index) => <div className="agent-quota" key={index}>
+          <div className="agent-model-line small">
+            <span title={quota.model ?? undefined}>{quota.group} · {quota.window}</span>
+            <span className="muted">{quotaRemaining(quota)}{quota.reset_at != null && ` · 重置 ${checkedTime(quota.reset_at)}`}</span>
+          </div>
+          {quota.remaining_percent != null && <progress max="100" value={quota.remaining_percent}
+            aria-label={`${quota.group} ${quota.window} 剩余比例`} />}
+        </div>)}
+        {availability.note && <span className="muted small">{availability.note}</span>}
+      </div>
+      <div>
+        {dirty && <span className="muted small">有未保存更改</span>}
         <p className="muted small agent-model-help">新建和续接按顺序选择，跳过已确认不可用的模型。</p>
         {draft.length ? <div className="agent-model-candidate-list" aria-label="候选模型顺序">
           {draft.map((candidate, index) => <div className="agent-model-candidate" key={modelKey(candidate)}>
@@ -212,8 +242,8 @@ export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, 
               }} />
           </div> : <span className="small muted">可读取模型目录或手动添加。</span>}
           <div className="agent-model-add-row">
-            {onRefreshCatalog && <button type="button" className="btn ghost small" disabled={catalogLoading || saving}
-              aria-label="刷新模型目录" onClick={() => void onRefreshCatalog()}>{catalogLoading ? "读取中…" : "刷新模型目录"}</button>}
+            <button type="button" className="btn ghost small" disabled={catalogLoading || saving}
+              aria-label="刷新模型目录" onClick={() => void runtime.refresh(true)}>{catalogLoading ? "读取中…" : "刷新模型目录"}</button>
             <button type="button" className="btn ghost small" aria-expanded={manualOpen}
               disabled={saving} onClick={() => setManualOpen(open => !open)}>手动添加模型</button>
           </div>
@@ -243,22 +273,7 @@ export function ModelAvailabilityTool({ agent, catalog, catalogLoading = false, 
           <button type="button" className="btn primary small" disabled={!dirty || saving || refreshing}
             aria-label="保存候选模型" onClick={() => void save()}>{saving ? "保存中…" : "保存"}</button>
         </div>
-      </div>}
-    </>}
+      </div>
+    </Modal>, document.body)}
   </div>;
-}
-
-function ModelTool({ agent }: { agent: AgentTool }) {
-  const runtime = useAgentRuntime(agent);
-  return <ModelAvailabilityTool agent={agent} catalog={runtime.options} catalogLoading={runtime.loading}
-    catalogError={runtime.error} onRefreshCatalog={() => runtime.refresh(true)} />;
-}
-
-export default function ModelAvailabilityOverview() {
-  return <>
-    <div className="muted small">内嵌终端 · 未知的模型仍可尝试，剩余额度仅供参考。</div>
-    <div className="agent-model-availability-overview" aria-label="模型可用性概览">
-      {MODEL_AGENTS.map(agent => <ModelTool key={agent} agent={agent} />)}
-    </div>
-  </>;
 }
