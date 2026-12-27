@@ -1,5 +1,6 @@
 import { scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
+import { overviewTasks } from "../features/overview/resources";
 import { ideasResource } from "../features/ideas/resources";
 import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
@@ -140,6 +141,10 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   if (route.view === "agent-tools" && route.agent) {
     add(desktopAuthorization.ensure(route.agent));
     if (sectionExpanded("agent", "sessions")) add(toolSessions.ensure(route.agent));
+  }
+  if (route.view === "overview") {
+    add(overviewTasks.ensure("tasks"));
+    add(ideasResource.ensure("catalog"));
   }
   if (route.view === "session" && route.entry !== "conversation") {
     add(mailboxes.all.ensure(route.sessionId));
