@@ -5,8 +5,10 @@ import type { ConversationMessage, MobileApi } from "../../mobile/contracts";
 import { mergeHistory } from "../../mobile/History";
 import type { WorkspaceMemory } from "../../mobile/MobileApp";
 import type { AgentTool } from "../../types";
-import ConversationNav, { JumpToLatest, useConversationResize, AT_LATEST_SLACK as slack } from "../sessions/ConversationNav";
+import { readingWindow } from "../sessions/readingWindow";
+import ConversationNav, { JumpToLatest, rowAtLine, useConversationResize, AT_LATEST_SLACK as slack } from "../sessions/ConversationNav";
 import { TurnToggle } from "../sessions/SessionConversationView";
+import ConversationRecall from "../sessions/ConversationRecall";
 import SessionMessage from "../sessions/SessionMessage";
 import { QuoteSelection } from "../sessions/ChatDraft";
 import type { Echo } from "../sessions/useChatTurn";
@@ -17,6 +19,8 @@ type Props = {
   api: MobileApi; id: string; epoch: number; memory: WorkspaceMemory; online: boolean;
   onError: (error: unknown) => void; agent?: AgentTool;
   chat?: boolean;
+  origin?: string;
+  navigate?: (route: import("../../app/routes").Route) => void;
   settled?: boolean;
   echoes?: Echo[];
   onHistory?: (messages: ConversationMessage[], rewritten: boolean) => void;
@@ -24,9 +28,11 @@ type Props = {
 type Anchor = Destination["messageAnchor"];
 
 
-type Move = { kind: "position"; top?: number; height?: number } | { kind: "anchor"; seq: number };
+type Move = { kind: "position"; top?: number; height?: number }
+  | { kind: "anchor"; seq: number }
+  | { kind: "keep"; seq: number; offset: number };
 export default function LinkedConversation({
-  api, id, epoch, memory, online, onError, agent, anchor, chat = false, settled, echoes, onHistory,
+  api, id, epoch, memory, online, origin, navigate, onError, agent, anchor, chat = false, settled, echoes, onHistory,
 }: Props & { anchor?: Anchor }) {
   const [saved] = useState(() => memory.readings.get(id));
   const [page, setPage] = useState(saved?.page);
@@ -76,6 +82,9 @@ export default function LinkedConversation({
     if (adjustment?.kind === "position") {
       node.scrollTop = adjustment.top === undefined ? node.scrollHeight :
         adjustment.top + (adjustment.height !== undefined ? node.scrollHeight - adjustment.height : 0);
+    } else if (adjustment?.kind === "keep") {
+      const target = node.querySelector<HTMLElement>(`[data-seq="${adjustment.seq}"]`);
+      if (target) node.scrollTop += target.getBoundingClientRect().top - node.getBoundingClientRect().top - adjustment.offset;
     } else if (adjustment?.kind === "anchor") {
       const target = node.querySelector<HTMLElement>(`[data-seq="${adjustment.seq}"]`);
       target?.scrollIntoView?.({ block: "center" });
@@ -140,11 +149,17 @@ export default function LinkedConversation({
         move.current = found ? { kind: "anchor", seq: found.ordinal } : { kind: "position" };
       } else {
         if (!next.messages.length && older == null && next.tail_ordinal === page.tail_ordinal) return;
-        if (node && older != null) move.current = { kind: "position", top: node.scrollTop, height: node.scrollHeight };
-        else if (node && action === "refresh" && following.current)
-          move.current = { kind: "position" };
-        next = { ...next, messages: mergeHistory(page.messages, next.messages),
-          next_before_ordinal: older != null ? next.next_before_ordinal : page.next_before_ordinal };
+        const follow = action === "refresh" && following.current;
+        const top = node?.getBoundingClientRect().top ?? 0;
+        const pinned = node && !follow ? rowAtLine(node, top) : null;
+        const seq = pinned ? Number(pinned.dataset.seq) : undefined;
+        const source = older != null ? next : page;
+        const window = readingWindow(mergeHistory(page.messages, next.messages), older != null ? "earlier" : "later",
+          source.remaining, source.next_before_ordinal, seq);
+        if (pinned && seq) move.current = { kind: "keep", seq, offset: pinned.getBoundingClientRect().top - top };
+        else if (node && older != null) move.current = { kind: "position", top: node.scrollTop, height: node.scrollHeight };
+        else if (node && follow) move.current = { kind: "position" };
+        next = { ...next, messages: window.rows, remaining: window.remaining, next_before_ordinal: window.cursor };
       }
       setPage(next);
     } catch (e) {
@@ -177,7 +192,7 @@ export default function LinkedConversation({
   }, [page, chat, anchor, newer, settled]);
   const renderMessage = (m: ConversationMessage, previousTs?: string | null, animate = false) => <SessionMessage key={m.id}
     ordinal={m.ordinal} previousTs={previousTs} highlighted={anchor?.id === m.id} chat={chat} animate={animate} onReveal={followReveal}
-    msg={{ agent, sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
+    msg={{ id: m.id, agent, sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
       role: m.role === "user" ? "user" : "assistant",
       who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
     }} />;
@@ -186,7 +201,8 @@ export default function LinkedConversation({
   return <>
     {online && error && <Notice>{error} <button className="btn small" onClick={() => void read("refresh")}>重试</button></Notice>}
     {missing && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
-    <div className="conversation-body">
+    <ConversationRecall sessionId={id} generation={page?.generation} anchor={anchor} navigate={navigate}
+      remote={{ origin, grant: memory.grant ?? undefined, online }}>
       <div ref={scroll} className="conversation-scroll" tabIndex={0} aria-label={chat ? "会话聊天" : "会话历史"} onScroll={() => {
         record();
         window.clearTimeout(timer.current);
@@ -226,6 +242,6 @@ export default function LinkedConversation({
           if (newer) void read("tail");
           else if (scroll.current) { scroll.current.scrollTop = scroll.current.scrollHeight; record(); }
         }} />}
-    </div>
+    </ConversationRecall>
   </>;
 }

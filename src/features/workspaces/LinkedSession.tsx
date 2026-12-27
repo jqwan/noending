@@ -107,7 +107,8 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const [initial] = useState(() => memory.pages.get(id) ?? "conversation");
   const capability = data ?? listed;
   const chat = !!capability && !capability.archived_at && (capability.live || capability.can_resume === true);
-  const preferred = target.messageAnchor ? "conversation" : target.entry ?? (chat ? "conversation" : initial);
+  const messageAnchor = target.messageAnchor?.grant && target.messageAnchor.grant !== status?.device_id ? undefined : target.messageAnchor;
+  const preferred = messageAnchor ? "conversation" : target.entry ?? (chat ? "conversation" : initial);
   const detail = preferred === "detail" || preferred === "mailbox";
   const page = detail ? "detail" : "conversation";
   const disabled = !online || !data || !!error || !!session?.archived_at || memory.grant !== status?.device_id;
@@ -189,7 +190,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         <OperationStatus intents={intents} online={online} />
         <ChatDraftProvider enabled={!detail && chat && !!session}>
         {detail ? mailbox
-          : <LinkedConversation {...props} anchor={target.messageAnchor} chat={chat} echoes={echoes}
+          : <LinkedConversation {...props} origin={origin} navigate={navigate} anchor={messageAnchor} chat={chat} echoes={echoes}
             settled={online && (!session?.live || ["completed", "idle"].includes(session.activity?.state ?? ""))}
             onHistory={(messages, rewritten) => setEchoes(current => rewritten ? [] :
               current.length ? reconcileEchoes(current, messages) : current)} />}
@@ -219,7 +220,7 @@ export default function LinkedSession(props: Props) {
       <PageHeader title={sessionDisplayTitle(props.target.title)} icon={<Icon name="chat" />} actions={<DeviceMark {...source} />} />
       <DetailLayout panel={null} mainClassName="detail-main-conversation">
         <Notice tone="warning"><span>暂时无法连接电脑</span><button className="btn small" onClick={reconnect}>重新连接</button></Notice>
-        <LinkedConversation key={id} id={id} memory={memory} api={cached} epoch={0} online={false} onError={access.onError} />
+        <LinkedConversation key={id} id={id} origin={source.origin} navigate={props.navigate} memory={memory} api={cached} epoch={0} online={false} onError={access.onError} />
       </DetailLayout>
     </div>
   </DetailPanelProvider>;
