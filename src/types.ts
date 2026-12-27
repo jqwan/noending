@@ -703,6 +703,16 @@ export interface WorkspaceMailbox {
   contacts: WorkspaceContact[];
   sent: WorkspaceReceipt[];
 }
+export type MailboxReferenceType = "task" | "item" | "dispatch";
+export interface MailboxReferenceInput {
+  type: MailboxReferenceType;
+  id: string;
+}
+export interface MailboxReference extends MailboxReferenceInput {
+  task_id?: string;
+  item_id?: string;
+  title?: string;
+}
 export interface MailboxMessage {
   replied: boolean;
   reply_required: boolean;
@@ -711,6 +721,7 @@ export interface MailboxMessage {
   dispatch_id?: string | null;
   supplement_to?: string | null;
   reply_to?: string | null;
+  refs?: MailboxReference[];
   remote_contact?: WorkspaceContact;
   id: string;
   recipient_session_id: string;

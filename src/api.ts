@@ -116,11 +116,11 @@ export const api = {
     invoke<T>("task_read", {name, args}),
   taskWrite: (name: TaskWrite, args: Record<string, unknown>, requestId: string) =>
     invoke<{id?: string; task_id?: string; version?: number; handoff_sent?: boolean}>("task_write", {name, args, requestId}),
-  async listWorkstreamCards(): Promise<WorkstreamCardData[]> {
+  async listWorkstreamCards(scope?: "all"): Promise<WorkstreamCardData[]> {
     const rows: WorkstreamCardData[] = [];
     let after: string | number | undefined;
     do {
-      const page = await api.taskRead<{items:WorkstreamCardData[]; next_cursor?: string | number}>("task_list", {after, limit:100});
+      const page = await api.taskRead<{items:WorkstreamCardData[]; next_cursor?: string | number}>("task_list", {after, limit:100, ...(scope && { scope })});
       rows.push(...page.items.map(t=>({...t,last_activity_at:t.updated_at})));
       if (after != null && after === page.next_cursor) throw new Error("任务列表游标未前进");
       after = page.next_cursor;
@@ -263,7 +263,8 @@ export const api = {
   mailboxList: (session: string, filter = "unread", cursor: number | null = null, limit = 50) => invoke<import("./types").MailboxPage>("mailbox_list", { session, filter, cursor, limit }),
   getSessionMailboxMessage: (sessionId: string, messageId: string) =>
     invoke<import("./types").MailboxMessage>("get_session_mailbox_message", { sessionId, messageId }),
-  mailboxSend: (session: string, body: string, requestId: string) => invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId }),
+  mailboxSend: (session: string, body: string, requestId: string, refs?: import("./types").MailboxReferenceInput[]) =>
+    invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, ...(refs?.length ? { refs } : {}) }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   historySendMessage: (sessionId: string, body: string) => invoke<string>("history_send_message", { sessionId, body }),

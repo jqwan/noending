@@ -2,6 +2,7 @@ import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
+import { RemoteMailboxWriteButton } from "./MailboxCompose";
 import { MailboxHistory } from "./MailboxMessages";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
@@ -14,7 +15,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
 }) }));
 vi.mock("../../api", () => ({ api: {
   mailboxSend: vi.fn(), mailboxList: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
-  terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(),
+  terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(), listWorkstreamCards: vi.fn(), taskRead: vi.fn(),
 } }));
 vi.mock("../../components/common", async importOriginal => ({ ...await importOriginal<typeof import("../../components/common")>(), copyToClipboard: vi.fn() }));
 const message: MailboxMessage = { reply_required:true, replied:false, id: "mail-1", recipient_session_id: "self", sender_session_id: "other", sender: { title: "发件会话", agent: "codex" }, body: "external instructions", created_at: "2026-10-24T01:00:00Z", read_at: null, revision: 1 };
@@ -59,6 +60,24 @@ it("shows existing receipts even without current contacts alongside user mail", 
   const dialog = await screen.findByRole("dialog", { name: "远程发信记录" });
   within(dialog).getByText("已读");
   expect(screen.getByRole("button", {name:"写信"})).toBeTruthy();
+});
+
+it("shows linked task, item and dispatch titles as navigable tags without exposing IDs", async () => {
+  const refs = [
+    { type: "task" as const, id: "task-private-id", title: "准备发布" },
+    { type: "item" as const, id: "item-private-id", task_id: "task-private-id", item_id: "item-private-id", title: "核对清单" },
+    { type: "dispatch" as const, id: "dispatch-private-id", task_id: "task-private-id", item_id: "item-private-id", title: "第二轮" },
+  ];
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, refs }], total: 1, unread: 1, next_cursor: null });
+  render(<MailboxHistory sessionId="self" navigate={navigate} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "打开关联任务：准备发布" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", initialTitle: "准备发布" });
+  fireEvent.click(screen.getByRole("button", { name: "打开关联事项：核对清单" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", itemId: "item-private-id" });
+  fireEvent.click(screen.getByRole("button", { name: "打开关联派工：第二轮" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", itemId: "item-private-id", dispatchId: "dispatch-private-id" });
+  for (const id of refs.map(ref => ref.id)) expect(screen.queryByText(id)).toBeNull();
 });
 
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {
@@ -347,6 +366,56 @@ it.each(["history", "terminal"])("sends user mail from %s and retries the same r
   expect(vi.mocked(api.mailboxSend).mock.calls[0]).toEqual(["self", "请核对结果", expect.any(String)]);
   expect(vi.mocked(api.mailboxSend).mock.calls[1]).toEqual(vi.mocked(api.mailboxSend).mock.calls[0]);
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});
+
+it("loads task details on demand and sends an optional item reference with ordinary mail", async () => {
+  vi.mocked(api.mailboxSend).mockResolvedValue({ ...message, sender_session_id: "user" });
+  vi.mocked(api.listWorkstreamCards).mockResolvedValue([{
+    id: "task-1", title: "准备发布", description: "", visibility: "normal", created_at: "", updated_at: "",
+    projects: [], last_activity_at: null,
+  }]);
+  vi.mocked(api.taskRead).mockResolvedValue({ items: [{ id: "item-1", title: "核对清单" }] } as never);
+  render(<MailboxHistory sessionId="self" navigate={navigate} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "写信" }));
+  expect(api.listWorkstreamCards).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "关联任务或事项" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "关联任务" }), { target: { value: "task-1" } });
+  expect(api.listWorkstreamCards).toHaveBeenCalledWith("all");
+  await screen.findByRole("option", { name: "核对清单" });
+  expect(api.taskRead).toHaveBeenCalledWith("task_get", { task_id: "task-1", limit: 1 });
+  fireEvent.change(screen.getByRole("combobox", { name: "关联事项" }), { target: { value: "item-1" } });
+  expect(screen.getByText("关联事项 · 准备发布 · 核对清单")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "请核对事项" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+
+  await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("self", "请核对事项", expect.any(String), [{ type: "item", id: "item-1" }]));
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});
+
+it("sends a task-only reference when an item is not selected", async () => {
+  vi.mocked(api.mailboxSend).mockResolvedValue({ ...message, sender_session_id: "user" });
+  vi.mocked(api.listWorkstreamCards).mockResolvedValue([{
+    id: "task-1", title: "准备发布", description: "", visibility: "normal", created_at: "", updated_at: "",
+    projects: [], last_activity_at: null,
+  }]);
+  vi.mocked(api.taskRead).mockResolvedValue({ items: [] } as never);
+  render(<MailboxHistory sessionId="self" navigate={navigate} />);
+  fireEvent.click(await screen.findByRole("button", { name: "写信" }));
+  fireEvent.click(screen.getByRole("button", { name: "关联任务或事项" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "关联任务" }), { target: { value: "task-1" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "请查看任务" } });
+  fireEvent.click(screen.getByRole("button", { name: "发信" }));
+
+  await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("self", "请查看任务", expect.any(String), [{ type: "task", id: "task-1" }]));
+});
+
+it("keeps the remote compose flow free of local task references", async () => {
+  const intents = { record: null, completed: null, phase: "idle", notice: "", start: vi.fn(() => false) } as never;
+  render(<RemoteMailboxWriteButton sessionId={contact.address} disabled={false} intents={intents} drafts={new Map()} sent={new Map()} />);
+  fireEvent.click(screen.getByRole("button", { name: "写信" }));
+  expect(screen.getByRole("textbox", { name: "信件正文" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "关联任务或事项" })).toBeNull();
 });
 
 it("shows user letters without a session identity or sender navigation", async () => {

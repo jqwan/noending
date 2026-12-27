@@ -68,6 +68,21 @@ it("uses trusted user commands with independent task and item revisions", async 
   vi.mocked(invoke).mockResolvedValue(undefined);
 });
 
+it("adds all-workspace scope only when the task picker requests it", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({ items: [], next_cursor: null });
+  await expect(api.listWorkstreamCards("all")).resolves.toEqual([]);
+  expect(invoke).toHaveBeenCalledWith("task_read", { name: "task_list", args: { after: undefined, limit: 100, scope: "all" } });
+});
+
+it("sends optional mailbox references at the top level and preserves the no-reference shape", async () => {
+  await api.mailboxSend("session", "ordinary", "plain-request");
+  expect(invoke).toHaveBeenNthCalledWith(1, "mailbox_send", { session: "session", body: "ordinary", requestId: "plain-request" });
+  await api.mailboxSend("session", "related", "ref-request", [{ type: "item", id: "item" }]);
+  expect(invoke).toHaveBeenNthCalledWith(2, "mailbox_send", {
+    session: "session", body: "related", requestId: "ref-request", refs: [{ type: "item", id: "item" }],
+  });
+});
+
 it("cleans directory registrations without invalidating the surviving project", async () => {
   vi.mocked(invoke).mockResolvedValue(2);
   const listener = vi.fn();

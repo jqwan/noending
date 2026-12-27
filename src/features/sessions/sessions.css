@@ -575,6 +575,32 @@ button.btn.ghost.terminal-exited,
 }
 .mailbox-history-status { flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .mailbox-history-status .btn.mono { font-family: var(--mono); color: var(--text-muted); padding-inline: var(--space-xs); }
+.mailbox-reference-link {
+  max-width: min(100%, 28rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-color: var(--border-subtle);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.mailbox-reference-link:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); }
+.mailbox-reference-tag { max-width: min(100%, 28rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mailbox-reference-choice { max-width: 100%; overflow-wrap: anywhere; }
+.mailbox-reference-control { display: grid; gap: var(--space-xs); margin-top: var(--space-md); }
+.mailbox-reference-summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+.mailbox-reference-picker {
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-sm);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.mailbox-reference-field { display: grid; gap: var(--space-2xs); min-width: 0; }
+.mailbox-reference-field > span { color: var(--text-muted); font-size: var(--font-size-sm); }
+.mailbox-reference-field > select { width: 100%; min-width: 0; }
 .mailbox-message-preview {
   display: block;
   width: 100%;
