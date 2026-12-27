@@ -1,6 +1,6 @@
 use super::super::{
     dispatch,
-    item_worktrees::tests::{git_at, setup},
+    item_worktrees::tests::{git_at, setup, SERIAL},
     task_space,
 };
 use super::*;
@@ -36,7 +36,7 @@ fn commit(p: &Path) {
     git_at(p, &["add", "result"]);
     git_at(p, &["commit", "-m", "work"]);
 }
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn reopen_share_merge_reclaim_and_restart() {
     let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

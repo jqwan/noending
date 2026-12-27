@@ -40,8 +40,14 @@ pub(in crate::workspace) fn setup() -> (tempfile::TempDir, Db, PathBuf) {
 fn assign(db: &Db) -> Value {
     task_space::write(db,Some("s"),"task_assign",&json!({"task_id":"t","assignments":[{"item_id":"i","session_id":"x","instruction":"开发","isolated":true}]}),&new_id()).unwrap()["assignments"][0].clone()
 }
+
+// Task mutations and item cleanup contend on the same process-wide Git
+// try-lock. Only serialize tests that require the first attempt to succeed.
+pub(in crate::workspace) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
+    let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (_dir, db, p) = setup();
     let terminals = TerminalRegistry::new(None);
     git_at(&p, &["switch", "-c", "original"]);
