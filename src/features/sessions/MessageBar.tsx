@@ -103,8 +103,14 @@ export default function MessageBar(props: Props) {
     if (!el) return;
     // Older WebViews do not implement field-sizing: content.
     if (typeof CSS !== "undefined" && !CSS.supports?.("field-sizing", "content")) {
-      el.style.height = "auto";
-      if (!expanded) el.style.height = el.scrollHeight + "px";
+      // Resolve the content height first, then clamp to the grid row. Clearing
+      // the inline height lets the expanded state use its regular CSS height.
+      el.style.height = expanded ? "" : "auto";
+      if (!expanded) {
+        const height = el.scrollHeight + "px";
+        el.style.height = chat ? "min(" + height + ", 9lh, 23vh)" : height;
+        if (chat) el.style.maxHeight = "100%";
+      }
     }
     if (caret.current !== undefined) {
       el.focus({ preventScroll: true });
@@ -112,7 +118,7 @@ export default function MessageBar(props: Props) {
       if (caret.current === text.length) el.scrollTop = el.scrollHeight;
       caret.current = undefined;
     }
-  }, [value, input, text, expanded]);
+  }, [value, input, text, expanded, chat]);
 
   return <div className="terminal-message-bar" data-expanded={expanded || undefined}>
     <form ref={form} className="terminal-message-composer" aria-busy={busy || undefined}
@@ -186,9 +192,9 @@ export default function MessageBar(props: Props) {
         hideMode={props.hideMode} disableMode={props.disableMode} disableSend={blocked} desktop manualInput={props.manualInput}
         expanded={chat ? expanded : undefined}
         onExpand={() => { setExpanded(!expanded); focus(); }} />
-      {bytes >= MESSAGE_LIMIT * .9 && !oversize &&
+      {bytes >= MESSAGE_LIMIT * .9 && !oversize && !error &&
         <span className="small muted message-limit">还可输入 {MESSAGE_LIMIT - bytes} 字节</span>}
-      {(oversize || error) && <p className="small warning" role="alert">{oversize ? "消息不得超过 16 KiB。" : error}</p>}
+      {(oversize || error) && <p className="small warning" role="alert" tabIndex={chat ? 0 : undefined}>{oversize ? "消息不得超过 16 KiB。" : error}</p>}
       {dragging && <div className="chat-drop-hint small">松开添加文件或文件夹路径</div>}
     </form>
   </div>;

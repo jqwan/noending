@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { TerminalMessageDelivery } from "../types";
 import Icon from "./Icon";
+import PopupMenu from "./PopupMenu";
 import TerminalMessageDeliveryButton from "./TerminalMessageDeliveryButton";
 
 interface Props {
@@ -20,7 +21,13 @@ export default function TerminalMessageActions({
 }: Props) {
   const [showHelp, setShowHelp] = useState(false);
   const helpId = useId();
+  const anchor = useRef<HTMLButtonElement>(null);
   const expandLabel = expanded ? "收起输入框" : "展开输入框";
+  const help = <>
+    {desktop && <p>Enter 发送，Shift+Enter 换行。{!manualInput && "可粘贴图片或文件路径。"}</p>}
+    {expanded !== undefined && !manualInput && <p>输入 / 选择技能或指令模板。拖入文件或文件夹可添加路径，发送时由运行工具按权限访问。</p>}
+    {manualInput && <p>终端里已有草稿时，先发送或移走草稿。若打开了命令列表，按 Esc 返回输入框。</p>}
+  </>;
   return <>
     <div className="terminal-message-actions">
       {expanded !== undefined && <button type="button" className="btn ghost icon-button" aria-label={expandLabel}
@@ -28,8 +35,10 @@ export default function TerminalMessageActions({
         <Icon name={expanded ? "minimize" : "maximize"} />
       </button>}
       {!hideMode && <TerminalMessageDeliveryButton value={delivery} onChange={onDeliveryChange} disabled={disableMode} />}
-      <button type="button" className="btn ghost icon-button" aria-label="输入提示" title="输入提示"
-        aria-expanded={showHelp} aria-controls={helpId} onClick={() => setShowHelp(open => !open)}>
+      <button type="button" ref={anchor} className="btn ghost icon-button" aria-label="输入提示" title="输入提示"
+        aria-expanded={showHelp} aria-haspopup={expanded === undefined ? undefined : "dialog"}
+        aria-controls={showHelp || expanded === undefined ? helpId : undefined}
+        onClick={() => setShowHelp(open => !open)}>
         <Icon name="info" />
       </button>
       <button type="submit" className="btn primary icon-button terminal-message-submit" aria-label="发送" disabled={disableSend}
@@ -37,10 +46,9 @@ export default function TerminalMessageActions({
         <Icon name="arrowUp" />
       </button>
     </div>
-    <div id={helpId} className="terminal-message-help small muted" hidden={!showHelp}>
-      {desktop && <p>Enter 发送，Shift+Enter 换行。{!manualInput && "可粘贴图片或文件路径。"}</p>}
-      {expanded !== undefined && !manualInput && <p>输入 / 选择技能或指令模板。拖入文件或文件夹可添加路径，发送时由运行工具按权限访问。</p>}
-      {manualInput && <p>终端里已有草稿时，先发送或移走草稿。若打开了命令列表，按 Esc 返回输入框。</p>}
-    </div>
+    {expanded === undefined
+      ? <div id={helpId} className="terminal-message-help small muted" hidden={!showHelp}>{help}</div>
+      : showHelp && <PopupMenu anchorRef={anchor} id={helpId} role="dialog" aria-label="输入提示"
+        className="chat-input-help small muted" onDismiss={() => setShowHelp(false)}>{help}</PopupMenu>}
   </>;
 }
