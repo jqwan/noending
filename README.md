@@ -48,7 +48,7 @@ pnpm tauri dev
 
 `Ctrl+C` 结束前端服务和源码监听，桌面后台仍可从菜单栏或托盘完全退出。给 `pnpm tauri dev` 加参数会直接使用 Tauri CLI，此时沿用它的重编译和退出行为。
 
-[跨平台开发与候选包](docs/development/testing.md#跨平台开发与候选包)说明如何在任务分支上验证 macOS 和 Windows、下载匹配提交的测试包。无需让个人 Windows 设备保持在线。
+[跨平台开发与候选包](docs/development/testing.md#跨平台开发与候选包)介绍本地验证、主干自动回归和按需构建。任务分支可手动验证 macOS 和 Windows，无需个人设备在线。
 
 本地生成安装包可运行以下命令。
 

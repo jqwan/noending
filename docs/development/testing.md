@@ -15,50 +15,40 @@
 
 ## 验证要求
 
-验证范围应与改动匹配，不要每轮对话或每次提交都运行全量测试。
+按本次改动选择最小有效验证范围。已通过且未受后续修改影响的结果可复用。接口变更需核对调用双方。
 
-| 改动范围 | 验证要求 |
+| 改动范围 | 本地验证 |
 | --- | --- |
-| 仅文档 | 运行 `git diff --check` |
-| 文案、样式、布局 | 检查受影响的界面。涉及 TS/TSX 时运行 `pnpm exec tsc --noEmit` |
-| 前端行为 | 运行 `pnpm exec tsc --noEmit` 和 `pnpm test <path>` |
-| Rust | 在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check` 和 `cargo test <name>` 或 `cargo test --test <suite>` |
-| 数据库结构、存储、摄入 | 补充或扩展回归测试，检查调用方。涉及格式或转换时按[数据库升级验收](#数据库升级验收)执行 |
-| 构建、导入、资源、配置 | 构建受影响的部分。依赖变更时重新安装依赖，并对受影响的一侧执行全量测试和构建 |
+| 文档、指引 | `git diff --check`，核对链接、示例及涉及的接口。修改 MCP 时见[开发规范](mcp.md) |
+| CI 配置 | `actionlint .github/workflows/ci.yml`，核对触发事件、默认输入和构建条件 |
+| 界面 | 预览受影响的布局和交互。涉及 TS/TSX 跑 `pnpm exec tsc --noEmit`，行为变更补 `pnpm test <path>` |
+| 通用 Rust 逻辑 | 在 `src-tauri` 运行 `cargo fmt --all -- --check`、`cargo check --locked` 和相关的 `cargo test --locked <name>` 或 `cargo test --locked --test <suite>` |
+| 存储、摄入 | 检查调用方和回归用例。涉及格式或转换时按[数据库升级验收](#数据库升级验收)执行 |
+| 构建、资源、配置 | 构建受影响部分。依赖变更后安装锁定版本并对受影响的一侧完整验证 |
 
-定向测试需核对实际执行的文件、用例数和退出状态。禁止使用 `pnpm test -- --run <path>`，它可能运行整个套件。Rust 匹配零项也可能返回成功。需要截取日志时先重定向到文件，保留原命令的退出状态。
+核对测试文件、用例数和退出状态。Rust 匹配零项也可能成功。前端定向执行用 `pnpm test <path>`，避免 `pnpm test -- --run <path>` 意外运行全套。截取日志时保留原命令的退出状态。
 
-重大重构、广泛改动、阶段验收、正式发布准备或用户明确要求时，在最终代码上完整验证。
+重大重构、正式发布准备或用户明确要求时，在最终提交上完整验证。全量测试中断后，补齐尚未执行的目标。
 
-* 后端在 `src-tauri` 下运行 `cargo fmt --check`、`cargo check --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
-* 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。仅在依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
-
-可复用未受影响部分已通过的检查。小幅调整后复测受影响部分，涉及前端类型时重跑类型检查。全量测试中断后，仅重跑失败目标不能证明后续目标已通过。报告实际通过、失败、跳过及未覆盖的范围。
-
-API 契约变更要验证调用双方。
+- 后端在 `src-tauri` 运行 `cargo fmt --all -- --check`、`cargo check --locked --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
+- 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
 ## 跨平台开发与候选包
 
-立项时在原任务里列出平台差异和验收范围。负责人在本机开发、跟进两端验证并交付。审核后有修改就重开原任务，继续在同一分支修复和复验。
+日常任务按本地验证结果交付。合并、远程验证、构建候选包和安装可分别安排。提前考虑两端的路径、进程、终端和资源差异，负责人按风险决定是否在合并前跑双平台 CI。涉及真实桌面、联机、升级或系统策略时，在相应设备补验，注明未覆盖场景。
 
-| 变化 | 验证方式 |
-| --- | --- |
-| 文档或提示 | 本地核对链接、文案和受影响的接口测试 |
-| 界面 | 本地类型检查、组件测试和浏览器预览 |
-| 通用 Rust | 本机定向回归。已配置 MSVC 交叉工具链时可先用 `cargo check --locked --all-targets --target x86_64-pc-windows-msvc` 查编译差异 |
-| 涉及平台差异或准备交付 | 同一提交在 macOS、Windows 分别构建和运行测试，原生行为按下文补专项 |
-| 涉及真实桌面、设备联机、升级或特定系统策略 | 在对应设备单独验证受影响场景，注明没有覆盖的部分 |
+### 分支与 CI
 
-### 任务分支验收
+- 开发任务通常从已同步的 `main` 建立。审核后需要修改时重开原任务，核对工作树和目标。仍待合并时沿用原分支。仓库公开，推送和手动运行 CI 前核实授权。
+- 推送任务分支、创建或更新 PR 均不自动启动 [CI](../../.github/workflows/ci.yml)。推送 `main` 自动在 macOS 和 Windows 上运行回归，不生成安装包。主干回归失败时按提交号跟进，日常任务无需等待这轮回归才能交付。
+- 提前验证时，在 Actions → CI 选择已推送的分支并手动运行。也可在该分支运行 `gh workflow run ci.yml --ref "$(git branch --show-current)" -f packages=false`。核实远端提交与待验收版本一致。
+- 用 `gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)"` 核对运行。需要等待验收时用 `gh run watch <运行编号> --exit-status`。失败时查 `gh run view <运行编号> --log-failed`。报告实际通过、失败、跳过和未验范围。
 
-1. 先核对目标分支。NoEnding 仓库的开发任务从本地已同步的 `main` 建立，使用默认的 `noending/task-…` 分支。开发中按改动做本地验证。
-2. 仓库公开，推送和远程 CI 需在授权范围内。在任务工作树核对提交内容后运行 `git push -u origin HEAD`。任务分支、主干推送以及 PR 会触发 [CI](../../.github/workflows/ci.yml)。同一任务分支重复推送会取消旧的推送验证。
-3. 用 `gh run list --workflow ci.yml --event push --commit "$(git rev-parse HEAD)"` 找到对应运行，再用 `gh run watch <运行编号> --exit-status` 跟进。失败时查 `gh run view <运行编号> --log-failed`。修复后推送原分支，再查新提交。
-4. 交付记录提交号、两端测试结果、跳过项、实机覆盖范围和必要的构建链接。用户确认后再合并。目标有新提交时核对集成结果，必要时先在任务分支合入目标并复验。确认远端主干包含成果后，按授权删除远端任务分支。本地托管工作树由 NoEnding 复查。
+获准合并后核对双方提交。目标变化时复核集成结果，按影响补验。确认远端主干已包含成果后，按授权删除远端任务分支。本地托管工作树由 NoEnding 复查。
 
 ### 按需构建
 
-需要安装候选包时，在本次推送的最后一条提交说明中加 `[build]`。也可在 Actions → CI 手动选择分支，勾选 `packages`。普通 PR 只验证。每个平台的检查通过后才会上传对应候选包，保留 7 天。
+需要候选包时，在同一手动运行中勾选 `packages` 或将命令参数改为 `-f packages=true`。通过验证的平台才会构建并上传对应包，保留 7 天。正式发布或双端安装前核对同一提交的两端结果。
 
 - 从同一次运行的 Artifacts 下载 macOS 的 `.tar.gz` 或 Windows x64 的 `.zip`。对照运行摘要中的 SHA-256 校验压缩包，再核对解压后的 `build.json` 中的完整提交和构建号。已验证代码与目标平台均应匹配。
 - macOS 包保留执行权限并使用本地临时签名，未公证。Windows 包包含主程序、`ne.exe` 和 ConPTY。两者均用于验收，不自动发布或覆盖安装。

@@ -2,21 +2,20 @@ name: CI
 
 on:
   push:
-    branches: [main, 'noending/task-**']
-  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       packages:
         description: Build desktop candidates after validation
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ inputs.packages || false }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   backend-and-frontend:
@@ -28,8 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       NOENDING_HOME: ${{ github.workspace }}/.tmp/ci-home
-      # A task push can request candidates before this workflow reaches main.
-      PACKAGES: ${{ inputs.packages == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build]')) }}
+      PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.packages }}
     steps:
       - uses: actions/checkout@v6
         with:

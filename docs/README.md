@@ -23,10 +23,35 @@
 ## 开发约定
 
 - [工作区存储与升级](development/storage.md)说明格式基线、对象归属、写入和恢复约束。
-- 工程结构和通用开发约定见仓库根目录的 [AGENTS.md](../AGENTS.md)。
+- [开发入口](../AGENTS.md)列出日常约定和按需阅读的规范。
+- [MCP 开发规范](development/mcp.md)说明工具复用、参数、权限校验和按需提示。
 - [前端开发规范](development/frontend.md)：修改前端前必读，集中维护视觉、公共组件、布局、导航、状态及交互约定。
-- [测试开发规范](development/testing.md)涵盖用例设计、回归覆盖和验证命令。
+- [测试开发规范](development/testing.md)说明如何选择本地验证、跨平台 CI 和候选包构建。
 - [插件包 Windows 实机验收](development/packages-windows-test.md)列出隔离环境、各工具操作和结果核对步骤。
+
+## 工程结构
+
+后端代码位于 `src-tauri/src/`。
+
+* `domain/` 定义项目、会话和消息模型。
+* `adapters/`、`ingestion/` 负责运行工具接入、来源发现与增量同步。`search/` 提供对象和正文搜索。
+* `workspace/` 管理工作区、项目、任务、派工与验收。`agent/` 管理智能体档案、模板和联系方式，`agent_runtime/` 管理模型与运行配置。
+* `mailbox/`、`schedules/`、`remote/` 负责信件、会话指令、设备授权和跨端投递。
+* `background/` 管理后台、升级与接续。`terminal/`、`launcher/`、`external_session/` 负责终端、启动与外部身份核验。
+* `storage/` 维护 SQLite 结构、摄入游标和查询。`lifecycle/` 处理归档与删除。存储变更先读[工作区存储与升级](development/storage.md)。
+* `commands/`、`cli/`、`mcp/` 提供桌面、命令行和连接器入口。`packages/`、`skills/` 管理插件与技能。`src-tauri/guides/` 是按需加载的内置指南。
+
+运行工具以 `domain/models.rs` 的 `AgentTool` 和 `adapters/mod.rs` 的 `all_adapters()` 为准。仅用于历史摄入的适配器可能没有 CLI，`detect()` 返回失败符合预期。
+
+前端代码位于 `src/`。
+
+* `app/` — 应用外壳、路由器与路由
+* `features/` — 产品功能
+* `components/` — 共享界面组件
+* `layout/` — 应用布局与导航
+* `hooks/` — 共享 React Hook
+* `api.ts` — 前后端 API
+* `types.ts` — 前端 API 类型
 
 ## 临时开发材料（不提交）
 
