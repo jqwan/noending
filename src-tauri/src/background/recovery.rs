@@ -403,19 +403,68 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
         prompt.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
     )?;
     let registry = app.state::<TerminalRegistry>();
+    if !registry
+        .for_session(session)
+        .is_some_and(|t| t.terminal_id == terminal && t.agent.as_str() == e.tool)
+    {
+        return Err(other("恢复终端已退出或切换会话。"));
+    }
+    follow_launch(
+        db,
+        session,
+        e,
+        &terminal,
+        registry.launch_runtime(&terminal).as_deref(),
+    )?;
+    // Bind the verified terminal before publishing any subsequent reminder.
+    // A fast acknowledgement removes the recovery row.
     if prompt {
         registry.record_initial_reminder(&terminal, session, &batch);
         registry.finish_mail(db, session, &batch)?;
     } else if let Some(id) = notice {
         registry.queue_upgrade_notice(&terminal, session, id)?;
     }
-    crate::workspace::dispatch::automatic::follow_recovery(
-        db,
-        session,
-        e.previous_terminal.as_deref(),
-        &terminal,
-        registry.launch_runtime(&terminal).as_deref(),
-    )
+    Ok(())
+}
+
+fn follow_launch(
+    db: &Db,
+    session: &str,
+    e: &Entry,
+    terminal: &str,
+    runtime: Option<&str>,
+) -> Result<()> {
+    // Until the notice is read, a retry must start at the last verified
+    // terminal. Move both references together, once per claimed attempt.
+    db.tx(|tx| {
+        let changed = tx.execute(
+            "UPDATE session_recovery SET previous_terminal=?1
+             WHERE session_id=?2 AND operation_id=?3 AND attempt=?4 AND attempt>0
+               AND error IS NULL AND previous_terminal IS ?5 AND previous_terminal IS NOT ?1
+               AND native_id=?6 AND tool=?7
+               AND EXISTS (SELECT 1 FROM sessions WHERE id=?2 AND root_native_session_id=?6
+                           AND agent_tool=?7 AND archived_at IS NULL)",
+            params![
+                terminal,
+                session,
+                e.id,
+                e.attempt,
+                e.previous_terminal,
+                e.native,
+                e.tool
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(());
+        }
+        crate::workspace::dispatch::automatic::follow_recovery(
+            tx,
+            session,
+            e.previous_terminal.as_deref(),
+            terminal,
+            runtime,
+        )
+    })
 }
 
 pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
@@ -506,6 +555,92 @@ pub(crate) fn background_retry_recovery(app: AppHandle, session: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_follows_the_last_verified_terminal_of_the_same_operation() {
+        use crate::workspace::dispatch;
+        let (_dir, db, args) = dispatch::tests::fixture();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::verify_submission(&db, &d).unwrap();
+        dispatch::finish(&db, &d.id, "delivered", "native").unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET terminal_id='A',accepted_at=? WHERE id=?",
+                params![crate::storage::now(), d.id],
+            )
+            .unwrap();
+        let mut first = Entry {
+            id: crate::storage::new_id(),
+            native: "nx".into(),
+            previous_terminal: Some("A".into()),
+            tool: "codex".into(),
+            managed: true,
+            reason: Reason::Working,
+            attempt: 0,
+        };
+        save_plan(&db, Plan::from([("x".into(), first.clone())])).unwrap();
+        let observed = || {
+            db.read()
+                .query_row(
+                    "SELECT terminal_id,model FROM dispatches WHERE id=?",
+                    [&d.id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        };
+        assert!(claim(&db, "x", &mut first).unwrap());
+        let notice = current_notice(&db, "x", &first).unwrap().unwrap();
+        follow_launch(&db, "x", &first, "B", Some("model-b")).unwrap();
+        assert_eq!(observed(), ("B".into(), "model-b".into()));
+        update(&db, "x", &first, Some("timeout".into())).unwrap();
+        let mut retry = load_plan(&db, Some("x")).unwrap().pop().unwrap().1;
+        assert_eq!(retry.previous_terminal.as_deref(), Some("B"));
+        assert!(claim(&db, "x", &mut retry).unwrap());
+        assert_eq!(
+            current_notice(&db, "x", &retry).unwrap(),
+            Some(notice.clone())
+        );
+
+        // Even a callback that names the right predecessor must own this attempt.
+        for invalid in [
+            Entry {
+                id: "other".into(),
+                ..retry.clone()
+            },
+            Entry {
+                attempt: first.attempt,
+                ..retry.clone()
+            },
+            Entry {
+                native: "ny".into(),
+                ..retry.clone()
+            },
+            Entry {
+                previous_terminal: None,
+                ..retry.clone()
+            },
+        ] {
+            follow_launch(&db, "x", &invalid, "wrong", None).unwrap();
+            assert_eq!(observed(), ("B".into(), "model-b".into()));
+        }
+        follow_launch(&db, "x", &retry, "C", Some("model-c")).unwrap();
+        follow_launch(&db, "x", &first, "late", None).unwrap();
+        follow_launch(&db, "x", &retry, "duplicate", None).unwrap();
+        assert_eq!(observed(), ("C".into(), "model-c".into()));
+
+        update(&db, "x", &retry, Some("timeout".into())).unwrap();
+        let mut last = load_plan(&db, Some("x")).unwrap().pop().unwrap().1;
+        assert_eq!(last.previous_terminal.as_deref(), Some("C"));
+        follow_launch(&db, "x", &last, "expired", None).unwrap();
+        assert!(claim(&db, "x", &mut last).unwrap());
+        db.mailbox_mark("x", &notice, 1, true).unwrap();
+        follow_launch(&db, "x", &last, "retired", None).unwrap();
+        assert_eq!(observed(), ("C".into(), "model-c".into()));
+        assert!(dispatch::next(&db).unwrap().is_none());
+    }
+
     #[test]
     fn recovery_letter_is_session_bound_and_consumed_once_even_after_a_lost_reply() {
         let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();

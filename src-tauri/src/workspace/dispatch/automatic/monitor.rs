@@ -80,7 +80,7 @@ pub(crate) fn observe_runtime<'a>(
 // Only a verified resume can move the observer. Never claim or resubmit work.
 // A plan written by the first updater has no previous terminal ID.
 pub(crate) fn follow_recovery(
-    db: &Db,
+    c: &rusqlite::Transaction<'_>,
     session: &str,
     previous: Option<&str>,
     terminal: &str,
@@ -88,31 +88,29 @@ pub(crate) fn follow_recovery(
 ) -> Result<()> {
     // A restart can use different overrides. Never attribute its failure to
     // the old model if the replacement launch has no trustworthy identity.
-    db.tx(|c| {
-        let mut q = c.prepare(
-            "SELECT id,message_id FROM dispatches
-            WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
-            AND target_session_id=?1 AND active=1 AND attempted_at IS NOT NULL",
-        )?;
-        let orders = q
-            .query_map(params![session, previous], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, mid) in orders {
-            if !submitted(c, &mid)? {
-                // A replacement has no activity signal yet. Start its stale
-                // timer once, preserving acceptance and alert history.
-                c.execute(
-                    "UPDATE dispatches SET terminal_id=?1,model=?2,
-                     last_progress=CASE WHEN accepted_at IS NOT NULL AND terminal_id<>?1
-                                        THEN ?3 ELSE last_progress END WHERE id=?4",
-                    params![terminal, runtime.unwrap_or_default(), now(), id],
-                )?;
-            }
+    let mut q = c.prepare(
+        "SELECT id,message_id FROM dispatches
+        WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
+        AND target_session_id=?1 AND active=1 AND attempted_at IS NOT NULL",
+    )?;
+    let orders = q
+        .query_map(params![session, previous], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, mid) in orders {
+        if !submitted(c, &mid)? {
+            // A replacement has no activity signal yet. Start its stale
+            // timer once, preserving acceptance and alert history.
+            c.execute(
+                "UPDATE dispatches SET terminal_id=?1,model=?2,
+                 last_progress=CASE WHEN accepted_at IS NOT NULL AND terminal_id<>?1
+                                    THEN ?3 ELSE last_progress END WHERE id=?4",
+                params![terminal, runtime.unwrap_or_default(), now(), id],
+            )?;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 // Both peers invalidate the directory on restart. Keep its authority check
@@ -452,7 +450,8 @@ mod tests {
             &new_id(),
         )
         .unwrap();
-        follow_recovery(&db, "x", Some("old"), "resumed", Some("codex:p:m")).unwrap();
+        db.tx(|tx| follow_recovery(tx, "x", Some("old"), "resumed", Some("codex:p:m")))
+            .unwrap();
         db.write()
             .execute(
                 "UPDATE dispatches SET last_progress=datetime('now','-1 hour')",
@@ -572,8 +571,12 @@ mod tests {
                 "do not alert before the replacement PTY exists"
             );
             let runtime = previous.map(|_| "codex:provider:new");
-            follow_recovery(&db, "x", previous, "new", runtime).unwrap();
-            follow_recovery(&db, "x", Some("old"), "stale", Some("codex:provider:stale")).unwrap();
+            db.tx(|tx| follow_recovery(tx, "x", previous, "new", runtime))
+                .unwrap();
+            db.tx(|tx| {
+                follow_recovery(tx, "x", Some("old"), "stale", Some("codex:provider:stale"))
+            })
+            .unwrap();
             assert_eq!(
                 db.read()
                     .query_row("SELECT model FROM dispatches", [], |r| r
@@ -600,7 +603,8 @@ mod tests {
             db.write()
                 .execute("UPDATE dispatches SET last_progress=accepted_at", [])
                 .unwrap();
-            follow_recovery(&db, "x", None, "new", runtime).unwrap();
+            db.tx(|tx| follow_recovery(tx, "x", None, "new", runtime))
+                .unwrap();
             assert!(check(&[resumed], &[]), "a replay must not postpone a stall");
             assert!(dispatch::next(&db).unwrap().is_none());
             assert!(check(&[], &["unrelated"]), "a real exit still alerts");
