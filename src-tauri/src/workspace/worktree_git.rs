@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod branches;
+pub(crate) use branches::{branch_tip, compare, dirty, merge, Comparison};
+
 const RESERVED: &str = ".noending-worktrees";
 const LIMIT: usize = 8 * 1024 * 1024;
 const FOREIGN: &str = "工作树目录或 Git 归属已变更，已停止操作";
@@ -41,29 +44,68 @@ fn valid_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-fn destination(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<PathBuf> {
-    let parent = repo.parent().ok_or_else(|| other(FOREIGN))?.join(RESERVED);
-    if path.components().any(|c| c == Component::ParentDir) {
+// Compute the same path while planning and at checkout time. Never join an
+// arbitrary ref to the filesystem: only the original, single-segment names
+// may use the old directory layout.
+pub(crate) fn task_path(repo: &Path, branch: &str) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    if !repo.is_absolute() || repo.components().any(|c| c == Component::ParentDir) {
         return Err(other(FOREIGN));
     }
-    let path = normalize_external_path(path);
-    let safe = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    let repo = normalize_external_path(repo);
+    let parent = repo.parent().ok_or_else(|| other(FOREIGN))?.join(RESERVED);
+    if parent == repo {
+        return Err(other(FOREIGN));
+    }
+    validate_branch(branch)?;
+    let dir = match branch.strip_prefix("noending/") {
+        Some(name)
+            if name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
+        {
+            name.to_owned()
+        }
+        _ => format!("task-{:x}", Sha256::digest(branch.as_bytes())),
     };
-    if parent == repo
-        || path.parent() != Some(&parent)
-        || !path.file_name().and_then(|n| n.to_str()).is_some_and(safe)
-        || path.file_name().and_then(|n| n.to_str()) != branch.strip_prefix("noending/")
-        || !valid_oid(base)
+    Ok(parent.join(dir))
+}
+
+// Reject revision shorthand, options and invalid path components even before
+// Git is available. Git validates the actual ref again at the operation boundary.
+fn validate_branch(branch: &str) -> Result<()> {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch == "@"
+        || branch.eq_ignore_ascii_case("HEAD")
+        || branch.ends_with('.')
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch
+            .bytes()
+            .any(|b| b <= b' ' || b == 127 || b"~^:?*[\\".contains(&b))
+        || branch
+            .split('/')
+            .any(|name| name.is_empty() || name.starts_with('.') || name.ends_with(".lock"))
     {
-        return Err(other("工作树路径、临时分支或基准提交无效"));
+        return Err(other("无效的本地分支名称"));
     }
+    Ok(())
+}
+
+fn destination(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<PathBuf> {
+    if path.components().any(|c| c == Component::ParentDir) || !valid_oid(base) {
+        return Err(other(FOREIGN));
+    }
+    let expected = task_path(repo, branch)?;
+    if normalize_external_path(path) != expected {
+        return Err(other("工作树路径与任务分支不匹配"));
+    }
+    let parent = expected.parent().unwrap();
     if parent.try_exists()? {
-        physical_dir(&parent)?;
+        physical_dir(parent)?;
     }
-    Ok(path)
+    Ok(expected)
 }
 
 // Git output can contain arbitrary file names. Drain both pipes concurrently,
@@ -184,7 +226,7 @@ impl Git {
 
     fn bytes(&self, cwd: &Path, args: &[&str], reason: &str) -> Result<Vec<u8>> {
         let timeout = match args {
-            ["worktree", "add" | "remove", ..] => 60,
+            ["worktree", "add" | "remove", ..] | ["merge" | "merge-tree" | "rev-list", ..] => 60,
             _ => super::resolver::GIT_TIMEOUT_SECS,
         };
         let (code, bytes, _) = run(self.command(cwd).args(args), timeout, reason)?;
@@ -200,7 +242,7 @@ impl Git {
         Ok(text.trim_end_matches(['\r', '\n']).to_owned())
     }
 
-    fn config(&self, dir: &Path) -> Result<()> {
+    fn config(&self, dir: &Path, merging: bool) -> Result<()> {
         let keys = self.bytes(
             dir,
             &["config", "--no-includes", "--null", "--name-only", "--list"],
@@ -210,20 +252,27 @@ impl Git {
             let name = String::from_utf8_lossy(key).to_ascii_lowercase();
             if name.starts_with("filter.")
                 || name.starts_with("includeif.")
+                || (merging
+                    && ((name.starts_with("merge.") && name.ends_with(".driver"))
+                        || (name.starts_with("branch.") && name.ends_with(".mergeoptions"))
+                        || (name.starts_with("gpg.") && name.ends_with(".program"))))
                 || matches!(
                     name.as_str(),
-                    "include.path" | "core.worktree" | "extensions.partialclone"
+                    "include.path"
+                        | "core.worktree"
+                        | "extensions.partialclone"
+                        | "core.alternaterefscommand"
                 )
             {
                 return Err(other(
-                    "仓库使用外部过滤器、配置引用、重定向或部分克隆，无法自动管理工作树",
+                    "仓库使用外部处理程序、配置引用、重定向或部分克隆，无法自动管理工作树",
                 ));
             }
         }
         Ok(())
     }
 
-    fn checkout(&self, dir: &Path) -> Result<Checkout> {
+    fn repository(&self, dir: &Path) -> Result<(PathBuf, PathBuf)> {
         let marker = dir.join(".git");
         let meta = marker
             .symlink_metadata()
@@ -231,7 +280,7 @@ impl Git {
         if !(meta.is_dir() || meta.is_file()) {
             return Err(other(FOREIGN));
         }
-        self.config(dir)?;
+        self.config(dir, false)?;
         let info = self.text(
             dir,
             &[
@@ -263,16 +312,21 @@ impl Git {
                 return Err(other(FOREIGN));
             }
         }
+        Ok((admin, common))
+    }
+
+    fn checkout(&self, dir: &Path) -> Result<Checkout> {
+        let (admin, common) = self.repository(dir)?;
         let full = self.text(
             dir,
-            &["symbolic-ref", "--quiet", "HEAD"],
+            &["symbolic-ref", "--no-recurse", "--quiet", "HEAD"],
             "当前 HEAD 已分离，请先切换到本地分支",
         )?;
         let branch = full
             .strip_prefix("refs/heads/")
             .ok_or_else(|| other(FOREIGN))?
             .to_owned();
-        let head = self.commit(dir, "HEAD")?;
+        let head = self.tip(dir, &branch)?;
         Ok(Checkout {
             admin,
             common,
@@ -312,13 +366,36 @@ pub(crate) fn inspect(repo: &Path) -> Result<(String, String)> {
 }
 
 pub(crate) fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    add(repo, path, branch, base, false)
+}
+
+pub(crate) fn attach(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    add(repo, path, branch, base, true)
+}
+
+fn add(repo: &Path, path: &Path, branch: &str, base: &str, existing: bool) -> Result<()> {
     let git = Git::locate()?;
     let repo = physical_dir(repo)?;
     let path = destination(&repo, path, branch, base)?;
     let source = git.checkout(&repo)?;
+    git.bytes(
+        &repo,
+        &["check-ref-format", &format!("refs/heads/{branch}")],
+        "无效的本地分支名称",
+    )?;
     if git.commit(&repo, base)? != base {
         return Err(other("基准不是本机完整提交，请先同步仓库"));
     }
+    let expected = if existing {
+        let tip = git.tip(&repo, branch)?;
+        if branch_users(&git, &repo, branch)? != 0 {
+            return Err(other("该分支已在其他工作树中检出"));
+        }
+        check_base(&git, &repo, base, &tip)?;
+        tip
+    } else {
+        base.to_owned()
+    };
     let parent = path.parent().unwrap();
     if !parent.try_exists()? {
         match fs::create_dir(parent) {
@@ -331,8 +408,10 @@ pub(crate) fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Resu
     if path.symlink_metadata().is_ok() || path.try_exists()? {
         return Err(other("工作树路径已存在，不能复用或覆盖"));
     }
-    git.bytes(
-        &repo,
+    let dir = utf8(&path)?;
+    let args: &[&str] = if existing {
+        &["worktree", "add", "--no-guess-remote", "--", dir, branch]
+    } else {
         &[
             "worktree",
             "add",
@@ -340,14 +419,18 @@ pub(crate) fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Resu
             "-b",
             branch,
             "--",
-            utf8(&path)?,
+            dir,
             base,
-        ],
+        ]
+    };
+    git.bytes(
+        &repo,
+        args,
         "无法创建工作树，请检查分支冲突、磁盘空间和目录权限",
     )?;
     let created = checked(&git, &source, &path, branch, base)?;
-    if created.head != base {
-        return Err(other("工作树初始提交已变更"));
+    if created.head != expected {
+        return Err(other("创建期间分支提交已变更，请核实工作树"));
     }
     Ok(())
 }
@@ -364,16 +447,36 @@ fn checked(
         || work.admin == source.admin
         || work.admin == work.common
         || work.branch != branch
-        || work.head.len() != base.len()
     {
         return Err(other(FOREIGN));
     }
+    check_base(git, path, base, &work.head)?;
+    Ok(work)
+}
+
+fn check_base(git: &Git, path: &Path, base: &str, head: &str) -> Result<()> {
+    if !valid_oid(base) || base.len() != head.len() || git.commit(path, base)? != base {
+        return Err(other("无法确认工作树基准提交"));
+    }
     git.bytes(
         path,
-        &["merge-base", "--is-ancestor", base, &work.head],
+        &["merge-base", "--is-ancestor", base, head],
         "工作树已偏离原基准，无法安全复用或清理",
     )?;
-    Ok(work)
+    Ok(())
+}
+
+// Registered user checkouts may be the main checkout or any linked
+// directory. They are never candidates for managed directory removal.
+pub(crate) fn verify_root(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    let git = Git::locate()?;
+    let (_, common) = git.repository(&physical_dir(repo)?)?;
+    let path = physical_dir(path)?;
+    let work = git.checkout(&path)?;
+    if work.common != common || work.branch != branch {
+        return Err(other(FOREIGN));
+    }
+    check_base(&git, &path, base, &work.head)
 }
 
 pub(crate) fn verify(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
@@ -543,6 +646,10 @@ fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
     if !expected.is_empty() {
         return Err(other(DIRTY));
     }
+    verify_contents(git, path, head)
+}
+
+fn verify_contents(git: &Git, path: &Path, head: &str) -> Result<()> {
     // Rehash against a fresh index. The original index can cache stale
     // metadata (same size and timestamp), so never refresh it in place.
     let tmp = tempfile::tempdir()?;
@@ -562,25 +669,10 @@ fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
 }
 
 fn merged(git: &Git, path: &Path, work: &Checkout, target: &str) -> Result<String> {
-    let reason = "原目标分支不存在、已重定向或与临时分支相同";
-    let reference = format!("refs/heads/{target}");
-    git.bytes(path, &["check-ref-format", &reference], reason)?;
-    if work.branch.eq_ignore_ascii_case(target)
-        || git.text(
-            path,
-            &[
-                "rev-parse",
-                "--symbolic-full-name",
-                "--verify",
-                "--end-of-options",
-                &reference,
-            ],
-            reason,
-        )? != reference
-    {
-        return Err(other(reason));
+    if work.branch.eq_ignore_ascii_case(target) {
+        return Err(other("原目标分支与临时分支相同"));
     }
-    let tip = git.commit(path, &reference)?;
+    let tip = git.tip(path, target)?;
     git.bytes(
         path,
         &["merge-base", "--is-ancestor", &work.head, &tip],
@@ -620,6 +712,37 @@ fn branch_users(git: &Git, repo: &Path, branch: &str) -> Result<usize> {
         .count())
 }
 
+fn check_ref_lock(common: &Path, branch: &str) -> Result<()> {
+    validate_branch(branch)?;
+    if common
+        .join(format!("refs/heads/{branch}.lock"))
+        .try_exists()?
+        || common.join("packed-refs.lock").try_exists()?
+    {
+        return Err(other("仓库正在更新分支，请稍后重试"));
+    }
+    Ok(())
+}
+
+fn check_operation(admin: &Path) -> Result<()> {
+    for state in [
+        "index.lock",
+        "HEAD.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+        "sequencer",
+        "BISECT_LOG",
+    ] {
+        if admin.join(state).try_exists()? {
+            return Err(other("原仓库存在进行中的 Git 操作，请稍后重试"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn cleanup(
     repo: &Path,
     path: &Path,
@@ -632,29 +755,8 @@ pub(crate) fn cleanup(
     let path = destination(&repo, path, branch, base)?;
     let source = git.checkout(&repo)?;
     let work = checked(&git, &source, &path, branch, base)?;
-    if source
-        .common
-        .join(format!("refs/heads/{branch}.lock"))
-        .try_exists()?
-        || source.common.join("packed-refs.lock").try_exists()?
-    {
-        return Err(other("仓库正在更新分支，请稍后重试"));
-    }
-    for state in [
-        "index.lock",
-        "HEAD.lock",
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-apply",
-        "rebase-merge",
-        "sequencer",
-        "BISECT_LOG",
-    ] {
-        if source.admin.join(state).try_exists()? {
-            return Err(other("原仓库存在进行中的 Git 操作，请稍后重试"));
-        }
-    }
+    check_ref_lock(&source.common, branch)?;
+    check_operation(&source.admin)?;
     check_admin(&work.admin)?;
     let tip = merged(&git, &path, &work, target)?;
     clean(&git, &path, &work.head)?;
@@ -662,7 +764,7 @@ pub(crate) fn cleanup(
     idle(&path)?;
     if branch_users(&git, &repo, branch)? != 1
         || checked(&git, &source, &path, branch, base)?.head != work.head
-        || git.commit(&repo, &format!("refs/heads/{target}"))? != tip
+        || git.tip(&repo, target)? != tip
     {
         return Err(other("分支或工作树在检查期间发生变化，请重新核实"));
     }
@@ -706,6 +808,7 @@ pub(crate) fn cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod integration;
 
     const BRANCH: &str = "noending/ccc07a94-9a8d-4f6b-8608-27846e569171";
     struct Fixture {
