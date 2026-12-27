@@ -113,7 +113,10 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
             Some(&crate::launcher::EmbeddedSpawn {
                 user_initiated: true,
                 registry: &registry,
-                reconnect: Some(&expected),
+                reconnect: Some(crate::launcher::Reconnect {
+                    expected: &expected,
+                    idle: None,
+                }),
                 spawn: &|cmd, target| {
                     assert!(cmd.args.iter().any(|arg| arg == "one-time-model"));
                     controlled_reconnect_spawn(cmd, target)
@@ -156,7 +159,10 @@ fn reconnect_failure_keeps_the_stopped_terminal_and_releases_the_reservation() {
         Some(&crate::launcher::EmbeddedSpawn {
             user_initiated: true,
             registry: &registry,
-            reconnect: Some(&expected),
+            reconnect: Some(crate::launcher::Reconnect {
+                expected: &expected,
+                idle: None,
+            }),
             spawn: &|_, target| {
                 assert!(target
                     .registry
@@ -170,7 +176,7 @@ fn reconnect_failure_keeps_the_stopped_terminal_and_releases_the_reservation() {
     assert!(result.is_err());
     assert!(!registry.attach(&expected.terminal_id).unwrap().summary.live);
     assert!(registry.reserve_resume(&sid).is_ok());
-    assert!(registry.reserve_reconnect(&expected, &sid).is_ok());
+    assert!(registry.reserve_reconnect(&expected, &sid, None).is_ok());
 }
 
 #[test]
@@ -192,7 +198,10 @@ fn reconnect_validates_archive_state_before_stopping_the_terminal() {
         Some(&crate::launcher::EmbeddedSpawn {
             user_initiated: true,
             registry: &registry,
-            reconnect: Some(&expected),
+            reconnect: Some(crate::launcher::Reconnect {
+                expected: &expected,
+                idle: None,
+            }),
             spawn: &|_, _| unreachable!("archived sessions cannot reconnect"),
         }),
     );

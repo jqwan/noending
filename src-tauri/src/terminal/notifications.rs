@@ -155,8 +155,9 @@ impl ReminderKind<'_> {
     fn eligible(self, state: ActivityState) -> bool {
         use crate::terminal::activity::DispatchActivity::*;
         let activity = state.dispatch_activity();
-        if let Self::Pending(_, mode) = self {
+        if let Self::Pending(item, mode) = self {
             return activity == Ready
+                || (item.resume_revision.is_some() && matches!(activity, Interrupted | Failed))
                 || (mode == messaging::MessageDelivery::Steer && activity == Working);
         }
         if let Self::Work(_, d) = self {
@@ -171,7 +172,12 @@ impl ReminderKind<'_> {
 
     fn matches_work(self, r: &super::TerminalRecord) -> bool {
         let (revision, d) = match self {
-            Self::Pending(item, _) => return item.matches(&r.summary),
+            Self::Pending(item, _) => {
+                let a = &r.summary.activity;
+                return item.matches(&r.summary)
+                    && (!matches!(a.state, ActivityState::Failed | ActivityState::Interrupted)
+                        || item.resume_revision == Some(a.revision));
+            }
             Self::Work(revision, d) => (revision, d),
             Self::AgyStartup(_, _, _, Some(d)) => (0, d),
             _ => return true,

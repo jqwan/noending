@@ -6,8 +6,9 @@ use crate::{
     commands::{ingestion, AppState},
     domain::{AgentTool, Session},
     terminal::{
-        activity::ActivityState, notifications::events::bound_worker, TerminalRecord,
-        TerminalRegistry, TerminalSummary,
+        activity::{ActivityState, ChatWatch},
+        notifications::events::bound_worker,
+        TerminalRecord, TerminalRegistry, TerminalSummary,
     },
 };
 use std::{
@@ -24,11 +25,14 @@ const COALESCE: Duration = Duration::from_millis(120);
 const MAX_TAIL: u64 = 512 * 1024;
 
 impl TerminalRegistry {
-    pub(crate) fn watch_chat(&self, app: &AppHandle, session: &Session) {
+    pub(crate) fn watch_chat(&self, app: &AppHandle, session: &Session) -> bool {
         if session.is_archived()
-            || !matches!(session.agent, AgentTool::Codex | AgentTool::ClaudeCode)
+            || !matches!(
+                session.agent,
+                AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Pi
+            )
         {
-            return;
+            return false;
         }
         let record = self.records.lock().ok().and_then(|records| {
             records
@@ -40,9 +44,11 @@ impl TerminalRegistry {
                 })
                 .cloned()
         });
-        let Some(record) = record else { return };
+        let Some(record) = record else { return false };
         let (expected, lease) = {
-            let Ok(mut r) = record.lock() else { return };
+            let Ok(mut r) = record.lock() else {
+                return false;
+            };
             if !r.summary.live
                 || r.summary.session_id.as_deref() != Some(&session.id)
                 || r.summary.agent != session.agent
@@ -51,16 +57,23 @@ impl TerminalRegistry {
                 || r.session_access.is_empty()
                 || !bound_worker(&r)
             {
-                return;
+                return false;
+            }
+            if session.agent == AgentTool::Pi {
+                return r.summary.activity.preview_sequence > 0;
             }
             let until = Instant::now() + LEASE;
             if let Some(lease) = r.summary.activity.watch.upgrade() {
                 if let Ok(mut deadline) = lease.lock() {
-                    *deadline = until;
+                    deadline.until = until;
+                    return deadline.ready;
                 }
-                return;
+                return false;
             }
-            let lease = Arc::new(Mutex::new(until));
+            let lease = Arc::new(Mutex::new(ChatWatch {
+                until,
+                ready: false,
+            }));
             r.summary.activity.watch = Arc::downgrade(&lease);
             (r.summary.clone(), lease)
         };
@@ -72,6 +85,8 @@ impl TerminalRegistry {
             .spawn(move || {
                 observe(&app, weak, &session, expected, lease);
             });
+        // Do not slow the first fallback read until the OS watch really exists.
+        false
     }
 }
 
@@ -92,7 +107,7 @@ fn observe(
     weak: Weak<Mutex<TerminalRecord>>,
     session: &Session,
     expected: TerminalSummary,
-    lease: Arc<Mutex<Instant>>,
+    lease: Arc<Mutex<ChatWatch>>,
 ) -> Option<()> {
     let path = Path::new(&session.source_path);
     let record = weak.upgrade()?;
@@ -127,11 +142,12 @@ fn observe(
     if !meta.is_file() {
         return None;
     }
+    lease.lock().ok()?.ready = true;
     let mut previous = session.source_byte_offset;
     let mut tail = RuntimeTail::default();
     let mut inspect = true;
     loop {
-        if Instant::now() >= *lease.lock().ok()? {
+        if Instant::now() >= lease.lock().ok()?.until {
             return None;
         }
         let record = weak.upgrade()?;
@@ -199,6 +215,7 @@ struct RuntimeTail {
     active: bool,
     runtime: Runtime,
     progress: Option<Progress>,
+    checks: super::checks::CodexChecks,
 }
 
 impl RuntimeTail {
@@ -308,6 +325,7 @@ impl RuntimeTail {
         {
             return;
         }
+        self.checks.observe(event, p);
         match event {
             ("event_msg", "task_started") => {
                 self.runtime.context_window = p["model_context_window"].as_u64();
@@ -364,9 +382,11 @@ impl RuntimeTail {
         } else {
             None
         };
-        if a.runtime == runtime && a.progress == progress {
+        let checks = self.checks.results();
+        if a.runtime == runtime && a.progress == progress && a.checks == checks {
             return false;
         }
+        a.checks = checks;
         a.runtime = runtime;
         a.progress = progress;
         true

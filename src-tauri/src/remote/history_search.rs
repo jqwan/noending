@@ -49,7 +49,17 @@ pub(super) fn search(db: &Db, query: &HashMap<String, String>) -> CliResult<Valu
     }) {
         return Err(invalid());
     }
-    let result = crate::search::messages::active_history(db, term, session).map_err(unavailable)?;
+    let before = query
+        .get("before_ordinal")
+        .map(|s| {
+            s.parse::<i64>()
+                .ok()
+                .filter(|n| *n > 0 && session.is_some())
+                .ok_or_else(invalid)
+        })
+        .transpose()?;
+    let result = crate::search::messages::history_page(db, term, session, before, true)
+        .map_err(unavailable)?;
     let conn = db.read();
     let mut ordinal = conn
         .prepare_cached(
@@ -125,6 +135,15 @@ mod tests {
         assert_eq!(search(&db, &q).unwrap()["items"], json!([]));
         q.insert("session_id".into(), id.clone());
         q.insert("q".into(), "two".into());
+        assert_eq!(search(&db, &q).unwrap()["items"][0]["ordinal"], 1);
+        q.insert("before_ordinal".into(), "1".into());
+        assert_eq!(search(&db, &q).unwrap()["items"], json!([]));
+        q.remove("session_id");
+        assert!(search(&db, &q).is_err());
+        q.insert("session_id".into(), id.clone());
+        q.insert("before_ordinal".into(), "invalid".into());
+        assert!(search(&db, &q).is_err());
+        q.insert("before_ordinal".into(), "2".into());
         assert_eq!(search(&db, &q).unwrap()["items"][0]["ordinal"], 1);
         db.write()
             .execute(

@@ -435,7 +435,7 @@ pub(super) fn dispatch(
             super::history_search::directory_version(db, &registry)
         }
         ("GET", ["history-search"]) => {
-            query_allowed(q, &["q", "session_id"])?;
+            query_allowed(q, &["q", "session_id", "before_ordinal"])?;
             super::history_search::search(db, q)
         }
         ("GET", ["agents"]) => {

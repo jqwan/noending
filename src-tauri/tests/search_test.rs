@@ -1125,3 +1125,52 @@ fn task_board_search_matches_item_titles_and_delivery_only_within_the_candidate_
     assert_eq!(search("已交付"), ["visible"]);
     assert!(search("私有指令").is_empty());
 }
+
+#[test]
+fn chat_search_pages_use_projection_positions_even_if_fresh_replies_arrive() {
+    use noending::search::messages::history_page;
+    let db = open_db("chat-pages");
+    let mut messages = (1..=45)
+        .map(|n| {
+            support::parsed_message(
+                format!("m{n}"),
+                if n % 3 == 1 {
+                    SessionMessageRole::User
+                } else {
+                    SessionMessageRole::Assistant
+                },
+                format!("跨页校验测试 search-hit {n}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let (s, _) = support::seed_conversation(&db, AgentTool::Codex, "pages", &messages);
+    support::seed_conversation(&db, AgentTool::Codex, "unrelated", &messages[..1]);
+    let search = |before| history_page(&db, "校验", Some(&s.id), before, false).unwrap();
+    let first = search(None);
+    assert!(first.has_more);
+    assert_eq!(first.items.len(), 20);
+    assert_eq!(first.items[0].ordinal, Some(45));
+    let cursor = first.items.last().unwrap().ordinal;
+    messages.push(support::parsed_message(
+        "m46",
+        SessionMessageRole::Assistant,
+        "新回复 校验",
+    ));
+    db.commit_ingest(&s.id, &messages, &support::seed_source(1))
+        .unwrap();
+    let second = search(cursor);
+    assert!(second.has_more);
+    let third = search(second.items.last().unwrap().ordinal);
+    assert!(!third.has_more);
+    let positions = first
+        .items
+        .into_iter()
+        .chain(second.items)
+        .chain(third.items)
+        .map(|m| m.ordinal.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(positions, (1..=45).rev().collect::<Vec<_>>());
+    assert_eq!(search(None).items[0].ordinal, Some(46));
+    assert!(history_page(&db, "校验", None, Some(10), false).is_err());
+    assert!(history_page(&db, "校验", Some(&s.id), Some(0), false).is_err());
+}

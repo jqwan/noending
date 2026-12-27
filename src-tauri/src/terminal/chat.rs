@@ -8,12 +8,15 @@ use crate::{
 };
 use serde::Serialize;
 
+pub(super) mod checks;
 #[cfg(any(target_os = "macos", windows))]
 mod transcript;
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct Desktop {
     can_interrupt: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    checks: Vec<checks::Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +72,7 @@ impl TerminalRecord {
         let mut summary = self.summary.clone();
         summary.activity.desktop = Some(Desktop {
             can_interrupt: self.can_interrupt(),
+            checks: std::mem::take(&mut summary.activity.checks),
             progress: summary.activity.progress.take(),
             runtime: summary.activity.runtime.take(),
         });
@@ -181,11 +185,23 @@ pub(super) struct PiFrame {
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum PiUpdate {
-    Start { runtime: Runtime },
-    Preview { text: String },
-    Tool { name: String, phase: ToolPhase },
-    Committed { runtime: Runtime },
-    Compacted { runtime: Runtime },
+    Start {
+        runtime: Runtime,
+    },
+    Preview {
+        text: String,
+    },
+    Tool {
+        name: String,
+        phase: ToolPhase,
+        check: Option<String>,
+    },
+    Committed {
+        runtime: Runtime,
+    },
+    Compacted {
+        runtime: Runtime,
+    },
 }
 
 #[derive(serde::Deserialize, Clone, Copy)]
@@ -283,7 +299,15 @@ impl TerminalRecord {
                 });
                 None
             }
-            PiUpdate::Tool { name, phase } => {
+            PiUpdate::Tool { name, phase, check } => {
+                if name == "bash" && !matches!(phase, ToolPhase::Start) {
+                    if let Some(check) =
+                        check.and_then(|value| checks::pi(&value, matches!(phase, ToolPhase::End)))
+                    {
+                        checks::push(&mut a.checks, check);
+                        change.activity = true;
+                    }
+                }
                 // By the time execution starts, Pi has persisted the preceding
                 // assistant message. Never ingest the tool's arguments or output.
                 if matches!(phase, ToolPhase::Start) {
@@ -420,6 +444,7 @@ mod tests {
             tool.update = PiUpdate::Tool {
                 name: "read".into(),
                 phase: ToolPhase::Start,
+                check: None,
             };
             let event = r.apply_pi_chat("mailbox-native", tool).unwrap();
             assert_eq!(event.refresh.as_deref(), Some(session.as_str()));
@@ -529,6 +554,8 @@ await run("message_update",{message,assistantMessageEvent:{type:"text_delta",del
 await run("message_end",{message:{role:"toolResult",content:[{type:"text",text:"private output"}]}});
 await run("tool_execution_start",{toolName:"read",args:{secret:"private"}});
 await run("tool_execution_end",{toolName:"read",isError:true,result:{secret:"private"}});
+await run("tool_execution_start",{toolCallId:"local-check",toolName:"bash",args:{command:"cargo test --locked very_private_name"}});
+await run("tool_execution_end",{toolCallId:"local-check",toolName:"bash",isError:false,result:{secret:"private"}});
 await run("turn_end");
 process.stdin.on("data",async input=>{
  switch(input.toString()) {
@@ -563,7 +590,7 @@ process.stdin.on("data",async input=>{
         let start = wait("agent_start");
         let turn = start.activity.unwrap().turn_id.unwrap();
         let mut frames = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..7 {
             let (native, frame) = chat.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(native, "target");
             assert_eq!(frame.turn, turn);
@@ -577,7 +604,7 @@ process.stdin.on("data",async input=>{
         );
         assert!(matches!(&frames[1].update, PiUpdate::Preview {text} if text=="hello"));
         assert!(
-            matches!(&frames[2].update, PiUpdate::Tool {name,phase:ToolPhase::Start} if name=="read")
+            matches!(&frames[2].update, PiUpdate::Tool {name,phase:ToolPhase::Start,..} if name=="read")
         );
         assert!(matches!(
             &frames[3].update,
@@ -586,7 +613,14 @@ process.stdin.on("data",async input=>{
                 ..
             }
         ));
-        assert!(matches!(&frames[4].update, PiUpdate::Committed { .. }));
+        assert!(matches!(
+            &frames[4].update,
+            PiUpdate::Tool { check: None, .. }
+        ));
+        assert!(
+            matches!(&frames[5].update, PiUpdate::Tool { check: Some(check), phase: ToolPhase::End, .. } if check=="cargo test")
+        );
+        assert!(matches!(&frames[6].update, PiUpdate::Committed { .. }));
         let bridge = Arc::new(prepared.bridge);
         #[cfg(target_os = "macos")]
         {

@@ -49,6 +49,13 @@ pub struct ActivitySignal {
     pub starts_turn: bool,
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug)]
+pub(super) struct ChatWatch {
+    pub(super) ready: bool,
+    pub(super) until: std::time::Instant,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TerminalActivity {
     pub state: ActivityState,
@@ -60,12 +67,14 @@ pub struct TerminalActivity {
     #[serde(flatten)]
     pub(super) desktop: Option<super::chat::Desktop>,
     #[serde(skip)]
+    pub(super) checks: Vec<super::chat::checks::Check>,
+    #[serde(skip)]
     pub(super) progress: Option<super::chat::Progress>,
     #[serde(skip)]
     pub(super) runtime: Option<super::chat::Runtime>,
     #[cfg(any(target_os = "macos", windows))]
     #[serde(skip)]
-    pub(super) watch: std::sync::Weak<std::sync::Mutex<std::time::Instant>>,
+    pub(super) watch: std::sync::Weak<std::sync::Mutex<ChatWatch>>,
     #[serde(skip)]
     pub(super) interrupt_requested: bool,
     #[serde(skip)]
@@ -145,6 +154,7 @@ impl TerminalActivity {
                 self.watch = Default::default();
             }
             self.interrupt_requested = false;
+            self.checks.clear();
             self.pi_control = false;
             self.preview_sequence = 0;
             self.runtime = None;

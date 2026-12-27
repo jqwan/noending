@@ -295,6 +295,34 @@ impl Drop for TerminalRegistry {
     }
 }
 
+/// Chat model changes never inherit the terminal page's force-restart
+/// semantics. Check the user's idle snapshot under the lock used for stopping.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleReconnect {
+    identity_revision: u64,
+    activity_revision: u64,
+    input_revision: u64,
+}
+
+impl IdleReconnect {
+    fn matches(self, record: &TerminalRecord) -> bool {
+        let summary = &record.summary;
+        let input = &record.notification;
+        summary.live
+            && summary.identity_revision == self.identity_revision
+            && summary.activity.revision == self.activity_revision
+            && matches!(
+                summary.activity.state,
+                activity::ActivityState::Idle | activity::ActivityState::Completed
+            )
+            && input.input_revision == self.input_revision
+            && !input.pending_handoff()
+            && input.managed
+            && !input.manual_input
+    }
+}
+
 impl TerminalRegistry {
     pub(crate) fn remember_runtime(
         &self,
@@ -484,6 +512,7 @@ impl TerminalRegistry {
         &self,
         expected: &TerminalSummary,
         session_id: &str,
+        idle: Option<IdleReconnect>,
     ) -> Result<ResumeReservation<'_>> {
         let _identity = self
             .identity_mutations
@@ -513,6 +542,17 @@ impl TerminalRegistry {
                 return Err(other("终端会话已切换，请重试重新连接"));
             }
         }
+        if idle.is_some() {
+            for (id, record) in records.iter() {
+                if id == &expected.terminal_id {
+                    continue;
+                }
+                let r = record.lock().map_err(|_| other("终端状态不可用"))?;
+                if r.summary.live && r.summary.session_id.as_deref() == Some(session_id) {
+                    return Err(other("另一个终端也在使用此会话，请先核对"));
+                }
+            }
+        }
         let mut stopped_terminals = Vec::new();
         for record in records.values() {
             let mut record = record
@@ -520,6 +560,18 @@ impl TerminalRegistry {
                 .map_err(|_| other("terminal record lock poisoned"))?;
             if record.summary.session_id.as_deref() != Some(session_id) {
                 continue;
+            }
+            if let Some(snapshot) = idle {
+                if record.summary.terminal_id != expected.terminal_id {
+                    continue;
+                }
+                let queue = self
+                    .app
+                    .as_ref()
+                    .and_then(|app| app.try_state::<chat_queue::ChatQueue>());
+                if !snapshot.matches(&record) || queue.is_some_and(|q| q.has_pending(session_id)) {
+                    return Err(other("终端已有新活动或待发消息，请在空闲时重新选择模型"));
+                }
             }
             if record.summary.live {
                 record
@@ -3528,6 +3580,63 @@ mod tests {
     }
 
     #[test]
+    fn chat_switch_requires_the_reviewed_idle_turn_and_empty_managed_input() {
+        use activity::ActivityState::*;
+        let registry = registry();
+        let terminal =
+            identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
+        let record = registry.records.lock().unwrap()[&terminal].clone();
+        let (expected, guard) = {
+            let mut r = record.lock().unwrap();
+            r.summary.activity.state = Idle;
+            r.notification.managed = true;
+            (
+                r.summary.clone(),
+                IdleReconnect {
+                    identity_revision: r.summary.identity_revision,
+                    activity_revision: r.summary.activity.revision,
+                    input_revision: r.notification.input_revision,
+                },
+            )
+        };
+        let restart = |check| registry.reserve_reconnect(&expected, "session", Some(check));
+        for state in [Unknown, Waiting, Working, Interrupted, Failed] {
+            record.lock().unwrap().summary.activity.state = state;
+            assert!(restart(guard).is_err());
+        }
+        record.lock().unwrap().summary.activity.state = Idle;
+        for stale in [
+            IdleReconnect {
+                identity_revision: guard.identity_revision + 1,
+                ..guard
+            },
+            IdleReconnect {
+                activity_revision: guard.activity_revision + 1,
+                ..guard
+            },
+            IdleReconnect {
+                input_revision: guard.input_revision + 1,
+                ..guard
+            },
+        ] {
+            assert!(restart(stale).is_err());
+        }
+        record.lock().unwrap().notification.manual_input = true;
+        assert!(restart(guard).is_err());
+        record.lock().unwrap().notification.manual_input = false;
+        record.lock().unwrap().notification.managed = false;
+        assert!(restart(guard).is_err());
+        record.lock().unwrap().notification.managed = true;
+        let other = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
+        assert!(restart(guard).is_err());
+        assert!(registry.attach(&terminal).unwrap().summary.live);
+        assert!(registry.attach(&other).unwrap().summary.live);
+        registry.records.lock().unwrap().remove(&other);
+        let _claim = restart(guard).unwrap();
+        assert!(!registry.attach(&terminal).unwrap().summary.live);
+    }
+
+    #[test]
     fn reconnect_stops_all_bound_terminals_preserves_other_sessions_and_can_be_retried() {
         let registry = registry();
         let old = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("session"));
@@ -3539,16 +3648,22 @@ mod tests {
             Some("other-session"),
         );
         let expected = registry.attach(&old).unwrap().summary;
-        let claim = registry.reserve_reconnect(&expected, "session").unwrap();
+        let claim = registry
+            .reserve_reconnect(&expected, "session", None)
+            .unwrap();
         assert!(!registry.attach(&old).unwrap().summary.live);
         assert!(!registry.attach(&other).unwrap().summary.live);
         assert!(registry.attach(&unrelated).unwrap().summary.live);
         assert!(registry.for_session("session").is_none());
-        assert!(registry.reserve_reconnect(&expected, "session").is_err());
+        assert!(registry
+            .reserve_reconnect(&expected, "session", None)
+            .is_err());
         assert!(registry.reserve_resume("session").is_err());
         drop(claim);
         // Failed spawn drops the claim, retaining the exited terminal for retry.
-        let retry = registry.reserve_reconnect(&expected, "session").unwrap();
+        let retry = registry
+            .reserve_reconnect(&expected, "session", None)
+            .unwrap();
         drop(retry);
         assert!(registry.attach(&old).is_ok());
     }
@@ -3562,7 +3677,7 @@ mod tests {
         let id = identity_terminal(&registry, AgentTool::Codex, Some("native-a"), Some(&a.id));
         let expected = registry.attach(&id).unwrap().summary;
         registry.report_native_identity(&db, &id, &native_event("native-b"));
-        assert!(registry.reserve_reconnect(&expected, &a.id).is_err());
+        assert!(registry.reserve_reconnect(&expected, &a.id, None).is_err());
         let current = registry.attach(&id).unwrap().summary;
         assert!(current.live);
         assert_eq!(current.session_id.as_deref(), Some(b.id.as_str()));

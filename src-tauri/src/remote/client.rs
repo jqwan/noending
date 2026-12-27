@@ -44,7 +44,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         return Err(INVALID.into());
     }
     let keys: &[&str] = match (post, parts.as_slice()) {
-        (false, ["history-search"]) => &["q", "session_id"],
+        (false, ["history-search"]) => &["q", "session_id", "before_ordinal"],
         (false, ["sessions"]) => &["project_id", "limit", "offset", "resume"],
         (false, ["tasks"]) => &["project_id"],
         (false, ["sessions", _, "task-work" | "dispatch-status"]) => &[],

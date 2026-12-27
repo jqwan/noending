@@ -724,6 +724,7 @@ pub fn terminal_reconnect(
     terminal_id: String,
     runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
+    idle: Option<crate::terminal::IdleReconnect>,
 ) -> Result<crate::launcher::LaunchResult> {
     let expected = terminal.attach(&terminal_id)?.summary;
     let bound_session_id = expected
@@ -744,7 +745,10 @@ pub fn terminal_reconnect(
         let embedded = crate::launcher::EmbeddedSpawn {
             user_initiated: true,
             registry: &terminal,
-            reconnect: Some(&expected),
+            reconnect: Some(crate::launcher::Reconnect {
+                expected: &expected,
+                idle,
+            }),
             spawn: &crate::terminal::spawn_embedded,
         };
         launcher.launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
@@ -974,10 +978,17 @@ pub async fn search_history_messages(
     state: State<'_, AppState>,
     query: String,
     session_id: Option<String>,
+    before_ordinal: Option<i64>,
 ) -> Result<crate::search::messages::MessageSearchResults> {
     let db = state.db.clone();
     run_on_blocking_worker(move || {
-        crate::search::messages::history(&db, &query, session_id.as_deref())
+        crate::search::messages::history_page(
+            &db,
+            &query,
+            session_id.as_deref(),
+            before_ordinal,
+            false,
+        )
     })
     .await?
 }

@@ -55,11 +55,31 @@ function preview(event, ctx, final) {
 }
 pi.on("message_update", (event, ctx) => preview(event, ctx, false));
 pi.on("message_end", (event, ctx) => preview(event, ctx, true));
+// Classify only direct commands. Never send or retain tool arguments/output.
+function testLabel(command) {
+  if (typeof command !== "string" || command.length > 4096 || /[^a-zA-Z0-9 /_.=:-]/.test(command)
+    || /(?:^| )(?:-h|--(?:help|version|list|no-run|dry-run|collect-only|watch))(?: |$)/.test(command)) return;
+  const direct = command.trim().replace(/ +/g, " ");
+  const simple = direct.match(/^(cargo (?:test|check)|(?:pnpm|npm|yarn|go|swift) test|node --test|pytest)(?: |$)/);
+  if (simple) return simple[1];
+  if (/^python3? -m pytest(?: |$)/.test(direct)) return "pytest";
+  return direct.match(/^(?:pnpm exec |npx )?(vitest run|tsc --noEmit)(?: |$)/)?.[1];
+}
 pi.on("tool_execution_start", (event, ctx) => {
+  if (running && event.toolName === "bash" && event.toolCallId) {
+    const name = testLabel(event.args?.command);
+    if (name) {
+      running.checks ??= new Map();
+      if (running.checks.size < 32) running.checks.set(event.toolCallId, name);
+    }
+  }
   chat(ctx, {kind:"tool", name:event.toolName, phase:"start"});
 });
 pi.on("tool_execution_end", (event, ctx) => {
-  chat(ctx, {kind:"tool", name:event.toolName, phase:event.isError ? "failed" : "end"});
+  const check = running?.checks?.get(event.toolCallId);
+  running?.checks?.delete(event.toolCallId);
+  chat(ctx, {kind:"tool", name:event.toolName, phase:event.isError ? "failed" : "end",
+    check:typeof event.isError === "boolean" ? check : undefined});
 });
 pi.on("turn_end", (_event, ctx) => {
   chat(ctx, {kind:"committed", runtime:usage(ctx)});

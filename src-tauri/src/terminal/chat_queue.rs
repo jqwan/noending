@@ -32,6 +32,8 @@ pub(crate) struct Entry {
     identity_revision: u64,
     pub(super) body: String,
     phase: Phase,
+    #[serde(skip)]
+    pub(super) resume_revision: Option<u64>,
     error: Option<String>,
 }
 
@@ -67,7 +69,7 @@ pub(crate) enum Request {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Edit {
     Hold,
-    Resume,
+    Resume(u64),
     Replace(String),
     Cancel,
     Steer,
@@ -86,6 +88,14 @@ fn validate(body: &str) -> Result<()> {
 }
 
 impl ChatQueue {
+    pub(super) fn has_pending(&self, session: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.session_id == session)
+    }
+
     fn list(&self, session: &str) -> Vec<Entry> {
         self.0
             .lock()
@@ -115,6 +125,11 @@ impl ChatQueue {
         if row.phase == Phase::Uncertain {
             return Err(other("请先核对终端，避免重复发送"));
         }
+        let retry = match &edit {
+            Edit::Resume(rev) if row.phase == Phase::Held => Some(*rev),
+            Edit::Resume(_) => return Err(other("此消息未暂停")),
+            _ => None,
+        };
         row.phase = match edit {
             Edit::Cancel => unreachable!(),
             Edit::Hold => Phase::Held,
@@ -123,10 +138,11 @@ impl ChatQueue {
                 row.body = body;
                 Phase::Queued
             }
-            Edit::Resume => Phase::Queued,
+            Edit::Resume(_) => Phase::Queued,
             Edit::Steer => Phase::Sending,
         };
         row.revision += 1;
+        row.resume_revision = retry;
         row.error = None;
         Ok((row.phase == Phase::Sending).then(|| row.clone()))
     }
@@ -173,6 +189,7 @@ impl ChatQueue {
                     identity_revision,
                     body,
                     phase: Phase::Queued,
+                    resume_revision: None,
                     error: None,
                 };
                 if !registry.list().iter().any(|t| row.matches(t)) {
@@ -219,9 +236,14 @@ impl ChatQueue {
                 .unwrap()
                 .get(&row.terminal_id)
                 .cloned();
+            let mut stopped = false;
             let bound = if let Some(record) = record {
                 let r = record.lock().unwrap();
                 if row.matches(&r.summary) {
+                    stopped = matches!(
+                        r.summary.activity.state,
+                        ActivityState::Failed | ActivityState::Interrupted
+                    ) && row.resume_revision != Some(r.summary.activity.revision);
                     if r.notification.pending_handoff()
                         || matches!(
                             r.summary.activity.state,
@@ -257,7 +279,15 @@ impl ChatQueue {
                     Some("原终端已关闭或切换，请复制后在当前会话核对".into()),
                 );
             } else {
-                self.deliver(registry, db, &claimed, MessageDelivery::Queue);
+                if stopped {
+                    self.finish(
+                        &claimed,
+                        Phase::Held,
+                        Some("上一轮已中断或失败，点继续排队后发送".into()),
+                    );
+                } else {
+                    self.deliver(registry, db, &claimed, MessageDelivery::Queue);
+                }
             }
             notify(registry);
         }
@@ -370,6 +400,52 @@ mod tests {
         queue.drain(&registry, &db);
         assert_eq!(result().matches("later").count(), 1);
         assert!(queue.list(&session).is_empty());
+    }
+
+    #[test]
+    fn stopped_turn_pauses_queue_until_reviewed_and_a_stale_resume_cannot_release_it() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Pi);
+        let queue = ChatQueue::default();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let set = |state, revision| {
+            let mut r = record.lock().unwrap();
+            r.summary.activity.state = state;
+            r.summary.activity.revision = revision;
+            r.notification.managed = true;
+        };
+        set(ActivityState::Working, 1);
+        queue
+            .perform(
+                &registry,
+                &db,
+                &session,
+                enqueue(&registry, &id, "after-review"),
+            )
+            .unwrap();
+        set(ActivityState::Interrupted, 2);
+        queue.drain(&registry, &db);
+        let resume = |revision| {
+            let row = &queue.list(&session)[0];
+            assert_eq!(row.phase, Phase::Held);
+            queue
+                .change(&session, &row.id, row.revision, Edit::Resume(revision))
+                .unwrap();
+        };
+        resume(2);
+        set(ActivityState::Failed, 4);
+        queue.drain(&registry, &db);
+        assert!(bytes.lock().unwrap().is_empty());
+        resume(4);
+        queue.drain(&registry, &db);
+        queue.drain(&registry, &db);
+        assert_eq!(
+            String::from_utf8(bytes.lock().unwrap().clone())
+                .unwrap()
+                .matches("after-review")
+                .count(),
+            1
+        );
+        assert!(!queue.has_pending(&session));
     }
 
     #[test]
