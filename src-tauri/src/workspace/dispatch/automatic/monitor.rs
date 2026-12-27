@@ -101,9 +101,13 @@ pub(crate) fn follow_recovery(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (id, mid) in orders {
             if !submitted(c, &mid)? {
+                // A replacement has no activity signal yet. Start its stale
+                // timer once, preserving acceptance and alert history.
                 c.execute(
-                    "UPDATE dispatches SET terminal_id=?,model=? WHERE id=?",
-                    params![terminal, runtime.unwrap_or_default(), id],
+                    "UPDATE dispatches SET terminal_id=?1,model=?2,
+                     last_progress=CASE WHEN accepted_at IS NOT NULL AND terminal_id<>?1
+                                        THEN ?3 ELSE last_progress END WHERE id=?4",
+                    params![terminal, runtime.unwrap_or_default(), now(), id],
                 )?;
             }
         }
@@ -408,6 +412,11 @@ mod tests {
         assert!(dispatch::alerts::sweep(&db).unwrap());
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         assert!(!poll(&mut monitor, ActivityState::Waiting));
+        assert!(poll(&mut monitor, ActivityState::Working));
+        assert_eq!(issue(), "");
+        assert!(poll(&mut monitor, ActivityState::Waiting));
+        assert_eq!(issue(), WAIT);
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
 
         assert!(poll(&mut monitor, ActivityState::Failed));
         assert_eq!(issue(), FAILED);
@@ -443,14 +452,14 @@ mod tests {
             &new_id(),
         )
         .unwrap();
+        follow_recovery(&db, "x", Some("old"), "resumed", Some("codex:p:m")).unwrap();
         db.write()
             .execute(
-                "UPDATE dispatches SET last_progress=datetime('now','-1 hour'),model='codex:p:m'",
+                "UPDATE dispatches SET last_progress=datetime('now','-1 hour')",
                 [],
             )
             .unwrap();
         assert!(!poll(ActivityState::Waiting), "answer has not been read");
-        follow_recovery(&db, "x", Some("old"), "resumed", Some("codex:p:m")).unwrap();
         crate::mailbox::receive::batch(&db, "x", "read-answer").unwrap();
         assert!(
             !poll(ActivityState::Idle),
@@ -550,14 +559,19 @@ mod tests {
                     .unwrap();
                 dispatch::alerts::sweep(&db).unwrap()
             };
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET model='codex:provider:old',
+                     accepted_at=datetime('now','-31 minutes'),last_progress=datetime('now','-31 minutes')",
+                    [],
+                )
+                .unwrap();
+            assert!(!check(&[live_terminal(ActivityState::Working)], &[]));
             assert!(
                 !check(&[], &["x"]),
                 "do not alert before the replacement PTY exists"
             );
             let runtime = previous.map(|_| "codex:provider:new");
-            db.write()
-                .execute("UPDATE dispatches SET model='codex:provider:old'", [])
-                .unwrap();
             follow_recovery(&db, "x", previous, "new", runtime).unwrap();
             follow_recovery(&db, "x", Some("old"), "stale", Some("codex:provider:stale")).unwrap();
             assert_eq!(
@@ -579,7 +593,15 @@ mod tests {
                 exit_code: None,
                 session_title: None,
             };
-            assert!(!check(&[resumed], &[]));
+            assert!(
+                !check(std::slice::from_ref(&resumed), &[]),
+                "the replacement PTY has not emitted its first activity signal yet"
+            );
+            db.write()
+                .execute("UPDATE dispatches SET last_progress=accepted_at", [])
+                .unwrap();
+            follow_recovery(&db, "x", None, "new", runtime).unwrap();
+            assert!(check(&[resumed], &[]), "a replay must not postpone a stall");
             assert!(dispatch::next(&db).unwrap().is_none());
             assert!(check(&[], &["unrelated"]), "a real exit still alerts");
             assert!(!check(&[], &[]));
