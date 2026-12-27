@@ -156,7 +156,7 @@ it("shows attention badges in both views without hiding other tasks", () => {
     { ...card("等待执行"), pending_count: 1, counts },
     { ...card("核对旧轮"), counts: { ...counts, checks: 1 } },
     { ...card("查看反馈"), counts: { ...counts, replies: 1 } },
-    { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1 } },
+    { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1, replies: 2 } },
   ];
   render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
   expect(screen.getByText("等待执行")).toBeTruthy();
@@ -167,6 +167,7 @@ it("shows attention badges in both views without hiding other tasks", () => {
   expect(screen.getByRole("button", { name: /查看反馈.*有回信/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /验收文档.*待验收/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /等待执行.*有回信/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /验收文档.*有回信/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "待验收" }));
   expect(screen.getAllByRole("article")).toHaveLength(1);

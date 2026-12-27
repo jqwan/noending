@@ -127,7 +127,8 @@ export function attention(counts?: AttentionCounts) {
     counts?.issues && "派工异常",
     counts?.blocked && "受阻",
     counts?.review && "待验收",
-    counts?.replies && "有回信",
+    // A submission and a request for help are already counted as replies.
+    (counts?.replies ?? 0) > (counts?.review ?? 0) + (counts?.blocked ?? 0) && "有回信",
   ].filter((label): label is string => !!label);
 }
 
