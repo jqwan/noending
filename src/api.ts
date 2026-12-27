@@ -273,6 +273,8 @@ export const api = {
   mailboxSend: (session: string, body: string, requestId: string, refs?: import("./types").MailboxReferenceInput[]) =>
     invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, ...(refs?.length ? { refs } : {}) }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
+  terminalInterruptTurn: (terminalId: string, sessionId: string, identityRevision: number, activityRevision: number) =>
+    invoke<void>("terminal_interrupt_turn", { terminalId, sessionId, identityRevision, activityRevision }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
   historySendMessage: (sessionId: string, body: string, runtime?: AgentRuntimeOverrides) => invoke<string>("history_send_message", { sessionId, body, runtime }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),

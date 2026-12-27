@@ -1,0 +1,16 @@
+.chat-queue {
+  flex: none;
+  min-width: 0;
+  margin-inline: max(var(--chat-gutter), (100% - var(--document-max-width)) / 2);
+  padding-block-start: var(--space-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+.chat-queue ol { margin: 0; padding: 0; list-style: none; max-height: min(16vh, 126px); overflow: auto; }
+.chat-queue li { display: flex; align-items: center; gap: var(--space-2xs); min-width: 0; flex-wrap: wrap; }
+.chat-queue .queue-toggle { color: var(--text-secondary); gap: var(--space-icon); }
+.chat-queue .queue-phase { flex: none; padding-inline: var(--space-icon); }
+.chat-queue .queue-body.btn { justify-content: flex-start; flex: 1 1 0; min-width: 0; text-align: left; }
+.chat-queue .queue-warning { flex-basis: 100%; margin: 0 var(--space-icon) var(--space-xs); overflow-wrap: anywhere; }
+textarea.queue-editor { display: block; width: 100%; resize: vertical; max-height: 54vh; line-height: var(--line-height-body); }
+@container (width < 345px) { .chat-queue .queue-phase { display: none; } }
+.detail-main-conversation:has(.terminal-message-bar[data-expanded]) .chat-queue ol { max-height: 1.8rem; }

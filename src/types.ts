@@ -581,7 +581,19 @@ export interface LaunchResult {
 
 // ---------------- Embedded terminal（内嵌终端子页） ----------------
 
+export interface TerminalRuntime {
+  model?: string;
+  provider?: string;
+  effort?: string;
+  context_tokens?: number;
+  context_window?: number;
+  compacted?: boolean;
+}
+
 interface TerminalActivity {
+  can_interrupt?: boolean;
+  progress?: { kind: string; label: string; detail?: string };
+  runtime?: TerminalRuntime;
   state: "unknown" | "idle" | "working" | "waiting" | "completed" | "failed" | "interrupted";
   revision: number;
   unread: boolean;

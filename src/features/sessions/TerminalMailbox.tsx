@@ -7,6 +7,7 @@ import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } f
 import MessageBar from "./MessageBar";
 import { cacheImages } from "./ChatAttachments";
 import type { CommandScope } from "./ChatCommands";
+import { useChatQueue } from "./ChatQueue";
 import { emptyMessage, fitsMessage, useMessageDraft } from "./messageDraft";
 import Icon from "../../components/Icon";
 import { useViewState } from "../../hooks/useViewState";
@@ -99,6 +100,7 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
   const { busy, error, run, draft, change } = useMessageDraft(session, terminalId);
+  const queue = useChatQueue(history ? session : null, terminalId, notification);
   const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
   // Keep the draft and delivery mode mounted while manual input owns the terminal.
   if (!history && (!live || !notification?.managed)) return null;
@@ -126,13 +128,15 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
       : history && notification?.waiting && !context ? "请先在原终端处理确认请求。" : "")}
     send={submitted => {
       if (!canSend) return;
+      let queued = false;
       void run(async () => {
-        if (live && notification) await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
+        if (live && notification && history) queued = await queue.submit(submitted, delivery);
+        else if (live && notification) await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
         else if (sendStopped) await sendStopped(submitted);
         else throw new Error("会话暂不可用");
         return emptyMessage;
       }).then(sent => {
-        if (sent) onSubmitted?.(submitted);
+        if (sent && !queued) onSubmitted?.(submitted);
       }).finally(() => void refresh());
     }} />;
 }
