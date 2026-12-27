@@ -14,13 +14,15 @@ pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
     let (sender, target, original): (String, String, String) = c
         .query_row(
             "SELECT sender_session_id,target_session_id,message_id FROM dispatches
-         WHERE id=?1 AND active=1 AND accepted_at IS NOT NULL AND delivery='delivered'
-         AND ?2 IN (sender_session_id,target_session_id)",
+         WHERE id=?1 AND active=1 AND delivery='delivered'
+         AND (sender_session_id=?2 OR (target_session_id=?2 AND accepted_at IS NOT NULL))",
             params![id, who],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(denied)?;
+    // A verified remote reply can arrive before the separate acceptance frame.
+    // Leads rely on the same current candidate as review. Workers must have accepted.
     if sender == who {
         if after != 0 {
             return Err(invalid());
@@ -33,7 +35,16 @@ pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
     {
         return Err(denied());
     }
-    brief(c, who, id, &original, after)
+    // Like inbox_receive, verify the physical checkout. A recorded path may
+    // now be missing or on another branch. Keep just enough context to ask for help.
+    match crate::workspace::item_worktrees::check(c, &original) {
+        Ok(()) => brief(c, who, id, &original, after),
+        Err(crate::error::AppError::WorktreeUnavailable(_)) => Ok(json!({
+            "role":"worker", "dispatch_id":id,
+            "hint":"工作树不可用，停止操作并用 task_report help 联系负责人。"
+        })),
+        Err(err) => Err(err),
+    }
 }
 
 // No mailbox text, Git processes, or large descriptions on discovery.

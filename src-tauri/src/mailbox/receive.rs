@@ -538,6 +538,26 @@ mod tests {
         ] {
             task_space::write(&db, Some("s"), "task_append", &append, &new_id()).unwrap();
         }
+        let resume = || {
+            task_space::read(&db, Some("x"), "task_context", &json!({"dispatch_id":d.id})).unwrap()
+        };
+        assert_eq!(resume()["worktree"]["path"], path);
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='pending' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
+        let missing = resume();
+        assert!(missing["worktree"]["path"].is_null());
+        assert!(missing["hint"].as_str().unwrap().contains("help"));
+        assert!(!missing.to_string().contains("inbox_receive"));
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='ready' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
         let follow = batch(&db, "x", "follow").unwrap();
         assert_eq!(follow["items"][0]["type"], "supplement");
         assert_eq!(follow["items"][1]["type"], "answer");
