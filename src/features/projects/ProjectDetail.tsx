@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import PageHeader from "../../layout/PageHeader";
 import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, openRemoteUrl } from "../../components/common";
+import { BranchName, branchChanges, developmentLabels } from "../workstreams/development";
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import GuideSection from "../agents/GuideSection";
@@ -39,7 +40,8 @@ import type { Route } from "../../app/routes";
 import { projectDetailCache } from "./projectDetailCache";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
 
-export default function ProjectDetail({ projectId, initialTitle, navigate, fromAgents }: {
+export default function ProjectDetail({ projectId, initialTitle, navigate, fromAgents, fileRootId }: {
+  fileRootId?: string;
   projectId: string;
   initialTitle?: string;
   navigate: (r: Route) => void;
@@ -56,6 +58,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
   const [renameBusy, setRenameBusy] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [fileRequest, setFileRequest] = useState(() => fileRootId ? { rootId: fileRootId } : null);
   const [itemWorktrees, setItemWorktrees] = useState<ItemWorktree[]>([]);
   const [itemWorktreeError, setItemWorktreeError] = useState("");
   const [cleanupWorktreeTarget, setCleanupWorktreeTarget] = useState<ItemWorktree | null>(null);
@@ -204,7 +207,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
     }
   }
   const unusedMissingPaths = detail?.workspace_paths.filter(path => {
-    if (path.exists || path.id === agent?.workspace_path_id) return false;
+    if (path.exists || path.id === agent?.workspace_path_id || itemWorktreeByRoot.has(path.id)) return false;
     if (detail.cleanable_missing_path_ids) {
       return detail.cleanable_missing_path_ids.includes(path.id);
     }
@@ -228,9 +231,11 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
       cleanupBusyRef.current = false; setCleanupBusy(false);
     }
   };
+  const cleanupAllowed = cleanupWorktreeTarget && !itemWorktreeError &&
+    itemWorktreeByRoot.get(cleanupWorktreeTarget.root_id)?.active === false;
   const cleanupWorktree = async () => {
     const target = cleanupWorktreeTarget;
-    if (!target || cleanupWorktreeBusy || target.active) return;
+    if (!target || cleanupWorktreeBusy || !cleanupAllowed || !target.root_id) return;
     setCleanupWorktreeBusy(true);
     try {
       await cleanupItemWorktree(projectId, target.root_id);
@@ -240,9 +245,10 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
       refresh();
       clearProjectCardsCache();
       notifyDataChanged(["projects"]);
-      showToast("临时工作树已清理");
+      clearWorkstreamCardsCache();
+      showToast("工作树已清理");
     } catch (error) {
-      if (currentProjectId.current === projectId) showToast(`清理临时工作树失败：${String(error)}`);
+      if (currentProjectId.current === projectId) showToast(`清理工作树失败：${String(error)}`);
     } finally {
       setCleanupWorktreeBusy(false);
     }
@@ -324,12 +330,13 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
 
 
   const refreshButton = <button type="button" className="btn ghost icon-button small"
-    title="刷新工作目录" aria-label="刷新工作目录" disabled={refreshingPaths} onClick={() => void refreshPaths(true)}>
+    title="刷新工作目录" aria-label="刷新工作目录" disabled={refreshingPaths}
+    onClick={() => { refreshItemWorktrees(); void refreshPaths(true); }}>
     <Icon name="refresh" />
   </button>;
 
   return (
-    <DetailPanelProvider kind="project" fileContext={project.id === projectId
+    <DetailPanelProvider kind="project" fileRequest={fileRequest} fileContext={project.id === projectId
       ? { project: detail, scopeKey: `project:${projectId}` } : null}><div className="main project-detail detail-page">
       <PageHeader
         title={project.name} icon={<Icon name={icon} />}
@@ -424,28 +431,49 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
             </>}>
             {sortedWorkspacePaths.length === 0 && <div className="detail-empty">这个项目目前没有登记目录。</div>}
             {itemWorktreeError && <div role="alert" className="small muted">
-              临时工作树读取失败：{itemWorktreeError}{" "}
+              工作树读取失败：{itemWorktreeError}{" "}
               <button type="button" className="link" onClick={refreshItemWorktrees}>重试</button>
             </div>}
             <DetailList label="工作目录列表">
               {sortedWorkspacePaths.map((p) => {
                 const worktree = itemWorktreeByRoot.get(p.id);
+                const taskTree = worktree?.item_id === "";
+                const cleanupLabel = taskTree ? "清理任务工作树" : "清理临时工作树";
                 return (
                   <DetailListRow key={p.id} icon={<Icon name="folder" />}
                     title={<CompactPath path={p.canonical_path} />}
                     titleHint={p.canonical_path} onOpen={() => void openPath(p.canonical_path)}
+                    description={worktree && <>
+                      <BranchName branch={worktree.branch} target={worktree.target} />
+                      {branchChanges(worktree)}
+                      {worktree.reason && <span className="development-reason flow-warn">{worktree.reason}</span>}
+                    </>}
                     meta={<>
                       {!p.exists && <MissingBadge />}
-                      <GitStateBadge state={p.git_state} kind={p.git_kind} />
-                      {worktree && <span className="badge">临时工作树</span>}
-                      {worktree && <span className={worktree.active ? "badge accent" : "badge warn"}>
+                      {(!worktree || p.git_state === "missing") && <GitStateBadge state={p.git_state} kind={p.git_kind} />}
+                      {worktree && <span className="badge">{taskTree ? "任务工作树" : "临时工作树"}</span>}
+                      {worktree?.state && <span className="task-state" data-state={developmentLabels[worktree.state]}>
+                        {developmentLabels[worktree.state]}
+                      </span>}
+                      {worktree && (worktree.active || !taskTree) && <span className={worktree.active ? "badge accent" : "badge warn"}>
                         {worktree.active ? "执行中" : "待清理"}
                       </span>}
-                      {worktree?.reason && <span className="small muted">{worktree.reason}</span>}
                     </>}
-                    actions={worktree && !worktree.active && <button type="button" className="btn ghost icon-button small"
-                      title="清理临时工作树" aria-label="清理临时工作树"
-                      onClick={() => setCleanupWorktreeTarget(worktree)}><Icon name="trash" /></button>}
+                    actions={<>
+                      {worktree?.task_ids?.map(id => {
+                        const title = relatedTasks.find(row => row.workstream.id === id)?.workstream.title;
+                        return <button type="button" key={id} className="link truncate" title={title || id}
+                          onClick={() => navigate({ view: "workstream", workstreamId: id, initialTitle: title })}>
+                          {title || `任务 · ${id.slice(0, 8)}`}
+                        </button>;
+                      })}
+                      {p.exists && <button type="button" className="btn ghost icon-button small"
+                        title="在文件面板查看" aria-label={`在文件面板查看 ${p.canonical_path}`}
+                        onClick={() => setFileRequest({ rootId: p.id })}><Icon name="file" /></button>}
+                      {worktree && !worktree.active && <button type="button" className="btn ghost icon-button small"
+                        title={cleanupLabel} aria-label={cleanupLabel} disabled={!!itemWorktreeError}
+                        onClick={() => setCleanupWorktreeTarget(worktree)}><Icon name="trash" /></button>}
+                    </>}
                   />
                 );
               })}
@@ -543,15 +571,16 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
           <button type="button" className="btn danger" disabled={cleanupBusy} onClick={() => void cleanup()}>{cleanupBusy ? "清理中…" : "清理"}</button>
         </DialogActions>
       </Modal>}
-      {cleanupWorktreeTarget && <Modal title="清理临时工作树？" onClose={() => {
+      {cleanupWorktreeTarget && <Modal title={cleanupWorktreeTarget.item_id === "" ? "清理任务工作树？" : "清理临时工作树？"} onClose={() => {
         if (!cleanupWorktreeBusy) setCleanupWorktreeTarget(null);
       }}>
         <p>清理 <span className="mono">{cleanupWorktreeTarget.path}</span>？</p>
-        <p className="small muted">仅在服务端再次确认分支已合并、目录干净且没有占用时才会删除；不满足条件时会保留工作树并说明原因。</p>
+        <p className="small muted">系统会复核分支是否已合并、目录是否干净且无人使用。条件不满足时会保留工作树并说明原因。</p>
+        {!cleanupAllowed && <p role="alert" className="small flow-warn">工作树状态已变化，请刷新工作目录后重试。</p>}
         <DialogActions>
           <button type="button" className="btn" disabled={cleanupWorktreeBusy}
             onClick={() => setCleanupWorktreeTarget(null)}>取消</button>
-          <button type="button" className="btn danger" disabled={cleanupWorktreeBusy}
+          <button type="button" className="btn danger" disabled={cleanupWorktreeBusy || !cleanupAllowed}
             onClick={() => void cleanupWorktree()}>{cleanupWorktreeBusy ? "清理中…" : "清理"}</button>
         </DialogActions>
       </Modal>}

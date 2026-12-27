@@ -50,7 +50,7 @@ export type Route =
   | { view: "idea"; ideaId: string; initialTitle?: string }
   | { view: "schedule-template"; templateId: string; initialTitle?: string }
   | { view: "agent-template"; templateId: string; initialTitle?: string }
-  | { view: "project"; projectId: string; initialTitle?: string; fromAgents?: boolean }
+  | { view: "project"; projectId: string; initialTitle?: string; fromAgents?: boolean; fileRootId?: string }
   | { view: "settings"; action?: "background" };
 
 export function withoutAction(route: Route): Route {

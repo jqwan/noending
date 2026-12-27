@@ -1,6 +1,7 @@
 import { useBoard, byName, byRecent } from "../../hooks/useBoard";
 import ArchiveTaskDialog from "./ArchiveTaskDialog";
 import { projectLabel } from "./taskPeers";
+import { pendingMerge } from "./development";
 import { taskLeadLabel } from "../../taskLabels";
 import { DeviceMark, linkedKey } from "../workspaces/linked";
 import { boardRows, matchesLinked, useBoardWorkspaces, useLinkedItems, LinkedEntry } from "../workspaces/LinkedItems";
@@ -26,10 +27,11 @@ import { type WorkstreamCardData } from "../../types";
 import type { Route, ViewAction, WorkstreamScope } from "../../app/routes";
 import "./TaskBoard.css";
 
-function states(task: Pick<WorkstreamCardData, "status"> & { counts?: { review?: number; blocked?: number } }) {
+function states(task: Pick<WorkstreamCardData, "status" | "development"> & { counts?: { review?: number; blocked?: number } }) {
   const result: string[] = task.status ? [task.status] : [];
   if (task.counts?.blocked) result.push("blocked");
   if (task.counts?.review) result.push("review");
+  if (task.development?.some(pendingMerge)) result.push("pending_merge");
   return result;
 }
 
@@ -207,7 +209,8 @@ export default function WorkstreamsView({ navigate, action, scope, actionSeq }: 
           groups={[
             { key: "project", label: "项目", options: [...projectOptions, { value: "none", label: "无项目" }] },
             { key: "status", label: "状态", options: [...options(taskStatus),
-              { value: "blocked", label: "受阻" }, { value: "review", label: "待验收" }] },
+              { value: "blocked", label: "受阻" }, { value: "review", label: "待验收" },
+              { value: "pending_merge", label: "待合并" }] },
             { key: "owner", label: "负责会话", options: [{ value: "none", label: "未指定" },
               ...[...owners].map(([value, owner]) => ({ value, ...owner }))] },
             { key: "priority", label: "优先级", options: options(priorityLabels) },

@@ -247,3 +247,22 @@ it("does not show all when a selected project and lead disappear after refresh",
   fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
   screen.getByRole("button", { name: "发布" });
 });
+
+it("filters unmerged and conflicting development branches in card and list views", () => {
+  const branch = {project_id:"p", branch:"feature", target:"main"};
+  state.cards = [
+    card("旧任务"),
+    {...card("开发"), development:[{...branch,state:"pending_merge"}]},
+    {...card("需处理"), development:[{...branch,state:"conflict"}]},
+    {...card("完成"), development:[{...branch,state:"merged"}]},
+  ];
+  render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
+  expect(screen.getByText("已合并")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", {name:"筛选"}));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", {name:"待合并"}));
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", {name:"列表视图"}));
+  screen.getByRole("button", {name:/开发.*待合并/});
+  screen.getByRole("button", {name:/需处理.*合并冲突/});
+  expect(screen.queryByText("已合并")).toBeNull();
+});

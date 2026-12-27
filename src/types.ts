@@ -275,7 +275,22 @@ export interface TaskProjectOption extends WorkstreamProject {
   matching_project_ids: string[];
 }
 
+export interface TaskDevelopment {
+  project_id: string;
+  branch: string;
+  target: string;
+  root_id?: string | null;
+  path?: string | null;
+  state: "ready" | "pending_merge" | "merged" | "blocked" | "pending" | "conflict";
+  reason?: string | null;
+  ahead?: number;
+  behind?: number;
+  dirty?: boolean;
+  task_ids?: string[];
+}
+
 export interface Workstream {
+  development?: TaskDevelopment[];
   version?: number;
   owner_name?: string | null;
   lead_session_id?: string | null;
