@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { api } from "../../api";
 import WorkstreamFormModal from "./WorkstreamFormModal";
@@ -69,17 +69,20 @@ it("keeps same-name projects separate and saves only explicitly chosen personal 
   render(<WorkstreamFormModal onClose={vi.fn()} initialProjectId="p" />);
   fireEvent.change(screen.getByRole("textbox", { name: "标题" }), { target: { value: "联合检查" } });
   await screen.findByRole("button", { name: "移除项目 聊天项目" });
+  fireEvent.click(screen.getByRole("checkbox", { name: /自动创建开发分支/ }));
   fireEvent.click(screen.getByRole("button", { name: "添加关联项目" }));
+  const picker = within(screen.getByRole("dialog", { name: "选择关联项目" }));
   const east = await screen.findByRole("checkbox", { name: "聊天项目 · 东侧" });
   const west = screen.getByRole("checkbox", { name: "聊天项目 · 西侧" });
-  expect(screen.getAllByRole("checkbox")).toEqual([screen.getByRole("checkbox", {name: "聊天项目"}), east, west]);
+  expect(picker.getAllByRole("checkbox")).toEqual([screen.getByRole("checkbox", {name: "聊天项目"}), east, west]);
   expect(east).toHaveProperty("checked", false);
   expect(screen.getByText("与已选本机项目同仓库")).toBeTruthy();
   fireEvent.change(screen.getByRole("textbox", { name: "搜索项目" }), { target: { value: "东侧" } });
-  expect(screen.getAllByRole("checkbox")).toEqual([east]);
+  expect(picker.getAllByRole("checkbox")).toEqual([east]);
   fireEvent.click(east);
   fireEvent.click(screen.getByRole("button", { name: "确定" }));
   await screen.findByRole("button", { name: "移除项目 聊天项目 · 东侧" });
+  expect(screen.queryByRole("checkbox", { name: /自动创建开发分支/ })).toBeNull();
   expect(screen.getByRole("img", { name: "来自 东侧" }).title).toContain("来自 东侧");
   fireEvent.click(screen.getByRole("button", { name: "创建" }));
   await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",
@@ -151,4 +154,27 @@ it("lets a legacy task choose an agent project but never save empty", async () =
   fireEvent.click(save);
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_update",
     {task_id:"t",version:2,project_ids:["agent"]},expect.any(String)));
+});
+
+it("requests a branch only for the chosen single local project, even without field edits", async () => {
+  const create = render(<WorkstreamFormModal initialProjectId="p" onClose={vi.fn()} />);
+  fireEvent.change(screen.getByRole("textbox", {name:"标题"}), {target:{value:"开发"}});
+  const branch = () => screen.getByRole("checkbox", {name:/自动创建开发分支/});
+  fireEvent.click(branch());
+  fireEvent.click(screen.getByRole("button", {name:"创建"}));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_create",
+    {title:"开发", description:"", project_ids:["p"], development:true}, expect.any(String)));
+  create.unmount();
+  const edit = render(<WorkstreamFormModal workstream={{...task, version:7}}
+    projects={[project]} onClose={vi.fn()} />);
+  fireEvent.click(branch());
+  fireEvent.click(screen.getByRole("button", {name:"保存"}));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",
+    {task_id:"t", version:7, development:true}, expect.any(String)));
+  edit.unmount();
+  render(<WorkstreamFormModal workstream={{...task, version:8,
+    development:[{project_id:"p",branch:"dev",target:"main",state:"ready"}]}}
+    projects={[project]} onClose={vi.fn()} />);
+  await screen.findByRole("button", {name:"移除项目 聊天项目"});
+  expect(screen.queryByRole("checkbox", {name:/自动创建开发分支/})).toBeNull();
 });

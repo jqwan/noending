@@ -191,11 +191,9 @@ function DirectoryBranch({ tree, rootId, parentPath, name, title, rootLabel, mis
 
 const ROOT_PATH: string[] = [];
 
-export interface ProjectFileOpenRequest {
-  sequence: number;
-  text: string;
-  cwd?: string | null;
-}
+export type ProjectFileOpenRequest =
+  | { sequence: number; text: string; cwd?: string | null; rootId?: never }
+  | { rootId: string; sequence?: never; text?: never; cwd?: never };
 
 interface ProjectFilesPaneProps {
   visible?: boolean;
@@ -255,11 +253,15 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
   const cwdRoot = useMemo(() => directoryForCwd(roots, cwd), [roots, cwd]);
   const choice = useFileRoot(projectId, scopeKey, visible && !reads, cwdRoot?.rootId ?? initialRoot?.id);
   const selectedDirectory = roots.find(item => item.id === choice.selected);
-  const waitingForRoot = !!choice.active && choice.selected === choice.active && !selectedDirectory;
+  const requestedRoot = !reads && scopeKey.startsWith("project:") ? request?.rootId : undefined;
+  const [opened, setOpened] = useState<ProjectFileOpenRequest>();
+  const opening = !!requestedRoot && opened !== request;
+  const waitingForRoot = !selectedDirectory && !!choice.selected &&
+    (choice.selected === choice.active || choice.selected === requestedRoot);
   const root = selectedDirectory ?? roots.find(item => item.id === choice.active) ?? initialRoot;
   const rootId = root?.id ?? "";
   const treeRoots = waitingForRoot ? [] : !reads && (choice.active || choice.preferred) ? [root] : roots;
-  const git = useFileGit(projectId, rootId, visible && !reads && choice.resolved && !waitingForRoot);
+  const git = useFileGit(projectId, rootId, visible && !reads && choice.resolved && !waitingForRoot && !opening);
   const [changes, setChanges] = useState(false);
   const [revision, setRevision] = useState(0);
   const showingChanges = !!(changes && !reads && !waitingForRoot && git.status);
@@ -465,10 +467,21 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
     onSelect: address => openFile({ ...address, line: 1, column: 1 }, false),
   };
 
+  // Consume a directory jump once, without resolving paths or reading a fallback root.
+  useLayoutEffect(() => {
+    if (!opening || !requestedRoot || !request) return;
+    setOpened(request);
+    setChanges(false);
+    setPathOpen(false);
+    changeRoot(requestedRoot, true);
+    nextFocus.current = "tree";
+  }, [opening, requestedRoot, request]);
+
+  if (opening) return null;
   if (roots.length === 0) return <EmptyState title="此项目尚未登记工作目录" />;
 
-  function changeRoot(id: string) {
-    if (id === rootId && !waitingForRoot) return;
+  function changeRoot(id: string, force = false) {
+    if (!force && id === rootId && !waitingForRoot) return;
     choice.select(id);
     dismissLookup();
     setReading(emptyReading);
@@ -500,7 +513,7 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
   return <div className="project-files-pane">
     {!reads && (roots.length > 1 || waitingForRoot || git.status || git.error || choice.error) && <div className="git-toolbar">
       {(roots.length > 1 || waitingForRoot) && <CustomSelect ariaLabel="工作目录" value={waitingForRoot ? "" : rootId}
-        placeholder="等待事项工作树" prefix={!waitingForRoot && rootId === choice.active ? <Icon name="git" /> : undefined}
+        placeholder={requestedRoot ? "选择工作目录" : "等待事项工作树"} prefix={!waitingForRoot && rootId === choice.active ? <Icon name="git" /> : undefined}
         onChange={changeRoot}
         options={roots.map(item => ({ value: item.id, label: item.canonical_path, icon: item.id === choice.active ? "git" : "folder" }))}
         renderLabel={path => <CompactPath path={path} />} />}
@@ -518,7 +531,7 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
         <Icon name={git.error ? "info" : "refresh"} />
       </button>}
     </div>}
-    {waitingForRoot && <Notice tone="info">正在等待事项工作树登记到项目目录。</Notice>}
+    {waitingForRoot && <Notice tone="info">{requestedRoot ? "该工作目录尚未登记或已移除，请选择其他目录。" : "正在等待事项工作树登记到项目目录。"}</Notice>}
     {pathActions === undefined && pathAction}
     {pathActions && createPortal(pathAction, pathActions)}
     <div id={pathFormId} hidden={!pathOpen} className="project-files-lookup" onKeyDown={event => {

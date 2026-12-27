@@ -198,3 +198,36 @@ it("starts directly in the assigned root and ignores an older diff when selectin
   click("显示更多差异");
   expect(screen.getByText("+last").closest("[data-kind]")?.textContent).toBe("600+last");
 });
+
+it("waits for an explicit project directory and allows a manual switch after registration", async () => {
+  const request = {rootId:"item"};
+  const files = {scopeKey:"project:p", request};
+  const withoutTree = {...project, workspace_paths:project.workspace_paths.slice(0, 1)};
+  vi.mocked(api.listProjectFiles).mockClear();
+  const page = render(<ProjectFilesPane {...files} project={withoutTree} />);
+  await screen.findByText(/该工作目录尚未登记/);
+  expect(calls).not.toHaveBeenCalled();
+  expect(api.listProjectFiles).not.toHaveBeenCalled();
+  page.rerender(<ProjectFilesPane {...files} project={project} />);
+  await screen.findByText("isolated");
+  expect(calls).toHaveBeenCalledWith("git_status", {projectId:"p",rootId:"item"});
+  click("工作目录：/item");
+  fireEvent.click(screen.getByRole("option", {name:"/main"}));
+  await screen.findByText("src");
+  page.rerender(<ProjectFilesPane {...files} project={{...project}} />);
+  expect(button("工作目录：/main")).toBeTruthy();
+});
+
+it("prefers this session's isolated item to its task directory, ignoring unassigned branches", async () => {
+  calls.mockImplementation(async name => name === "list_item_worktrees" ? [
+    {session_id:null, root_id:"unknown", item_id:"", active:true},
+    {session_id:"one", root_id:"main", item_id:"", active:true},
+    ...(active ? [{session_id:"one",root_id:"item",item_id:"i",active:true}] : []),
+  ] : null);
+  active = "one";
+  render(<ProjectFilesPane {...props} />);
+  await screen.findByRole("button", {name:"工作目录：/item"});
+  active = null;
+  await sync();
+  await screen.findByRole("button", {name:"工作目录：/main"});
+});

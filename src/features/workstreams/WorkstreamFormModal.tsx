@@ -10,7 +10,7 @@ import { hasLocalTaskProject, projectLabel } from "./taskPeers";
 import ProjectPickerModal from "../projects/ProjectPickerModal";
 import type { ProjectCardData, Workstream, WorkstreamProject } from "../../types";
 
-/** Projects are explicit memberships; editing a task never expands directories. */
+/** Branch creation is opt-in and tied to one explicit local project. */
 export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstream,projects: initialProjects=[],initialProjectId }: {
   onClose: () => void; onCreated?: (w:Pick<Workstream,"id"|"title">)=>void; onSaved?:()=>void;
   workstream?:Workstream; projects?:WorkstreamProject[]; initialProjectId?:string;
@@ -21,6 +21,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   const [remoteProjects, setRemoteProjects] = useState<WorkstreamProject[]>([]);
   const [projects,setProjects]=useState<ProjectCardData[]>();
   const [selected,setSelected]=useState<string[]>(()=>workstream ? initialProjects.map(p=>p.id) : initialProjectId && initialProjectId!=="none" && initialProjectId!=="noending-system" ? [initialProjectId]:[]);
+  const [development, setDevelopment] = useState(false);
   const [baselineProjects] = useState(selected);
   const [pickerModalOpen, setPickerModalOpen] = useState(false);
   const [busy,setBusy]=useState(false);
@@ -43,6 +44,13 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
   const projectFor = (id: string) => projects?.find(p => p.id === id) ?? remoteProjects.find(p => p.id === id)
     ?? initialProjects.find(p => p.id === id);
   const hasLocal = hasLocalTaskProject(selected);
+  const canDevelop = hasLocal && selected.length === 1 &&
+    !workstream?.development?.some(row => row.project_id === selected[0]);
+  const createBranch = canDevelop && development;
+  function changeProjects(ids: string[]) {
+    if (ids.length !== 1 || ids[0] !== selected[0]) setDevelopment(false);
+    setSelected(ids);
+  }
 
   const save = async () => {
     if (pending.current || !title.trim() || !hasLocal) return;
@@ -54,11 +62,13 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
         const projectsChanged = selected.length !== baselineProjects.length || selected.some(id => !baselineProjects.includes(id));
         const fields = {title:title.trim(),description:description.trim()};
         const changes = Object.entries(fields).filter(([key,value]) => (workstream[key as keyof typeof fields] ?? "")!==value);
-        if (changes.length || projectsChanged) await write({kind:"task_update",version:workstream.version,
+        if (changes.length || projectsChanged || createBranch) await write({kind:"task_update",version:workstream.version,
+          ...(createBranch && {development:true}),
           ...Object.fromEntries(changes),...(projectsChanged && {project_ids:selected})});
         onSaved?.();
       } else {
-        const created = await write({kind:"task_create",title:title.trim(),description:description.trim(),project_ids:selected});
+        const created = await write({kind:"task_create",title:title.trim(),description:description.trim(),project_ids:selected,
+          ...(createBranch && {development:true})});
         const id = created.id || created.task_id;
         if (id) onCreated?.({id,title:title.trim()});
       }
@@ -130,7 +140,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
                       className="workstream-project-chip-remove"
                       disabled={busy}
                       aria-label={`移除项目 ${label}`}
-                      onClick={() => setSelected((ids) => ids.filter((p) => p !== id))}
+                      onClick={() => changeProjects(selected.filter(p => p !== id))}
                     >
                       <Icon name="close" />
                     </button>
@@ -144,6 +154,11 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
             </div>
           )}
         </div>
+        {canDevelop && <label className="row small">
+          <input type="checkbox" checked={development} disabled={busy}
+            onChange={event => setDevelopment(event.target.checked)} />
+          自动创建开发分支（需本地 Git 仓库）
+        </label>}
         {error && <p role="alert" className="warning" style={{ margin: "4px 0 0" }}>{error}</p>}
         <DialogActions>
             <button type="button" className="btn" disabled={busy} onClick={onClose}>
@@ -163,7 +178,7 @@ export default function WorkstreamFormModal({ onClose,onCreated,onSaved,workstre
           onClose={() => setPickerModalOpen(false)}
           onConfirm={(nextSelected, remote) => {
             setRemoteProjects(remote);
-            setSelected(nextSelected);
+            changeProjects(nextSelected);
           }}
         />
       )}

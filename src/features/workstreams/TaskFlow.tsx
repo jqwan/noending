@@ -1,4 +1,5 @@
 import { ItemFilter, TaskOverview } from "./TaskOverview";
+import DevelopmentRows from "./DevelopmentRows";
 import TaskItemPanel from "./TaskItemPanel";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Route } from "../../app/routes";
@@ -153,6 +154,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
       {children}
       <TaskOverview task={task} items={task.items} openLead={sessionId => navigate({ view: "session", sessionId })}
         onHistory={() => setHistory(true)}>
+        <DevelopmentRows task={task} navigate={navigate} />
         {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
           {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
         </button>)}

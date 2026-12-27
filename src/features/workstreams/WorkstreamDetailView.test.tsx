@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import { viewState } from "../../hooks/useViewState";
 import type { ProjectCardData } from "../../types";
 
 // 只覆盖「页面把编辑入口收敛到弹窗」；命令怎么走由 WorkstreamFormModal.test.tsx 覆盖。
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../api", () => ({
   api: {
     taskRead:vi.fn(), taskWrite:vi.fn().mockResolvedValue({}),
@@ -307,4 +309,29 @@ it("allows editing agent associations and opens the linked agent project", async
   fireEvent.click(modal.getByRole("button",{name:"保存"}));
   await waitFor(()=>expect(api.taskWrite).toHaveBeenCalledWith("task_update",
     {task_id:"w1",version:3,title:"新题目"},expect.any(String)));
+});
+
+it("checks merge conflicts on demand, retries an error and opens only the registered local root", async () => {
+  const branch = { project_id:"pr", branch:"feature/api", target:"main", root_id:"wp", path:"/dev/api",
+    state:"pending_merge", ahead:2, behind:1, dirty:true };
+  const navigate = vi.fn();
+  vi.mocked(api.taskRead).mockResolvedValue({...context(), development:[branch,
+    {...branch, project_id:"peer:test:x", branch:"foreign", path:"/foreign",root_id:"unknown"}]});
+  vi.mocked(invoke).mockRejectedValueOnce(new Error("检查失败"))
+    .mockResolvedValueOnce({...branch,state:"conflict",reason:"同一行存在修改"});
+  render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
+  const area = within(await screen.findByRole("region", { name:"开发分支" }));
+  area.getByTitle("feature/api → main");
+  within(area.getByRole("button", {name:"在文件面板查看 feature/api"})).getByText("领先 2 · 落后 1 · 有未提交修改");
+  expect(area.queryByText("/foreign")).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  const check = area.getByRole("button", {name:"检查冲突"});
+  fireEvent.click(check);
+  expect((await area.findByRole("alert")).textContent).toContain("检查失败");
+  fireEvent.click(check);
+  await area.findByText("合并冲突");
+  area.getByText("同一行存在修改");
+  expect(invoke).toHaveBeenCalledWith("check_task_merge", {taskId:"w1", projectId:"pr"});
+  fireEvent.click(area.getByRole("button", {name:"在文件面板查看 feature/api"}));
+  expect(navigate).toHaveBeenCalledWith({view:"project", projectId:"pr", initialTitle:"Main",fileRootId:"wp"});
 });

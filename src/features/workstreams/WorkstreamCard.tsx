@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { projectLabel } from "./taskPeers";
+import { branchSummary, developmentLabels } from "./development";
 import TaskProgress from "./TaskProgress";
 import { attention, priorityLabels, taskLeadLabel, taskStatus } from "../../taskLabels";
 import { taskDate } from "../../taskDate";
@@ -66,6 +67,10 @@ export function TaskBoardEntry({ card, mode, open, source, actions, taskProjects
   const projects = "projects" in card ? card.projects : taskProjects;
   const body = card.conclusion || card.description;
   const flags = attention(card.counts);
+  const branches = "development" in card ? card.development : undefined;
+  const states = new Set(branches?.map(row => row.state));
+  const mergeStates = [...states].map(state => <span key={state} className="task-state" data-state={developmentLabels[state]}
+    title={branches?.filter(row => row.state === state).map(branchSummary).join("\n")}>{developmentLabels[state]}</span>);
   const archived = "visibility" in card && card.visibility === "archived";
   const date = ("last_activity_at" in card && card.last_activity_at) || card.updated_at;
   const title = <><Icon name="tasks" /><span className="truncate">{card.title}</span>{source}</>;
@@ -82,6 +87,7 @@ export function TaskBoardEntry({ card, mode, open, source, actions, taskProjects
       {body && <span className="task-list-summary" title={body}>{body}</span>}
       <span className="task-list-meta">
         <TaskStats card={card} />
+        {mergeStates}
         <Projects card={card} projects={projects} list />
       </span>
       <span className="task-entry-progress">{progress}{time}</span>
@@ -105,6 +111,7 @@ export function TaskBoardEntry({ card, mode, open, source, actions, taskProjects
       {body && <p className="ws-card-desc" title={body}>{body}</p>}
       <div className="board-list-meta">
         <TaskStats card={card} compact />
+        {mergeStates}
         <Projects card={card} projects={projects} list={false} />
         {card.due_at && !archived && <Due date={card.due_at} />}
       </div>

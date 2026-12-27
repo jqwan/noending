@@ -694,3 +694,43 @@ it("opens project files inside the existing details sidebar and restores project
   fireEvent.click(screen.getByRole("button", { name: "资料" }));
   expect(within(side).getByRole("heading", { name: "属性" })).toBeTruthy();
 });
+
+it("shows task branches, opens the linked task and locates its files before confirming cleanup", async () => {
+  const detail = mockDetail();
+  detail.workstreams = [{workstream:{id:"t",title:"合并接口",description:"",created_at:"",updated_at:"",visibility:"normal"}}];
+  vi.mocked(api.getProjectDetail).mockResolvedValue(detail);
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
+  vi.mocked(listItemWorktrees).mockResolvedValue([{
+    root_id:"wp-linked", path:"/a/linked/worktree", project_id:"p1", branch:"api", target:"main",
+    item_id:"", task_ids:["t"], session_id:null, active:false, state:"pending_merge", ahead:3, dirty:true,
+  }]);
+  render(<ProjectDetail projectId="p1" navigate={navigate} />);
+  const paths = within(await screen.findByRole("region", {name:"工作目录"}));
+  await paths.findByText("任务工作树");
+  paths.getByText("待合并");
+  paths.getByTitle("api → main");
+  paths.getByText("领先 3 · 有未提交修改");
+  fireEvent.click(paths.getByRole("button", {name:"合并接口"}));
+  expect(navigate).toHaveBeenCalledWith({view:"workstream",workstreamId:"t",initialTitle:"合并接口"});
+  fireEvent.click(paths.getByRole("button", {name:"在文件面板查看 /a/linked/worktree"}));
+  await screen.findByText("空目录");
+  expect(vi.mocked(api.listProjectFiles).mock.calls.map(call => call[1])).toEqual(["wp-linked"]);
+  fireEvent.click(screen.getByRole("button", {name:"资料"}));
+  fireEvent.click(paths.getByRole("button", {name:"清理任务工作树"}));
+  const dialog = within(screen.getByRole("dialog", {name:"清理任务工作树？"}));
+  expect(cleanupItemWorktree).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", {name:"清理"}));
+  await waitFor(() => expect(cleanupItemWorktree).toHaveBeenCalledWith("p1","wp-linked"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("opens a task root from navigation without using the main directory", async () => {
+  vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+  vi.mocked(api.listProjectFiles).mockResolvedValue({entries:[], next_cursor:null});
+  render(<ProjectDetail projectId="p1" fileRootId="wp-linked" navigate={navigate} />);
+  await screen.findByText("空目录");
+  expect(vi.mocked(api.listProjectFiles).mock.calls.map(call => call[1])).toEqual(["wp-linked"]);
+  fireEvent.click(screen.getByRole("button", { name:"资料" }));
+  fireEvent.click(screen.getByRole("button", {name:"在文件面板查看 /z/main/worktree"}));
+  await waitFor(() => expect(api.listProjectFiles).toHaveBeenLastCalledWith("p1","wp-main",[],null));
+});
