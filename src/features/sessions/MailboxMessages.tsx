@@ -4,7 +4,7 @@ import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../../api";
-import type { MailboxMessage, MailboxPage } from "../../types";
+import type { MailboxMessage, MailboxPage, MailboxReference } from "../../types";
 import { DeviceMark } from "../workspaces/linked";
 import Icon from "../../components/Icon";
 import { copyToClipboard, Modal } from "../../components/common";
@@ -16,6 +16,32 @@ import { showToast } from "../../components/Toast";
 import { mailboxes } from "./mailboxResources";
 import { noEndingSender, mailLabel, mailState, remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
+
+function referenceRoute(reference: MailboxReference): Route | null {
+  const initialTitle = reference.title?.trim() || undefined;
+  if (reference.type === "task") {
+    return { view: "workstream", workstreamId: reference.id, ...(initialTitle && { initialTitle }) };
+  }
+  if (!reference.task_id) return null;
+  if (reference.type === "item") {
+    const itemId = reference.item_id ?? reference.id;
+    return { view: "workstream", workstreamId: reference.task_id, itemId };
+  }
+  return { view: "workstream", workstreamId: reference.task_id, dispatchId: reference.id,
+    ...(reference.item_id && { itemId: reference.item_id }) };
+}
+
+function MailboxReferenceTag({ reference, navigate, linkable = true }: {
+  reference: MailboxReference; navigate: (route: Route) => void; linkable?: boolean;
+}) {
+  const label = reference.type === "task" ? "任务" : reference.type === "item" ? "事项" : "派工";
+  const title = reference.title?.trim() || `关联${label}`;
+  const route = linkable ? referenceRoute(reference) : null;
+  return route
+    ? <button type="button" className="badge mailbox-reference-link" aria-label={`打开关联${label}：${title}`}
+        title={`打开${label}：${title}`} onClick={() => navigate(route)}>{label} · {title}</button>
+    : <span className="badge mailbox-reference-tag">{label} · {title}</span>;
+}
 
 export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
   const resource = mailboxes[filter];
@@ -82,6 +108,8 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       {label && <span className="badge">{label}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
+      {message.refs?.map(reference => <MailboxReferenceTag key={`${reference.type}:${reference.id}`} reference={reference} navigate={navigate}
+        linkable={!linked && !message.sender_session_id.startsWith("peer:")} />)}
     </span>
     <span className="mailbox-history-state">
       <span className={["未读", "待回复"].includes(state) ? "badge accent" : "badge"}>{state}</span>
