@@ -76,6 +76,9 @@ pub(super) fn next(task: &Value) -> &'static str {
     if count("review") > 0 {
         return "用 task_review 验收。缺送验信 id 时用 task_context {dispatch_id} 核对。";
     }
+    if count("issues") > 0 {
+        return "按 items[].issue 核对当前轮次和原执行现场，结果不明勿重派。";
+    }
     if count("total") == 0 {
         return "用 item_create 添加事项。";
     }

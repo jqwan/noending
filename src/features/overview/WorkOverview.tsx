@@ -29,7 +29,8 @@ function groupTasks(tasks: WorkstreamCardData[]) {
   const active: TaskEntry[] = [];
   const completed: TaskEntry[] = [];
   for (const task of tasks.filter(t => t.visibility === "normal" && !removedTargets.workstreams.has(t.id)).sort(recentFirst)) {
-    if (task.status === "cancelled") continue;
+    // Cancellation does not prove that an earlier execution stopped.
+    if (task.status === "cancelled" && !task.counts?.checks) continue;
     const flags = attention(task.counts);
     if (task.status === "active") {
       if (task.needs_takeover) flags.push(task.lead_session_id ? "待交接" : "待指定负责人");

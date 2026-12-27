@@ -30,11 +30,13 @@ afterEach(() => {
 it("separates decisions from routine in-flight work and opens the right objects without rendering private content", async () => {
   vi.mocked(api.listWorkstreamCards).mockResolvedValue([
     task("等待执行", { pending_count: 2, counts }),
+    task("编译中断", { counts: { ...counts, issues: 1 } }),
     task("核对交付", { counts: { ...counts, blocked: 1, checks: 1 },
       projects: [{ id: "p", name: "客户端" }, { id: "peer:other:id", name: "服务端", workspace: "远端" }] }),
     task("交接", { needs_takeover: true, lead_session_id: "old" }),
     task("待收尾", { pending_count: 0, counts: { ...counts, completed: 3 } }),
     task("已交付", { status: "completed" }), task("草稿", { status: "draft", needs_takeover: true }),
+    task("撤销待核实", { status: "cancelled", counts: { ...counts, checks: 1 } }),
     task("已取消", { status: "cancelled" }), task("已归档", { visibility: "archived" }),
   ]);
   vi.mocked(api.listIdeas).mockResolvedValue([idea]);
@@ -42,7 +44,9 @@ it("separates decisions from routine in-flight work and opens the right objects 
   await prepareNavigation({ view: "overview" });
   render(<WorkOverview navigate={navigate} />);
   const pending = within(screen.getByRole("region", { name: "待处理列表" }));
-  expect(pending.getAllByRole("button")).toHaveLength(3);
+  expect(pending.getAllByRole("button")).toHaveLength(5);
+  expect(pending.getByRole("button", { name: /撤销待核实.*待核实/ })).toBeTruthy();
+  expect(pending.getByRole("button", { name: /编译中断.*派工异常/ })).toBeTruthy();
   expect(pending.getByText("待交接")).toBeTruthy();
   expect(pending.getByText("待交付")).toBeTruthy();
   const check = pending.getByRole("button", { name: /核对交付.*待核实.*受阻/ });

@@ -107,7 +107,7 @@
 }
 .task-state[data-state="进行中"] { color: var(--accent); background: transparent; }
 .task-state:is([data-state="受阻"], [data-state="合并冲突"], [data-state="合并受阻"], [data-state="清理受阻"]) { color: var(--danger); background: var(--danger-wash); }
-.task-state:is([data-state="待核实"], [data-state="待合并"], [data-state="未提交修改"], [data-state="目录被占用"], [data-state="残留文件"], [data-state="待复查"]) { color: var(--warning); background: var(--warning-wash); }
+.task-state:is([data-state="派工异常"], [data-state="待核实"], [data-state="待合并"], [data-state="未提交修改"], [data-state="目录被占用"], [data-state="残留文件"], [data-state="待复查"]) { color: var(--warning); background: var(--warning-wash); }
 .task-state:is([data-state="待验收"], [data-state="有回信"]) { color: var(--accent); background: var(--accent-wash); }
 .task-state:is([data-state="已完成"], [data-state="已合并"]) { color: var(--success); background: var(--success-wash); }
 .task-detail .detail-main .detail-list-row:has([aria-pressed]) {

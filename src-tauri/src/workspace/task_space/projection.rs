@@ -39,6 +39,15 @@ pub(super) fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     counts["checks"] = checks.into();
+    if total > 0
+        && counts["completed"].as_i64().unwrap_or(0) + counts["cancelled"].as_i64().unwrap_or(0)
+            < total
+    {
+        let issues = dispatch::alerts::issues(c, id)?;
+        if !issues.is_empty() {
+            counts["issues"] = issues.len().into();
+        }
+    }
     // Read answers remain in round history but need no further attention.
     let resumed = help - blocked;
     counts["replies"] = (replies - resumed).into();
@@ -247,6 +256,14 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
         ),
         [id],
     )?);
+    if t["counts"]["issues"].is_number() {
+        let mut issues = dispatch::alerts::issues(c, id)?;
+        for item in t["items"].as_array_mut().ok_or_else(invalid)? {
+            if let Some(issue) = issues.remove(field(item, "id")?) {
+                item["issue"] = issue.into();
+            }
+        }
+    }
     let rounds = rounds(c, id, None, user)?;
     let current: std::collections::HashMap<_, _> = rounds
         .iter()

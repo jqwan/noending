@@ -177,7 +177,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
           {rows.length > 0 && filter !== "all" && <button className="link" onClick={() => setFilter("all")}>清除筛选</button>}
         </div>}
         {shown.length > 0 && <DetailList label="任务事项列表">{shown.map(({item:i, states, active, check}) => {
-          const issue = active && dispatchIssue(active, i);
+          const issue = i.issue || (active && dispatchIssue(active, i));
           const hint = check ? "请先核实原会话" :
             issue || (active?.feedback === "none" && !active.accepted_at && dispatchStatus(active))
             || itemCompletion(i);
