@@ -195,11 +195,15 @@ pub(crate) fn write(
         field(args, "task_id")?.to_owned()
     };
     let mut result = mutations::apply(&tx, &task, session, name, args)?;
+    let configure = super::task_development::configure_task(&tx, &task, name, args)?;
     result["task_id"] = json!(task);
     if let Some(lead) = session {
         if can_manage_task_conn(&tx, lead, &task)? {
             result["hint"] = hints::after_write(&tx, &task, lead, name)?.into();
         }
+    }
+    if configure {
+        result["hint"] = json!("用 task_get 核对开发目录后开始工作。");
     }
     let rows=tx.execute("INSERT INTO cli_requests(request_id,actor,operation,digest,subject,result) VALUES (?,?,?,?,?,?)
         ON CONFLICT(actor,request_id) DO UPDATE SET subject=excluded.subject,result=excluded.result
@@ -209,5 +213,19 @@ pub(crate) fn write(
         return Err(other("request_conflict: 同一请求号不能用于不同的操作"));
     }
     tx.commit()?;
+    drop(writer);
+    if configure {
+        // The scheduler also drains pending work after a process restart.
+        if let Err(e) = super::task_development::prepare_pending(db, Some(&task)) {
+            eprintln!("[task worktree] pending: {e}");
+        }
+        let rows = super::task_development::describe(&db.read(), &task, true)?;
+        if !rows.is_empty() {
+            result["development"] = json!(rows);
+            result["hint"] = json!("仅在 development 已就绪的目录开发。");
+            db.write().execute("UPDATE cli_requests SET result=? WHERE actor=? AND request_id=? AND digest=? AND subject=?",
+                params![serde_json::to_string(&json!({"Ok":result}))?,actor,request_id,digest.as_slice(),task])?;
+        }
+    }
     Ok(result)
 }

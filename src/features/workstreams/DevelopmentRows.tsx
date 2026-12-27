@@ -51,7 +51,7 @@ function BranchRow({ task, branch, navigate }: {
       fileRootId: root, ...(project.is_agent && { fromAgents: true }) }) : undefined}
     openLabel={root ? `在文件面板查看 ${row.branch}` : undefined}
     meta={<span role="status" className="task-state" data-state={developmentLabels[row.state]}>{developmentLabels[row.state]}</span>}
-    actions={local && <button type="button" className="btn small ghost" disabled={busy} onClick={check}
+    actions={local && row.state !== "merged" && row.state !== "pending" && <button type="button" className="btn small ghost" disabled={busy} onClick={check}
       title={`检查 ${branch.branch} 合入 ${branch.target} 时的冲突`}>{busy ? "检查中…" : "检查冲突"}</button>}
   />;
 }

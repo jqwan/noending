@@ -14,7 +14,7 @@ use std::{
 };
 
 mod branches;
-pub(crate) use branches::{branch_tip, compare, dirty, merge, Comparison};
+pub(crate) use branches::{branch_tip, compare, dirty, merge};
 
 const RESERVED: &str = ".noending-worktrees";
 const LIMIT: usize = 8 * 1024 * 1024;

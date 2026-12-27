@@ -251,7 +251,7 @@ pub(super) fn visit_targets(
         LEFT JOIN projects p ON p.id=w.project_id LEFT JOIN project_agents a ON a.project_id=p.id
         WHERE s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
         AND (s.workspace_path_id IS NULL OR (p.id!='noending-system' AND p.visibility='normal'))
-        AND NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id)
+        AND NOT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) AND NOT EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=w.id AND owned=1)
         AND s.agent_tool IN ('codex','pi','claude_code','antigravity') AND {filter} ORDER BY s.id"
     ))?;
     let mut rows = match scope {

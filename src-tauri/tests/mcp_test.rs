@@ -1918,7 +1918,11 @@ fn task_item_contract_separates_updates_from_review() {
     let revision = &item["revision"];
     for (name, fields) in [
         ("item_update", "item_id revision status task_id title"),
-        ("task_review", "approved item_id reply_id task_id text"),
+        (
+            "task_review",
+            "approved head item_id merge reply_id target_head task_id text",
+        ),
+        ("task_merge", "head project_id target_head task_id version"),
     ] {
         let spec = lead.ok("workspace_tools", json!({"name":name}));
         let mut keys: Vec<_> = spec["tool"]["arguments_schema"]["properties"]
@@ -1945,6 +1949,10 @@ fn task_item_contract_separates_updates_from_review() {
         (
             "item_update",
             json!({"task_id":task,"item_id":id,"revision":revision,"description":"old"}),
+        ),
+        (
+            "task_merge",
+            json!({"task_id":task,"version":1,"head":"without-target"}),
         ),
         (
             "task_review",

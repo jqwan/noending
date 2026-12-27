@@ -79,6 +79,8 @@ pub struct WorkstreamCardView {
     pub last_activity_at: Option<String>,
     #[serde(flatten)]
     pub flow: crate::workspace::task_space::Card,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub development: Vec<serde_json::Value>,
 }
 
 pub(crate) fn later_ts(a: &Option<String>, b: &Option<String>) -> Option<String> {
@@ -113,8 +115,9 @@ pub(crate) fn later_ts(a: &Option<String>, b: &Option<String>) -> Option<String>
 }
 
 #[tauri::command]
-pub fn list_workstream_cards(state: State<AppState>) -> Result<Vec<WorkstreamCardView>> {
-    with_db(&state, workstream_cards)
+pub async fn list_workstream_cards(state: State<'_, AppState>) -> Result<Vec<WorkstreamCardView>> {
+    let db = state.db.clone();
+    super::run_on_blocking_worker(move || workstream_cards(&db)).await?
 }
 
 /// Compose card views from task and item activity.
@@ -134,7 +137,14 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
         // The sort falls back to updated_at for tasks without work activity.
         let (flow, latest) = crate::workspace::task_space::card(&tx, &w.id)?;
         let last_activity_at = later_ts(&item_activity, &latest);
+        let directories = crate::workspace::task_development::snapshot(&tx, &w.id, true)?;
+        drop(tx);
+        drop(conn);
         cards.push(WorkstreamCardView {
+            development: directories
+                .into_iter()
+                .map(|row| row.resolve(false))
+                .collect(),
             flow,
             projects,
             last_activity_at,
@@ -154,25 +164,37 @@ pub fn workstream_cards(db: &Db) -> Result<Vec<WorkstreamCardView>> {
 }
 
 #[tauri::command]
-pub fn task_read(
-    state: State<AppState>,
+pub async fn task_read(
+    state: State<'_, AppState>,
     name: String,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    crate::workspace::task_space::read(&state.db, None, &name, &args)
+    let db = state.db.clone();
+    super::run_on_blocking_worker(move || {
+        crate::workspace::task_space::read(&db, None, &name, &args)
+    })
+    .await?
 }
 #[tauri::command]
-pub fn task_write(
+pub async fn task_write(
     app: tauri::AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     name: String,
     args: serde_json::Value,
     request_id: String,
 ) -> Result<serde_json::Value> {
     use tauri::Emitter;
-    let result = crate::workspace::task_space::write(&state.db, None, &name, &args, &request_id)?;
+    let db = state.db.clone();
+    let result = super::run_on_blocking_worker(move || {
+        crate::workspace::task_space::write(&db, None, &name, &args, &request_id)
+    })
+    .await??;
     let _ = app.emit("tasks-changed", ());
-    if result["handoff_sent"] == true {
+    if result["handoff_sent"] == true
+        || result["development"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["state"] == "blocked"))
+    {
         super::notify_mailbox_changed(&app);
     }
     Ok(result)

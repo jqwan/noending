@@ -29,8 +29,8 @@ export function useFileRoot(projectId: string, scopeKey: string, visible: boolea
         try {
           const rows = await listItemWorktrees(projectId);
           if (!current || queued) continue;
-          const assigned = rows.filter(row => row.active && row.session_id === session && row.root_id);
-          const next = (assigned.find(row => row.item_id) ?? assigned[0])?.root_id ?? null;
+          const assigned = rows.filter(row => row.active && (row.session_id === session || row.session_ids?.includes(session)) && row.root_id && row.path !== null);
+          const next = (assigned.find(row => row.item_id) ?? (assigned.length === 1 ? assigned[0] : undefined))?.root_id ?? null;
           setError("");
           setWork(old => old.active === next ? old : { active: next, override: null });
         } catch (reason) {

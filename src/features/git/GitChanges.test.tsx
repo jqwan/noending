@@ -221,7 +221,7 @@ it("waits for an explicit project directory and allows a manual switch after reg
 it("prefers this session's isolated item to its task directory, ignoring unassigned branches", async () => {
   calls.mockImplementation(async name => name === "list_item_worktrees" ? [
     {session_id:null, root_id:"unknown", item_id:"", active:true},
-    {session_id:"one", root_id:"main", item_id:"", active:true},
+    {session_ids:["another","one"], root_id:"main", item_id:"", active:true},
     ...(active ? [{session_id:"one",root_id:"item",item_id:"i",active:true}] : []),
   ] : null);
   active = "one";

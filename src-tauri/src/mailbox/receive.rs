@@ -48,7 +48,16 @@ impl Batch {
                 &letter.id,
                 &letter.fields
             )?);
+            if let Some(parent) = letter
+                .fields
+                .answer_to
+                .as_ref()
+                .or(letter.fields.supplement_to.as_ref())
+            {
+                item["reply_to"] = json!(parent);
+            }
             let hint=match kind {
+                "task_notice" => "用 task_get 核对关联任务的 development 和保留原因。",
                 "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
                 "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
                 "submission" => "核对本轮成果后用 task_review，reply_id 填送验信 id。",
@@ -71,9 +80,14 @@ impl Batch {
             };
             let Some(original) = original else { continue };
             if let Some(tree) = item_worktrees::info(c, original)? {
+                let label = if tree["shared"] == true {
+                    "任务工作树"
+                } else {
+                    "隔离工作树"
+                };
                 let hint = match tree["path"].as_str().filter(|p| !p.is_empty()) {
-                    Some(path) => format!("原信 {original} 的隔离工作树为「{path}」。仅在该目录修改、测试和提交，不得回退到主目录。"),
-                    None => format!("原信 {original} 的隔离工作树不可用。停止操作并向负责人求助，勿改用主目录。"),
+                    Some(path) => format!("原信 {original} 的{label}为「{path}」。仅在该目录修改、测试和提交，不得回退到主目录。"),
+                    None => format!("原信 {original} 的{label}不可用。停止操作并向负责人求助，勿改用主目录。"),
                 };
                 if !hints.contains(&hint) {
                     hints.push(hint);
@@ -572,10 +586,14 @@ mod tests {
         for session in [None, Some("s"), Some("x")] {
             let detail =
                 task_space::read(&db, session, "task_get", &json!({"task_id":"t"})).unwrap();
-            assert_eq!(detail["items"][0]["worktree"], rework["worktree"]);
+            let current = &detail["items"][0]["worktree"];
+            for key in ["root_id", "path", "base_commit", "branch"] {
+                assert_eq!(current[key], rework["worktree"][key]);
+            }
+            assert!(current["target_head"].is_string());
             assert!(detail["items"][1].get("worktree").is_none());
             assert!(detail["dispatches"][0].get("worktree").is_none());
-            assert_eq!(detail["dispatches"][1]["worktree"], rework["worktree"]);
+            assert_eq!(&detail["dispatches"][1]["worktree"], current);
             if session.is_some() {
                 assert!(!detail.to_string().contains(&next.message_id));
             }

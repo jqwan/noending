@@ -178,18 +178,18 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         open_or_create(&conn).unwrap();
         conn.execute_batch(
-            "DROP TABLE ideas;
+            "DROP TABLE task_worktrees;
              INSERT INTO schedule_templates(id,definition) VALUES('keep','original');
              UPDATE settings SET value='draft' WHERE key='database.definition';",
         )
         .unwrap();
         let source = catalog(&conn).unwrap();
-        let report = preview(&["add-table:ideas".into()]).unwrap();
+        let report = preview(&["add-table:task_worktrees".into()]).unwrap();
         assert_eq!(report["without_table"], source);
         assert_eq!(report["result"], report["catalog"]);
         let plan = serde_json::json!({
             "source":"draft", "target":report["definition"], "catalog":source,
-            "alter":[], "add_table":"ideas"
+            "alter":[], "add_table":"task_worktrees"
         });
         let run = |p: &serde_json::Value| open(&conn, true, Some(&p.to_string()));
         assert!(open_or_create(&conn).is_err());
@@ -199,7 +199,10 @@ mod tests {
             ("source", serde_json::json!("unknown")),
             ("target", serde_json::json!("unknown")),
             ("catalog", serde_json::json!("unknown")),
-            ("add_table", serde_json::json!("ideas; DROP TABLE settings")),
+            (
+                "add_table",
+                serde_json::json!("task_worktrees; DROP TABLE settings"),
+            ),
             ("add_table", serde_json::json!("settings")),
             ("alter", serde_json::json!(["settings ADD COLUMN extra"])),
             ("sql", serde_json::json!("CREATE TABLE other(id)")),
@@ -235,7 +238,8 @@ mod tests {
         );
         assert_eq!(
             reopened
-                .query_row("SELECT count(*) FROM ideas", [], |r| r.get::<_, i64>(0))
+                .query_row("SELECT count(*) FROM task_worktrees", [], |r| r
+                    .get::<_, i64>(0))
                 .unwrap(),
             0
         );

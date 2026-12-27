@@ -19,6 +19,9 @@ pub struct LetterFields {
     pub task_notice: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<MailRef>,
+    /// Local desktop projection only. Never included in headers or request digests.
+    #[serde(skip)]
+    pub(crate) destinations: Option<Vec<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,7 +77,10 @@ fn output_fields<S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     let mut value = serde_json::to_value(fields).map_err(serde::ser::Error::custom)?;
-    value["refs"] = serde_json::to_value(&fields.refs).map_err(serde::ser::Error::custom)?;
+    value["refs"] = match &fields.destinations {
+        Some(rows) => serde_json::Value::Array(rows.clone()),
+        None => serde_json::to_value(&fields.refs).map_err(serde::ser::Error::custom)?,
+    };
     value.as_object_mut().unwrap().remove("task_notice");
     value.serialize(serializer)
 }
@@ -212,7 +218,12 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             reply_to: r.get(8)?,
         })
     },
-    enrich: |_, _| Ok(()),
+    enrich: |c, headers| {
+        for header in headers {
+            header.fields.refs = projected_refs(c, &header.id, &header.fields)?;
+        }
+        Ok(())
+    },
 };
 
 fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
@@ -303,6 +314,11 @@ fn attach_refs(c: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
 }
 fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
     attach_refs(conn, items)?;
+    for item in &mut *items {
+        if item.peer_id.is_none() && !item.fields.refs.is_empty() {
+            item.fields.destinations = Some(refs::destinations(conn, &item.fields.refs)?);
+        }
+    }
     let ids: BTreeSet<_> = items
         .iter()
         .filter(|m| m.peer_id.is_none())

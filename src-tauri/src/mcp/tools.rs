@@ -387,7 +387,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("mailbox_peers", "contacts 提供完整远程地址 address，sent 为本会话远程发信记录。",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "只查信头，默认未读。pending_reply 查已读待回复。",false,false,Command::MailboxList),
         mailbox_read_spec(),
-        Spec::new("mailbox_send", "to 填本机会话 ID 或 mailbox_peers 的完整 address。默认需回复，仅通知设 reply_required=false。",true,true,Command::MailboxSend),
+        Spec::new("mailbox_send", "普通信默认需回复，通知设 reply_required=false。本机可用 refs 关联任务或事项，仅供定位。远端用 mailbox_peers 的完整 address。",true,true,Command::MailboxSend),
         Spec::new("mailbox_reply", "reply_to 填普通信 id，仅追问设 reply_required=true。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
         Spec::new("mailbox_wait", "等待未读信头，用 timeout_seconds 限时。查收用 inbox_receive。",false,false,Command::MailboxWait),

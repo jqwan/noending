@@ -110,6 +110,30 @@ pub(crate) fn projected_refs(
     Ok(refs)
 }
 
+pub(super) fn destinations(c: &Connection, refs: &[MailRef]) -> Result<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    for reference in refs {
+        let sql=match reference.kind{
+            RefType::Task=>"SELECT id,NULL,title FROM workstreams WHERE id=?",
+            RefType::Item=>"SELECT task_id,id,title FROM task_items WHERE id=?",
+            RefType::Dispatch=>"SELECT d.task_id,d.item_id,i.title FROM dispatches d JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id WHERE d.id=?",
+        };
+        let detail = c
+            .prepare_cached(sql)?
+            .query_row([&reference.id], |r| {
+                Ok(serde_json::json!({
+                    "type":reference.kind,"id":reference.id,"task_id":r.get::<_,String>(0)?,
+                    "item_id":r.get::<_,Option<String>>(1)?,"title":r.get::<_,String>(2)?
+                }))
+            })
+            .optional()?;
+        if let Some(detail) = detail {
+            out.push(detail)
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn insert_task_notice(
     c: &Connection,
     session: &str,
@@ -181,6 +205,15 @@ mod tests {
         assert_eq!(stored.kind, "mail");
         assert!(stored.dispatch_id.is_none());
         assert_eq!(stored.fields.refs, refs);
+        let mut items = vec![stored];
+        attach_senders(&db.read(), &mut items).unwrap();
+        let visible = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(visible["refs"][0]["task_id"], "t");
+        assert_eq!(visible["refs"][0]["title"], "I");
+        assert_eq!(
+            serde_json::to_value(&items[0].fields).unwrap()["refs"][0],
+            serde_json::json!({"type":"item","id":"i"})
+        );
         assert_eq!(
             db.mailbox_list_latest("x", "all", None, 50).unwrap().total,
             1

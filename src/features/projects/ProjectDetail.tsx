@@ -470,7 +470,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                       {p.exists && <button type="button" className="btn ghost icon-button small"
                         title="在文件面板查看" aria-label={`在文件面板查看 ${p.canonical_path}`}
                         onClick={() => setFileRequest({ rootId: p.id })}><Icon name="file" /></button>}
-                      {worktree && !worktree.active && <button type="button" className="btn ghost icon-button small"
+                      {worktree && worktree.owned !== false && !worktree.active && <button type="button" className="btn ghost icon-button small"
                         title={cleanupLabel} aria-label={cleanupLabel} disabled={!!itemWorktreeError}
                         onClick={() => setCleanupWorktreeTarget(worktree)}><Icon name="trash" /></button>}
                     </>}

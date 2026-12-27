@@ -276,6 +276,7 @@ export interface TaskProjectOption extends WorkstreamProject {
 }
 
 export interface TaskDevelopment {
+  owned?: boolean;
   project_id: string;
   branch: string;
   target: string;

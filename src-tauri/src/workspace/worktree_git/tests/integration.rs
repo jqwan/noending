@@ -97,7 +97,7 @@ fn fast_forward_requires_the_clean_target_and_both_reviewed_tips() {
     let f = Fixture::new();
     f.create();
     let head = commit_file(&f.tree, "feature", "done");
-    let c: Comparison = compare(&f.repo, BRANCH, "main", true).unwrap();
+    let c = compare(&f.repo, BRANCH, "main", true).unwrap();
     assert_eq!((c.ahead, c.behind, c.conflict), (1, 0, false));
     assert_eq!(c.head, head);
     assert_eq!(c.target_head, f.base);

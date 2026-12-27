@@ -9,6 +9,8 @@
 
 `task_create` 的 `description` 写目标、范围与验收标准。按独立成果拆 `items`，每项只传 `{title}`，按返回顺序取 `item_id`。
 
+单个本地 Git 项目可在创建或更新时传 `development:true`。多项目按需传 `development:[{project_id,branch?,base?}]`，`base` 是合入目标，默认当前分支。共用已有任务分支用 `{project_id,reuse_task_id}`，使用已登记的工作树用 `{project_id,root_id,base}`。从 `task_get.development` 核实目录与分支，重开后重新核对。
+
 用 `object_list {kind:"project"}` 查项目。普通项目和智能体项目可混合关联，至少选一个本地项目，联机项目可附加。省略 `project_ids` 默认关联当前项目。显式传入时只关联所列项目，无项目会话必须指定。
 
 负责人按 `version` 调 `task_update`。改标题、描述或项目会使在途轮次失效，先核实进度。新增用 `item_create`，按 `revision` 调 `item_update` 改名或改状态，先处理未决轮次。版本冲突先重读。

@@ -51,6 +51,7 @@ pub mod probe;
 pub mod project;
 pub mod resolver;
 pub mod session;
+pub(crate) mod task_development;
 pub(crate) mod task_flow;
 pub(crate) mod task_progress;
 pub(crate) mod task_space;

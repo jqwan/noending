@@ -126,6 +126,12 @@ pub(crate) fn cleanup_guard() -> Result<std::sync::RwLockReadGuard<'static, ()>>
         .map_err(|_| other("另一项 Git 操作正在进行，请稍后再试"))
 }
 
+pub(crate) fn mutation_guard() -> Result<std::sync::RwLockWriteGuard<'static, ()>> {
+    MUTATION
+        .try_write()
+        .map_err(|_| other("另一项 Git 操作正在进行，请稍后再试"))
+}
+
 #[tauri::command]
 pub async fn git_action(
     home: State<'_, NoEndingHome>,
@@ -137,9 +143,7 @@ pub async fn git_action(
     // Serialize the status check and mutation, including across linked worktrees.
     let (db, home) = (state.db.clone(), home.inner().clone());
     run_on_blocking_worker(move || {
-        let _guard = MUTATION
-            .try_write()
-            .map_err(|_| other("另一项 Git 操作正在进行，请稍后再试"))?;
+        let _guard = mutation_guard()?;
         Repo::open(&db, &home, &project_id, &root_id)?
             .ok_or_else(|| other("该目录不是 Git 仓库"))?
             .apply(input)

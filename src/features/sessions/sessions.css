@@ -575,6 +575,14 @@ button.btn.ghost.terminal-exited,
 }
 .mailbox-history-status { flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .mailbox-history-status .btn.mono { font-family: var(--mono); color: var(--text-muted); padding-inline: var(--space-xs); }
+.mailbox-references {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  min-width: 0;
+  margin-block-start: var(--space-2xs);
+}
 .mailbox-reference-link {
   max-width: min(100%, 28rem);
   overflow: hidden;

@@ -21,6 +21,15 @@ pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
 
 pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> Result<String> {
     let task = overview(c, id)?;
+    if name == "task_close"
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE task_id=?)",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok("任务已交付。获准合并后用 task_get 核对 development 和双方提交号。".into());
+    }
     let hint = next(&task);
     if name == "task_create" {
         let mut candidates = 0;
@@ -40,7 +49,21 @@ pub(super) fn next(task: &Value) -> &'static str {
     if count("checks") > 0 {
         return "勿重投。确认原执行停止后用 task_stop 记录依据。";
     }
+    let has = |state: &str| {
+        task["development"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|b| b["state"] == state))
+    };
+    if has("blocked") {
+        return "先核对 development 的受阻原因，保留原工作目录。";
+    }
+    if has("pending") {
+        return "任务目录准备中，稍后用 task_get 核对。";
+    }
     match task["status"].as_str() {
+        Some("completed") if has("pending_merge") => {
+            return "获准合并后用 task_merge，传 version、project_id 和本次 head、target_head。"
+        }
         Some("paused") => return "任务已暂停，继续时用 task_update 恢复。",
         Some("completed") => return "任务已交付。",
         Some("cancelled") => return "任务已取消。",

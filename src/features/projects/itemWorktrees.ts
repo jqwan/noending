@@ -7,7 +7,8 @@ export interface ItemWorktree extends Partial<Omit<TaskDevelopment, "root_id" | 
   branch: string;
   base_commit?: string | null;
   item_id: string;
-  session_id: string | null;
+  session_id?: string | null;
+  session_ids?: string[];
   active: boolean;
   reason?: string | null;
 }

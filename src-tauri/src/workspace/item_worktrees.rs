@@ -23,7 +23,7 @@ pub(crate) struct Wire {
 
 pub(crate) fn managed(c: &Connection, id: &str) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=?1) OR EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=?1 AND owned=1)",
         [id],
         |r| r.get(0),
     )?)
@@ -43,7 +43,7 @@ fn location(repo: &Path, branch: &str) -> Result<PathBuf> {
     let parent = repo.parent().ok_or_else(|| other("仓库缺少父目录"))?;
     Ok(parent.join(".noending-worktrees").join(suffix(branch)?))
 }
-fn repo_path(c: &Connection, project: &str, repo: &str) -> Result<PathBuf> {
+pub(super) fn repo_path(c: &Connection, project: &str, repo: &str) -> Result<PathBuf> {
     let p = paths::get_workspace_path_conn(c, repo)?
         .filter(|p| p.project_id == project)
         .ok_or_else(|| other("原工作目录已解除关联"))?;
@@ -54,7 +54,7 @@ fn repo_path(c: &Connection, project: &str, repo: &str) -> Result<PathBuf> {
     }
     Ok(canonical.into())
 }
-fn source(c: &Connection, project: &str, lead: &str) -> Result<(String, PathBuf)> {
+pub(super) fn source(c: &Connection, project: &str, lead: &str) -> Result<(String, PathBuf)> {
     let preferred = Db::get_session_conn(c, lead)?.and_then(|s| s.workspace_path_id);
     let mut rows = paths::list_workspace_paths_for_project_conn(c, project)?;
     rows.sort_by_key(|p| {
@@ -94,7 +94,17 @@ pub(crate) fn reserve(
             },
         )
         .optional()?;
-    if existing.is_none() && isolated != Some(true) {
+    let task: String = c.query_row(
+        "SELECT task_id FROM dispatches WHERE message_id=?",
+        [mid],
+        |r| r.get(0),
+    )?;
+    let configured: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE task_id=?)",
+        [&task],
+        |r| r.get(0),
+    )?;
+    if existing.is_none() && isolated != Some(true) && !configured {
         return Ok(());
     }
     if project.is_empty() {
@@ -115,8 +125,19 @@ pub(crate) fn reserve(
         c.execute("UPDATE item_worktrees SET message_id=?,state=?,finished=0,reason=NULL WHERE origin='' AND item_id=?",params![mid,state,item])?;
         return Ok(());
     }
-    let (repo, path) = source(c, &local, lead)?;
-    let (base, target) = git::inspect(&path).map_err(other)?;
+    let parent = super::task_development::parent(c, &task, &local)?;
+    // Never send a local directory to a peer. A matching repository gets an
+    // item checkout at the frozen task commit on the execution device.
+    if isolated != Some(true) && (!remote || parent.is_none()) {
+        return Ok(());
+    }
+    let (repo, base, target) = if let Some(tree) = parent {
+        tree
+    } else {
+        let (repo, path) = source(c, &local, lead)?;
+        let (base, target) = git::inspect(&path).map_err(other)?;
+        (repo, base, target)
+    };
     c.execute("INSERT INTO item_worktrees(origin,item_id,project_id,message_id,repo_id,base_commit,target,branch,state)
       VALUES('',?,?,?,?,?,?,?,?)", params![item,project,mid,repo,base,target,format!("noending/{}",new_id()),state])?;
     Ok(())
@@ -165,11 +186,15 @@ pub(crate) fn finish_peer(c: &Connection, link: &str, mid: &str) -> Result<()> {
 }
 
 pub(crate) fn info(c: &Connection, mid: &str) -> Result<Option<Value>> {
-    Ok(c.query_row("SELECT w.item_id,w.branch,w.base_commit,p.canonical_path,p.id,w.reason FROM item_worktrees w
+    let found=c.query_row("SELECT w.item_id,w.branch,w.base_commit,p.canonical_path,p.id,w.reason FROM item_worktrees w
       LEFT JOIN workspace_paths p ON p.id=w.root_id AND p.project_id=w.project_id AND w.state IN ('ready','retained') WHERE w.message_id=?",[mid],|r|Ok(json!({
        "item_id":r.get::<_,String>(0)?,"branch":r.get::<_,String>(1)?,"base_commit":r.get::<_,String>(2)?,
        "path":r.get::<_,Option<String>>(3)?,"root_id":r.get::<_,Option<String>>(4)?,"reason":r.get::<_,Option<String>>(5)?
-    }))).optional()?)
+    }))).optional()?;
+    match found {
+        Some(v) => Ok(Some(v)),
+        None => super::task_development::inherited_info(c, mid),
+    }
 }
 
 struct Tree {
@@ -223,7 +248,7 @@ impl Tree {
 
 pub(super) fn check(c: &Connection, mid: &str) -> Result<()> {
     let Some(t) = tree(c, mid)? else {
-        return Ok(());
+        return super::task_development::check_inherited(c, mid);
     };
     if t.state != "ready" || t.root.is_none() {
         return Err(AppError::WorktreeUnavailable("隔离工作树未就绪".into()));
@@ -260,11 +285,12 @@ pub(crate) fn fail_unattempted(db: &Db, mid: &str, cause: &str) -> Result<bool> 
 }
 
 #[tauri::command]
-pub(crate) fn list_item_worktrees(
+pub(crate) async fn list_item_worktrees(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<Value>> {
-    list(&state.db, &project_id)
+    let db = state.db.clone();
+    run_on_blocking_worker(move || list(&db, &project_id)).await?
 }
 fn list(db: &Db, project: &str) -> Result<Vec<Value>> {
     let c = db.read();
@@ -272,7 +298,9 @@ fn list(db: &Db, project: &str) -> Result<Vec<Value>> {
  FROM item_worktrees w JOIN workspace_paths p ON p.id=w.root_id AND p.project_id=w.project_id
  LEFT JOIN dispatches d ON d.message_id=w.message_id WHERE w.project_id=? ORDER BY w.item_id")?;
     let rows=q.query_map([project],|r|Ok(json!({"root_id":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"branch":r.get::<_,String>(2)?,"base_commit":r.get::<_,String>(3)?,"item_id":r.get::<_,String>(4)?,"session_id":r.get::<_,Option<String>>(5)?,"active":r.get::<_,bool>(6)?,"reason":r.get::<_,Option<String>>(7)?})))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    result.extend(super::task_development::list(&c, project)?);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -377,7 +405,7 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
     Ok(false)
 }
 
-fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
+pub(super) fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=?1)
    OR EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=?1)",
@@ -393,6 +421,13 @@ fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
 }
 
 fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> Result<()> {
+    if db.read().query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE project_id=? AND root_id=?)",
+        params![project, root],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return super::task_development::cleanup(db, registry, project, root);
+    }
     let _guard = crate::commands::git::cleanup_guard()?;
     let t = db.tx(|c| {
         let eligible = format!(

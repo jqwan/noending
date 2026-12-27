@@ -146,7 +146,9 @@ impl Client {
             "idea_create" | "idea_update" | "upgrade_install" | "session_resume"
             | "session_start" | "schedule_create" | "task_create" | "task_update"
             | "task_transfer" | "item_create" | "item_update" | "task_review" | "task_assign"
-            | "task_report" | "task_append" | "task_stop" => "workspace_write",
+            | "task_merge" | "task_close" | "task_report" | "task_append" | "task_stop" => {
+                "workspace_write"
+            }
             _ => return self.call_with_meta(name, arguments, None),
         };
         let mut args = arguments;

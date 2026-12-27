@@ -26,7 +26,29 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
         return;
     }
     let mut monitor = dispatch::automatic::Monitor::default();
+    let mut last_cleanup = None;
     while !stop.load(Ordering::Acquire) {
+        if crate::background::ready(&app) {
+            use crate::workspace::task_development;
+            let mut changed = task_development::prepare_pending(db, None).unwrap_or_else(|e| {
+                eprintln!("[task worktree] prepare: {e}");
+                false
+            });
+            if last_cleanup
+                .is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(60))
+            {
+                last_cleanup = Some(std::time::Instant::now());
+                changed |= task_development::tick(db, &app.state::<TerminalRegistry>())
+                    .unwrap_or_else(|e| {
+                        eprintln!("[task worktree] cleanup: {e}");
+                        false
+                    });
+            }
+            if changed {
+                let _ = app.emit("tasks-changed", ());
+                crate::commands::notify_mailbox_changed(&app);
+            }
+        }
         if let Err(e) = pass(&app, db, stop, &mut monitor) {
             eprintln!("[dispatch] {e}")
         }

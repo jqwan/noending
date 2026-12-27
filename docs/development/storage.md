@@ -32,11 +32,11 @@
    python3 scripts/prepare-dev-conversion.py --verify "<旧版 ne 路径>" "<候选包 ne 路径>" "<表名> <变更子句>"
    ```
 
-   若与旧开发构建相比**只新增**事项隔离工作树表，使用 `--add-table item_worktrees` 代替上面的变更子句，并在候选包核验时使用相同参数。它只会按目标构建的定义新增这张表；若同时改动了其他持久化对象，应另行设计并验证转换，不能把差异塞进这份单表方案。
+   若与旧开发构建相比**只新增**任务开发目录表，使用 `--add-table task_worktrees` 代替上面的变更子句，并在候选包核验时使用相同参数。它只会按目标构建的定义新增这张表；若同时改动了其他持久化对象，应另行设计并验证转换，不能把差异塞进这份单表方案。
 
    ```sh
-   python3 scripts/prepare-dev-conversion.py --add-table item_worktrees "<旧版 ne 路径>" "<目标 ne 路径>"
-   python3 scripts/prepare-dev-conversion.py --verify --add-table item_worktrees "<旧版 ne 路径>" "<候选包 ne 路径>"
+   python3 scripts/prepare-dev-conversion.py --add-table task_worktrees "<旧版 ne 路径>" "<目标 ne 路径>"
+   python3 scripts/prepare-dev-conversion.py --verify --add-table task_worktrees "<旧版 ne 路径>" "<候选包 ne 路径>"
    ```
 
    从仍使用独立 `dispatch_control` 表的开发结构切换时，生成方案和核验候选包都单独使用 `--merge-dispatch`。

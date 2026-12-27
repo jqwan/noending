@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace::task_space;
-fn git_at(path: &Path, args: &[&str]) {
+pub(in crate::workspace) fn git_at(path: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(path)
         .args([

@@ -212,7 +212,7 @@ impl Order {
             )?;
         }
         let mut q=c.prepare("SELECT s.id, CASE
- WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) THEN 'temporary_worktree'
+ WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) OR EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=w.id AND owned=1) THEN 'temporary_worktree'
  WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id

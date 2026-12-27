@@ -287,6 +287,7 @@ pub fn run() {
             commands::git::git_status,
             commands::git::git_diff,
             commands::git::git_action,
+            workspace::task_development::check_task_merge,
             workspace::item_worktrees::list_item_worktrees,
             workspace::item_worktrees::cleanup_item_worktree,
             commands::project::get_project_file_roots,

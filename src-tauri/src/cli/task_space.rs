@@ -80,13 +80,13 @@ operations! {
     "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
     "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
     "task_get","查任务版本、事项、最新临时进度、活动及派工轮次，私信除外。approved 为验收结论。",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","建任务并负责。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,true,TaskCreate {
-        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>
+    "task_create","建任务并负责。独立开发传 development:true，多项目或复用见 planning。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,true,TaskCreate {
+        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,development:Option<crate::workspace::task_development::Development>
     };
     "task_update","按 version 更新，至少保留一个本地项目。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
-        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>
+        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,development:Option<crate::workspace::task_development::Development>
     };
     "task_transfer","交给另一有效本地会话，简述进展和待办。",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
@@ -106,8 +106,11 @@ operations! {
     "task_append","instruction 写答复或变化。答复只传求助信 id 作 reply_to，主动追加传 task_id 和 dispatch_id。",true,true,TaskAppend {
         task_id:Option<String>,dispatch_id:Option<String>,reply_to:Option<String>,instruction:String
     };
-    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text，打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
-        task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>
+    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本地隔离可加 merge:true 和双方提交号。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
+        task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>,merge:Option<bool>,head:Option<String>,target_head:Option<String>
+    };
+    "task_merge","负责人获准后合并本机已完成任务。用 task_get 核实共享任务和双方提交，不推送。",true,true,TaskMerge {
+        task_id:String, version:i64, project_id:Option<String>,head:String,target_head:String
     };
     "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {
         task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
@@ -297,7 +300,13 @@ mod tests {
         ] {
             assert!(reader.allows(tool), "{tool}");
         }
-        for tool in ["task_assign", "task_transfer", "task_append", "task_review"] {
+        for tool in [
+            "task_assign",
+            "task_transfer",
+            "task_append",
+            "task_review",
+            "task_merge",
+        ] {
             assert!(!reader.allows(tool), "{tool}");
         }
     }

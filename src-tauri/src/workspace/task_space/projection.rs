@@ -273,7 +273,6 @@ pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {
 fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> Result<()> {
     let mut stmt = c.prepare(
         "SELECT d.item_id,d.message_id,d.target_session_id FROM dispatches d
-         JOIN item_worktrees w ON w.message_id=d.message_id AND w.item_id=d.item_id
          WHERE d.task_id=? AND d.active=1",
     )?;
     let mut rows = stmt.query([field(task, "id")?])?;
@@ -289,6 +288,7 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
                     "base_commit":tree["base_commit"],"path":null,"root_id":null});
             }
         }
+        super::super::task_development::enrich_item(c, &row.get::<_, String>(1)?, &mut tree);
         trees.insert(row.get::<_, String>(0)?, tree);
     }
     if trees.is_empty() {
@@ -372,7 +372,8 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
 }
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let conn = db.read();
-    let c = &conn.unchecked_transaction()?;
+    let tx = conn.unchecked_transaction()?;
+    let c = &tx;
     if name == "task_projects" {
         if let Some(who) = session {
             if !valid_lead(c, who)? {
@@ -384,7 +385,25 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         );
     }
     if name == "task_list" {
-        return list(c, session, args);
+        let mut page = list(c, session, args)?;
+        // The desktop board reads the paged task_list projection. Keep discovery
+        // calls lightweight and release the reader before examining Git.
+        if session.is_none() && args["scope"] != "all" {
+            let tasks = page["items"].as_array_mut().ok_or_else(invalid)?;
+            let snapshots = tasks
+                .iter()
+                .map(|task| super::super::task_development::snapshot(c, field(task, "id")?, true))
+                .collect::<Result<Vec<_>>>()?;
+            drop(tx);
+            drop(conn);
+            for (task, rows) in tasks.iter_mut().zip(snapshots) {
+                if !rows.is_empty() {
+                    task["development"] =
+                        Value::Array(rows.into_iter().map(|row| row.resolve(false)).collect());
+                }
+            }
+        }
+        return Ok(page);
     }
     let id = field(args, "task_id")?;
     if let Some(s) = session {
@@ -462,6 +481,14 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         "task_get" => {
             let mut t = detail(c, id, session.is_none())?;
             attach_worktrees(c, &mut t, session)?;
+            let dev = super::super::task_development::describe(
+                c,
+                id,
+                session.is_none_or(|s| t["lead_session_id"] == s),
+            )?;
+            if !dev.is_empty() {
+                t["development"] = Value::Array(dev);
+            }
             t["workspace_id"] = json!(c.query_row(
                 "SELECT value FROM settings WHERE key='dispatch.workspace_id'",
                 [],

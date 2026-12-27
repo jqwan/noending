@@ -254,6 +254,7 @@ pub(super) fn apply(
             "project_ids",
             "items",
             "lead_session_id",
+            "development",
         ],
         "task_transfer" => &["task_id", "lead_session_id", "text", "version"],
         "task_update" => &[
@@ -268,11 +269,22 @@ pub(super) fn apply(
             "due_at",
             "text",
             "reviewed_through",
+            "development",
         ],
         "item_create" => &["task_id", "title"],
         "item_update" => &["task_id", "item_id", "revision", "title", "status"],
         "task_append" => &["task_id", "dispatch_id", "reply_to", "instruction"],
-        "task_review" => &["task_id", "item_id", "reply_id", "approved", "text"],
+        "task_review" => &[
+            "task_id",
+            "item_id",
+            "reply_id",
+            "approved",
+            "text",
+            "merge",
+            "head",
+            "target_head",
+        ],
+        "task_merge" => &["task_id", "version", "project_id", "head", "target_head"],
         _ => &[],
     };
     if !allowed.is_empty() {
@@ -333,6 +345,12 @@ pub(super) fn apply(
             }
             // The lead acknowledges only the exact snapshot the current lead inspected.
             // The acknowledgement itself must not become the next pending change.
+            if name == "task_merge" {
+                if s.is_none() || t.status != "completed" {
+                    return Err(denied());
+                }
+                return super::super::task_development::merge_task(c, id, a);
+            }
             if name == "task_update" && a.get("reviewed_through").is_some() {
                 let who = s.ok_or_else(denied)?;
                 if t.status != "active" || a.as_object().is_none_or(|o| o.len() != 3) {

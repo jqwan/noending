@@ -126,6 +126,7 @@ impl Db {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn mailbox_send_user(
         &self,
         home: &crate::workspace::home::NoEndingHome,

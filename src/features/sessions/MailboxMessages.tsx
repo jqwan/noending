@@ -108,12 +108,14 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       {label && <span className="badge">{label}</span>}
       <MailId id={message.id}/>
       <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
-      {message.refs?.map(reference => <MailboxReferenceTag key={`${reference.type}:${reference.id}`} reference={reference} navigate={navigate}
-        linkable={!linked && !message.sender_session_id.startsWith("peer:")} />)}
     </span>
     <span className="mailbox-history-state">
       <span className={["未读", "待回复"].includes(state) ? "badge accent" : "badge"}>{state}</span>
     </span>
+    {!!message.refs?.length && <span className="mailbox-references">
+      {message.refs?.map(reference => <MailboxReferenceTag key={`${reference.type}:${reference.id}`} reference={reference} navigate={navigate}
+        linkable={!linked && !message.sender_session_id.startsWith("peer:")} />)}
+    </span>}
   </span>;
 }
 

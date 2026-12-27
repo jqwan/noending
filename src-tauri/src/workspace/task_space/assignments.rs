@@ -177,6 +177,9 @@ pub(super) fn review(
     let item = field(a, "item_id")?;
     let reply = field(a, "reply_id")?;
     let approved = a["approved"].as_bool().ok_or_else(invalid)?;
+    if matches!(a.get("merge"),Some(v) if !v.is_boolean()) || (!approved && a["merge"] == true) {
+        return Err(invalid());
+    }
     if approved && !a["text"].is_null() {
         return Err(other("invalid_arguments: 派工通过无需填写意见"));
     }
@@ -218,6 +221,11 @@ pub(super) fn review(
         )?;
         reviewed["revision"] = next["revision"].clone();
         reviewed["assignment"] = next;
+    }
+    if a["merge"] == true {
+        reviewed["merged_commit"] = json!(super::super::task_development::merge_item(
+            c, task, &dispatch, a
+        )?);
     }
     Ok(reviewed)
 }

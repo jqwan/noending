@@ -9,6 +9,6 @@
 - 自动分配用关联项目 `project_id`，普通项目和智能体项目规则相同，可限 `tool`。开发后独立复核加 `independent_review:true`。
 - 指定会话改传 `session_id`，不可用时不换人。用 `task_targets` 查候选。
 - 联机派工沿用本机规则。跨设备先用 `task_projects` 核对设备和 `matching_project_ids`。自动分配须关联目标项目，指定会话按 `workspace_id` 查候选。保留完整 `peer:` 地址。
-- 同一仓库并行开发时，负责人可为需要隔离的事项加 `isolated:true`，默认不隔离。系统从派工时的 HEAD 创建独立分支和工作树，不带入未提交改动，无需预建分支。跨设备须双方支持且执行端有该提交。准备失败时核实原因，勿改用主目录执行。
+- 事项沿用本项目的任务目录。需并行隔离时加 `isolated:true`，从已提交的任务 HEAD 分出工作树。匹配任务仓库的跨端事项在执行端隔离，须已有该提交。
 
 逐项查结果。`error` 未派出，`queued` 仅排队，存疑查 `task_get`，勿重发。接单后至送验前用 `task_append {task_id,dispatch_id,instruction}` 只写变化。
