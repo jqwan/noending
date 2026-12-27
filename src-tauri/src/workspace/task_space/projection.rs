@@ -348,10 +348,17 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
     Ok(())
 }
 
+// Cancellation or pausing does not prove that the previous writer stopped.
+// Keep these checks visible in both the desktop and the lead's recovery list.
+pub(super) const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
+    AND (w.status='active' OR EXISTS(
+        SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
+        (d.delivery='uncertain' OR (d.delivery='delivered' AND d.active=0))))";
+
 // Select the small desktop landing page before resolving projects and
 // dispatch state. Closed tasks must not displace outstanding stop checks.
 fn desktop_overview(c: &Connection) -> Result<Value> {
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare(&format!(
         "WITH recent AS (
           SELECT w.id, (SELECT created_at FROM task_events e
              WHERE e.task_id=w.id AND e.kind='task_close' ORDER BY e.id DESC LIMIT 1) AS closed_at
@@ -359,11 +366,8 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
           ORDER BY COALESCE(closed_at,w.updated_at) DESC,w.id LIMIT 5
         )
         SELECT id,closed_at FROM recent UNION ALL
-        SELECT w.id,NULL FROM workstreams w WHERE w.visibility='normal' AND w.status!='completed'
-          AND (w.status='active' OR EXISTS(
-            SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
-            (d.delivery='uncertain' OR (d.delivery='delivered' AND d.active=0))))",
-    )?;
+        SELECT w.id,NULL FROM workstreams w WHERE {IN_FLIGHT}"
+    ))?;
     let mut selected = stmt.query([])?;
     let mut items = Vec::new();
     while let Some(row) = selected.next()? {

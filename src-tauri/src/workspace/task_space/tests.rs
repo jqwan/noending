@@ -290,6 +290,9 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     let list =
         || read(&db, None, "task_list", &json!({"scope":"overview"})).unwrap()["items"].clone();
     let rows = list();
+    let resume = || read(&db, Some("s"), "task_context", &json!({})).unwrap()["items"].clone();
+    assert_eq!(resume()[0]["status"], "cancelled");
+    assert_eq!(resume()[0]["counts"]["checks"], 1);
     assert_eq!(rows.as_array().unwrap().len(), 6);
     assert!(!rows.to_string().contains("hidden"));
     assert!(!rows.to_string().contains("old2"));
@@ -307,6 +310,7 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     )
     .unwrap();
     assert_eq!(list().as_array().unwrap().len(), 5);
+    assert_eq!(resume(), json!([]));
 }
 
 #[test]
@@ -1039,6 +1043,28 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     let restored = recover(s).unwrap();
     assert_eq!(restored["letters"].as_array().unwrap().len(), 3);
     assert!(!restored.to_string().contains("普通信"));
+    for text in ["补充三", "补充四"] {
+        run(
+            "task_append",
+            json!({"task_id":t,"dispatch_id":d.id,"instruction":text}),
+        )
+        .unwrap();
+    }
+    batch(db, s, "last").unwrap();
+    let first = recover(s).unwrap();
+    assert_eq!(first["letters"][3]["body"], "补充三");
+    let second = read(
+        db,
+        Some(s),
+        "task_context",
+        &json!({"dispatch_id":d.id,"after":first["next_cursor"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        second["letters"],
+        json!([{"type":"supplement","body":"补充四"}])
+    );
+    assert!(second["next_cursor"].is_null());
     let review = submit().unwrap();
     assert!(recover(s).is_err());
     assert_eq!(index(s)["items"], json!([]));

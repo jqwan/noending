@@ -50,15 +50,16 @@ pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
 // No mailbox text, Git processes, or large descriptions on discovery.
 fn index(c: &Connection, who: &str, after: u64) -> Result<Value> {
     const PAGE: usize = 20;
-    let mut stmt = c.prepare(
-        "SELECT id,title,updated_at,NULL FROM workstreams
-         WHERE lead_session_id=?1 AND visibility='normal' AND status='active'
+    let mut stmt = c.prepare(&format!(
+        "SELECT w.id,w.title,w.updated_at,NULL,w.status FROM workstreams w
+         WHERE w.lead_session_id=?1 AND {}
          UNION ALL
-         SELECT d.id,NULL,d.updated_at,d.message_id FROM dispatches d
+         SELECT d.id,NULL,d.updated_at,d.message_id,NULL FROM dispatches d
          WHERE d.target_session_id=?1 AND d.active=1 AND d.accepted_at IS NOT NULL
            AND d.delivery='delivered'
          ORDER BY 3 DESC,1 LIMIT ?2 OFFSET ?3",
-    )?;
+        projection::IN_FLIGHT
+    ))?;
     let mut rows = stmt.query(params![who, PAGE + 1, after])?;
     let mut items = vec![];
     let mut cursor = None;
@@ -74,8 +75,10 @@ fn index(c: &Connection, who: &str, after: u64) -> Result<Value> {
             let projection::Summary {
                 counts, pending, ..
             } = projection::summary(c, &id)?;
-            items.push(json!({"role":"lead","task_id":id,"title":title,
-                "counts":counts,"pending_count":pending}));
+            items.push(json!({
+                "role": "lead", "task_id": id, "title": title, "status": r.get::<_,String>(4)?,
+                "counts": counts, "pending_count": pending
+            }));
         } else {
             let mid: String = r.get(3)?;
             if dispatch::current_instruction(c, who, &mid, true)? && !dispatch::submitted(c, &mid)?
@@ -113,8 +116,12 @@ fn feedback(c: &Connection, who: &str, id: &str) -> Result<Value> {
         message["hint"] = "有未读反馈，用 inbox_receive 查收。".into();
     } else if message["letter"]["type"] == "help" {
         let args = json!({"reply_to":message["letter"]["id"]});
-        if assignments::resolve_help(c, who, &args).is_err() {
-            message["hint"] = "本轮求助已答复，勿重复发送。".into();
+        match assignments::resolve_help(c, who, &args) {
+            Ok(_) => {}
+            Err(crate::error::AppError::Other(reason)) if reason.starts_with("invalid_state:") => {
+                message["hint"] = "本轮求助已答复，勿重复发送。".into();
+            }
+            Err(err) => return Err(err),
         }
     }
     Ok(message)
