@@ -9,14 +9,27 @@ export const developmentLabels = {
   conflict: "合并冲突",
 } satisfies Record<TaskDevelopment["state"], string>;
 
+export const cleanupLabels = {
+  pending_merge: "待合并",
+  modified: "未提交修改",
+  occupied: "目录被占用",
+  residual: "残留文件",
+  blocked: "清理受阻",
+} satisfies Record<NonNullable<TaskDevelopment["cleanup_status"]>, string>;
+
+export function developmentStatus(row: TaskDevelopment) {
+  return row.cleanup_status ? cleanupLabels[row.cleanup_status] : developmentLabels[row.state];
+}
+
 export function pendingMerge(row: TaskDevelopment) {
   return row.state === "pending_merge" || row.state === "conflict";
 }
 
-type Branch = { branch: string; target?: string | null };
+type Branch = { branch: string; target?: string | null; merged_into?: string };
 
 export function branchSummary(row: Branch & Pick<TaskDevelopment, "ahead" | "behind" | "dirty">) {
-  return [row.target ? `${row.branch} → ${row.target}` : row.branch, branchChanges(row)].filter(Boolean).join(" · ");
+  const target = row.merged_into ?? row.target;
+  return [target ? `${row.branch} → ${target}` : row.branch, branchChanges(row)].filter(Boolean).join(" · ");
 }
 
 export function branchChanges(row: Pick<TaskDevelopment, "ahead" | "behind" | "dirty">) {

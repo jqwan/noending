@@ -93,6 +93,10 @@ fn reopen_share_merge_reclaim_and_restart() {
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(path.exists());
+    assert_eq!(
+        read(&db, "t")["development"][0]["cleanup_status"],
+        "residual"
+    );
     assert!(!tick(&db, &registry).unwrap());
     let alerts = crate::mailbox::receive::batch(&db, "s", "cleanup").unwrap();
     assert_eq!(alerts["items"].as_array().unwrap().len(), 2, "{alerts}");
@@ -223,4 +227,64 @@ fn interrupted_preparation_preserves_foreign_files_and_notifies_once() {
     assert_eq!(read(&db, "t")["development"][0]["state"], "blocked");
     assert!(destination.join("keep").is_file());
     assert!(parent(&db.read(), "t", "p").is_err());
+}
+
+#[test]
+fn finished_task_can_land_on_a_different_default_without_overwriting_the_original() {
+    let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, repo) = setup();
+    git_at(&repo, &["switch", "-c", "topic"]);
+    let registry = TerminalRegistry::new(None);
+    let task = write(
+        &db,
+        "task_update",
+        json!({"task_id":"t","version":1,"development":true}),
+    );
+    let dev = &task["development"][0];
+    let path = Path::new(dev["path"].as_str().unwrap());
+    let branch = dev["branch"].as_str().unwrap();
+    commit(path);
+    git_at(&repo, &["branch", "trunk", branch]);
+    git_at(&repo, &["update-ref", "refs/remotes/origin/trunk", "trunk"]);
+    git_at(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    assert!(!tick(&db, &registry).unwrap());
+    assert!(path.exists());
+    close(&db, "t");
+    let task = read(&db, "t");
+    assert_eq!(task["development"][0]["merged_into"], "trunk");
+    assert_eq!(task["development"][0]["target"], "topic");
+    assert_eq!(task["development"][0]["state"], "merged");
+    std::fs::write(path.join("result"), "uncommitted").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(
+        read(&db, "t")["development"][0]["cleanup_status"],
+        "modified"
+    );
+    assert!(path.is_dir());
+    std::fs::write(path.join("result"), "new").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert!(!path.exists());
+    assert_eq!(git::inspect(&repo).unwrap().1, "topic");
+    assert!(!repo.join("result").exists());
+    assert!(git::branch_tip(&repo, branch).is_err());
+    let after = read(&db, "t");
+    assert_eq!(after["development"][0]["state"], "merged");
+    assert_eq!(after["development"][0]["target"], "trunk");
+    let reopened = write(
+        &db,
+        "task_update",
+        json!({"task_id":"t","version":after["version"],"status":"active"}),
+    );
+    assert!(
+        Path::new(reopened["development"][0]["path"].as_str().unwrap())
+            .join("result")
+            .exists()
+    );
 }

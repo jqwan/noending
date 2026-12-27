@@ -144,9 +144,14 @@ pub async fn git_action(
     let (db, home) = (state.db.clone(), home.inner().clone());
     run_on_blocking_worker(move || {
         let _guard = mutation_guard()?;
+        let updates_refs = matches!(input.action, Action::Pull | Action::Commit);
         Repo::open(&db, &home, &project_id, &root_id)?
             .ok_or_else(|| other("该目录不是 Git 仓库"))?
-            .apply(input)
+            .apply(input)?;
+        if updates_refs {
+            crate::workspace::worktree_git::request_recheck();
+        }
+        Ok(())
     })
     .await?
 }

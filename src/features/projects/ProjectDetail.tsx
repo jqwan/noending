@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import PageHeader from "../../layout/PageHeader";
 import { Field, submitsOnEnter, timeAgo, useRefreshSignal, Modal, openPath, openRemoteUrl } from "../../components/common";
-import { BranchName, branchChanges, developmentLabels } from "../workstreams/development";
+import { BranchName, branchChanges, cleanupLabels, developmentLabels } from "../workstreams/development";
 import { GitStateBadge, MissingBadge, PathError } from "../workstreams/WorkspacePaths";
 import SkillScopeConfig from "../skills/SkillScopeConfig";
 import GuideSection from "../agents/GuideSection";
@@ -439,12 +439,15 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                 const worktree = itemWorktreeByRoot.get(p.id);
                 const taskTree = worktree?.item_id === "";
                 const cleanupLabel = taskTree ? "清理任务工作树" : "清理临时工作树";
+                const statusLabel = worktree?.active ? "执行中"
+                  : worktree?.cleanup_status ? cleanupLabels[worktree.cleanup_status]
+                  : worktree?.state ? developmentLabels[worktree.state] : worktree ? "待复查" : null;
                 return (
                   <DetailListRow key={p.id} icon={<Icon name="folder" />}
                     title={<CompactPath path={p.canonical_path} />}
                     titleHint={p.canonical_path} onOpen={() => void openPath(p.canonical_path)}
                     description={worktree && <>
-                      <BranchName branch={worktree.branch} target={worktree.target} />
+                      <BranchName branch={worktree.branch} target={worktree.merged_into ?? worktree.target} />
                       {branchChanges(worktree)}
                       {worktree.reason && <span className="development-reason flow-warn">{worktree.reason}</span>}
                     </>}
@@ -452,12 +455,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
                       {!p.exists && <MissingBadge />}
                       {(!worktree || p.git_state === "missing") && <GitStateBadge state={p.git_state} kind={p.git_kind} />}
                       {worktree && <span className="badge">{taskTree ? "任务工作树" : "临时工作树"}</span>}
-                      {worktree?.state && <span className="task-state" data-state={developmentLabels[worktree.state]}>
-                        {developmentLabels[worktree.state]}
-                      </span>}
-                      {worktree && (worktree.active || !taskTree) && <span className={worktree.active ? "badge accent" : "badge warn"}>
-                        {worktree.active ? "执行中" : "待清理"}
-                      </span>}
+                      {statusLabel && <span className="task-state" data-state={statusLabel}>{statusLabel}</span>}
                     </>}
                     actions={<>
                       {worktree?.task_ids?.map(id => {
@@ -575,7 +573,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
         if (!cleanupWorktreeBusy) setCleanupWorktreeTarget(null);
       }}>
         <p>清理 <span className="mono">{cleanupWorktreeTarget.path}</span>？</p>
-        <p className="small muted">系统会复核分支是否已合并、目录是否干净且无人使用。条件不满足时会保留工作树并说明原因。</p>
+        <p className="small muted">系统会复核分支是否已合并、目录是否干净且无人使用。条件不满足时会保留工作树并说明原因，不会强制删除用户文件。</p>
         {!cleanupAllowed && <p role="alert" className="small flow-warn">工作树状态已变化，请刷新工作目录后重试。</p>}
         <DialogActions>
           <button type="button" className="btn" disabled={cleanupWorktreeBusy}

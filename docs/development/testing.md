@@ -39,7 +39,7 @@ API 契约变更要验证调用双方，平台差异要检查 macOS 和 Windows�
 
 ## 任务工作树与信件
 
-在隔离 Home 下运行 `cargo test --locked --lib workspace::task_development`，通过临时仓库核对工作目录继承、隔离验收、共享任务重开与回收。Git 预检和拒绝路径见 `workspace::worktree_git`。测试不得在开发仓库切换分支或删除用户工作树。
+在隔离 Home 下运行 `cargo test --locked --lib -- workspace::task_development workspace::item_worktrees workspace::worktree_git --test-threads=1`。用临时仓库验证任务重开、事项隔离、共享与回收。覆盖原目标未更新但成果进入默认分支、仅合入普通分支、未提交和忽略文件、占用、仅在 reflog 可恢复的提交。测试不得在开发仓库切换分支或删除用户工作树。
 
 信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive` 和 `cargo test --locked --test mcp_test`。核对普通引用不触发派工、异常通知去重、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
 

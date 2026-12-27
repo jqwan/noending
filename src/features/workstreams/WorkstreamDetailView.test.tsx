@@ -313,15 +313,17 @@ it("allows editing agent associations and opens the linked agent project", async
 
 it("checks merge conflicts on demand, retries an error and opens only the registered local root", async () => {
   const branch = { project_id:"pr", branch:"feature/api", target:"main", root_id:"wp", path:"/dev/api",
-    state:"pending_merge", ahead:2, behind:1, dirty:true };
+    state:"pending_merge", cleanup_status:"occupied", ahead:2, behind:1, dirty:true };
   const navigate = vi.fn();
   vi.mocked(api.taskRead).mockResolvedValue({...context(), development:[branch,
     {...branch, project_id:"peer:test:x", branch:"foreign", path:"/foreign",root_id:"unknown"}]});
   vi.mocked(invoke).mockRejectedValueOnce(new Error("检查失败"))
-    .mockResolvedValueOnce({...branch,state:"conflict",reason:"同一行存在修改"});
+    .mockResolvedValueOnce({...branch,state:"conflict",cleanup_status:undefined,reason:"同一行存在修改"});
   render(<WorkstreamDetailView workstreamId="w1" navigate={navigate} goBack={vi.fn()} />);
   const area = within(await screen.findByRole("region", { name:"开发分支" }));
   area.getByTitle("feature/api → main");
+  expect(area.getAllByText("目录被占用")).toHaveLength(2);
+  expect(area.queryByText("待合并")).toBeNull();
   within(area.getByRole("button", {name:"在文件面板查看 feature/api"})).getByText("领先 2 · 落后 1 · 有未提交修改");
   expect(area.queryByText("/foreign")).toBeNull();
   expect(invoke).not.toHaveBeenCalled();

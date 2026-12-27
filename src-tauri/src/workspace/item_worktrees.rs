@@ -299,6 +299,11 @@ fn list(db: &Db, project: &str) -> Result<Vec<Value>> {
  LEFT JOIN dispatches d ON d.message_id=w.message_id WHERE w.project_id=? ORDER BY w.item_id")?;
     let rows=q.query_map([project],|r|Ok(json!({"root_id":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"branch":r.get::<_,String>(2)?,"base_commit":r.get::<_,String>(3)?,"item_id":r.get::<_,String>(4)?,"session_id":r.get::<_,Option<String>>(5)?,"active":r.get::<_,bool>(6)?,"reason":r.get::<_,Option<String>>(7)?})))?;
     let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for entry in &mut result {
+        if let Some(reason) = entry["reason"].as_str() {
+            entry["cleanup_status"] = json!(git::cleanup_status(reason));
+        }
+    }
     result.extend(super::task_development::list(&c, project)?);
     Ok(result)
 }
@@ -366,7 +371,7 @@ fn prepare(db: &Db, mut t: Tree) -> Result<()> {
 
 // Only terminal items with a verified stop can be reclaimed. On a peer,
 // completion must be positively confirmed by the originating workspace.
-const ELIGIBLE: &str = "SELECT w.project_id,w.root_id,w.message_id FROM item_worktrees w
+const ELIGIBLE: &str = "SELECT w.project_id,w.root_id,w.message_id,w.reason FROM item_worktrees w
  JOIN dispatches d ON d.message_id=w.message_id LEFT JOIN task_items i ON i.id=d.item_id
  WHERE w.root_id IS NOT NULL AND d.active=0 AND (d.stop_verified=1 OR
  (d.attempted_at IS NULL AND d.delivery IN ('failed','revoked')))
@@ -398,14 +403,54 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
         )
         .optional()?;
     if let Some((project, id)) = candidate {
-        // A refusal is visible on the project and only retried explicitly.
+        // First attempt. The slower maintenance pass revisits retained rows.
         let _ = cleanup(db, registry, &project, &id);
         return Ok(true);
     }
     Ok(false)
 }
 
-pub(super) fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
+// Snapshot IDs before doing any Git work. cleanup() rechecks eligibility
+// and reserves the exact row before it can remove anything.
+pub(super) fn retry_retained(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
+    let rows = {
+        let c = db.read();
+        let mut q = c.prepare(&format!("{ELIGIBLE} AND w.state='retained'"))?;
+        let rows = q.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut changed = false;
+    for (project, root, mid, previous) in rows {
+        // Avoid cycling the persisted state when no branch has advanced.
+        if previous.as_deref() == Some(git::PENDING) {
+            let prior = tree(&db.read(), &mid)?;
+            if let Some(t) = prior {
+                let repo = repo_path(&db.read(), &t.project, &t.repo);
+                let status = repo.and_then(|repo| {
+                    let head = git::branch_tip(&repo, &t.branch)?;
+                    git::merged_into(&repo, &t.branch, &t.target, &head)
+                });
+                if matches!(status, Ok(None)) {
+                    continue;
+                }
+            }
+        }
+        match cleanup(db, registry, &project, &root) {
+            Ok(()) => changed = true,
+            Err(e) => changed |= previous.as_deref() != Some(e.to_string().as_str()),
+        }
+    }
+    Ok(changed)
+}
+
+fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_path_id=?1)
    OR EXISTS(SELECT 1 FROM project_agents WHERE workspace_path_id=?1)",
@@ -415,7 +460,25 @@ pub(super) fn unoccupied(c: &Connection, root: &str, path: &str) -> Result<()> {
         .iter()
         .any(|p| p.id != root && super::is_within(&p.canonical_path, path))
     {
-        return Err(other("目录仍有关联会话或子目录"));
+        return Err(other(git::IN_USE));
+    }
+    Ok(())
+}
+
+pub(super) fn check_idle(
+    c: &Connection,
+    live: &[crate::terminal::TerminalSummary],
+    root: &str,
+    name: &str,
+) -> Result<()> {
+    unoccupied(c, root, name)?;
+    if live.iter().any(|x| {
+        x.live
+            && x.cwd
+                .as_ref()
+                .is_some_and(|cwd| super::is_within(cwd, name))
+    }) {
+        return Err(other(git::IN_USE));
     }
     Ok(())
 }
@@ -447,15 +510,8 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
     let result = (|| -> Result<()> {
         let (repo, path) = t.paths(&db.read())?;
         let name = path.to_str().ok_or_else(|| other("工作树路径无效"))?;
-        unoccupied(&db.read(), root, name)?;
-        if registry.list().iter().any(|x| {
-            x.live
-                && x.cwd
-                    .as_ref()
-                    .is_some_and(|cwd| super::is_within(cwd, name))
-        }) {
-            return Err(other("工作树仍有运行中的终端"));
-        }
+        let live = registry.list();
+        check_idle(&db.read(), &live, root, name)?;
         git::cleanup(&repo, &path, &t.branch, &t.base, &t.target)?;
         db.tx(|c| {
             unoccupied(c, root, name)?;

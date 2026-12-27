@@ -95,7 +95,7 @@ fn in_use(c: &Connection, b: &Binding) -> Result<()> {
     }
     if c.query_row("SELECT EXISTS(SELECT 1 FROM item_worktrees w WHERE w.repo_id=? AND w.target=? AND w.origin='' AND w.state!='remote')",
         params![b.repo,b.branch],|r|r.get::<_,bool>(0))?{
-        return Err(other("仍有未回收的事项工作树"))
+        return Err(other(git::CHILD))
     }
     Ok(())
 }
@@ -109,6 +109,15 @@ pub(super) fn ensure_mergeable(c: &Connection, b: &Binding) -> Result<()> {
     Ok(())
 }
 
+fn has_completed_task(c: &Connection, root: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_worktrees t JOIN workstreams w ON t.task_id=w.id
+        WHERE t.root_id=? AND w.status='completed')",
+        [root],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 fn reclaim(c: &Connection, live: &[crate::terminal::TerminalSummary], b: &Binding) -> Result<()> {
     in_use(c, b)?;
     let (repo, path) = b.checked(c)?;
@@ -117,39 +126,22 @@ fn reclaim(c: &Connection, live: &[crate::terminal::TerminalSummary], b: &Bindin
         .as_deref()
         .ok_or_else(|| other("没有可回收的工作树"))?;
     let name = path.to_str().ok_or_else(|| other("工作目录无效"))?;
-    let cmp = git::compare(&repo, &b.branch, &b.target, false)?;
-    if cmp.ahead != 0 {
-        return Err(other("任务分支尚未合并"));
-    }
-    if cmp.head == b.base
-        && c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_worktrees t JOIN workstreams w ON t.task_id=w.id
-        WHERE t.root_id=? AND w.status='completed')",
-            [root],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Err(other("分支尚无新提交，保留开发目录"));
-    }
     if !b.owned {
         return Err(other("用户登记的目录不会自动回收"));
     }
-    items::unoccupied(c, root, name)?;
-    if live.iter().any(|x| {
-        x.live
-            && x.cwd
-                .as_ref()
-                .is_some_and(|cwd| super::super::is_within(cwd, name))
-    }) {
-        return Err(other("工作树仍有运行中的终端"));
+    if git::branch_tip(&repo, &b.branch)? == b.base && has_completed_task(c, root)? {
+        return Err(other("分支尚无新提交，保留开发目录"));
     }
+    items::check_idle(c, live, root, name)?;
     let tasks = b.tasks(c)?;
-    git::cleanup(&repo, &path, &b.branch, &b.base, &b.target)?;
+    let landing = git::cleanup(&repo, &path, &b.branch, &b.base, &b.target)?;
     c.execute(
         "DELETE FROM workspace_paths WHERE id=? AND project_id=? AND canonical_path=?",
         params![root, b.project, name],
     )?;
-    c.execute("UPDATE task_worktrees SET phase='merged',root_id=NULL,reason=NULL WHERE root_id=? AND owned=1",[root])?;
+    // Reopen from the branch containing the delivered work, even when the
+    // original integration branch has since been retired.
+    c.execute("UPDATE task_worktrees SET phase='merged',target=?,root_id=NULL,reason=NULL WHERE root_id=? AND owned=1",params![landing,root])?;
     for task in tasks {
         task_flow::touch(c, &task)?;
     }
@@ -182,7 +174,8 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
         let rows = q.query_map([], row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut changed = false;
+    // Child checkouts must be reaped before their parent can be released.
+    let mut changed = items::retry_retained(db, registry)?;
     for b in groups {
         let Some(root) = b.root.as_deref() else {
             continue;
@@ -190,13 +183,19 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
         if !b.idle(&db.read())? {
             continue;
         }
+        // Avoid the writer lock and notices for ordinary pending merges.
         let repo = b.repo(&db.read());
         if let Ok(repo) = repo {
-            if let Ok(diff) = git::compare(&repo, &b.branch, &b.target, false) {
-                if diff.ahead > 0 {
+            if let Ok(head) = git::branch_tip(&repo, &b.branch) {
+                if head == b.base && has_completed_task(&db.read(), root)? {
                     continue;
                 }
-                if diff.head==b.base && db.read().query_row("SELECT EXISTS(SELECT 1 FROM task_worktrees t JOIN workstreams w ON w.id=t.task_id WHERE t.root_id=? AND w.status='completed')",[root],|r|r.get::<_,bool>(0))?{continue}
+                if matches!(
+                    git::merged_into(&repo, &b.branch, &b.target, &head),
+                    Ok(None)
+                ) {
+                    continue;
+                }
             }
         }
         match cleanup(db, registry, &b.project, root) {

@@ -16,11 +16,37 @@ use std::{
 mod branches;
 pub(crate) use branches::{branch_tip, compare, dirty, merge};
 
+// One wake-up flag for local merges. External merges are found by the
+// periodic pass even when the default branch is updated outside NoEnding.
+static RECHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn request_recheck() {
+    RECHECK.store(true, std::sync::atomic::Ordering::Release);
+}
+pub(crate) fn take_recheck() -> bool {
+    RECHECK.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 const RESERVED: &str = ".noending-worktrees";
 const LIMIT: usize = 8 * 1024 * 1024;
 const FOREIGN: &str = "工作树目录或 Git 归属已变更，已停止操作";
-const DIRTY: &str = "工作树有修改、未跟踪或忽略的文件，请先保存并整理";
+const DIRTY: &str = "工作树有未提交修改，请先核对文件";
+const RESIDUAL: &str = "工作树有未跟踪或忽略的文件，已保留目录";
+pub(super) const PENDING: &str = "尚未确认提交已合入原目标或仓库默认分支";
+pub(super) const IN_USE: &str = "目录仍有关联会话、终端或子目录";
+pub(super) const CHILD: &str = "仍有未回收的事项工作树";
 const BUSY: &str = "工作树仍被进程占用或无法核实占用，请关闭相关终端和编辑器后重试";
+
+// Persist the existing reason, project a compact label only at the UI boundary.
+// Labels are never used to grant permission to remove a checkout.
+pub(super) fn cleanup_status(reason: &str) -> &'static str {
+    match reason {
+        PENDING => "pending_merge",
+        DIRTY => "modified",
+        RESIDUAL => "residual",
+        BUSY | IN_USE | CHILD => "occupied",
+        _ => "blocked",
+    }
+}
 
 fn utf8(path: &Path) -> Result<&str> {
     path.to_str()
@@ -593,13 +619,21 @@ fn status_clean(git: &Git, path: &Path) -> Result<()> {
             "--porcelain=v1",
             "-z",
             "--ignored",
-            "--untracked-files=all",
+            "--untracked-files=normal",
             "--ignore-submodules=none",
         ],
         DIRTY,
     )?;
+    // Porcelain lists tracked changes before untracked and ignored paths.
+    // Never delete the latter, including caches that appear reproducible.
     if !status.is_empty() {
-        return Err(other(DIRTY));
+        return Err(other(
+            if status.starts_with(b"?? ") || status.starts_with(b"!! ") {
+                RESIDUAL
+            } else {
+                DIRTY
+            },
+        ));
     }
     Ok(())
 }
@@ -668,39 +702,115 @@ fn verify_contents(git: &Git, path: &Path, head: &str) -> Result<()> {
     Ok(())
 }
 
-fn merged(git: &Git, path: &Path, work: &Checkout, target: &str) -> Result<String> {
-    if work.branch.eq_ignore_ascii_case(target) {
+// origin/HEAD identifies the default branch, but only a verified *local*
+// branch can protect the commits. Never infer it from a name or a checkout.
+fn default_branch(git: &Git, repo: &Path) -> Option<String> {
+    let reference = git
+        .text(
+            repo,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--no-recurse",
+                "refs/remotes/origin/HEAD",
+            ],
+            "无法确认默认分支",
+        )
+        .ok()?;
+    let name = reference.strip_prefix("refs/remotes/origin/")?;
+    validate_branch(name).ok()?;
+    Some(name.to_owned())
+}
+
+// Try the intended target first. One and the same candidate must retain HEAD
+// and all commits whose reflogs would disappear along with the checkout.
+fn landing(
+    git: &Git,
+    repo: &Path,
+    branch: &str,
+    target: &str,
+    head: &str,
+    history: &[&str],
+) -> Result<Option<(String, String)>> {
+    if branch.eq_ignore_ascii_case(target) {
         return Err(other("原目标分支与临时分支相同"));
     }
-    let tip = git.tip(path, target)?;
-    git.bytes(
-        path,
-        &["merge-base", "--is-ancestor", &work.head, &tip],
-        "工作树提交尚未合并到原目标分支",
-    )?;
-    // Reset/amend can leave commits reachable only from the two reflogs
-    // that removal would destroy. Keep the checkout for manual recovery.
+    let default = default_branch(git, repo);
+    if default
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case(branch))
+    {
+        return Err(other("默认分支不能作为临时分支清理"));
+    }
+    let mut head_only = false;
+    let mut found = false;
     let reason = "工作树历史中存在无法确认已合并的提交，请先核实";
+    'candidate: for name in
+        std::iter::once(target).chain(default.as_deref().filter(|n| *n != target))
+    {
+        let Ok(tip) = git.tip(repo, name) else {
+            continue;
+        };
+        found = true;
+        let (code, _, _) = run(
+            git.command(repo)
+                .args(["merge-base", "--is-ancestor", head, &tip]),
+            super::resolver::GIT_TIMEOUT_SECS,
+            reason,
+        )?;
+        match code {
+            0 => (),
+            1 => continue,
+            _ => return Err(other(reason)),
+        }
+        for batch in history.chunks(128) {
+            let mut args = vec!["rev-list", "--max-count=1"];
+            args.extend_from_slice(batch);
+            args.extend(["--not", &tip, "--"]);
+            if !git.bytes(repo, &args, reason)?.is_empty() {
+                head_only = true;
+                continue 'candidate;
+            }
+        }
+        return Ok(Some((name.to_owned(), tip)));
+    }
+    if head_only {
+        return Err(other(reason));
+    }
+    if !found {
+        return Err(other("无法核实原目标或仓库默认分支"));
+    }
+    Ok(None)
+}
+
+// Non-destructive preview only. Cleanup always repeats the decision with
+// the live checkout, private history and an atomic ref check.
+pub(super) fn merged_into(
+    repo: &Path,
+    branch: &str,
+    target: &str,
+    head: &str,
+) -> Result<Option<String>> {
+    let git = Git::locate()?;
+    Ok(landing(&git, &physical_dir(repo)?, branch, target, head, &[])?.map(|(name, _)| name))
+}
+
+fn merged(git: &Git, path: &Path, work: &Checkout, target: &str) -> Result<(String, String)> {
     let mut history = HashSet::new();
+    let reason = "无法核实工作树提交历史";
     for name in ["HEAD", &format!("refs/heads/{}", work.branch)] {
         let log = git.text(path, &["reflog", "show", "--format=%H", name], reason)?;
         for sha in log.lines() {
             if !valid_oid(sha) {
                 return Err(other(reason));
             }
-            history.insert(sha.to_owned());
+            if sha != work.head {
+                history.insert(sha.to_owned());
+            }
         }
     }
     let commits: Vec<_> = history.iter().map(String::as_str).collect();
-    for batch in commits.chunks(128) {
-        let mut args = vec!["rev-list", "--max-count=1"];
-        args.extend_from_slice(batch);
-        args.extend(["--not", &tip, "--"]);
-        if !git.bytes(path, &args, reason)?.is_empty() {
-            return Err(other(reason));
-        }
-    }
-    Ok(tip)
+    landing(git, path, &work.branch, target, &work.head, &commits)?.ok_or_else(|| other(PENDING))
 }
 
 fn branch_users(git: &Git, repo: &Path, branch: &str) -> Result<usize> {
@@ -749,7 +859,7 @@ pub(crate) fn cleanup(
     branch: &str,
     base: &str,
     target: &str,
-) -> Result<()> {
+) -> Result<String> {
     let git = Git::locate()?;
     let repo = physical_dir(repo)?;
     let path = destination(&repo, path, branch, base)?;
@@ -758,13 +868,14 @@ pub(crate) fn cleanup(
     check_ref_lock(&source.common, branch)?;
     check_operation(&source.admin)?;
     check_admin(&work.admin)?;
-    let tip = merged(&git, &path, &work, target)?;
+    let (landing, tip) = merged(&git, &path, &work, target)?;
     clean(&git, &path, &work.head)?;
     idle(&work.admin)?;
     idle(&path)?;
     if branch_users(&git, &repo, branch)? != 1
         || checked(&git, &source, &path, branch, base)?.head != work.head
-        || git.tip(&repo, target)? != tip
+        || git.tip(&repo, &landing)? != tip
+        || (landing != target && default_branch(&git, &repo).as_deref() != Some(landing.as_str()))
     {
         return Err(other("分支或工作树在检查期间发生变化，请重新核实"));
     }
@@ -788,7 +899,7 @@ pub(crate) fn cleanup(
     let mut input = tempfile::tempfile()?;
     write!(
         input,
-        "verify refs/heads/{target}\0{tip}\0delete refs/heads/{branch}\0{}\0",
+        "verify refs/heads/{landing}\0{tip}\0delete refs/heads/{branch}\0{}\0",
         work.head
     )?;
     input.rewind()?;
@@ -802,7 +913,7 @@ pub(crate) fn cleanup(
     if code != 0 {
         return Err(other(reason));
     }
-    Ok(())
+    Ok(landing)
 }
 
 #[cfg(test)]
@@ -865,7 +976,7 @@ mod tests {
         fn create(&self) {
             create(&self.repo, &self.tree, BRANCH, &self.base).unwrap();
         }
-        fn cleanup(&self) -> Result<()> {
+        fn cleanup(&self) -> Result<String> {
             cleanup(&self.repo, &self.tree, BRANCH, &self.base, "main")
         }
         fn retained(&self) {
@@ -944,7 +1055,10 @@ mod tests {
         f.retained();
         fs::remove_file(lock).unwrap();
         let held = fs::File::open(f.tree.join("测试 文件")).unwrap();
-        assert!(f.cleanup().unwrap_err().to_string().contains("占用"));
+        assert_eq!(
+            cleanup_status(&f.cleanup().unwrap_err().to_string()),
+            "occupied"
+        );
         drop(held);
         f.cleanup().unwrap();
     }
@@ -1005,6 +1119,19 @@ mod tests {
         git(&f.tree, &["commit", "--allow-empty", "-m", "recoverable"]);
         let (saved, _) = inspect(&f.tree).unwrap();
         git(&f.tree, &["reset", "--keep", &f.base]);
+        git(&f.repo, &["branch", "trunk", "main"]);
+        git(
+            &f.repo,
+            &["update-ref", "refs/remotes/origin/trunk", "main"],
+        );
+        git(
+            &f.repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
         assert!(f.cleanup().unwrap_err().to_string().contains("历史"));
         assert_eq!(
             Git::locate().unwrap().commit(&f.tree, "HEAD@{1}").unwrap(),

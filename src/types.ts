@@ -276,6 +276,7 @@ export interface TaskProjectOption extends WorkstreamProject {
 }
 
 export interface TaskDevelopment {
+  merged_into?: string;
   owned?: boolean;
   project_id: string;
   branch: string;
@@ -283,6 +284,7 @@ export interface TaskDevelopment {
   root_id?: string | null;
   path?: string | null;
   state: "ready" | "pending_merge" | "merged" | "blocked" | "pending" | "conflict";
+  cleanup_status?: "pending_merge" | "modified" | "occupied" | "residual" | "blocked" | null;
   reason?: string | null;
   ahead?: number;
   behind?: number;

@@ -113,6 +113,9 @@ impl Binding {
             }
             if let Some(reason) = &self.reason {
                 out["reason"] = json!(reason);
+                if self.phase == "ready" && self.idle(c)? {
+                    out["cleanup_status"] = json!(git::cleanup_status(reason));
+                }
             }
         }
         let paths = (self.phase == "ready")
@@ -145,9 +148,26 @@ impl Snapshot {
         let status = (|| -> Result<()> {
             let (repo, path) = paths?;
             binding.verify(&repo, &path)?;
-            let diff = git::compare(&repo, &binding.branch, &binding.target, conflict)?;
+            let comparison = git::compare(&repo, &binding.branch, &binding.target, conflict);
             let dirty = git::dirty(&path)?;
             out["dirty"] = json!(dirty);
+            if binding.owned && !comparison.as_ref().is_ok_and(|d| d.ahead == 0) {
+                let head = match &comparison {
+                    Ok(diff) => diff.head.clone(),
+                    Err(_) => git::branch_tip(&repo, &binding.branch)?,
+                };
+                if head != binding.base {
+                    if let Ok(Some(actual)) =
+                        git::merged_into(&repo, &binding.branch, &binding.target, &head)
+                    {
+                        out["head"] = json!(head);
+                        out["state"] = json!("merged");
+                        out["merged_into"] = json!(actual);
+                        return Ok(());
+                    }
+                }
+            }
+            let diff = comparison?;
             out["head"] = json!(diff.head);
             out["target_head"] = json!(diff.target_head);
             out["ahead"] = json!(diff.ahead);

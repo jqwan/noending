@@ -34,8 +34,9 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
                 eprintln!("[task worktree] prepare: {e}");
                 false
             });
-            if last_cleanup
-                .is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(60))
+            if crate::workspace::worktree_git::take_recheck()
+                || last_cleanup
+                    .is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_secs(60))
             {
                 last_cleanup = Some(std::time::Instant::now());
                 changed |= task_development::tick(db, &app.state::<TerminalRegistry>())
@@ -46,6 +47,7 @@ pub(super) fn run(app: AppHandle, stop: &AtomicBool) {
             }
             if changed {
                 let _ = app.emit("tasks-changed", ());
+                let _ = app.emit("cli-data-changed", ());
                 crate::commands::notify_mailbox_changed(&app);
             }
         }

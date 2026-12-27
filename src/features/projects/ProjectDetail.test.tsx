@@ -185,15 +185,17 @@ describe("ProjectDetail", () => {
       { root_id: "wp-main", path: "/z/main/worktree", branch: "noending/active",
         base_commit: "abc", item_id: "i1", session_id: "s1", active: true, reason: null },
       { root_id: "wp-linked", path: "/a/linked/worktree", branch: "noending/old",
-        base_commit: "abc", item_id: "i2", session_id: null, active: false, reason: "分支尚未合并" },
+        base_commit: "abc", item_id: "i2", session_id: null, active: false,
+        cleanup_status: "modified", reason: "先提交或保留目录中的修改" },
     ]);
     render(<ProjectDetail projectId="p1" navigate={navigate} />);
 
     const paths = within(await screen.findByRole("region", { name: "工作目录" }));
     expect(await paths.findAllByText("临时工作树")).toHaveLength(2);
     expect(paths.getByText("执行中")).toBeTruthy();
-    expect(paths.getByText("待清理")).toBeTruthy();
-    expect(paths.getByText("分支尚未合并")).toBeTruthy();
+    expect(paths.getByText("未提交修改")).toBeTruthy();
+    expect(paths.getByText("先提交或保留目录中的修改")).toBeTruthy();
+    expect(paths.queryByText("待清理")).toBeNull();
     fireEvent.click(paths.getByRole("button", { name: "清理临时工作树" }));
     const dialog = within(screen.getByRole("dialog", { name: "清理临时工作树？" }));
     expect(dialog.getByText("/a/linked/worktree")).toBeTruthy();
@@ -702,12 +704,13 @@ it("shows task branches, opens the linked task and locates its files before conf
   vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
   vi.mocked(listItemWorktrees).mockResolvedValue([{
     root_id:"wp-linked", path:"/a/linked/worktree", project_id:"p1", branch:"api", target:"main",
-    item_id:"", task_ids:["t"], session_id:null, active:false, state:"pending_merge", ahead:3, dirty:true,
+    item_id:"", task_ids:["t"], session_id:null, active:false, state:"pending_merge",
+    cleanup_status:"pending_merge", ahead:3, dirty:true,
   }]);
   render(<ProjectDetail projectId="p1" navigate={navigate} />);
   const paths = within(await screen.findByRole("region", {name:"工作目录"}));
   await paths.findByText("任务工作树");
-  paths.getByText("待合并");
+  expect(paths.getAllByText("待合并")).toHaveLength(1);
   paths.getByTitle("api → main");
   paths.getByText("领先 3 · 有未提交修改");
   fireEvent.click(paths.getByRole("button", {name:"合并接口"}));
@@ -718,6 +721,7 @@ it("shows task branches, opens the linked task and locates its files before conf
   fireEvent.click(screen.getByRole("button", {name:"资料"}));
   fireEvent.click(paths.getByRole("button", {name:"清理任务工作树"}));
   const dialog = within(screen.getByRole("dialog", {name:"清理任务工作树？"}));
+  expect(dialog.getByText(/不会强制删除用户文件/)).toBeTruthy();
   expect(cleanupItemWorktree).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole("button", {name:"清理"}));
   await waitFor(() => expect(cleanupItemWorktree).toHaveBeenCalledWith("p1","wp-linked"));

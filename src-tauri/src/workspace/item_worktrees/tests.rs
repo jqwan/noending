@@ -41,9 +41,10 @@ fn assign(db: &Db) -> Value {
     task_space::write(db,Some("s"),"task_assign",&json!({"task_id":"t","assignments":[{"item_id":"i","session_id":"x","instruction":"开发","isolated":true}]}),&new_id()).unwrap()["assignments"][0].clone()
 }
 #[test]
-fn return_preserves_checkout_and_cleanup_waits_for_merge() {
+fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
     let (_dir, db, p) = setup();
     let terminals = TerminalRegistry::new(None);
+    git_at(&p, &["switch", "-c", "original"]);
     let first = assign(&db);
     assert_eq!(first["round"], 1, "{first}");
     let mut location = Value::Null;
@@ -108,16 +109,41 @@ fn return_preserves_checkout_and_cleanup_waits_for_merge() {
     assert!(tick(&db, &terminals).unwrap());
     let rows = list(&db, "p").unwrap();
     assert_eq!(rows.len(), 1);
-    assert!(rows[0]["reason"].is_string());
+    assert_eq!(rows[0]["cleanup_status"], "pending_merge");
     assert!(!tick(&db, &terminals).unwrap());
     let root = location["root_id"].as_str().unwrap();
+    let path = Path::new(location["path"].as_str().unwrap());
+    let branch = location["branch"].as_str().unwrap();
+    git_at(&p, &["branch", "integration", branch]);
+    assert!(!retry_retained(&db, &terminals).unwrap());
+    assert!(path.exists());
+    // A branch called main alone is not evidence of the default branch.
+    git_at(&p, &["branch", "-f", "main", "integration"]);
+    assert!(!retry_retained(&db, &terminals).unwrap());
+    assert!(path.exists());
+    git_at(&p, &["update-ref", "refs/remotes/origin/main", "main"]);
     git_at(
         &p,
-        &["merge", "--ff-only", location["branch"].as_str().unwrap()],
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
     );
     assert!(cleanup(&db, &terminals, "q", root).is_err());
-    cleanup(&db, &terminals, "p", root).unwrap();
-    assert!(!Path::new(location["path"].as_str().unwrap()).exists());
+    std::fs::write(path.join("scratch"), "keep").unwrap();
+    assert!(retry_retained(&db, &terminals).unwrap());
+    assert_eq!(list(&db, "p").unwrap()[0]["cleanup_status"], "residual");
+    assert_eq!(
+        std::fs::read_to_string(path.join("scratch")).unwrap(),
+        "keep"
+    );
+    std::fs::remove_file(path.join("scratch")).unwrap();
+    assert!(retry_retained(&db, &terminals).unwrap());
+    assert!(!path.exists());
+    assert_eq!(git::inspect(&p).unwrap().1, "original");
+    assert!(git::branch_tip(&p, branch).is_err());
+    git_at(&p, &["switch", "main"]);
     assert!(list(&db, "p").unwrap().is_empty());
     assert!(p.join("result").exists());
 }

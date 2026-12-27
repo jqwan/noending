@@ -5,7 +5,7 @@ import CompactPath from "../../components/CompactPath";
 import { DetailList, DetailListRow } from "../../components/DetailSection";
 import Icon from "../../components/Icon";
 import type { TaskDevelopment, WorkstreamCardData } from "../../types";
-import { BranchName, branchChanges, branchSummary, developmentLabels } from "./development";
+import { BranchName, branchChanges, branchSummary, developmentStatus } from "./development";
 
 type Navigate = (route: Route) => void;
 
@@ -20,6 +20,7 @@ function BranchRow({ task, branch, navigate }: {
   const project = task.projects.find(p => p.id === branch.project_id);
   const local = project && !project.workspace && !project.id.startsWith("peer:");
   const row = checked ?? branch;
+  const status = developmentStatus(row);
   const root = local && row.root_id;
   const check = async () => {
     if (busy || !local) return;
@@ -39,7 +40,7 @@ function BranchRow({ task, branch, navigate }: {
     }
   };
   return <DetailListRow icon={<Icon name="git" />}
-    title={<BranchName branch={row.branch} target={row.target} />}
+    title={<BranchName branch={row.branch} target={row.merged_into ?? row.target} />}
     titleHint={local && row.path ? row.path : branchSummary(row)}
     description={<>
       {[project && task.projects.length > 1 && project.name, branchChanges(row)].filter(Boolean).join(" · ")}
@@ -50,7 +51,7 @@ function BranchRow({ task, branch, navigate }: {
     onOpen={root ? () => navigate({ view: "project", projectId: project.id, initialTitle: project.name,
       fileRootId: root, ...(project.is_agent && { fromAgents: true }) }) : undefined}
     openLabel={root ? `在文件面板查看 ${row.branch}` : undefined}
-    meta={<span role="status" className="task-state" data-state={developmentLabels[row.state]}>{developmentLabels[row.state]}</span>}
+    meta={<span role="status" className="task-state" data-state={status}>{status}</span>}
     actions={local && row.state !== "merged" && row.state !== "pending" && <button type="button" className="btn small ghost" disabled={busy} onClick={check}
       title={`检查 ${branch.branch} 合入 ${branch.target} 时的冲突`}>{busy ? "检查中…" : "检查冲突"}</button>}
   />;

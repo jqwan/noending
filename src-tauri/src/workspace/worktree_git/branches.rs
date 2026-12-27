@@ -285,5 +285,6 @@ pub(crate) fn merge(
     if git.tip(&repo, target)? != result {
         return Err(other("合并后目标分支已变化，请核实提交"));
     }
+    super::request_recheck();
     Ok(result)
 }
