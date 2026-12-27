@@ -1,4 +1,4 @@
-//! Coalesce dispatch exceptions into ordinary inbox arrivals for the current lead.
+//! Coalesce current dispatch issues and unattended reviews for the verified lead.
 //! Never submit terminal input or turn a reminder into another work order.
 use crate::{
     error::Result,
@@ -123,6 +123,36 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
             });
         }
     }
+    // An unread submission already has an inbox reminder. If the lead read
+    // it but never reviewed it, send at most one nudge on this exact round.
+    let mut reviews = c.prepare_cached(
+        "SELECT d.sender_session_id,d.task_id,d.id,w.title,i.title,d.notified
+         FROM dispatch_review_candidate candidate
+         JOIN dispatches d ON d.id=candidate.id
+         JOIN mailbox_messages m ON m.id=candidate.reply_id
+         JOIN workstreams w ON w.id=d.task_id JOIN task_items i ON i.id=d.item_id
+         WHERE m.feedback='review' AND m.read_at IS NOT NULL
+           AND julianday(m.read_at)<=julianday('now','-30 minutes')
+           AND w.change_seq>w.reviewed_through
+           AND NOT EXISTS(SELECT 1 FROM json_each(d.notified) WHERE value='review')
+         ORDER BY d.sender_session_id,d.task_id,d.id",
+    )?;
+    let mut due = reviews.query([])?;
+    while let Some(row) = due.next()? {
+        let lead: String = row.get(0)?;
+        let task: String = row.get(1)?;
+        if !can_manage_task_conn(c, &lead, &task)? {
+            continue;
+        }
+        by_lead.entry(lead).or_default().push(Alert {
+            task,
+            dispatch: row.get(2)?,
+            title: super::subject(&row.get::<_, String>(3)?, &row.get::<_, String>(4)?),
+            notified: serde_json::from_str(&row.get::<_, String>(5)?)?,
+            pending: vec!["review".into()],
+            summary: "已送验，待验收".into(),
+        });
+    }
     Ok(by_lead)
 }
 
@@ -131,7 +161,15 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
         let mut sent = false;
         for (lead, alerts) in collect(c)? {
             let mut lines = Vec::new();
-            let mut fields = LetterFields::titled("派工异常");
+            let review = alerts
+                .iter()
+                .any(|a| a.pending.iter().any(|key| key == "review"));
+            let mut fields = LetterFields::titled(if review {
+                "任务跟进"
+            } else {
+                "派工异常"
+            });
+            fields.task_notice = review;
             let mut digest = Sha256::new();
             for alert in &alerts {
                 for key in &alert.pending {
@@ -170,6 +208,57 @@ mod tests {
     fn order(db: &Db, args: &Value) -> String {
         let result = db.tx(|c| change(c, "s", "dispatch_create", args)).unwrap();
         result["dispatch_id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn read_submissions_get_one_batched_followup_without_unread_or_stale_work() {
+        use crate::mailbox::{receive::batch, Feedback};
+        use crate::workspace::{dispatch, task_space};
+        use serde_json::json;
+        let (_dir, db, mut args) = fixture();
+        let mut ids = Vec::new();
+        for item in ["i", "j"] {
+            args["item_id"] = item.into();
+            let id = order(&db, &args);
+            let d = dispatch::next(&db).unwrap().unwrap();
+            dispatch::claim(&db, &d, false).unwrap();
+            dispatch::finish(&db, &id, "delivered", "native").unwrap();
+            batch(&db, "x", item).unwrap();
+            db.reply_feedback("x", &d.message_id, "private proof", Some(Feedback::Review))
+                .unwrap();
+            ids.push(id);
+        }
+        db.write().execute("UPDATE mailbox_messages SET created_at=datetime('now','-2 hours') WHERE feedback='review'",[]).unwrap();
+        assert!(!sweep(&db).unwrap());
+        let received = batch(&db, "s", "opened").unwrap();
+        assert_eq!(received["items"].as_array().unwrap().len(), 2);
+        assert!(!sweep(&db).unwrap());
+        db.write().execute("UPDATE mailbox_messages SET read_at=datetime('now','-31 minutes') WHERE feedback='review'",[]).unwrap();
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=change_seq", [])
+            .unwrap();
+        assert!(!sweep(&db).unwrap());
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=0", [])
+            .unwrap();
+        assert!(sweep(&db).unwrap());
+        assert!(!sweep(&db).unwrap());
+        let notices = batch(&db, "s", "followup").unwrap();
+        assert_eq!(notices["items"].as_array().unwrap().len(), 1);
+        let notice = &notices["items"][0];
+        assert_eq!(notice["type"], "task_notice");
+        assert_eq!(notice["dispatch_refs"].as_array().unwrap().len(), 2);
+        assert!(!notice.to_string().contains("private proof"));
+        assert!(notices["hint"].as_str().unwrap().contains("task_context"));
+        for id in ids {
+            let recovered =
+                task_space::read(&db, Some("s"), "task_context", &json!({"dispatch_id":id}))
+                    .unwrap();
+            assert_eq!(recovered["letter"]["body"], "private proof");
+            task_space::write(&db,Some("s"),"task_review",&json!({"task_id":"t","item_id":recovered["item_id"],"reply_id":recovered["letter"]["id"],"approved":true}),&crate::storage::new_id()).unwrap();
+        }
+        assert!(!sweep(&db).unwrap());
+        assert!(dispatch::next(&db).unwrap().is_none());
     }
 
     #[test]

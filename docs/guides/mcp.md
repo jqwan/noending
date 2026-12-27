@@ -21,7 +21,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 | `supplement`、`answer` | 根据 `supplement_to` 并入原轮，答复另含 `answer_to` |
 | `help` | 负责人用 `task_append {reply_to,instruction}` 答复，`reply_to` 填本信 id |
 | `submission` | 负责人核对本轮成果，用 `task_review` 验收或打回 |
-| `task_notice` | 按 `refs` 查看任务开发目录及异常原因 |
+| `task_notice` | 按 `refs` 查看关联任务。有 `dispatch_refs` 时核对当前轮次，已读送验用 `task_context` 回看 |
 | `handoff`、`dispatch_alert` | 按 `task_id` 或 `dispatch_refs` 核对任务与轮次 |
 | `notice`、`upgrade` | 查系统通知或核对 `upgrade.status` 与实际运行构建 |
 
