@@ -970,3 +970,42 @@ it("点击聊天中项目位置才在当前项目文件栏解析，忽略 URL、
   fireEvent.click(screen.getByRole("button", { name: "源文件" }));
   await waitFor(() => expect(api.locateProjectFile).toHaveBeenLastCalledWith("demo", "src/hello world.ts", "/work"));
 });
+
+it("切回聊天只恢复正在阅读的中间回复，原文变化后不按旧序号误定位", async () => {
+  const summary = (start: number) => ({ boundary_ordinal: start, boundary_ts: null, count: 2 });
+  const messages = [
+    message(1, "user", "第一问"), message(4, "assistant", "第一答", { turn: summary(1) }),
+    message(5, "user", "第二问"), message(8, "assistant", "第二答", { turn: summary(5) }),
+    message(9, "user", "第三问"), message(10, "assistant", "第三答"),
+  ];
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages, total: 10, tail_ordinal: 10 }));
+  vi.mocked(api.getSessionTurnIntermediates).mockImplementation(async (_, start) => ({
+    messages: [1, 2].map(n => message(start + n, "assistant", "过程 " + (start + n),
+      { sequence: 100 + start + n, turn_final: false })), truncated: false,
+  }));
+  const container = await renderConversation();
+  for (const toggle of screen.getAllByRole("button", { name: "2 条中间回复" })) {
+    await act(async () => { fireEvent.click(toggle); });
+  }
+  const scroller = fakeRows(container);
+  scroller.scrollTop = 619;
+  fireEvent.scroll(scroller);
+  cleanup();
+  const position = viewState.get("conversation.me.position");
+  expect(position).toMatchObject({ id: "m7", ordinal: 7, turnEnd: 8, offset: -19 });
+  expect(JSON.stringify(position)).not.toContain("过程");
+  vi.mocked(api.getSessionTurnIntermediates).mockClear();
+  await renderConversation();
+  expect(screen.getByText("过程 7")).toBeTruthy();
+  expect(screen.queryByText("过程 2")).toBeNull();
+  expect(api.getSessionTurnIntermediates).toHaveBeenCalledTimes(1);
+  expect(api.getSessionTurnIntermediates).toHaveBeenCalledWith("me", 5, 8);
+  cleanup();
+  viewState.set("conversation.me.position", position);
+  vi.mocked(api.getSessionTurnIntermediates).mockResolvedValueOnce({
+    messages: [message(7, "assistant", "替代内容", { id: "another" })], truncated: false,
+  });
+  await renderConversation();
+  expect(screen.queryByText("替代内容")).toBeNull();
+  expect(screen.getByText("第三答")).toBeTruthy();
+});

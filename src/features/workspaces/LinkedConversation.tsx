@@ -30,6 +30,7 @@ export default function LinkedConversation({
 }: Props & { anchor?: Anchor }) {
   const [saved] = useState(() => memory.readings.get(id));
   const [page, setPage] = useState(saved?.page);
+  const [openTurn, setOpenTurn] = useState(saved?.openTurn);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
   const [working, setWorking] = useState(false);
@@ -69,7 +70,7 @@ export default function LinkedConversation({
     const cache = memory.readings;
     cache.delete(id);
     while (cache.size >= 6) cache.delete(cache.keys().next().value!);
-    cache.set(id, { page });
+    cache.set(id, { page, openTurn });
     const adjustment = move.current;
     move.current = undefined;
     if (adjustment?.kind === "position") {
@@ -81,7 +82,7 @@ export default function LinkedConversation({
       target?.focus({ preventScroll: true });
     }
     record();
-  }, [page]);
+  }, [page, openTurn]);
   useLayoutEffect(() => {
     if (chat && echoes?.length) followReveal();
   }, [chat, echoes]);
@@ -135,6 +136,7 @@ export default function LinkedConversation({
       }
       if (rewritten || next.messages.length) onHistory?.(next.messages, rewritten);
       if (reset || rewritten) {
+        setOpenTurn(undefined);
         move.current = found ? { kind: "anchor", seq: found.ordinal } : { kind: "position" };
       } else {
         if (!next.messages.length && older == null && next.tail_ordinal === page.tail_ordinal) return;
@@ -154,7 +156,6 @@ export default function LinkedConversation({
     .map(m => ({ ordinal: m.ordinal, preview: m.content.slice(0, 100) })) ?? [], [page]);
   const ordinals = useMemo(() => new Map(page?.messages.map(m => [m.ordinal, m.ordinal])), [page]);
   const newer = !!page && (page.messages[page.messages.length - 1]?.ordinal ?? 0) < page.tail_ordinal;
-  const [openTurn, setOpenTurn] = useState<string>();
   // Remote pages already include intermediate prose. Only fold a contiguous
   // run with a following user message or a confirmed end of the active turn.
   const groups = useMemo(() => {

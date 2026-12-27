@@ -116,6 +116,7 @@ interface ReadingPosition {
   generation: number;
   id: string;
   ordinal: number;
+  turnEnd?: number;
   offset: number;
   tail: number;
   fresh: boolean;
@@ -195,7 +196,7 @@ export default function SessionConversationView({
   /** 每次读到最新一页就自增：滚到底的时机挂在它上面，而不是每次 messages 变化。 */
   const [tailToken, setTailToken] = useState(0);
   /** 跳转落地后要滚到哪一条（投影序号）。 */
-  const [pendingJump, setPendingJump] = useState<{ ordinal: number; offset?: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<{ target: SessionWindowMessage; offset?: number } | null>(null);
   /** 正在为它翻页的那条用户消息：导航条上那根刻度脉冲。 */
   const [busyMark, setBusyMark] = useState<number | null>(null);
 
@@ -350,8 +351,8 @@ export default function SessionConversationView({
   // Preserve a place, not a transcript. An explicit search destination always
   // wins. Never restore an ordinal alone after a transcript has been rewritten.
   const readingKey = `conversation.${sessionId}.position`;
-  const reading = useRef({ messages, tailOrdinal, newMessages });
-  useLayoutEffect(() => { reading.current = { messages, tailOrdinal, newMessages }; });
+  const reading = useRef({ visible, expansions, tailOrdinal, newMessages });
+  useLayoutEffect(() => { reading.current = { visible, expansions, tailOrdinal, newMessages }; });
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node || messageAnchor || !loaded) return;
@@ -360,10 +361,19 @@ export default function SessionConversationView({
       viewState.delete(readingKey);
       if (followRef.current || generationRef.current === null || removedTargets.sessions.has(sessionId)) return;
       const anchor = captureAnchor(node);
+      if (!anchor) return;
       const previous = reading.current;
-      const row = previous.messages.find(m => m.sequence === anchor?.sequence);
-      if (anchor && row) viewState.set(readingKey, {
-        generation: generationRef.current, id: row.id, ordinal: row.ordinal,
+      let row = previous.visible.find(m => m.sequence === anchor.sequence);
+      let turnEnd: number | undefined;
+      if (!row) {
+        for (const [end, block] of previous.expansions) {
+          if (block.status !== "loaded") continue;
+          row = block.messages.find(m => m.sequence === anchor.sequence);
+          if (row) { turnEnd = end; break; }
+        }
+      }
+      if (row) viewState.set(readingKey, {
+        generation: generationRef.current, id: row.id, ordinal: row.ordinal, turnEnd,
         offset: anchor.top, tail: previous.tailOrdinal, fresh: previous.newMessages,
       } satisfies ReadingPosition);
     };
@@ -383,17 +393,34 @@ export default function SessionConversationView({
     setMissingAnchor(false);
     const readTail = () => api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE });
     const saved = !messageAnchor && !reloadSeq ? viewState.get(readingKey) as ReadingPosition | undefined : undefined;
-    const readWindow = async () => {
+    const readWindow = async (): Promise<{
+      page: SessionMessageWindow;
+      target?: SessionWindowMessage;
+      expansion?: [number, TurnExpansion];
+    }> => {
       if (messageAnchor) {
         const page = await api.getSessionMessageContext(sessionId, messageAnchor.id);
         const target = page?.messages.find(m => m.id === messageAnchor.id);
         if (page && target) return { page, target };
       } else if (saved) {
         const page = await api.getSessionMessages(sessionId, {
-          beforeOrdinal: saved.ordinal + JUMP_LEAD + 1, limit: JUMP_PAGE,
+          beforeOrdinal: (saved.turnEnd ?? saved.ordinal) + JUMP_LEAD + 1, limit: JUMP_PAGE,
         });
-        const target = page.messages.find(m => m.id === saved.id && m.ordinal === saved.ordinal);
-        if (page.generation === saved.generation && target) return { page, target };
+        if (live && page.generation === saved.generation) {
+          const matches = (m: SessionWindowMessage) => m.id === saved.id && m.ordinal === saved.ordinal;
+          const target = page.messages.find(matches);
+          if (target) return { page, target };
+          // Intermediate rows are absent from the main window. Reopen only
+          // the containing turn, even if its final reply changed while away.
+          const end = page.messages.find(m => m.turn && m.turn.boundary_ordinal < saved.ordinal && saved.ordinal < m.ordinal);
+          if (end?.turn) {
+            try {
+              const block = await api.getSessionTurnIntermediates(sessionId, end.turn.boundary_ordinal, end.ordinal);
+              const inner = block.messages.find(matches);
+              if (inner) return { page, target: inner, expansion: [end.ordinal, { status: "loaded", ...block }] };
+            } catch (error) { console.error(error); }
+          }
+        }
       }
       return { page: await readTail(), target: undefined };
     };
@@ -402,7 +429,7 @@ export default function SessionConversationView({
       readWindow(),
       readMarks(),
     ])
-      .then(([detail, { page, target }, markList]) => {
+      .then(([detail, { page, target, expansion }, markList]) => {
         if (!live || removedTargets.sessions.has(sessionId)) return;
         if (request >= appliedDetailRequest.current) {
           appliedDetailRequest.current = request;
@@ -414,7 +441,8 @@ export default function SessionConversationView({
         if (target) {
           anchorRef.current = null;
           applyPage(page);
-          setPendingJump({ ordinal: target.ordinal, offset: saved?.offset });
+          if (expansion) setExpansions(new Map([expansion]));
+          setPendingJump({ target, offset: saved?.offset });
           if (saved && (saved.fresh || page.tail_ordinal > saved.tail)) setNewMessages(true);
         } else {
           setMissingAnchor(Boolean(messageAnchor));
@@ -483,10 +511,10 @@ export default function SessionConversationView({
    */
   useLayoutEffect(() => {
     if (pendingJump === null) return;
-    const target = messages.find((m) => m.ordinal === pendingJump.ordinal);
+    const { target } = pendingJump;
     setPendingJump(null);
     const node = scrollRef.current;
-    if (!target || node === null) return;
+    if (node === null) return;
     const row = node.querySelector<HTMLElement>(`[data-seq="${target.sequence}"]`);
     if (!row) return;
     const matched = target.id === messageAnchor?.id;
@@ -611,7 +639,8 @@ export default function SessionConversationView({
       // 整窗替换：新首页完全可能是更早的序号，这里不留下会让锚点误判的旧锚。
       anchorRef.current = null;
       applyPage(page);
-      setPendingJump({ ordinal });
+      const target = page.messages.find(m => m.ordinal === ordinal);
+      if (target) setPendingJump({ target });
     } catch (error) {
       console.error(error);
       showToast(String(error));

@@ -468,6 +468,11 @@ it("shows overlapping remote updates once and folds them together only after com
   expectOnce("最终结果");
   fireEvent.click(toggle);
   replies.forEach(expectOnce);
+  fireEvent.click(button("会话详情"));
+  fireEvent.click(button("聊天"));
+  const restored = within(await screen.findByLabelText("会话聊天"));
+  await restored.findByRole("button", { name: "3 条中间回复", expanded: true });
+  for (const reply of replies) expect(restored.getAllByText(reply, { selector: ".body" })).toHaveLength(1);
 });
 
 it("sends user mail to the selected linked workspace without terminal input", async () => {
