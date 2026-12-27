@@ -1620,6 +1620,7 @@ mod tests {
         );
         let send = || {
             Command::MailboxSend(mailbox::Send {
+                refs: vec![],
                 reply_required: true,
                 to: other.clone(),
                 message: "desktop delivery".into(),

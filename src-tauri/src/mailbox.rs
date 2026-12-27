@@ -65,6 +65,8 @@ pub struct Reply {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<crate::storage::mailbox::MailRef>,
     pub to: String,
     pub message: String,
     #[serde(default = "require_reply")]
@@ -188,6 +190,12 @@ pub(crate) fn send_as(
 ) -> CliResult<serde_json::Value> {
     let payload = serde_json::to_vec(&Command::MailboxSend(p.clone()))?;
     if p.to.starts_with("peer:") {
+        if !p.refs.is_empty() {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "跨端普通信不能携带本地引用",
+            ));
+        }
         let event = request_id
             .map(|id| receipts::mail_event(sender, id))
             .transpose()?;
@@ -211,11 +219,12 @@ pub(crate) fn send_as(
     }
     let send = |event: Option<&str>| {
         local_sent(
-            db.mailbox_local(
+            db.mailbox_local_with_refs(
                 sender,
                 LocalTarget::Session(&p.to, p.reply_required),
                 &p.message,
                 event,
+                &p.refs,
             ),
             on_sent,
         )
@@ -441,6 +450,7 @@ mod wait_tests {
         let home = NoEndingHome::new(t.0.canonicalize().unwrap().to_str().unwrap(), None).unwrap();
         t.db().write().execute_batch("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES('b','codex','nb','jsonl','/b')").unwrap();
         let send = Send {
+            refs: vec![],
             reply_required: true,
             to: "b".into(),
             message: "body".into(),
