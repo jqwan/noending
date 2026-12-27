@@ -29,7 +29,7 @@ const remote = { ...message, id:"b0ab0acb-1a63-48c5-9ef2-fc54080f3248", sender_s
 function mount(n = notification) { return render(<TerminalMailbox navigate={navigate} terminalId="t" sessionId={n.session_id} notification={n} error="" refresh={vi.fn().mockResolvedValue(undefined)} />); }
 beforeEach(() => {
   clearReadResources();
-  vi.resetAllMocks(); handlers.clear(); viewState.clear();
+  vi.resetAllMocks(); handlers.clear(); viewState.clear(); localStorage.clear();
   vi.mocked(copyToClipboard).mockResolvedValue(true);
   vi.mocked(listen).mockImplementation(async (name,callback) => {
     const fn=callback as unknown as () => void; const set=handlers.get(name) ?? new Set<() => void>();set.add(fn);handlers.set(name,set);return () => {set.delete(fn);};
@@ -426,4 +426,19 @@ it("shows user letters without a session identity or sender navigation", async (
   expect(screen.queryByRole("button", { name: /打开发件会话|复制发件会话/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /查看来信/ }));
   expect(within(screen.getByRole("dialog")).queryByText(/发件会话 ID/)).toBeNull();
+});
+
+it("托管终端仍在光标处插入图片路径，聊天的附件与指令控件不进入终端", async () => {
+  vi.mocked(api.terminalCacheImage).mockResolvedValue("/cache/terminal.png");
+  mountComposer();
+  const input = screen.getByRole("textbox", { name: "发送消息" }) as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "请看这张图片。" } });
+  input.setSelectionRange(2, 6);
+  fireEvent.paste(input, { clipboardData: { files: [new File(["x"], "图片.png", { type: "image/png" })] } });
+  await waitFor(() => expect(input.value).toBe("请看/cache/terminal.png。"));
+  expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "展开输入框" })).toBeNull();
+  fireEvent.change(input, { target: { value: "/" } });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
 });

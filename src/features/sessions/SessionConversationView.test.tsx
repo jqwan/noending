@@ -841,7 +841,7 @@ it("reconciles identical queued messages once per new native record, even with o
   expect(reconcileEchoes(pending, [...page, message(7, "user", first.text)])).toEqual([]);
 });
 
-it("引用、重新编辑和插入文件路径仅追加到当前草稿，超限不覆盖原文", async () => {
+it("引用和附件独立展示，重新编辑追加到现有草稿，超限不覆盖原文", async () => {
   vi.mocked(api.getSessionMessages).mockResolvedValue(page({
     messages: [message(1, "user", "先复核"), message(2, "assistant", "第一行\n第二行")], total: 2, tail_ordinal: 2,
   }));
@@ -849,14 +849,21 @@ it("引用、重新编辑和插入文件路径仅追加到当前草稿，超限�
   const input = await screen.findByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "手头草稿" } });
   fireEvent.click(screen.getByRole("button", { name: "引用到输入框" }));
-  expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n");
+  expect(input).toHaveProperty("value", "手头草稿");
+  expect(screen.getByRole("button", { name: "查看引用 1" }).textContent).toContain("第一行\n第二行");
   expect(document.activeElement).toBe(input);
   fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
-  expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n先复核");
+  expect(input).toHaveProperty("value", "手头草稿\n\n先复核");
   const files = ["/tmp/示例.ts", "C:\\My Project\\test.txt"];
   vi.mocked(open).mockResolvedValueOnce(files);
-  fireEvent.click(screen.getByRole("button", { name: "插入文件路径" }));
-  await waitFor(() => expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n先复核\n\n" + files.join("\n")));
+  fireEvent.click(screen.getByRole("button", { name: "添加附件" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "添加文件" }));
+  for (const [index, name] of ["示例.ts", "test.txt"].entries()) {
+    expect((await screen.findByRole("button", { name: "查看路径 " + name })).title).toBe(files[index]);
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 " + name }));
+  }
+  expect(input).toHaveProperty("value", "手头草稿\n\n先复核");
+  fireEvent.click(screen.getByRole("button", { name: "移除引用 1" }));
   const full = "字".repeat(5461);
   fireEvent.change(input, { target: { value: full } });
   fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
@@ -882,7 +889,8 @@ it("从正文选段引用时只插入已选部分，跨消息选择不提供引�
   selection.addRange(range);
   fireEvent.mouseUp(body);
   fireEvent.click(screen.getByRole("button", { name: "引用所选文字" }));
-  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("value", "> 回答\n\n");
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("value", "");
+  expect(screen.getByRole("button", { name: "查看引用 1" }).textContent).toBe("回答");
   range.setStart(screen.getByText("问题").firstChild!, 0);
   selection.removeAllRanges();
   selection.addRange(range);

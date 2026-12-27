@@ -1,12 +1,15 @@
 import MailboxWriteButton from "./MailboxCompose";
 import { DetailPanelBadge } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
-import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
 import MessageBar from "./MessageBar";
+import { cacheImages } from "./ChatAttachments";
+import type { CommandScope } from "./ChatCommands";
+import { emptyMessage, fitsMessage, useMessageDraft } from "./messageDraft";
 import Icon from "../../components/Icon";
-import { useViewState, viewState } from "../../hooks/useViewState";
+import { useViewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, useMailboxMessages } from "./MailboxMessages";
 import { WorkspaceMailProvider } from "./WorkspaceMail";
 import { noEndingSender } from "./mailboxOrigin";
@@ -83,39 +86,10 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
   </WorkspaceMailProvider>;
 }
 
-// A send can outlive either subpage. Keep its lock and result with the
-// in-memory session draft, so switching pages cannot submit it twice.
-type Draft = { text: string; busy: boolean; error: string };
-const emptyDraft: Draft = { text: "", busy: false, error: "" };
-const draftListeners = new Set<() => void>();
-function subscribeDraft(listener: () => void) {
-  draftListeners.add(listener);
-  return () => { draftListeners.delete(listener); };
-}
-function useMessageDraft(id: string, refresh: TerminalProps["refresh"]) {
-  const key = `mailbox.${id}.draft`;
-  const read = () => (viewState.get(key) as Draft | undefined) ?? emptyDraft;
-  const state = useSyncExternalStore(subscribeDraft, read);
-  const update = (patch: Partial<Draft>) => {
-    viewState.set(key, { ...read(), ...patch });
-    draftListeners.forEach(notify => notify());
-  };
-  const run = async (action: () => Promise<void>) => {
-    if (read().busy) return;
-    update({ busy: true, error: "" });
-    try { await action(); }
-    catch (e) { update({ error: String(e) }); }
-    finally {
-      update({ busy: false });
-      void refresh();
-    }
-  };
-  return { ...state, run, setDraft: (text: string) => update({ text, error: "" }) };
-}
-
-export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, context, sendStopped, cacheImage, stoppedReady = true, onSubmitted }: TerminalProps & {
+export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, context, commands, sendStopped, cacheImage, stoppedReady = true, onSubmitted }: TerminalProps & {
   live: boolean;
   history?: boolean;
+  commands?: CommandScope;
   context?: ReactNode;
   sendStopped?: (body: string) => Promise<void>;
   cacheImage?: (image: { mime: string; data_base64: string }) => Promise<string>;
@@ -124,7 +98,7 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
   inputRef?: RefObject<HTMLTextAreaElement>;
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
-  const { busy, error, run, text: draft, setDraft } = useMessageDraft(session ?? terminalId, refresh);
+  const { busy, error, run, draft, change } = useMessageDraft(session, terminalId);
   const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
   // Keep the draft and delivery mode mounted while manual input owns the terminal.
   if (!history && (!live || !notification?.managed)) return null;
@@ -133,38 +107,32 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
   const canSend = canEdit && (live
     ? !!notification?.managed && !notification.writing && !notification.waiting && notification.draft_revision == null
     : !!history && !!sendStopped && stoppedReady);
-  const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
-    if (!files.length) return;
-    event.preventDefault();
+  const addImages = (files: File[], start: number, end: number) => {
     if (!canEdit) return;
-    const input = event.currentTarget, start = input.selectionStart, end = input.selectionEnd;
     void run(async () => {
-      const paths: string[] = [];
-      for (const file of files) {
-        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) throw new Error("仅支持不超过 20 MiB 的 PNG、JPEG 和 WebP 图片");
-        const data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error("读取图片失败")); reader.readAsDataURL(file);
-        });
-        paths.push(await (cacheImage ?? ((image) => api.terminalCacheImage(terminalId, image)))({ mime: file.type, data_base64: data }));
-      }
-      setDraft(`${draft.slice(0, start)}${paths.join("\n")}${draft.slice(end)}`);
+      const images = await cacheImages(files, cacheImage ?? (image => api.terminalCacheImage(terminalId, image)));
+      // The compact managed-terminal bar retains insertion at the caret.
+      const next = history ? { ...draft, attachments: [...draft.attachments, ...images] } : {
+        ...draft, text: draft.text.slice(0, start) + images.map(item => item.path).join("\n") + draft.text.slice(end),
+      };
+      return fitsMessage(next) ? next : draft;
     });
   };
-  return <MessageBar label="发送消息" text={draft} change={setDraft} delivery={delivery} setDelivery={setDelivery}
-    allowFilePaths={history} context={context} hideMode={!live} busy={busy} disabled={!canEdit && !busy} disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
-    onPaste={live || cacheImage ? pasteImage : undefined} error={error || (history && live && notification && !notification.managed ? "终端处于手动接管，请先开启自动托管。"
+  return <MessageBar key={session ?? terminalId} label="发送消息" value={draft} change={change} delivery={delivery} setDelivery={setDelivery}
+    allowFilePaths={history} commands={commands} context={context} hideMode={!live} busy={busy} disabled={!canEdit && !busy}
+    disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
+    addImages={live || cacheImage ? addImages : undefined} error={error || (history && live && notification && !notification.managed ? "终端处于手动接管，请先开启自动托管。"
       : history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
       : history && notification?.waiting && !context ? "请先在原终端处理确认请求。" : "")}
-    send={() => {
+    send={submitted => {
       if (!canSend) return;
-      const submitted = draft;
       void run(async () => {
         if (live && notification) await api.terminalSendMessage(terminalId, notification.identity_revision, submitted, delivery);
         else if (sendStopped) await sendStopped(submitted);
-        else return;
-        setDraft("");
-        onSubmitted?.(submitted);
-      });
+        else throw new Error("会话暂不可用");
+        return emptyMessage;
+      }).then(sent => {
+        if (sent) onSubmitted?.(submitted);
+      }).finally(() => void refresh());
     }} />;
 }

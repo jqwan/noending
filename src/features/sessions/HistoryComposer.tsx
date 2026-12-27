@@ -12,15 +12,15 @@ import { useSessionTerminals } from "./useSessionTerminals";
 import { useTerminalResumeStates } from "./useTerminalResumeStates";
 
 function LiveComposer({ id, session, onSubmitted, activity }: {
-  id: string; session: string; onSubmitted?: (text: string) => void; activity?: ComponentProps<typeof ChatActivity>;
+  id: string; session: Session; onSubmitted?: (text: string) => void; activity?: ComponentProps<typeof ChatActivity>;
 }) {
   const { notification, refresh, error } = useMailbox(id);
-  const bound = notification?.terminal_id === id && notification.session_id === session;
+  const bound = notification?.terminal_id === id && notification.session_id === session.id;
   return <>
     {error && <p className="small warning" role="alert">{error}
       <button className="btn small" onClick={() => void refresh()}>重试</button>
     </p>}
-    <TerminalMessageComposer history live terminalId={id} sessionId={session}
+    <TerminalMessageComposer history live terminalId={id} sessionId={session.id} commands={session}
       context={activity && <ChatActivity {...activity} waiting={bound && notification.waiting} />}
       notification={bound && !error ? notification : null} refresh={refresh} onSubmitted={onSubmitted} />
   </>;
@@ -48,7 +48,7 @@ export default function HistoryComposer({ session, onSubmitted, choice, onChoose
   const [starting, setStarting] = useState(false);
   const selected = terminalForContinue(id, terminals.filter(t => t.session_id === id));
   if (session.archived_at) return null;
-  if (selected?.live) return <LiveComposer activity={activity} key={selected.terminal_id} id={selected.terminal_id} session={id} onSubmitted={onSubmitted} />;
+  if (selected?.live) return <LiveComposer activity={activity} key={selected.terminal_id} id={selected.terminal_id} session={session} onSubmitted={onSubmitted} />;
   if (!state?.available) return null;
   const sendStopped = async (body: string) => {
     setStarting(true);
@@ -64,7 +64,7 @@ export default function HistoryComposer({ session, onSubmitted, choice, onChoose
       {starting ? "正在接续并发送…" : choice ? "仅本次续接" : "发送时自动接续原会话"}
     </span>
   </div>;
-  return <TerminalMessageComposer context={model} history live={false} terminalId="" sessionId={id}
+  return <TerminalMessageComposer context={model} history live={false} terminalId="" sessionId={id} commands={session}
     notification={null} refresh={async () => {}} sendStopped={sendStopped}
     cacheImage={image => api.chatCacheImage(id, image)}
     stoppedReady={!loading} onSubmitted={onSubmitted} />;

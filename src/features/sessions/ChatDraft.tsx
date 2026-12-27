@@ -2,9 +2,6 @@ import { createContext, createRef, useContext, useEffect, useMemo, useState, typ
 import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
 
-export const MESSAGE_LIMIT = 16 * 1024;
-export const messageBytes = (text: string) => new TextEncoder().encode(text).length;
-
 type Writer = {
   insert: (text: string, quote: boolean) => void;
 };
@@ -21,17 +18,6 @@ export function ChatDraftProvider({ enabled, children }: { enabled: boolean; chi
 
 export function useChatDraft() {
   return useContext(DraftContext);
-}
-
-export function appendDraft(draft: string, text: string, quote: boolean) {
-  const block = quote ? text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ") + "\n\n" : text;
-  const separator = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
-  const next = draft + separator + block;
-  if (messageBytes(next) > MESSAGE_LIMIT) {
-    showToast("内容超过 16 KiB，请缩短草稿或选择较短的片段");
-    return null;
-  }
-  return next;
 }
 
 export function insertMessage({ editor: writer }: DraftHandle, text: string, quote: boolean) {

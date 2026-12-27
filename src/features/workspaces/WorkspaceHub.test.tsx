@@ -238,16 +238,19 @@ it("reconnects in place without sending drafts, then clears them if the grant ch
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "未发送" } });
+  fireEvent.click(button("引用到输入框"));
   act(() => window.dispatchEvent(new Event("offline")));
   await screen.findByText("暂时无法连接电脑");
-  expect(screen.getByText("历史 " + alpha)).toBeTruthy();
+  expect(within(screen.getByLabelText("会话聊天")).getByText("历史 " + alpha)).toBeTruthy();
   expect(button("发送")).toHaveProperty("disabled", true);
   act(() => window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(screen.queryByText("暂时无法连接电脑")).toBeNull());
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "未发送");
+  expect(button("查看引用 1").textContent).toBe("历史 " + alpha);
   a.status.device_id = "device2";
   act(() => window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(screen.getByLabelText("消息内容")).toHaveProperty("value", ""));
+  expect(screen.queryByRole("button", { name: "查看引用 1" })).toBeNull();
   expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
 });
 
@@ -306,22 +309,28 @@ it("uses desktop conversation controls without submitting IME confirmation, repe
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
   expect(screen.getByRole("group", { name: "会话子页" })).toBeTruthy();
   const input = screen.getByLabelText("消息内容");
-  expect(screen.queryByRole("button", { name: "插入文件路径" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  const file = new File(["private"], "本机截图.png", { type: "image/png" });
+  expect(fireEvent.paste(input, { clipboardData: { files: [file] } })).toBe(false);
+  expect(fireEvent.drop(input, { dataTransfer: { files: [file], types: ["Files"] } })).toBe(false);
+  expect(screen.queryByRole("group", { name: "随消息发送的内容" })).toBeNull();
   fireEvent.click(button("引用到输入框"));
-  expect(input).toHaveProperty("value", "> 历史 " + alpha + "\n\n");
+  expect(input).toHaveProperty("value", "");
+  expect(button("查看引用 1").textContent).toBe("历史 " + alpha);
   expect(document.activeElement).toBe(input);
   fireEvent.change(input, { target: { value: "保留草稿" } });
   fireEvent.click(button("收起详情栏"));
   fireEvent.click(button("展开详情栏"));
   expect(within(screen.getByRole("complementary")).getByText("Codex")).toBeTruthy();
   expect(input).toHaveProperty("value", "保留草稿");
+  expect(JSON.stringify(localStorage)).not.toContain("保留草稿");
   const writes = () => a.call.mock.calls.filter(([path]) => path.endsWith("terminal-message"));
   for (const event of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { repeat: true }])
     fireEvent.keyDown(input, { key: "Enter", ...event });
   expect(writes()).toHaveLength(0);
   fireEvent.keyDown(input, { key: "Enter" });
   await screen.findByText(/回执丢失/);
-  expect(writes()).toEqual([["/sessions/same/terminal-message", expect.objectContaining({ body: "保留草稿" }), "device1"]]);
+  expect(writes()).toEqual([["/sessions/same/terminal-message", expect.objectContaining({ body: "> 历史 " + alpha + "\n\n保留草稿" }), "device1"]]);
 });
 
 it("removes the directory and session panel when detail verification detects revoked access first", async () => {
