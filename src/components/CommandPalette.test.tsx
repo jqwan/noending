@@ -118,5 +118,6 @@ it("switches from object lookup to history and opens an exact message with its s
   hit = await screen.findByRole("option", { name: /部署复盘.*迁移边界/ });
   fireEvent.click(hit);
   expect(navigate).toHaveBeenCalledWith({ view: "session", sessionId: "session-a", entry: "conversation",
-    messageAnchor: { id: "message-42", requestId: expect.any(Number) }, initialTitle: "部署复盘" });
+    messageAnchor: { id: "message-42", requestId: expect.any(Number),
+      search: { query: "迁移边界", hits: [{ id: "message-42" }], more: false } }, initialTitle: "部署复盘" });
 });

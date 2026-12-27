@@ -6,12 +6,13 @@ import Notice from "./Notice";
 import EmptyState from "./EmptyState";
 import { useLoadingDelay } from "../hooks/useLoadingDelay";
 import { formatDateTime, sessionDisplayTitle } from "../features/sessions/sessionDisplay";
+import { messageDestination, resolveMessageLink } from "../features/sessions/messageNavigation";
 import type { Route } from "../app/routes";
 import type { MessageSearchHit, NavigationItem } from "../types";
 
 import { matchesLinked, useLinkedItems, type LinkedItem } from "../features/workspaces/LinkedItems";
 import { useLinkedSearch, type LinkedHit } from "../features/workspaces/useLinkedSearch";
-import { DeviceMark } from "../features/workspaces/linked";
+import { DeviceMark, useLinked } from "../features/workspaces/linked";
 
 type SearchMode = "objects" | "history" | "mailbox";
 type PaletteItem = NavigationItem | MessageSearchHit | LinkedItem | LinkedHit;
@@ -23,11 +24,10 @@ const MODES: Record<SearchMode, { label: string; icon: IconName }> = {
   mailbox: { label: "信箱", icon: "inbox" },
 };
 const PLACEHOLDERS: Record<SearchMode, string> = {
-  objects: "搜索标题、名称、目录或 ID…",
-  history: "搜索消息正文…",
+  objects: "搜索标题、名称、目录或 ID，或粘贴消息链接…",
+  history: "搜索消息正文，或粘贴消息链接…",
   mailbox: "搜索来信正文或来信 ID…",
 };
-let nextMessageJump = 0;
 
 const KINDS: Record<NavigationItem["kind"], { label: string; icon: IconName }> = {
   project: { label: "项目", icon: "project" },
@@ -80,6 +80,10 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
   const [q, setQ] = useState("");
   const query = q.trim();
   const sessionId = session?.id ?? linkedSession?.id;
+  const sources = useLinked();
+  // Never forward a pasted locator to local search or to other workspaces.
+  const isLink = /^noending:/i.test(query);
+  const link = isLink ? resolveMessageLink(query, sources, sessionId, linkedSession?.origin) : undefined;
   const [mode, setMode] = useState<SearchMode>(sessionId ? "history" : "objects");
   const [snapshot, setSnapshot] = useState<{ key: string; result?: SearchResults; failed?: boolean }>({ key: "" });
   const [selected, setSelected] = useState(0);
@@ -91,8 +95,8 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
   const result = snapshot.key === key ? snapshot.result : undefined;
   const failed = snapshot.key === key && snapshot.failed;
   const waitingForQuery = mode !== "objects" && query === "";
-  const remote = useLinkedSearch(mode === "history" && !session ? query : "", attempt, linkedSession);
-  const busy = !waitingForQuery && ((!result && !failed && !linkedSession) || remote.pending > 0);
+  const remote = useLinkedSearch(!isLink && mode === "history" && !session ? query : "", attempt, linkedSession);
+  const busy = !isLink && !waitingForQuery && ((!result && !failed && !linkedSession) || remote.pending > 0);
   const showLoading = useLoadingDelay(busy, 300);
   const linked = useLinkedItems();
   const items = result?.items.filter(item => !("kind" in item) || Object.prototype.hasOwnProperty.call(KINDS, item.kind)) ?? [];
@@ -121,7 +125,7 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
   }, [selected, result]);
 
   useEffect(() => {
-    if (waitingForQuery || linkedSession) return;
+    if (isLink || waitingForQuery || linkedSession) return;
     let active = true;
     setSelected(0);
     const timer = setTimeout(() => {
@@ -135,23 +139,34 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
       });
     }, query ? 180 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, query, mode, sessionId, waitingForQuery, linkedSession]);
+  }, [key, query, mode, sessionId, isLink, waitingForQuery, linkedSession]);
 
   const go = (item: PaletteItem | undefined) => {
+    if (link) {
+      navigate(messageDestination(link.scope, link.position, undefined, link.title));
+      onClose();
+      return;
+    }
     if (!item) return;
     if ("kind" in item) {
       const route = "route" in item ? item.route : destination(item);
       if (!route) return;
       navigate(route);
-    } else if ("peer" in item) {
-      navigate({ view: "linked", origin: item.peer.origin, target: { kind: "session", id: item.session_id,
-        title: sessionDisplayTitle(item.title), entry: "conversation",
-        messageAnchor: { id: item.id, ordinal: item.ordinal, requestId: ++nextMessageJump } } });
     } else if (mode === "mailbox") {
       session?.openMail(item.id);
     } else {
-      navigate({ view: "session", entry: "conversation", sessionId: item.session_id,
-        messageAnchor: { id: item.id, requestId: ++nextMessageJump }, initialTitle: sessionDisplayTitle(item.title) });
+      const source = "peer" in item ? sources.find(s => s.origin === item.peer.origin) : undefined;
+      if ("peer" in item && (!source?.grant || source.grant !== source.memory.grant)) return;
+      const peer = source?.grant ? { origin: source.origin, grant: source.grant } : undefined;
+      const hits = items.flatMap(hit => {
+        if ("kind" in hit || hit.session_id !== item.session_id) return [];
+        if ("peer" in hit) return hit.peer.origin === peer?.origin ? [{ id: hit.id, ordinal: hit.ordinal }] : [];
+        return peer ? [] : [{ id: hit.id }];
+      });
+      const position = hits.find(hit => hit.id === item.id);
+      if (!position) return;
+      navigate(messageDestination({ sessionId: item.session_id, remote: peer }, position,
+        { query, hits, more: peer ? remote.more : !!result?.has_more }, sessionDisplayTitle(item.title)));
     }
     onClose();
   };
@@ -168,8 +183,8 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
           role="combobox"
           aria-autocomplete="list"
           aria-controls={listId}
-          aria-expanded={items.length > 0}
-          aria-activedescendant={items[selected] ? `${listId}-${selected}` : undefined}
+          aria-expanded={!!link || items.length > 0}
+          aria-activedescendant={link || items[selected] ? `${listId}-${selected}` : undefined}
           aria-label={title}
           placeholder={PLACEHOLDERS[mode]}
           value={q}
@@ -196,6 +211,16 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
       </div>
       <div className="palette-results" hidden={waitingForQuery}>
         <div ref={listRef} id={listId} className="palette-list" role="listbox" aria-label="查找结果" aria-busy={busy}>
+          {link && <div className="palette-item selected" role="option" id={`${listId}-0`} aria-selected="true"
+            onClick={() => go(undefined)}>
+            <span className="palette-result-icon"><Icon name="link" /></span>
+            <div className="palette-result-copy">
+              <div className="palette-result-title">打开第 {link.position.ordinal} 条消息
+                {link.name && <DeviceMark name={link.name} origin={link.scope.remote?.origin} />}</div>
+              <div className="palette-result-meta"><span className="palette-ellipsis">{link.title || link.scope.sessionId}</span></div>
+            </div>
+            <Icon name="chevronRight" className="palette-result-arrow" />
+          </div>}
           {items.map((item, i) => (
             <div
               key={"kind" in item ? `${item.kind}:${item.ref_id}` : "peer" in item ? JSON.stringify([item.peer.origin, item.id]) : item.id}
@@ -225,7 +250,9 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
         {busy && <div className="palette-loading" role="status">{showLoading && "正在查找…"}</div>}
         {(failed || remote.failed) && <Notice className="palette-error">{remote.failed ? "部分工作区暂时无法搜索，请检查连接和对端版本。" : "搜索失败。"}<button type="button" className="btn small ghost"
           onClick={() => { setAttempt(a => a + 1); inputRef.current?.focus(); }}>重试</button></Notice>}
-        {!waitingForQuery && !busy && !failed && !remote.failed && items.length === 0 && <div className="palette-status" role="status"><EmptyState
+        {isLink && !link && <div className="palette-status" role="status"><EmptyState title="无法打开这条消息链接"
+          hint={sessionId ? "请确认链接属于当前会话，或在全局搜索中打开。" : "请确认链接完整、工作区在线且授权仍有效。"} /></div>}
+        {!isLink && !waitingForQuery && !busy && !failed && !remote.failed && items.length === 0 && <div className="palette-status" role="status"><EmptyState
           title={query ? `没有找到匹配的${MODES[mode].label}` : "暂无可查找的对象"}
           hint={query ? "试试更短的关键词。" : undefined} /></div>}
       </div>

@@ -303,7 +303,8 @@ it("uses desktop conversation controls without submitting IME confirmation, repe
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
-  fireEvent.click(button("查看完整消息"));
+  fireEvent.click(button("更多消息操作"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "查看完整消息" }));
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("历史 " + alpha)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));

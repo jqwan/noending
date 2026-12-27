@@ -5,6 +5,9 @@ import Icon from "../../components/Icon";
 import { copyToClipboard } from "../../components/clipboard";
 import { showToast } from "../../components/Toast";
 import { fileSyntax } from "../projects/projectFileSyntax";
+import { markMarkdown, markedText } from "./messageMatches";
+
+const Pattern = createContext<RegExp | undefined>(undefined);
 
 // Transcript Markdown is untrusted. Never load remote media, navigate the webview
 // or interpret embedded HTML. Other readers also use these two overrides.
@@ -31,32 +34,33 @@ export function MessageCopy({ text, label }: { text: string; label: string }) {
 
 const extensions: Record<string, string> = { typescript: "ts", javascript: "js", rust: "rs", python: "py" };
 
-function highlight(code: string, language: string) {
+function highlight(code: string, language: string, pattern?: RegExp) {
   // Bound DOM growth on pasted logs and generated code.
-  if (!language || code.length > 24000) return code;
+  if (!language || code.length > 24000) return markedText(code, pattern);
   const lines = code.split("\n");
-  if (lines.length > 300) return code;
+  if (lines.length > 300) return markedText(code, pattern);
   const ext = extensions[language.toLowerCase()] ?? language;
   const syntax = fileSyntax("block." + ext, lines, 0, lines.length);
-  if (!syntax.length) return code;
+  if (!syntax.length) return markedText(code, pattern);
   const parts: ReactNode[] = [];
   let offset = 0, cursor = 0;
   for (const [index, tokens] of syntax.entries()) {
     for (const token of tokens) {
       const start = offset + token.from;
-      if (cursor < start) parts.push(code.slice(cursor, start));
+      if (cursor < start) parts.push(markedText(code.slice(cursor, start), pattern));
       cursor = offset + token.to;
-      parts.push(<span key={start} data-syntax={token.kind}>{code.slice(start, cursor)}</span>);
+      parts.push(<span key={start} data-syntax={token.kind}>{markedText(code.slice(start, cursor), pattern)}</span>);
     }
     offset += lines[index].length + 1;
   }
-  parts.push(code.slice(cursor));
+  parts.push(markedText(code.slice(cursor), pattern));
   return parts;
 }
 
 const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language: string }) {
+  const pattern = useContext(Pattern);
   const [wrap, setWrap] = useState(false);
-  const content = useMemo(() => highlight(code, language), [code, language]);
+  const content = useMemo(() => highlight(code, language, pattern), [code, language, pattern]);
   return <div className="message-code">
     <div className="message-code-bar">
       <span className="truncate">{language || "代码"}</span>
@@ -93,7 +97,7 @@ function FileReference({ raw, link = false, children }: { raw?: string; link?: b
   const open = useContext(MessageFileOpen);
   const path = open && raw && fileReference(raw, link);
   if (!open || !path) return link ? <span className="md-link" title={raw}>{children}</span> : children;
-  return <button type="button" className="message-file" title={"在文件栏打开 " + path}
+  return <button type="button" className="message-file" title={"在文件栏打开 " + path} aria-label={link ? undefined : raw}
     onClick={() => { if (!window.getSelection()?.toString()) open(path); }}>{children}</button>;
 }
 
@@ -102,9 +106,12 @@ const components: Components = {
   a: ({ href, children }) => <FileReference link raw={href}>
     <MessageFileOpen.Provider value={null}>{children}</MessageFileOpen.Provider>
   </FileReference>,
-  code: ({ children }) => <FileReference raw={typeof children === "string" ? children : undefined}>
-    <code>{children}</code>
-  </FileReference>,
+  code: function InlineCode({ children }) {
+    const pattern = useContext(Pattern);
+    return <FileReference raw={typeof children === "string" ? children : undefined}>
+      <code>{typeof children === "string" ? markedText(children, pattern) : children}</code>
+    </FileReference>;
+  },
   pre: ({ node, children }) => {
     const block = node?.children[0];
     if (block?.type !== "element" || block.tagName !== "code") return <pre>{children}</pre>;
@@ -117,6 +124,9 @@ const components: Components = {
 };
 
 // Unrelated activity and input updates must not re-parse the whole transcript.
-export const MessageMarkdown = memo(function MessageMarkdown({ text, compact }: { text: string; compact?: boolean }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={compact ? MD_COMPONENTS : components}>{text}</ReactMarkdown>;
+export const MessageMarkdown = memo(function MessageMarkdown({ text, compact, pattern }: { text: string; compact?: boolean; pattern?: RegExp }) {
+  return <Pattern.Provider value={pattern}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={pattern ? [markMarkdown(pattern, !!compact)] : undefined}
+      components={compact ? MD_COMPONENTS : components}>{text}</ReactMarkdown>
+  </Pattern.Provider>;
 });

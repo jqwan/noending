@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import Icon from "../../components/Icon";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
+import { submitsOnEnter } from "../../components/common";
 import type { SessionMessageMark } from "../../types";
 
 /** 距底部多少像素算「在最新处」。 */
@@ -75,6 +76,17 @@ export default function ConversationNav({ scrollerRef, marks, ordinalBySeq, busy
   const [active, setActive] = useState(marks.length - 1);
   const [preview, setPreview] = useState<number>();
   const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const results = useMemo(() => {
+    if (!open) return [];
+    if (!filter.trim()) return marks;
+    const terms = filter.toLocaleLowerCase().trim().split(/\s+/);
+    return marks.filter(mark => {
+      const text = `#${mark.ordinal} ${labelOf(mark)}`.toLocaleLowerCase();
+      return terms.every(term => text.includes(term));
+    });
+  }, [open, filter, marks]);
   const [offset, setOffset] = useState(0);
   const railRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -126,16 +138,55 @@ export default function ConversationNav({ scrollerRef, marks, ordinalBySeq, busy
   const start = Math.max(0, Math.floor(offset / RAIL_PITCH) - 10);
   const end = Math.min(marks.length, start + 60);
   const hovered = preview !== undefined && marks[preview];
+  function choose(mark: SessionMessageMark) {
+    setOpen(false);
+    menuRef.current?.focus({ preventScroll: true });
+    onJump(mark.ordinal);
+  }
   return <nav className="conversation-nav" aria-label="用户消息"
     style={{ "--nav-natural-height": height + "px" } as React.CSSProperties}>
     <button type="button" ref={menuRef} className="btn ghost small icon-button nav-index"
       title="提问目录" aria-label="提问目录" aria-expanded={open} aria-haspopup="menu"
-      onClick={() => setOpen(!open)}><Icon name="list" /></button>
+      onClick={event => {
+        setFilter("");
+        setOpen(!open);
+        // Keyboard activation keeps the current question focused. Pointer
+        // activation accepts an IME query without a second click.
+        if (!open && event.detail > 0) requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
+      }}><Icon name="list" /></button>
     {open && <PopupMenu className="question-menu" anchorRef={menuRef} aria-label="提问目录"
+      onKeyDown={event => {
+        if (event.target === input.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (event.key === "Home") {
+          event.preventDefault();
+          event.currentTarget.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+        } else if (event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          input.current?.focus();
+          setFilter(current => current + event.key);
+        }
+      }}
       onDismiss={() => setOpen(false)}>
-      {marks.map((mark, index) => <PopupMenuItem key={mark.ordinal} role="menuitem"
-        selected={index === active} aria-current={index === active ? "location" : undefined}
-        onClick={() => { setOpen(false); menuRef.current?.focus({ preventScroll: true }); onJump(mark.ordinal); }}>
+      <div className="question-filter">
+        <div className="board-search">
+          <Icon name="search" />
+          <input type="search" className="ws-search" ref={input} aria-label="筛选提问" placeholder="筛选提问或编号…"
+            value={filter} onChange={event => setFilter(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || ["Home", "End"].includes(event.key)) {
+                event.stopPropagation();
+              } else if (submitsOnEnter(event) && results.length) {
+                event.preventDefault();
+                choose(results[0]);
+              }
+            }} />
+          <span className="small muted" role="status">{results.length}/{marks.length}</span>
+        </div>
+      </div>
+      {!results.length && <div className="question-no-match small muted">没有匹配的提问</div>}
+      {results.map(mark => <PopupMenuItem key={mark.ordinal} role="menuitem"
+        selected={mark === marks[active]} aria-current={mark === marks[active] ? "location" : undefined}
+        onClick={() => choose(mark)}>
         <span className="question-index">#{mark.ordinal}</span>
         <span className="popup-menu-label" title={labelOf(mark)}>{labelOf(mark)}</span>
       </PopupMenuItem>)}

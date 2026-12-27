@@ -1,0 +1,217 @@
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Modal, copyToClipboard } from "../../components/common";
+import DialogActions from "../../components/DialogActions";
+import Icon from "../../components/Icon";
+import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
+import { showToast } from "../../components/Toast";
+import { readViewPreference, useViewState, writeViewPreference } from "../../hooks/useViewState";
+import type { Route } from "../../app/routes";
+import { messageDestination, messageLink, type MessageAnchor, type MessageMatches, type MessageScope } from "./messageNavigation";
+import { useExcerpts, type Excerpt } from "./ConversationSelection";
+import "./conversationRecall.css";
+
+type Position = Pick<Excerpt, "id" | "ordinal">;
+type Bookmark = Position & { user: boolean; time: string };
+const timestamp = /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/;
+type Props = {
+  children: ReactNode;
+  sessionId: string;
+  generation?: number | null;
+  remote?: { origin?: string; grant?: string; online: boolean };
+  anchor?: MessageAnchor;
+  navigate?: (route: Route) => void;
+};
+type Recall = {
+  scope: MessageScope;
+  bookmarks: Bookmark[];
+  previews: Map<string, string>;
+  bookmark: (item: Bookmark) => void;
+  excerpts: ReturnType<typeof useExcerpts>;
+  search?: MessageMatches;
+  dismissed: boolean;
+};
+
+const Context = createContext<Recall | null>(null);
+function validBookmarks(value: unknown): value is Bookmark[] {
+  return Array.isArray(value) && value.every(item => item && typeof item.id === "string" && /^[\w-]{1,128}$/.test(item.id)
+    && Number.isSafeInteger(item.ordinal) && item.ordinal > 0 && typeof item.user === "boolean"
+    && typeof item.time === "string" && (!item.time || timestamp.test(item.time)));
+}
+
+export default function ConversationRecall({ sessionId, generation, remote, anchor, navigate, children }: Props) {
+  const peer = remote?.origin && remote.grant ? { origin: remote.origin, grant: remote.grant } : undefined;
+  const scope = remote && !peer ? undefined : { sessionId, remote: peer };
+  const identity = scope && JSON.stringify([peer?.origin, peer?.grant, sessionId]);
+  const key = remote ? "linked.bookmarks." + identity : `session.${sessionId}.bookmarks`;
+  const initial = useMemo(() => readViewPreference<Bookmark[]>(key, [], validBookmarks), [key]);
+  const [bookmarks, setBookmarks] = useViewState(key, initial);
+  const previews = useMemo(() => new Map<string, string>(), [identity, generation]);
+  const body = useRef<HTMLDivElement>(null);
+  const focusReader = () => body.current?.querySelector<HTMLElement>(".conversation-scroll")?.focus({ preventScroll: true });
+  const bookmark = (item: Bookmark) => {
+    const next = bookmarks.some(e => e.id === item.id) ? bookmarks.filter(e => e.id !== item.id)
+      : [...bookmarks, item].sort((a, b) => a.ordinal - b.ordinal);
+    setBookmarks(next);
+    writeViewPreference(key, next);
+    if (!next.length && document.activeElement?.classList.contains("recall-bookmarks")) focusReader();
+  };
+  // Body text stays in this mounted conversation. Missing generation means a
+  // replacement page hasn't loaded yet, not that the transcript was rewritten.
+  const excerpts = useExcerpts(identity && generation != null ? JSON.stringify([identity, generation]) : undefined);
+  const [closed, setClosed] = useState<number>();
+  const dismissed = !!anchor?.search && closed === anchor.requestId;
+  const search = !dismissed && anchor?.grant === peer?.grant ? anchor?.search : undefined;
+  const index = search?.hits.findIndex(hit => hit.id === anchor?.id) ?? -1;
+  const available = !!scope && !!navigate && (!remote || remote.online);
+  function close() {
+    setClosed(anchor?.requestId);
+    focusReader();
+  }
+  function step(delta: number) {
+    if (!search || !available || search.hits.length < 2) return;
+    const hit = search.hits[(index + delta + search.hits.length) % search.hits.length];
+    navigate(messageDestination(scope, hit, search));
+  }
+  function keys(event: KeyboardEvent) {
+    if (!search || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      event.altKey || (event.target as HTMLElement).closest(".modal-backdrop, .popup-menu, input, textarea")) return;
+    if (event.key === "Escape") close();
+    else if (event.key === "F3" || (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "g") {
+      step(event.shiftKey ? -1 : 1);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  return <Context.Provider value={scope && generation != null ? {
+    scope, bookmarks, previews, bookmark, excerpts, search, dismissed,
+  } : null}>
+    {search && index >= 0 && <div className="recall-bar recall-results" role="group" aria-label="会话搜索结果" onKeyDown={keys}>
+      <Icon name="search" />
+      <span className="truncate" title={search.query}>{search.query}</span>
+      <span role="status" title={search.more ? "结果较多，可补充关键词缩小范围" : undefined}>
+        {index + 1} / {search.hits.length}{search.more ? "+" : ""}
+      </span>
+      {([-1, 1] as const).map(delta => {
+        const label = delta === -1 ? "上一个匹配" : "下一个匹配";
+        return <button key={delta} type="button" className="btn small ghost icon-button" aria-label={label}
+          title={label + (delta === -1 ? " (Shift+F3)" : " (F3)")} disabled={!available || search.hits.length < 2}
+          onClick={() => step(delta)}><Icon name={delta === -1 ? "arrowUp" : "arrowDown"} /></button>;
+      })}
+      <button type="button" className="btn small ghost icon-button" title="关闭搜索结果" aria-label="关闭搜索结果"
+        onClick={close}><Icon name="close" /></button>
+    </div>}
+    <div ref={body} className={excerpts.entries.length ? "conversation-body excerpt-active" : "conversation-body"} onKeyDown={keys}>
+      {children}
+      {bookmarks.length > 0 && scope && generation != null && <BookmarkMenu key={identity} items={bookmarks} previews={previews}
+        remove={bookmark} jump={available ? ({ id, ordinal }) => navigate(messageDestination(scope, { id, ordinal })) : undefined} />}
+    </div>
+    {excerpts.entries.length > 0 && <ExcerptBar entries={excerpts.entries} clear={() => { excerpts.clear(); focusReader(); }} />}
+  </Context.Provider>;
+}
+
+function BookmarkMenu({ items, previews, remove, jump }: {
+  items: Bookmark[]; previews: Map<string, string>; remove: (item: Bookmark) => void; jump?: (item: Bookmark) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return <>
+    <button type="button" ref={trigger} className="btn ghost small icon-button recall-bookmarks"
+      title={`收藏的消息（${items.length}）`} aria-label="收藏的消息" aria-haspopup="menu" aria-expanded={open}
+      onClick={() => setOpen(!open)}><Icon name="bookmark" /></button>
+    {open && <PopupMenu anchorRef={trigger} className="bookmark-menu" aria-label="收藏的消息" onDismiss={() => setOpen(false)}>
+      {items.map(item => <div key={item.id} className="bookmark-row">
+        <PopupMenuItem role="menuitem" disabled={!jump} onClick={() => { setOpen(false); jump?.(item); }}>
+          <span className="question-index">#{item.ordinal}</span>
+          <span className="popup-menu-label" title={item.time}>
+            {item.user ? "用户" : "助手"} {previews.get(item.id) || item.time}
+          </span>
+        </PopupMenuItem>
+        <button className="btn small ghost icon-button" type="button" role="menuitem" title="取消收藏"
+          aria-label={`取消收藏第 ${item.ordinal} 条消息`} onClick={() => {
+            setOpen(false);
+            trigger.current?.focus({ preventScroll: true });
+            remove(item);
+          }}><Icon name="close" /></button>
+      </div>)}
+    </PopupMenu>}
+  </>;
+}
+
+export function useMessageMatch(id?: string, highlighted?: boolean) {
+  const context = useContext(Context);
+  const search = context?.search;
+  return { active: highlighted && !context?.dismissed, tools: !!context,
+    query: search?.hits.some(hit => hit.id === id) ? search.query : undefined };
+}
+
+export function RecallActions({ entry, user, time, onFull }: {
+  entry: Excerpt; user: boolean; time: string; onFull?: () => void;
+}) {
+  const recall = useContext(Context);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const { id, ordinal } = entry;
+  const saved = recall?.bookmarks.some(b => b.id === id);
+  const previews = saved ? recall?.previews : undefined;
+  useLayoutEffect(() => {
+    if (!previews) return;
+    previews.set(id, entry.text.slice(0, 96).replace(/^[#>*\s]+/, "").replace(/\s+/g, " "));
+    return () => { previews.delete(id); };
+  }, [previews, id, entry.text]);
+  if (!recall) return null;
+  const selected = recall.excerpts.entries.some(e => e.id === id);
+  const choosing = recall.excerpts.entries.length > 0;
+  const label = saved ? "取消收藏消息" : "收藏消息";
+  function close() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  return <>
+    <button type="button" className="btn ghost small icon-button message-bookmark" title={label} aria-label={label}
+      aria-pressed={saved} onClick={() => recall.bookmark({ id, ordinal, time: timestamp.test(time) ? time : "", user })}>
+      <Icon name="bookmark" /></button>
+    <button ref={trigger} type="button" className="btn ghost small icon-button" title="更多消息操作" aria-label="更多消息操作"
+      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" /></button>
+    {open && <PopupMenu anchorRef={trigger} aria-label="更多消息操作" onDismiss={() => setOpen(false)}>
+      {onFull && <PopupMenuItem role="menuitem" onClick={() => { close(); onFull(); }}>
+        <Icon name="maximize" />查看完整消息</PopupMenuItem>}
+      <PopupMenuItem role="menuitem" onClick={async () => {
+        close();
+        const ok = await copyToClipboard(messageLink(recall.scope, entry));
+        showToast(ok ? "已复制消息链接，可粘贴到搜索框打开" : "复制失败");
+      }}><Icon name="link" />复制消息链接</PopupMenuItem>
+      {!choosing && <PopupMenuItem role="menuitem" onClick={() => { close(); recall.excerpts.toggle(entry); }}>
+        <Icon name="checkSquare" />加入摘录</PopupMenuItem>}
+    </PopupMenu>}
+    {choosing && <button type="button" className="btn ghost small icon-button message-select"
+      title={selected ? "取消摘录" : "加入摘录"} aria-label={`摘录第 ${ordinal} 条消息`} aria-pressed={selected}
+      onClick={() => {
+        if (selected && recall.excerpts.entries.length === 1) close();
+        recall.excerpts.toggle(entry);
+      }}><Icon name={selected ? "check" : "checkSquare"} /></button>}
+  </>;
+}
+
+function ExcerptBar({ entries, clear }: { entries: Excerpt[]; clear: () => void }) {
+  const [preview, setPreview] = useState(false);
+  const markdown = () => entries.map(e => `**${e.who}**\n\n${e.text}`).join("\n\n---\n\n");
+  async function copy() {
+    const ok = await copyToClipboard(markdown());
+    showToast(ok ? `已复制 ${entries.length} 条消息` : "复制失败，请在预览中手动复制");
+  }
+  return <>
+    <div className="recall-bar excerpt-bar" role="group" aria-label="对话摘录">
+      <span role="status">已摘录 {entries.length} 条</span>
+      <button type="button" className="btn small ghost" onClick={clear}>清空</button>
+      <button type="button" className="btn small" onClick={() => setPreview(true)}>预览</button>
+      <button type="button" className="btn small primary" onClick={copy}><Icon name="copy" />复制摘录</button>
+    </div>
+    {preview && <Modal wide title="摘录预览" onClose={() => setPreview(false)}>
+      <textarea className="excerpt-source" data-dialog-autofocus readOnly aria-label="Markdown 原文" value={markdown()} />
+      <DialogActions>
+        <button className="btn" onClick={() => setPreview(false)}>继续选择</button>
+        <button className="btn primary" onClick={copy}>复制 Markdown</button>
+      </DialogActions>
+    </Modal>}
+  </>;
+}

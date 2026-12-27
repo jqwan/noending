@@ -6,6 +6,8 @@ import DialogActions from "../../components/DialogActions";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import { MessageCopy, MessageFileOpen, MessageMarkdown } from "./MessageMarkdown";
+import { RecallActions, useMessageMatch } from "./ConversationRecall";
+import { markedText, messagePattern } from "./messageMatches";
 import { insertMessage, useChatDraft } from "./ChatDraft";
 import { Modal, copyToClipboard } from "../../components/common";
 import { showToast } from "../../components/Toast";
@@ -17,6 +19,7 @@ export { MD_COMPONENTS } from "./MessageMarkdown";
 /** 一条会话消息：Conversation 只剩 user | assistant 两种 role 的 prose，
  *  `who` 由调用方给出（用户 / Codex / …）。 */
 export interface SessionMessageData {
+  id?: string;
   sequence: number;
   role: "user" | "assistant";
   content: string;
@@ -30,6 +33,7 @@ export interface SessionMessageData {
 /** 消息的展示形状：谁说的由角色决定。 */
 export function messageData(m: SessionMessage, agent: AgentTool | null): SessionMessageData {
   return {
+    id: m.id,
     agent,
     sequence: m.sequence,
     role: m.role,
@@ -64,6 +68,8 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   chat?: boolean;
 }) {
   const editor = useChatDraft();
+  const { active, query, tools } = useMessageMatch(msg.id, highlighted);
+  const pattern = useMemo(() => query ? messagePattern(query) : undefined, [query]);
   const [open, setOpen] = useState(false);
   const [clamped, setClamped] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -73,13 +79,33 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   const readable = text !== "";
   const animated = animate && msg.role === "assistant";
   const { visible, revealing, finish } = useMessageReveal(text, `${msg.role}:${msg.sequence}`, animated, onReveal);
-  const full = chat || animated;
+  const full = chat || animated || !!highlighted;
 
   const user = msg.role === "user";
   const cls = user ? "is-user" : "is-agent";
 
   // 气泡里显示的就是 Markdown 预览。判断只认内容、不认来源。
   const md = useMemo(() => looksLikeMarkdown(text), [text]);
+
+  // The reader positions the article first. A match in a long answer (or a
+  // wide code block) can still be beyond that viewport.
+  useLayoutEffect(() => {
+    if (!active || !pattern) return;
+    let live = true;
+    // Run after the parent's layout effect even in a background WebKit window
+    // where animation frames are suspended.
+    queueMicrotask(() => {
+      if (!live) return;
+      const hit = bodyRef.current?.querySelector("mark");
+      const scroller = hit?.closest(".conversation-scroll");
+      if (!hit || !scroller?.clientHeight) return;
+      const box = scroller.getBoundingClientRect(), match = hit.getBoundingClientRect();
+      if (match.top < box.top || match.bottom > box.bottom || match.left < box.left || match.right > box.right) {
+        hit.scrollIntoView?.({ block: "center", inline: "nearest" });
+      }
+    });
+    return () => { live = false; };
+  }, [active, pattern]);
 
   // In a read-only preview, changing the panel width can introduce truncation.
   useLayoutEffect(() => {
@@ -105,9 +131,9 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
 
   return (
     <>
-      <article className={`event ${cls}${chat ? " message-chat" : ""}${animated ? " message-reveal" : ""}${highlighted ? " is-search-hit" : ""}`}
+      <article className={`event ${cls}${chat ? " message-chat" : ""}${animated ? " message-reveal" : ""}${active ? " is-search-hit" : ""}${highlighted ? " message-target" : ""}`}
         aria-label={`${msg.who} · ${stamp}`} data-seq={msg.sequence}
-        tabIndex={highlighted ? -1 : undefined} aria-current={highlighted ? "location" : undefined}>
+        tabIndex={active ? -1 : undefined} aria-current={active ? "location" : undefined}>
         {day && <div className="message-day">{day}</div>}
         {!user && <div className="head">
           <span className="who">{msg.agent ? <AgentToolIcon agent={msg.agent} size={16} /> : <Icon name="spark" />}{msg.who}</span>
@@ -133,8 +159,8 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
           {!readable
             ? <span className="muted">（该消息没有可读文本）</span>
             : md
-              ? <MessageMarkdown text={visible} compact={!full || revealing} />
-              : shortened ? visible.slice(0, TRUNCATE_AT) + "…" : visible}
+              ? <MessageMarkdown text={visible} compact={!full || revealing} pattern={pattern} />
+              : markedText(shortened ? visible.slice(0, TRUNCATE_AT) + "…" : visible, pattern)}
           {revealing && <span className="message-reveal-cursor" aria-hidden="true" />}
         </div>
         {readable && <div className="message-actions">
@@ -147,26 +173,30 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
               aria-label={user ? "重新编辑" : "引用到输入框"} onClick={() => insertMessage(editor, text, !user)}>
               <Icon name={user ? "edit" : "quote"} />
             </button>}
-            {!shortened && !clamped && <button type="button" className="btn ghost icon-button small"
-              title="查看完整消息" aria-label="查看完整消息" onClick={() => setOpen(true)}><Icon name="maximize" /></button>}
+            {tools && msg.id && ordinal != null
+              ? <RecallActions user={user} time={timestamp} onFull={shortened || clamped ? undefined : () => setOpen(true)}
+                entry={{ id: msg.id, ordinal, who: msg.who, text }} />
+              : !shortened && !clamped && <button type="button" className="btn ghost icon-button small"
+                title="查看完整消息" aria-label="查看完整消息" onClick={() => setOpen(true)}><Icon name="maximize" /></button>}
           </>}
           {user && clock}
         </div>}
         {animated && <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{revealing ? "" : text}</span>}
       </article>
       {open && (
-        <MessageModal who={msg.who} stamp={stamp} text={text} previewable={md} onClose={() => setOpen(false)} />
+        <MessageModal who={msg.who} stamp={stamp} text={text} previewable={md} pattern={pattern} onClose={() => setOpen(false)} />
       )}
     </>
   );
 }
 
 /** 全文弹窗：整块宽度显示，可复制；是 Markdown 的话默认就停在预览上。 */
-function MessageModal({ who, stamp, text, previewable, onClose }: {
+function MessageModal({ who, stamp, text, previewable, onClose, pattern }: {
   who: string;
   stamp: string;
   text: string;
   previewable: boolean;
+  pattern?: RegExp;
   onClose: () => void;
 }) {
   const [preview, setPreview] = useState(previewable);
@@ -186,10 +216,10 @@ function MessageModal({ who, stamp, text, previewable, onClose }: {
       )}
       {preview ? (
         <div className="md-body message-prose">
-          <MessageFileOpen.Provider value={null}><MessageMarkdown text={text} /></MessageFileOpen.Provider>
+          <MessageFileOpen.Provider value={null}><MessageMarkdown text={text} pattern={pattern} /></MessageFileOpen.Provider>
         </div>
       ) : (
-        <div className="msg-full">{text}</div>
+        <div className="msg-full">{markedText(text, pattern)}</div>
       )}
       <DialogActions>
         <button className="btn" onClick={copyAll}>复制全文</button>
