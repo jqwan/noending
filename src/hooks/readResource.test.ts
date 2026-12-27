@@ -53,3 +53,23 @@ it("coalesces background checks while an explicit refresh supersedes an older re
   old.resolve("outdated"); await first;
   expect(resource.get("a")).toBe("current");
 });
+
+it("coalesces changes during a read and skips an outdated snapshot or failure", async () => {
+  const delayed = deferred<string>(), next = deferred<string>(), last = deferred<string>();
+  const reads = [delayed, next, last];
+  const resource = createReadResource(() => reads.shift()!.promise);
+  resource.set("tasks", "original");
+  const result = resource.revalidate("tasks");
+  await Promise.resolve();
+  expect(resource.revalidate("tasks", true)).toBe(result);
+  expect(resource.revalidate("tasks", true)).toBe(result);
+  delayed.resolve("stale");
+  await Promise.resolve();
+  expect(resource.get("tasks")).toBe("original");
+  expect(reads).toHaveLength(1);
+  resource.revalidate("tasks", true);
+  next.reject(new Error("stale error"));
+  last.resolve("current");
+  expect(await result).toBe("current");
+  expect(resource.get("tasks")).toBe("current");
+});

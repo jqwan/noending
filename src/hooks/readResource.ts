@@ -7,6 +7,7 @@ export function createReadResource<T>(read: (key: string) => Promise<T>) {
   const values = new Map<string, T>();
   const listeners = new Map<string, Set<() => void>>();
   const pending = new Map<string, Promise<T>>();
+  const changed = new WeakSet<Promise<T>>();
   const notify = (key: string) => listeners.get(key)?.forEach(listener => listener());
   const get = (key: string) => values.get(key);
   const set = (key: string, value: T) => {
@@ -23,13 +24,26 @@ export function createReadResource<T>(read: (key: string) => Promise<T>) {
   };
   resources.add(clear);
   const refresh = (key: string): Promise<T> => {
-    const request = Promise.resolve().then(() => read(key)).then(value => {
+    // A change arriving during a read needs one more snapshot. Never publish
+    // an obsolete response or resurrect a cleared key while waiting for it.
+    const load = async (): Promise<T> => {
+      changed.delete(request);
+      let value: T;
+      try { value = await read(key); }
+      catch (error) {
+        if (pending.get(key) === request && changed.has(request)) return load();
+        throw error;
+      }
       if (pending.get(key) === request) {
+        if (changed.has(request)) return load();
         values.set(key, value);
         notify(key);
       }
       return value;
-    }).finally(() => { if (pending.get(key) === request) pending.delete(key); });
+    };
+    const request: Promise<T> = Promise.resolve().then(load).finally(() => {
+      if (pending.get(key) === request) pending.delete(key);
+    });
     pending.set(key, request);
     return request;
   };
@@ -37,7 +51,12 @@ export function createReadResource<T>(read: (key: string) => Promise<T>) {
     if (values.has(key)) return;
     return (pending.get(key) ?? refresh(key)).then(() => {});
   };
-  const revalidate = (key: string): Promise<T> => pending.get(key) ?? refresh(key);
+  const revalidate = (key: string, afterChange = false): Promise<T> => {
+    const current = pending.get(key);
+    if (!current) return refresh(key);
+    if (afterChange) changed.add(current);
+    return current;
+  };
   function useValue(key: string) {
     return useSyncExternalStore(useCallback(listener => {
       const subscribers = listeners.get(key) ?? new Set();

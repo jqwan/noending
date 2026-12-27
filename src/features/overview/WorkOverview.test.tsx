@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
+import { deferred } from "../../test/deferred";
 import { prepareNavigation } from "../../app/navigation";
 import { removedTargets } from "../../app/removedTargets";
 import { notifyDataChanged } from "../../app/routes";
@@ -99,4 +100,19 @@ it("keeps ideas available on task failure, retries independently and preserves a
   vi.mocked(api.listIdeas).mockResolvedValue([]);
   fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
   expect(await screen.findByText("暂无想法")).toBeTruthy();
+});
+
+it("does not lose a delivery that arrives during the initial overview read", async () => {
+  const old = deferred<WorkstreamCardData[]>();
+  vi.mocked(api.listWorkstreamCards).mockReturnValueOnce(old.promise).mockResolvedValue([
+    task("刚送验", { counts: { ...counts, review: 1 } }),
+  ]);
+  vi.mocked(api.listIdeas).mockResolvedValue([]);
+  render(<WorkOverview navigate={vi.fn()} />);
+  await screen.findByText("暂无想法");
+  act(() => { notifyDataChanged([]); notifyDataChanged([]); });
+  await act(async () => old.resolve([task("过时进度")]));
+  expect(await screen.findByText("刚送验")).toBeTruthy();
+  expect(screen.queryByText("过时进度")).toBeNull();
+  expect(api.listWorkstreamCards).toHaveBeenCalledTimes(2);
 });

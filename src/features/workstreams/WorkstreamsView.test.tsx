@@ -139,8 +139,11 @@ it("removes deleted tasks from the real board data source even when an old reque
   const { useWorkstreamCards, clearWorkstreamCardsCache } = await vi.importActual<typeof import("./useWorkstreamCards")>("./useWorkstreamCards");
   clearWorkstreamCardsCache();
   vi.mocked(api.listWorkstreamCards).mockResolvedValue([card("gone"), card("kept")]);
-  const { result } = renderHook(() => useWorkstreamCards());
+  const { result, rerender } = renderHook(() => useWorkstreamCards());
   await waitFor(() => expect(result.current.cards?.map(w => w.id)).toEqual(["gone", "kept"]));
+  const revision = result.current.cards;
+  rerender();
+  expect(result.current.cards).toBe(revision);
   act(() => invalidateTargets({ workstreamIds: ["gone"] }));
   expect(result.current.cards?.map(w => w.id)).toEqual(["kept"]);
   await act(async () => {});

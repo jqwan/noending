@@ -14,7 +14,7 @@ import { ideasResource } from "../ideas/resources";
 import { projectLabel } from "../workstreams/taskPeers";
 import TaskProgress from "../workstreams/TaskProgress";
 import "../workstreams/workstreams.css";
-import { overviewTasks } from "./resources";
+import { taskCards } from "../workstreams/resources";
 import "./overview.css";
 
 const recentLimit = 5;
@@ -65,7 +65,7 @@ function metadata(project: string | null, date: string, flags?: string[]) {
 }
 
 export default function WorkOverview({ navigate }: { navigate: (route: Route) => void }) {
-  const tasks = useResourceRead(overviewTasks, "tasks");
+  const tasks = useResourceRead(taskCards, "overview");
   const ideas = useResourceRead(ideasResource, "catalog");
   const refresh = () => { tasks.retry(); ideas.retry(); };
   useRefreshSignal(refresh);

@@ -43,17 +43,18 @@ export const taskOverview = createReadResource(id => api.taskRead<Overview>("tas
 export function useOverview(id: string) {
   const data = taskOverview.useValue(id);
   const [error, setError] = useState("");
-  const refresh = useCallback(() => {
-    taskOverview.revalidate(id).then(() => setError(""), e => setError(String(e)));
+  const read = useCallback((changed: boolean) => {
+    taskOverview.revalidate(id, changed).then(() => setError(""), e => setError(String(e)));
   }, [id]);
+  const refresh = useCallback(() => read(true), [read]);
   useRefreshSignal(refresh);
   useEffect(() => {
     setError("");
-    refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+    read(false);
+    const timer = window.setInterval(() => { if (!document.hidden) read(false); }, 4000);
     window.addEventListener("focus", refresh);
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh); };
-  }, [refresh]);
+  }, [read, refresh]);
   return { data, error, refresh };
 }
 

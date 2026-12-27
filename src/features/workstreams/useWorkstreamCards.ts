@@ -1,42 +1,19 @@
-import { EVT_REMOVED, removedTargets } from "../../app/removedTargets";
-import { useCallback, useEffect, useState } from "react";
-import { api } from "../../api";
+import { useMemo } from "react";
+import { removedTargets } from "../../app/removedTargets";
 import { useRefreshSignal } from "../../components/common";
-import type { WorkstreamCardData } from "../../types";
-
-export const workstreamCardsCache = {
-  cards: null as WorkstreamCardData[] | null,
-
-};
+import { useResourceRead } from "../../hooks/useResourceRead";
+import { taskCards } from "./resources";
 
 export function clearWorkstreamCardsCache() {
-  workstreamCardsCache.cards = null;
-
+  taskCards.clear();
 }
 
-/** Cards for the task board. */
 export function useWorkstreamCards() {
-  const [loadError, setLoadError] = useState("");
-  const [cards, setCards] = useState<WorkstreamCardData[] | null>(workstreamCardsCache.cards);
-
-
-  const refresh = useCallback(() => {
-    setLoadError("");
-    api.listWorkstreamCards().then((cs) => {
-      const current = cs.filter(w => !removedTargets.workstreams.has(w.id));
-      workstreamCardsCache.cards = current;
-      setCards(current);
-    }).catch(e => setLoadError(String(e)));
-  }, []);
-
-  useEffect(() => {
-    const remove = () => setCards(rows => rows?.filter(w => !removedTargets.workstreams.has(w.id)) ?? null);
-    window.addEventListener(EVT_REMOVED, remove);
-    return () => window.removeEventListener(EVT_REMOVED, remove);
-  }, []);
-  useEffect(refresh, [refresh]);
-  useRefreshSignal(refresh);
-
-  return { loadError, cards, refresh };
+  const { value, error, retry } = useResourceRead(taskCards, "board");
+  useRefreshSignal(retry);
+  // Permanent removal takes effect even if a background refresh fails or arrives late.
+  // Search uses the array identity as its revision. Removed IDs are never reused.
+  const cards = useMemo(() => value?.filter(task => !removedTargets.workstreams.has(task.id)) ?? null,
+    [value, removedTargets.workstreams.size]);
+  return { loadError: error, cards, refresh: retry };
 }
-
