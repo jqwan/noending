@@ -1,5 +1,6 @@
 .work-overview .board-count { display: inline; }
 .overview-grid {
+  padding-top: var(--space-md);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-md);
@@ -22,3 +23,4 @@
 .overview-meta .truncate { flex: 1 1 5rem; }
 .overview-meta time { margin-inline-start: auto; }
 .overview-grid .task-completion { --task-fill: var(--accent); margin-top: var(--space-xs); }
+.overview-cause { display: block; margin-top: var(--space-xs); color: var(--text-secondary); }

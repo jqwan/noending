@@ -318,6 +318,28 @@ fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
     assert_eq!(t["status"], "completed");
     assert_eq!(t["counts"]["completed"], 1);
     assert_eq!(t["conclusion"], "已验收");
+    let closed = t["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "task_close")
+        .unwrap()["created_at"]
+        .clone();
+    f.db.write()
+        .execute(
+            "UPDATE workstreams SET updated_at='later' WHERE id=?",
+            [&task],
+        )
+        .unwrap();
+    let desk = read(&f.db, None, "task_list", &json!({"scope":"all"})).unwrap();
+    let row = desk["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == task)
+        .unwrap();
+    assert_eq!(row["closed_at"], closed);
+    assert_ne!(row["closed_at"], row["updated_at"]);
     assert!(t["items"][0].get("conclusion").is_none());
     assert!(t["items"][0].get("description").is_none());
 }

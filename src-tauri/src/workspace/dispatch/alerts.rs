@@ -284,6 +284,18 @@ mod tests {
         };
         let view = read();
         assert_eq!(view["counts"]["issues"], 1);
+        let desktop = || {
+            crate::workspace::task_space::read(
+                &db,
+                None,
+                "task_list",
+                &serde_json::json!({"scope":"all"}),
+            )
+            .unwrap()
+        };
+        let incident = desktop()["items"][0]["incident"].clone();
+        assert_eq!(incident["item_id"], "i");
+        assert_eq!(incident["cause"], "送达 5 分钟未接单");
         assert!(view["items"]
             .as_array()
             .unwrap()
@@ -310,6 +322,7 @@ mod tests {
                 if issue.is_empty() { 1 } else { 2 }
             );
         }
+        assert!(desktop()["items"][0]["incident"].is_null());
         assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 3);
         let reports: Vec<_> = db
             .mailbox_unread_ids("s")

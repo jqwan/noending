@@ -312,6 +312,8 @@ export interface Workstream {
 }
 
 export interface WorkstreamCardData extends Workstream {
+  incident?: { item_id: string; cause: string };
+  closed_at?: string;
   counts?: import("./taskLabels").TaskCounts;
   projects: WorkstreamProject[];
   last_activity_at: string | null;

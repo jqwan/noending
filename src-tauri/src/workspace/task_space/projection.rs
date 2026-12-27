@@ -1,6 +1,7 @@
 //! One read transaction for the object and the grants used to render it.
 use super::*;
 use rusqlite::Params;
+use std::collections::BTreeMap;
 #[derive(serde::Serialize)]
 pub struct Card {
     status: String,
@@ -8,7 +9,13 @@ pub struct Card {
     due_at: Option<String>,
     counts: Value,
 }
-pub(super) fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
+pub(super) struct Summary {
+    pub counts: Value,
+    pub pending: i64,
+    issues: BTreeMap<String, String>,
+}
+
+pub(super) fn summary(c: &Connection, id: &str) -> Result<Summary> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
     let mut blocked = 0;
@@ -39,23 +46,26 @@ pub(super) fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     counts["checks"] = checks.into();
-    if total > 0
-        && counts["completed"].as_i64().unwrap_or(0) + counts["cancelled"].as_i64().unwrap_or(0)
-            < total
-    {
-        let issues = dispatch::alerts::issues(c, id)?;
-        if !issues.is_empty() {
-            counts["issues"] = issues.len().into();
-        }
+    let issues = if counts["pending"] != 0 || counts["active"] != 0 {
+        dispatch::alerts::issues(c, id)?
+    } else {
+        BTreeMap::new()
+    };
+    if !issues.is_empty() {
+        counts["issues"] = issues.len().into();
     }
     // Read answers remain in round history but need no further attention.
     let resumed = help - blocked;
     counts["replies"] = (replies - resumed).into();
-    Ok((counts, pending))
+    Ok(Summary {
+        counts,
+        pending,
+        issues,
+    })
 }
 
 pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
-    let (counts, _) = counts(c, id)?;
+    let counts = summary(c, id)?.counts;
     Ok(c.query_row("SELECT status,priority,due_at,CASE WHEN change_seq>1 THEN updated_at END FROM workstreams WHERE id=?1",[id],|r|Ok((Card{status:r.get(0)?,priority:r.get(1)?,due_at:r.get(2)?,counts},r.get(3)?)))?)
 }
 // Only explicit projections may cross this boundary. Never serialize a table wholesale.
@@ -94,6 +104,10 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
     Ok(out)
 }
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
+    Ok(snapshot(c, id)?.0)
+}
+
+fn snapshot(c: &Connection, id: &str) -> Result<(Value, BTreeMap<String, String>)> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.lead_session_id,w.version,p.name AS owner_name,
  w.change_seq AS activity_cursor,w.reviewed_through
  FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id LEFT JOIN project_agents a ON a.project_id=wp.project_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
@@ -109,7 +123,11 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
                 .is_some_and(|due| due < chrono::Utc::now())
     );
     // The board needs actionable rounds separately from normal in-flight work.
-    let (counts, pending) = counts(c, id)?;
+    let Summary {
+        counts,
+        pending,
+        issues,
+    } = summary(c, id)?;
     t["pending_count"] = pending.into();
     t["counts"] = counts;
     let lead = t["lead_session_id"].as_str().map(str::to_owned);
@@ -126,7 +144,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
         };
         t["owner_name"] = format!("{label} · {}", lead.chars().take(8).collect::<String>()).into();
     }
-    Ok(t)
+    Ok((t, issues))
 }
 // Only letters explicitly attached to this round may enter its private history.
 // Ordinary correspondence between the same sessions remains private mailbox data.
@@ -245,7 +263,7 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
     Ok(rounds)
 }
 fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
-    let mut t = overview(c, id)?;
+    let (mut t, mut issues) = snapshot(c, id)?;
     t["items"] = Value::Array(rows(
         c,
         &format!(
@@ -256,8 +274,7 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
         ),
         [id],
     )?);
-    if t["counts"]["issues"].is_number() {
-        let mut issues = dispatch::alerts::issues(c, id)?;
+    if !issues.is_empty() {
         for item in t["items"].as_array_mut().ok_or_else(invalid)? {
             if let Some(issue) = issues.remove(field(item, "id")?) {
                 item["issue"] = issue.into();
@@ -383,7 +400,24 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             cursor = Some(offset + limit);
             break;
         }
-        let mut t = overview(c, &id)?;
+        let (mut t, issues) = snapshot(c, &id)?;
+        // The overview can open one identified incident without loading every
+        // correspondence thread. Multiple issues go to the normal task view.
+        if session.is_none() && args["scope"] == "all" {
+            if issues.len() == 1 && t["counts"]["checks"] == 0 {
+                if let Some((item_id, cause)) = issues.first_key_value() {
+                    t["incident"] = json!({"item_id":item_id,"cause":cause});
+                }
+            }
+            if t["status"] == "completed" {
+                let closed:Option<String>=c.query_row(
+                    "SELECT created_at FROM task_events WHERE task_id=? AND kind='task_close' ORDER BY id DESC LIMIT 1",
+                    [&id], |r|r.get(0)).optional()?;
+                if let Some(at) = closed {
+                    t["closed_at"] = at.into();
+                }
+            }
+        }
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,

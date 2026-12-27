@@ -71,7 +71,9 @@ fn index(c: &Connection, who: &str, after: u64) -> Result<Value> {
         scanned += 1;
         let id: String = r.get(0)?;
         if let Some(title) = r.get::<_, Option<String>>(1)? {
-            let (counts, pending) = projection::counts(c, &id)?;
+            let projection::Summary {
+                counts, pending, ..
+            } = projection::summary(c, &id)?;
             items.push(json!({"role":"lead","task_id":id,"title":title,
                 "counts":counts,"pending_count":pending}));
         } else {

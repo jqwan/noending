@@ -31,12 +31,14 @@ afterEach(() => {
 it("separates decisions from routine in-flight work and opens the right objects without rendering private content", async () => {
   vi.mocked(api.listWorkstreamCards).mockResolvedValue([
     task("等待执行", { pending_count: 2, counts }),
-    task("编译中断", { counts: { ...counts, issues: 1 } }),
+    task("编译中断", { counts: { ...counts, issues: 1 }, incident: { item_id: "build", cause: "执行终端已退出" } }),
     task("核对交付", { counts: { ...counts, blocked: 1, checks: 1 },
       projects: [{ id: "p", name: "客户端" }, { id: "peer:other:id", name: "服务端", workspace: "远端" }] }),
     task("交接", { needs_takeover: true, lead_session_id: "old" }),
     task("待收尾", { pending_count: 0, counts: { ...counts, completed: 3 } }),
-    task("已交付", { status: "completed" }), task("草稿", { status: "draft", needs_takeover: true }),
+    task("已交付", { status: "completed", closed_at: date }),
+    task("旧任务刚更新", { status: "completed", updated_at: "2026-12-21T06:00:00Z", closed_at: "2026-12-10T06:00:00Z" }),
+    task("草稿", { status: "draft", needs_takeover: true }),
     task("撤销待核实", { status: "cancelled", counts: { ...counts, checks: 1 } }),
     task("已取消", { status: "cancelled" }), task("已归档", { visibility: "archived" }),
   ]);
@@ -48,6 +50,8 @@ it("separates decisions from routine in-flight work and opens the right objects 
   expect(pending.getAllByRole("button")).toHaveLength(5);
   expect(pending.getByRole("button", { name: /撤销待核实.*待核实/ })).toBeTruthy();
   expect(pending.getByRole("button", { name: /编译中断.*派工异常/ })).toBeTruthy();
+  fireEvent.click(pending.getByText("执行终端已退出"));
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "workstream", itemId: "build" }));
   expect(pending.getByText("待交接")).toBeTruthy();
   expect(pending.getByText("待交付")).toBeTruthy();
   const check = pending.getByRole("button", { name: /核对交付.*待核实.*受阻/ });
@@ -55,7 +59,9 @@ it("separates decisions from routine in-flight work and opens the right objects 
   const running = within(screen.getByRole("region", { name: "进行中列表" }));
   expect(running.getByRole("button").textContent).toContain("等待执行");
   expect(running.getByRole("progressbar")).toHaveProperty("max", 3);
-  expect(within(screen.getByRole("region", { name: "近期完成列表" })).getByRole("button").textContent).toContain("已交付");
+  const completed = within(screen.getByRole("region", { name: "近期完成列表" })).getAllByRole("button");
+  expect(completed[0].textContent).toContain("已交付");
+  expect(completed[1].textContent).toContain("旧任务刚更新");
   expect(screen.queryByText(/原文|来源会话|已归档|已取消|草稿/)).toBeNull();
   fireEvent.click(check);
   expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "核对交付", initialTitle: "核对交付" });

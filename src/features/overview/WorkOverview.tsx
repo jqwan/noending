@@ -40,9 +40,11 @@ function groupTasks(tasks: WorkstreamCardData[]) {
     }
     if (flags.length) pending.push({ task, flags });
     else if (task.status === "active") active.push({ task, flags });
-    else if (task.status === "completed" && completed.length < recentLimit) completed.push({ task, flags });
+    else if (task.status === "completed") completed.push({ task, flags });
   }
-  return { pending, active, completed };
+  const closedAt = ({task}: TaskEntry) => Date.parse(task.closed_at || task.updated_at);
+  completed.sort((a,b) => closedAt(b) - closedAt(a));
+  return { pending, active, completed: completed.slice(0,recentLimit) };
 }
 
 function Group({ id, label, icon, rows, empty, actions }: {
@@ -56,11 +58,11 @@ function Group({ id, label, icon, rows, empty, actions }: {
   </DetailSection>;
 }
 
-function metadata(project: string | null, date: string, flags?: string[]) {
+function metadata(project: string | null, date: string, flags?: string[], closed = false) {
   return <span className="overview-meta">
     {flags?.map(label => <span key={label} className="task-state" data-state={label}>{label}</span>)}
     {project && <span className="truncate" title={project}>{project}</span>}
-    <time dateTime={date} title={date}>{timeAgo(date)}更新</time>
+    <time dateTime={date} title={date}>{timeAgo(date)}{closed ? "交付" : "更新"}</time>
   </span>;
 }
 
@@ -73,12 +75,16 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
   const groups = tasks.value && groupTasks(tasks.value);
   const taskRow = ({ task, flags }: TaskEntry) => {
     const projects = task.projects.map(project => projectLabel(project).label).join("、");
+    const incident = task.incident;
+    const open = () => navigate({ view: "workstream", workstreamId: task.id, initialTitle: task.title,
+      ...(incident && { itemId: incident.item_id }) });
     return <DetailListRow key={task.id} title={task.title}
       description={<>
-        {metadata(projects, task.updated_at, flags)}
+        {metadata(projects, task.closed_at || task.updated_at, flags, !!task.closed_at)}
+        {incident && <span className="overview-cause truncate" title={incident.cause}>{incident.cause}</span>}
         {!flags.length && task.status === "active" && <TaskProgress counts={task.counts} />}
       </>}
-      onOpen={() => navigate({ view: "workstream", workstreamId: task.id, initialTitle: task.title })} />;
+      onOpen={open} />;
   };
   const notes = ideas.value?.filter(idea => !removedTargets.ideas.has(idea.id)).sort(recentFirst);
   const allIdeas = notes && notes.length > recentLimit && (
@@ -98,7 +104,9 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
         {(groups || !tasks.error) && <>
           <Group id="pending" label="待处理" icon="inbox" rows={groups?.pending.map(taskRow)} empty="暂无需要处理的任务" />
           <Group id="active" label="进行中" icon="pulse" rows={groups?.active.map(taskRow)} empty="暂无进行中的任务" />
-          <Group id="completed" label="近期完成" icon="check" rows={groups?.completed.map(taskRow)} empty="暂无已完成的任务" />
+          <Group id="completed" label="近期完成" icon="check"
+            actions={<button className="btn small ghost" onClick={() => navigate({ view: "workstreams" })}>任务看板</button>}
+            rows={groups?.completed.map(taskRow)} empty="暂无已完成的任务" />
         </>}
         {(notes || !ideas.error) && <Group id="ideas" label="想法" icon="bulb" empty="暂无想法" actions={allIdeas}
           rows={notes?.slice(0, recentLimit).map(idea => <DetailListRow key={idea.id} title={idea.title}
