@@ -320,6 +320,32 @@ fn finish_turn(record: &mut TerminalRecord, turn: String, status: Outcome) -> bo
     true
 }
 
+// User-started Codex turns have no dedicated failure hook. Reuse the
+// read-only completion probe only with a verified channel and native turn ID.
+pub(in crate::terminal) fn watch_prompt(
+    app: &tauri::AppHandle,
+    record: &Arc<Mutex<TerminalRecord>>,
+    event: &identity::NativeIdentityEvent,
+) {
+    let Some(signal) = event.activity.as_ref() else {
+        return;
+    };
+    let Some(turn) = signal.turn_id.as_ref().filter(|id| !id.trim().is_empty()) else {
+        return;
+    };
+    let r = record.lock().unwrap();
+    if signal.starts_turn
+        && signal.state == ActivityState::Working
+        && r.summary.live
+        && r.summary.agent == AgentTool::Codex
+        && r.root_native_session_id.as_deref() == Some(&event.native_id)
+        && r.summary.activity.matches_turn(signal)
+        && bound_worker(&r)
+    {
+        watch_completion(app, record, r.summary.clone(), turn.clone());
+    }
+}
+
 // Some Codex configurations omit Stop on tool-output turns. Never submit
 // a second prompt to discover whether the first one finished.
 fn watch_completion(
@@ -372,21 +398,32 @@ fn watch_completion(
                     }
                     _ => return,
                 };
-                use crate::workspace::dispatch::automatic::{availability::Fault, observe_runtime};
+                use crate::workspace::dispatch::automatic::{
+                    availability::{Fault, Observation},
+                    observe_runtime,
+                };
                 let observation = match status {
-                    Outcome::Completed => Some(None),
-                    Outcome::Limited => Some(Some(Fault::Limit)),
-                    Outcome::Authentication => Some(Some(Fault::Auth)),
-                    Outcome::Network => Some(Some(Fault::Network)),
+                    Outcome::Completed => Some(Observation::Success),
+                    Outcome::Limited(Some(at)) => Some(Observation::LimitUntil(at)),
+                    Outcome::Limited(None) => Some(Observation::Failure(Fault::Limit)),
+                    Outcome::Authentication => Some(Observation::Failure(Fault::Auth)),
+                    Outcome::Network => Some(Observation::Failure(Fault::Network)),
                     Outcome::Interrupted | Outcome::Failed => None,
                 };
-                if let Some(fault) = observation {
-                    if !current(&record.lock().unwrap(), &expected) {
-                        return;
-                    }
-                    if let Err(e) =
-                        observe_runtime(&state.db, &session, &expected.terminal_id, fault)
-                    {
+                if let Some(signal) = observation {
+                    let (native, launch) = {
+                        let r = record.lock().unwrap();
+                        if !current(&r, &expected) {
+                            return;
+                        }
+                        (r.root_native_session_id.clone(), r.launch_runtime.clone())
+                    };
+                    if let Err(e) = observe_runtime(
+                        &state.db,
+                        &session,
+                        &expected.terminal_id,
+                        signal.with_launch(native.as_deref(), launch.as_deref()),
+                    ) {
                         eprintln!("[dispatch] runtime observation: {e}");
                     }
                 }

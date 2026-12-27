@@ -111,6 +111,14 @@ pub(super) fn hook_event(
         .find(|path| Path::new(path).is_absolute())
         .map(str::to_string);
     Some(NativeIdentityEvent {
+        // ERROR and invocation/token budgets do not identify an upstream
+        // failure. Injected responses and hook stops do not prove recovery.
+        runtime: (source == "Stop"
+            && value["fullyIdle"] == true
+            && value["terminationReason"]
+                .as_str()
+                .is_some_and(|reason| reason.eq_ignore_ascii_case("NO_TOOL_CALL")))
+        .then_some(Observation::Success),
         native_id: native_id.into(),
         cwd,
         source_path: Some(transcript.to_string_lossy().into_owned()),
@@ -396,13 +404,12 @@ mod tests {
             let mut value = input(&store.0, ROOT_A);
             value["terminationReason"] = serde_json::json!(reason);
             value["fullyIdle"] = serde_json::json!(idle);
+            let event = hook_event(value, "Stop", &store.0).unwrap();
+            assert_eq!(event.activity.as_ref().unwrap().state, expected);
             assert_eq!(
-                hook_event(value, "Stop", &store.0)
-                    .unwrap()
-                    .activity
-                    .unwrap()
-                    .state,
-                expected
+                event.observation(AgentTool::Antigravity),
+                (idle && reason.eq_ignore_ascii_case("NO_TOOL_CALL"))
+                    .then_some(Observation::Success)
             );
         }
         let mut question = input(&store.0, ROOT_A);

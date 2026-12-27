@@ -40,7 +40,7 @@ pub(crate) enum Outcome {
     Completed,
     Interrupted,
     Failed,
-    Limited,
+    Limited(Option<i64>),
     Authentication,
     Network,
 }
@@ -56,6 +56,31 @@ fn outcome(turn: &Value, expected: &str) -> Option<Outcome> {
     }
 }
 
+fn reset_time(value: &Value) -> Option<i64> {
+    let at = value.as_i64()?;
+    (at > chrono::Utc::now().timestamp() && at <= 253_402_300_799).then_some(at)
+}
+
+// Only a depleted window from the selected provider is evidence. Other
+// buckets (e.g. image generation) may be exhausted independently.
+fn exhausted_until(snapshot: &Value) -> Option<i64> {
+    ["primary", "secondary"]
+        .into_iter()
+        .map(|name| &snapshot[name])
+        .filter(|window| window["usedPercent"].as_i64().is_some_and(|n| n >= 100))
+        .filter_map(|window| reset_time(&window["resetsAt"]))
+        .max()
+}
+
+fn usage_reset(usage: &Value, limit: Option<&str>) -> Option<i64> {
+    let id = limit.unwrap_or("codex");
+    let snapshot = &usage["rateLimits"];
+    if snapshot["limitId"] == id || (limit.is_none() && snapshot["limitId"].is_null()) {
+        return exhausted_until(snapshot);
+    }
+    exhausted_until(&usage["rateLimitsByLimitId"][id])
+}
+
 fn failure(error: &Value) -> Outcome {
     let info = &error["codexErrorInfo"];
     // Codex wraps the upstream status in the transport error variant.
@@ -68,11 +93,18 @@ fn failure(error: &Value) -> Outcome {
     .into_iter()
     .find_map(|kind| info.get(kind).filter(|v| v.is_object()));
     let detail = connection.unwrap_or(&info["responseTooManyFailedAttempts"]);
+    let limited = || {
+        Outcome::Limited(
+            reset_time(&error["resetsAt"])
+                .or_else(|| reset_time(&error["resets_at"]))
+                .or_else(|| reset_time(&detail["resetsAt"])),
+        )
+    };
     let status = error["statusCode"]
         .as_u64()
         .or_else(|| detail["httpStatusCode"].as_u64());
     match status {
-        Some(429) => return Outcome::Limited,
+        Some(429) => return limited(),
         Some(401) => return Outcome::Authentication,
         Some(408 | 502..=504) => return Outcome::Network,
         Some(403) => return Outcome::Failed,
@@ -84,7 +116,7 @@ fn failure(error: &Value) -> Outcome {
     // Never interpret stderr, prompts or free-form error messages as a signal.
     match (info.as_str(), error["code"].as_str()) {
         (Some("usageLimitExceeded" | "rateLimitExceeded"), _)
-        | (_, Some("rate_limit_exceeded" | "usage_limit_reached")) => Outcome::Limited,
+        | (_, Some("rate_limit_exceeded" | "usage_limit_reached")) => limited(),
         (Some("unauthorized"), _)
         | (_, Some("invalid_api_key" | "token_expired" | "authentication_error")) => {
             Outcome::Authentication
@@ -98,7 +130,7 @@ fn failure(error: &Value) -> Outcome {
 #[test]
 fn runtime_faults_require_a_structured_failure_for_this_turn() {
     let row = json!({"id":"a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
-    assert_eq!(outcome(&row, "a"), Some(Outcome::Limited));
+    assert_eq!(outcome(&row, "a"), Some(Outcome::Limited(None)));
     assert_eq!(outcome(&row, "b"), None);
     for (error, expected) in [
         (
@@ -111,7 +143,7 @@ fn runtime_faults_require_a_structured_failure_for_this_turn() {
         ),
         (
             json!({"codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":429}}}),
-            Outcome::Limited,
+            Outcome::Limited(None),
         ),
         (
             json!({"codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}),
@@ -131,7 +163,7 @@ fn runtime_faults_require_a_structured_failure_for_this_turn() {
         ),
         (json!({"statusCode":403}), Outcome::Failed),
         (json!({"statusCode":503}), Outcome::Network),
-        (json!({"statusCode":429}), Outcome::Limited),
+        (json!({"statusCode":429}), Outcome::Limited(None)),
         (
             json!({"codexErrorInfo":"serverOverloaded"}),
             Outcome::Network,
@@ -149,6 +181,33 @@ fn runtime_faults_require_a_structured_failure_for_this_turn() {
             "a"
         ),
         Some(Outcome::Failed)
+    );
+}
+
+#[test]
+fn runtime_reset_uses_only_matching_structured_windows() {
+    let now = chrono::Utc::now().timestamp();
+    let later = now + 3600;
+    let row = json!({"id":"a","status":"failed","error":{"statusCode":429,"resetsAt":later}});
+    assert_eq!(outcome(&row, "a"), Some(Outcome::Limited(Some(later))));
+    assert_eq!(outcome(&row, "b"), None);
+    let mut snapshot = json!({
+        "primary":{"usedPercent":100,"resetsAt":later},
+        "secondary":{"usedPercent":99,"resetsAt":later+100}
+    });
+    assert_eq!(exhausted_until(&snapshot), Some(later));
+    let usage = json!({"rateLimits":{"limitId":"image","primary":snapshot["primary"]},
+        "rateLimitsByLimitId":{"team":snapshot}});
+    assert_eq!(usage_reset(&usage, None), None);
+    assert_eq!(usage_reset(&usage, Some("team")), Some(later));
+    snapshot["secondary"]["usedPercent"] = json!(100);
+    assert_eq!(exhausted_until(&snapshot), Some(later + 100));
+    snapshot["primary"]["resetsAt"] = json!(now - 1);
+    snapshot["secondary"]["resetsAt"] = json!(later * 1000);
+    assert_eq!(exhausted_until(&snapshot), None);
+    assert_eq!(
+        failure(&json!({"message":"429", "resetsAt":later})),
+        Outcome::Failed
     );
 }
 
@@ -297,7 +356,24 @@ impl Turn {
         if turn.is_null() || (turn["id"] == turn_id && turn["status"] == "inProgress") {
             return Poll::Pending;
         }
-        Poll::Ready(outcome(turn, turn_id))
+        let result = outcome(turn, turn_id);
+        if result != Some(Outcome::Limited(None)) {
+            return Poll::Ready(result);
+        }
+        // TurnError normally has only a category. Ask this same verified
+        // server once, using the loaded thread's provider. Failure to read
+        // usage must not lose the original 429 or retry the submitted turn.
+        let reset = self
+            .rpc(
+                4,
+                "account/rateLimits/read",
+                json!({
+                    "threadId": self.thread, "excludeResetCreditDetails": true
+                }),
+            )
+            .ok()
+            .and_then(|usage| usage_reset(&usage, turn["error"]["limitId"].as_str()));
+        Poll::Ready(Some(Outcome::Limited(reset)))
     }
 
     // Past this boundary even a timeout can mean the turn already ran.
@@ -334,9 +410,10 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let thread = Uuid::new_v4();
         let source = home.join("session.jsonl");
+        let reset = chrono::Utc::now().timestamp() + 3600;
         let server = std::thread::scope(|scope| {
             let worker=scope.spawn(||{
-                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack","other","lost-read","empty","unfinished","finished"]{
+                for case in ["wrong-home","notLoaded","active","wrong-thread","wrong-path","idle","lost-ack","other","lost-read","empty","unfinished","finished","limited","unavailable-usage"]{
                     let start=Instant::now();
                     let stream=loop{
                         if let Ok((s,_))=listener.accept(){break s}
@@ -357,13 +434,25 @@ mod tests {
                     let path=if case=="wrong-path"{&link}else{&source};
                     let status=match case{"notLoaded"|"active"=>case,_=>"idle"};
                     ws.send(Message::text(json!({"id":2,"result":{"thread":{"id":id,"path":path,"status":{"type":status}}}}).to_string())).unwrap();
-                    if matches!(case,"other"|"lost-read"|"empty"|"unfinished"|"finished") {
+                    if matches!(case,"other"|"lost-read"|"empty"|"unfinished"|"finished"|"limited"|"unavailable-usage") {
                         let request=read(&mut ws);
                         assert_eq!(request["method"],"thread/turns/list");
                         assert_eq!(request["params"],json!({"threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}));
                         if case=="lost-read" { continue }
                         if case=="empty" {
                             ws.send(Message::text(json!({"id":3,"result":{"data":[]}}).to_string())).unwrap();
+                            continue
+                        }
+                        if matches!(case,"limited"|"unavailable-usage") {
+                            let turn = json!({"id":"start","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
+                            ws.send(Message::text(json!({"id":3,"result":{"data":[turn]}}).to_string())).unwrap();
+                            let usage=read(&mut ws);
+                            assert_eq!(usage["method"],"account/rateLimits/read");
+                            assert_eq!(usage["params"]["threadId"],thread.to_string());
+                            if case=="limited" {
+                                let window=json!({"usedPercent":100,"resetsAt":reset});
+                                ws.send(Message::text(json!({"id":4,"result":{"rateLimits":{"primary":window}}}).to_string())).unwrap();
+                            }
                             continue
                         }
                         let id = if case=="other" {"stale"} else {"start"};
@@ -398,7 +487,7 @@ mod tests {
             assert!(lost.submit().is_err());
             use std::task::Poll::{Pending, Ready};
             let mut observed = Vec::new();
-            for _ in 0..5 {
+            for _ in 0..7 {
                 let Destination::Ready(client) = get() else {
                     panic!()
                 };
@@ -411,7 +500,9 @@ mod tests {
                     Pending,
                     Pending,
                     Pending,
-                    Ready(Some(Outcome::Completed))
+                    Ready(Some(Outcome::Completed)),
+                    Ready(Some(Outcome::Limited(Some(reset)))),
+                    Ready(Some(Outcome::Limited(None)))
                 ]
             );
             worker.join()

@@ -1050,6 +1050,7 @@ pub struct AgentRuntimeSettings {
     pub version: Option<String>,
     /// 桌面端 / TUI·CLI / 两者：本机在场感知的 surface 标签。
     pub surface: &'static str,
+    pub dispatch_block: Option<&'static str>,
     pub overrides: crate::agent_runtime::AgentRuntimeOverrides,
     pub capabilities: crate::agent_runtime::AgentRuntimeCapabilities,
     pub models: Vec<crate::agent_runtime::ModelOption>,
@@ -1070,6 +1071,7 @@ fn runtime_settings(db: &Db, agent: AgentTool) -> Result<AgentRuntimeSettings> {
         executable: install.as_ref().map(|i| i.executable_path.clone()),
         version: install.as_ref().and_then(|i| i.version.clone()),
         surface: surface_of(agent),
+        dispatch_block: crate::workspace::dispatch::automatic::status::launch_block(db, agent),
         overrides: crate::agent_runtime::get_runtime_overrides(db, agent)?,
         capabilities: crate::agent_runtime::capabilities_of(agent),
         models: vec![],

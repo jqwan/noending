@@ -1436,6 +1436,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
     );
     fs::write(&old, &body).unwrap();
     let mut event = NativeIdentityEvent {
+        runtime: None,
         native_id: id.clone(),
         cwd: cwd.to_str().map(str::to_owned),
         source_path: old.to_str().map(str::to_owned),
@@ -1735,6 +1736,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
             r.session_access.clone()
         };
         let mut event = NativeIdentityEvent {
+            runtime: None,
             native_id: native.clone(),
             cwd: Some(directory.into()),
             source_path: file.to_str().map(str::to_owned),

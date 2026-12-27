@@ -522,6 +522,13 @@ pub(super) fn dispatch(
                 "activity":terminal.map(|x|x.activity),"can_resume":available,"resume_reason":reason}),
             )
         }
+        ("GET", ["sessions", id, "dispatch-status"]) => {
+            query_allowed(q, &[])?;
+            let session = session_exists(db, id)?;
+            Ok(json!(
+                crate::workspace::dispatch::automatic::status::session(db, &registry, &session)
+            ))
+        }
         ("GET", ["sessions", id, "task-work"]) => {
             query_allowed(q, &[])?;
             session_task_work(db, id)

@@ -23,6 +23,7 @@ vi.mock("../../api", () => ({
     launchEmbeddedResume: vi.fn(), launchExternalResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
     getSessionDetail: vi.fn(),
+    getSessionDispatchStatus: vi.fn(),
     getProjectFileRoots: vi.fn(),
     listProjectFiles: vi.fn(),
     revealSessionSource: vi.fn(),
@@ -69,6 +70,17 @@ async function renderDetail(d: SessionDetail) {
   await screen.findByText("会话信息");
   return { navigate, container: document.body, rerender: view.rerender, unmount: view.unmount };
 }
+
+it("keeps activity distinct from eligibility and refreshes after a block clears", async () => {
+  const status = vi.mocked(api.getSessionDispatchStatus)
+    .mockResolvedValueOnce({ state: "idle", available: false, reason: "有手动输入" })
+    .mockResolvedValue({ state: "idle", available: true });
+  await renderDetail(detail(session("s1")));
+  expect(await screen.findByText("空闲 · 有手动输入")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "刷新运行状态" }));
+  expect(await screen.findByText("空闲 · 可自动派工")).toBeTruthy();
+  expect(status).toHaveBeenLastCalledWith("s1");
+});
 
 it("browses all roots of the session workspace's current project", async () => {
   const d = detail(session("s1", { cwd: "/src/tools", project_id: "old-project" }), {

@@ -9,6 +9,8 @@ use crate::{
 };
 pub(crate) use delivery::hint_candidates;
 pub(super) use delivery::Delivery;
+#[cfg(any(target_os = "macos", windows))]
+pub(super) use events::watch_prompt;
 use serde::Serialize;
 use std::{io::Write, sync::atomic::Ordering};
 use tauri::{Emitter, Manager};

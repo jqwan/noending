@@ -346,6 +346,7 @@ mod tests {
 
     fn event(root: &Path, id: &str, relative: &str) -> NativeIdentityEvent {
         NativeIdentityEvent {
+            runtime: None,
             native_id: id.into(),
             cwd: Some(root.join("workspace").to_str().unwrap().into()),
             source_path: Some(root.join(relative).to_str().unwrap().into()),

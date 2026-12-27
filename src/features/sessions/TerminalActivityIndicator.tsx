@@ -10,7 +10,7 @@ export default function TerminalActivityIndicator({ terminal }: {
     : (!activity || activity.state === "unknown") ? "unknown"
     : activity?.state === "working" ? "working"
     : activity?.state === "waiting" ? "waiting"
-    : activity?.state === "failed" ? "failed" : "idle";
+    : (activity?.state === "failed" || activity?.state === "interrupted") ? "failed" : "idle";
   const unread = state === "idle" && activity?.unread;
   const label = terminalActivityLabel(terminal);
   return <span className="terminal-activity-indicator" role="img" aria-label={label} title={label}>

@@ -19,6 +19,7 @@ function mock(initial = authorized) {
     sessions: vi.fn(async () => [session]), session: vi.fn(async () => session),
     history: vi.fn(async (_id, params) => params?.after_ordinal == null ? page([message(1, "历史消息甲")]) : page([], 1, 1)),
     mailbox: vi.fn(async () => ({ items: [], unread: 0, next_cursor: null })),
+    sessionDispatchStatus: vi.fn(async () => ({ state: "idle" as const, available: true })),
     sessionTaskWork: vi.fn(async () => []),
     send: vi.fn(async () => ({ message_id: "mail", created_at: "2026-12-26" })),
     sendMessage: vi.fn(async () => ({ session_id: "a" })),

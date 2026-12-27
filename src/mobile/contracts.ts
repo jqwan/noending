@@ -85,6 +85,7 @@ export interface MobileApi {
   project(id: string): Promise<Project>;
   tasks(projectId?: string): Promise<Task[]>;
   task(id: string): Promise<TaskDetail>;
+  sessionDispatchStatus(id: string): Promise<import("../types").SessionDispatchStatus>;
   sessionTaskWork(id: string): Promise<SessionTaskWork[]>;
 }
 export class MobileError extends Error {

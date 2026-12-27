@@ -168,6 +168,26 @@ pub async fn get_session_terminal_states(
 }
 
 #[tauri::command]
+pub(crate) async fn get_session_dispatch_status(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<crate::workspace::dispatch::automatic::status::Status> {
+    use tauri::Manager;
+    super::run_on_blocking_worker(move || {
+        let state = app.state::<AppState>();
+        let registry = app.state::<crate::terminal::TerminalRegistry>();
+        let row = state
+            .db
+            .get_session(&session_id)?
+            .ok_or_else(|| other("会话不存在"))?;
+        Ok(crate::workspace::dispatch::automatic::status::session(
+            &state.db, &registry, &row,
+        ))
+    })
+    .await?
+}
+
+#[tauri::command]
 pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<SessionDetail> {
     with_db(&state, |db| {
         let mut session = db

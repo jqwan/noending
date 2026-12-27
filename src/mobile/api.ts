@@ -84,6 +84,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     project: id => request("/projects/" + enc(id)),
     tasks: projectId => request("/tasks" + query({ project_id: projectId })),
     task: id => request("/tasks/" + enc(id)),
+    sessionDispatchStatus: id => request(sessionPath(id) + "/dispatch-status"),
     sessionTaskWork: id => request(sessionPath(id) + "/task-work"),
   };
 }

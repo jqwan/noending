@@ -172,6 +172,7 @@ mod tests {
         };
         std::fs::write(&path, row("user", "old")).unwrap();
         let event = NativeIdentityEvent {
+            runtime: None,
             native_id: "native".into(),
             source_path: Some(path.to_string_lossy().into()),
             cwd: None,

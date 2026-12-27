@@ -320,6 +320,7 @@ pub fn run() {
             commands::session_workspace::get_tool_latest_activities,
             commands::session_workspace::get_session_terminal_states,
             commands::session_workspace::get_session_detail,
+            commands::session_workspace::get_session_dispatch_status,
             commands::session_workspace::reveal_session_source,
             commands::session_workspace::get_session_messages,
             commands::session_workspace::get_session_message_context,

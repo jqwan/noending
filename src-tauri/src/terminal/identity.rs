@@ -22,6 +22,7 @@ use super::activity::{ActivitySignal, ActivityState};
 use crate::adapters::AgentToolCommand;
 use crate::domain::AgentTool;
 use crate::error::{other, Result};
+use crate::workspace::dispatch::automatic::availability::{Fault, Observation};
 
 const HELPER_FLAG: &str = "--noending-identity-hook";
 // The bridge carries only identity/activity metadata. Native hook input also
@@ -50,8 +51,41 @@ pub struct NativeIdentityEvent {
     pub source: Option<String>,
     #[serde(default)]
     pub activity: Option<ActivitySignal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime: Option<Observation>,
     #[serde(default)]
     pub input: Option<NativeInput>,
+}
+
+impl NativeIdentityEvent {
+    pub(super) fn observation(&self, agent: AgentTool) -> Option<Observation> {
+        let signal = self.activity.as_ref()?;
+        let runtime = self.runtime?;
+        let has_turn = signal
+            .turn_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty());
+        if signal.starts_turn
+            || !matches!(
+                (signal.state, runtime),
+                (ActivityState::Completed, Observation::Success)
+                    | (ActivityState::Failed, Observation::Failure(_))
+            )
+        {
+            return None;
+        }
+        match (agent, self.source.as_deref()) {
+            (AgentTool::ClaudeCode, Some("active_record")) => Some(runtime),
+            (AgentTool::Pi, Some("agent_settled")) if has_turn => Some(runtime),
+            (AgentTool::Antigravity, Some("Stop")) if runtime == Observation::Success => {
+                Some(runtime)
+            }
+            (AgentTool::Codex, Some("Stop")) if has_turn && runtime == Observation::Success => {
+                Some(runtime)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A native input identity schedules history ingestion; no message content crosses the bridge.
@@ -627,14 +661,15 @@ const connection = {settings};
 export default function(pi) {{
   let turn = 0;
   let failed = false;
+  let responseStatus, runtime;
   let notice;
   const wake = {wake};
   {events}
-  const report = (source, ctx, activity = null, input = null) => new Promise((resolve) => {{
+  const report = (source, ctx, activity = null, input = null, runtime = null) => new Promise((resolve) => {{
     const native_id = ctx.sessionManager.getSessionId();
     if (!native_id) {{ resolve(); return; }}
     const event = {{ native_id, cwd: ctx.sessionManager.getCwd(),
-      source_path: ctx.sessionManager.getSessionFile() ?? null, source, activity, input }};
+      source_path: ctx.sessionManager.getSessionFile() ?? null, source, activity, input, runtime }};
     const socket = net.createConnection({{host: connection.host, port: connection.port}});
     socket.setTimeout(400);
     socket.on("connect", () => socket.end(JSON.stringify({{
@@ -677,6 +712,7 @@ export default function(pi) {{
   }});
   pi.on("agent_start", (_event, ctx) => {{
     failed = false;
+    responseStatus = runtime = undefined;
     notice = undefined;
     return report("agent_start", ctx, {{state: "working", turn_id: String(++turn), starts_turn: true}});
   }});
@@ -690,17 +726,27 @@ export default function(pi) {{
     {{state: "waiting", turn_id: String(turn)}}));
   pi.on("ui_prompt_end", (_event, ctx) => report("ui_prompt_end", ctx,
     {{state: "working", turn_id: String(turn)}}));
+  // A provider response may be an intermediate retry. Only the last
+  // attempt of a failed, fully settled run can signal a cooldown.
+  pi.on("before_provider_request", () => {{ responseStatus = undefined; }});
+  pi.on("after_provider_response", event => {{ responseStatus = event.status; }});
   pi.on("agent_end", (event, ctx) => {{
     active = undefined;
     notice = undefined;
     const last = event.messages.filter(m => m.role === "assistant").at(-1);
     failed = last?.stopReason === "error";
+    const failure = responseStatus === 429 ? "limit" : responseStatus === 401 ? "auth"
+      : [408, 502, 503, 504].includes(responseStatus) ? "network" : null;
+    runtime = failed && failure ? {{failure}} : last?.stopReason === "stop" ? "success" : null;
+    responseStatus = undefined;
     return report("agent_end", ctx);
   }});
   pi.on("agent_settled", (event, ctx) => {{
+    const outcome = event.aborted === false ? runtime : null;
+    runtime = undefined;
     return report("agent_settled", ctx, {{state: event.aborted ? "interrupted"
       : failed ? "failed" : "completed",
-      turn_id: String(turn)}});
+      turn_id: String(turn)}}, null, outcome);
   }});
 }}
 "#
@@ -907,7 +953,22 @@ fn hook_event(value: serde_json::Value) -> Option<NativeIdentityEvent> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
+    let activity = hook_activity(name, &value);
+    let runtime = match name {
+        "Stop" if activity.as_ref()?.state == ActivityState::Completed => {
+            Some(Observation::Success)
+        }
+        // StopFailure.error is a Claude enum. error_details, tool errors
+        // and assistant text are not provider status signals.
+        "StopFailure" => match value["error"].as_str() {
+            Some("rate_limit") => Some(Observation::Failure(Fault::Limit)),
+            Some("authentication_failed") => Some(Observation::Failure(Fault::Auth)),
+            _ => None,
+        },
+        _ => None,
+    };
     Some(NativeIdentityEvent {
+        runtime,
         native_id,
         cwd: text("cwd"),
         source_path: text("transcript_path"),
@@ -916,7 +977,7 @@ fn hook_event(value: serde_json::Value) -> Option<NativeIdentityEvent> {
         } else {
             text("source").or_else(|| Some(name.to_string()))
         },
-        activity: hook_activity(name, &value),
+        activity,
         input: (name == "UserPromptSubmit")
             .then(|| {
                 value["prompt"].as_str().map(|_prompt| NativeInput {
@@ -1107,6 +1168,7 @@ fn active_record_event(path: &Path, trigger: &NativeIdentityEvent) -> Option<Nat
     // hooks run in the background, and fork can describe an inactive copy.
     // Never attach an old transcript path to a newer active native session.
     Some(NativeIdentityEvent {
+        runtime: trigger.runtime.filter(|_| native_id == trigger.native_id),
         native_id: native_id.to_string(),
         cwd: record
             .get("cwd")
@@ -1153,6 +1215,7 @@ mod tests {
             token: "token".into(),
             terminal_id: "terminal".into(),
             event: NativeIdentityEvent {
+                runtime: None,
                 native_id: "native".into(),
                 cwd: None,
                 source_path: None,
@@ -1870,11 +1933,15 @@ if (await run("context",{messages:afterRead}) !== undefined) throw Error("kept a
 if (await run("context",{messages:afterRead}) !== undefined) throw Error("duplicate context");
 await run("ui_prompt_start");
 await run("ui_prompt_end");
+await run("after_provider_response", {status:429});
 await run("agent_end", {messages:[{role:"assistant", stopReason:"error"}]});
 await run("agent_end", {messages:[{role:"assistant", stopReason:"stop"}]});
 await run("agent_settled", {aborted:false});
 await run("agent_start");
-await run("agent_end", {messages:[{role:"assistant", stopReason:"error"}]});
+await run("after_provider_response", {status:401});
+await run("before_provider_request");
+await run("after_provider_response", {status:503, headers:{private:"secret"}});
+await run("agent_end", {messages:[{role:"assistant", stopReason:"error", errorMessage:"429"}]});
 await run("agent_settled", {aborted:false});
 await run("agent_start");
 await run("agent_settled", {aborted:true});
@@ -1933,6 +2000,17 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
                 None
             ]
         );
+        assert_eq!(events[4].runtime, None);
+        assert_eq!(
+            events[6].observation(AgentTool::Pi),
+            Some(Observation::Success)
+        );
+        assert_eq!(
+            events[9].observation(AgentTool::Pi),
+            Some(Observation::Failure(Fault::Network))
+        );
+        assert!(!serde_json::to_string(&events).unwrap().contains("secret"));
+        assert_eq!(events[11].runtime, None);
         assert_eq!(
             events[12].input,
             Some(NativeInput {
@@ -1999,6 +2077,37 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
             .state,
             ActivityState::Working
         );
+    }
+
+    #[test]
+    fn claude_runtime_requires_current_process_and_exact_failure_enum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("123.json");
+        write_record(&path, "native", "interactive");
+        for (name, code, expected) in [
+            (
+                "StopFailure",
+                "rate_limit",
+                Some(Observation::Failure(Fault::Limit)),
+            ),
+            (
+                "StopFailure",
+                "authentication_failed",
+                Some(Observation::Failure(Fault::Auth)),
+            ),
+            ("StopFailure", "unknown", None),
+            ("PostToolUseFailure", "rate_limit", None),
+            ("Stop", "", Some(Observation::Success)),
+        ] {
+            let event = hook_event(serde_json::json!({
+                "hook_event_name":name, "session_id":"native","error":code,
+                "error_details":"rate_limit", "last_assistant_message":"authentication_failed"
+            }))
+            .unwrap();
+            assert_eq!(event.observation(AgentTool::ClaudeCode), None);
+            let verified = active_record_event(&path, &event).unwrap();
+            assert_eq!(verified.observation(AgentTool::ClaudeCode), expected);
+        }
     }
 
     #[test]
@@ -2101,6 +2210,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
         create_private_dir(&temp).unwrap();
         let path = temp.join("123.json");
         let trigger = NativeIdentityEvent {
+            runtime: Some(Observation::Success),
             native_id: "old".into(),
             cwd: Some("/old-cwd".into()),
             source_path: Some("/old-transcript".into()),
@@ -2119,6 +2229,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
         assert_eq!(current.source.as_deref(), Some("active_record"));
         assert_eq!(current.source_path, None);
         assert_eq!(current.activity, None);
+        assert_eq!(current.runtime, None);
         for kind in ["bg", "daemon", "daemon-worker"] {
             write_record(&path, "current", kind);
             assert!(active_record_event(&path, &trigger).is_none());
@@ -2163,6 +2274,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
                     token: "token".into(),
                     terminal_id: "terminal".into(),
                     event: NativeIdentityEvent {
+                        runtime: None,
                         native_id: native_id.into(),
                         cwd: None,
                         source_path: Some(format!("/{native_id}")),

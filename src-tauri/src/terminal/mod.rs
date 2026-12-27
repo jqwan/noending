@@ -719,7 +719,7 @@ impl TerminalRegistry {
         if event.native_id.trim().is_empty() {
             return None;
         }
-        let (summary, changed, new_input) = {
+        let (summary, changed, new_input, observation) = {
             let _identity = self.identity_mutations.lock().ok()?;
             let records = self.records.lock().ok()?;
             let mut record = records.get(terminal_id)?.lock().ok()?;
@@ -844,6 +844,15 @@ impl TerminalRegistry {
             {
                 record.started_turns += 1;
             }
+            // Completion can change availability only for a turn already
+            // observed on this binding. apply() also rejects stale turn IDs.
+            let running = !identity_changed
+                && !cwd_changed
+                && record.started_turns > 0
+                && matches!(
+                    record.summary.activity.state,
+                    activity::ActivityState::Working | activity::ActivityState::Waiting
+                );
             // A delayed Pi startup callback must not overwrite a live turn,
             // a prompt, or a later session binding.
             let activity_changed = event.activity.as_ref().is_some_and(|signal| {
@@ -893,8 +902,25 @@ impl TerminalRegistry {
                 record.summary.clone(),
                 (identity_changed || cwd_changed, activity_changed),
                 new_input,
+                event
+                    .observation(record.summary.agent)
+                    .filter(|_| running && activity_changed)
+                    .map(|signal| (signal, record.launch_runtime.clone())),
             )
         };
+        // No registry/record lock is held across database work.
+        if let (Some(session), Some((signal, launch))) =
+            (summary.session_id.as_deref(), observation)
+        {
+            if let Err(err) = crate::workspace::dispatch::automatic::observe_runtime(
+                db,
+                session,
+                terminal_id,
+                signal.with_launch(Some(&event.native_id), launch.as_deref()),
+            ) {
+                eprintln!("[dispatch] runtime observation: {err}");
+            }
+        }
         if changed.0 {
             self.emit_identity(&summary);
         } else if changed.1 {
@@ -902,6 +928,16 @@ impl TerminalRegistry {
         }
         let needs_initial_scan = summary.session_id.is_none()
             && self.resolve_native_identity(db, &summary, &event.native_id);
+        #[cfg(any(target_os = "macos", windows))]
+        if changed.1
+            && summary.agent == AgentTool::Codex
+            && event.source.as_deref() == Some("UserPromptSubmit")
+        {
+            if let Some(app) = &self.app {
+                let record = self.records.lock().ok()?.get(terminal_id)?.clone();
+                notifications::watch_prompt(app, &record, event);
+            }
+        }
         self.kick_notifications(terminal_id);
         self.attach(terminal_id)
             .ok()
@@ -2605,6 +2641,7 @@ mod tests {
 
     fn native_event(native_id: &str) -> identity::NativeIdentityEvent {
         identity::NativeIdentityEvent {
+            runtime: None,
             native_id: native_id.into(),
             cwd: None,
             source_path: None,
@@ -2612,6 +2649,86 @@ mod tests {
             activity: None,
             input: None,
         }
+    }
+
+    #[test]
+    fn native_runtime_observations_require_live_matching_turns_and_verified_binding() {
+        use crate::workspace::dispatch::{
+            self,
+            automatic::availability::{self, Fault, Observation},
+        };
+        use activity::{ActivitySignal, ActivityState::*};
+        let registry = registry();
+        let (_dir, db, args) = dispatch::tests::fixture();
+        db.write()
+            .execute("UPDATE sessions SET agent_tool='pi' WHERE id='x'", [])
+            .unwrap();
+        let terminal = identity_terminal(&registry, AgentTool::Pi, Some("nx"), Some("x"));
+        let key = "pi:provider:model";
+        let send = |native, turn: &str, state, runtime| {
+            let mut event = native_event(native);
+            event.source = Some(
+                if state == Working {
+                    "agent_start"
+                } else {
+                    "agent_settled"
+                }
+                .into(),
+            );
+            event.activity = Some(ActivitySignal {
+                state,
+                turn_id: Some(turn.to_owned()),
+                starts_turn: state == Working,
+            });
+            event.runtime = runtime;
+            registry.report_native_identity(&db, &terminal, &event);
+        };
+        let blocked = || availability::blocked(&db.read(), key).unwrap();
+        let failure = Some(Observation::Failure(Fault::Limit));
+        // Outside a dispatch we need a trusted launch identity. A pending
+        // order cannot fall back to this path before its actual submission.
+        send("nx", "unknown", Working, None);
+        send("nx", "unknown", Failed, failure);
+        assert_eq!(blocked(), None);
+        registry.remember_runtime(
+            &terminal,
+            &crate::agent_runtime::AgentRuntimeOverrides {
+                provider: Some("provider".into()),
+                model: Some("model".into()),
+                ..Default::default()
+            },
+        );
+        send("nx", "manual", Working, None);
+        send("nx", "manual", Failed, failure);
+        assert_eq!(blocked(), Some(Fault::Limit));
+        send("nx", "again", Working, None);
+        send("nx", "manual", Completed, Some(Observation::Success));
+        assert_eq!(blocked(), Some(Fault::Limit));
+        send("nx", "again", Completed, Some(Observation::Success));
+        assert_eq!(blocked(), None);
+
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        send("nx", "pending", Working, None);
+        send("nx", "pending", Failed, failure);
+        assert_eq!(blocked(), None);
+        db.write()
+            .execute(
+                "UPDATE dispatches SET terminal_id=?,model=?,attempted_at='now'",
+                [terminal.as_str(), key],
+            )
+            .unwrap();
+        send("nx", "1", Working, None);
+        send("nx", "old", Failed, failure);
+        send("other", "1", Failed, failure);
+        assert_eq!(blocked(), None);
+        send("nx", "1", Failed, failure);
+        assert_eq!(blocked(), Some(Fault::Limit));
+        send("nx", "2", Working, None);
+        send("nx", "1", Completed, Some(Observation::Success));
+        assert_eq!(blocked(), Some(Fault::Limit));
+        send("nx", "2", Completed, Some(Observation::Success));
+        assert_eq!(blocked(), None);
     }
 
     fn ingested_native(

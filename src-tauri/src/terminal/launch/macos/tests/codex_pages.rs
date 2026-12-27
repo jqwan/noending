@@ -80,6 +80,7 @@ pub(super) fn seed_paginated_session(
     let mut identity = LaunchIdentity::new(state, scope, Some(&stored));
     for (i, path) in paths.iter().enumerate() {
         let event = NativeIdentityEvent {
+            runtime: None,
             native_id: id.clone(),
             cwd: Some(cwd.to_str().unwrap().into()),
             source_path: Some(state.tool_home.join(path).to_str().unwrap().into()),

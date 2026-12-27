@@ -8,7 +8,20 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) mod availability;
 mod monitor;
+pub(crate) mod status;
 pub(crate) use monitor::{follow_recovery, observe_runtime, Monitor};
+
+// The single-session projection uses an empty scope. Selection also applies
+// the exclusions of the actual task and the independent-review constraint.
+const CANDIDATE_BLOCK: &str = "CASE
+ WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) OR EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=w.id AND owned=1) THEN 'temporary_worktree'
+ WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
+ WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
+ WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
+   AND x.delivery IN ('uncertain','delivered') AND x.stop_verified=0) THEN 'unverified_stop'
+ WHEN EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
+   AND (e.scope=?1 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch())) THEN 'session_blocked'
+ END";
 
 fn denied() -> crate::error::AppError {
     other("permission_denied: 项目未关联、设备离线或会话已变化")
@@ -211,23 +224,18 @@ impl Order {
                 },
             )?;
         }
-        let mut q=c.prepare("SELECT s.id, CASE
- WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) OR EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=w.id AND owned=1) THEN 'temporary_worktree'
- WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
- WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
- WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
-   AND x.delivery IN ('uncertain','delivered') AND x.stop_verified=0) THEN 'unverified_stop'
- WHEN EXISTS(SELECT 1 FROM dispatch_exclusions e WHERE e.subject=s.id AND e.kind='session'
-   AND (e.scope=?4 OR e.scope='') AND (e.expires IS NULL OR e.expires>unixepoch())) THEN 'session_blocked'
- END FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
- WHERE w.project_id=?1 AND s.id!=?2 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
- AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND (?3='' OR s.agent_tool=?3)
- ORDER BY random()")?;
+        let mut q = c.prepare(&format!(
+            "SELECT s.id, {CANDIDATE_BLOCK}
+ FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
+ WHERE w.project_id=?2 AND s.id!=?3 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
+ AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND (?4='' OR s.agent_tool=?4)
+ ORDER BY random()"
+        ))?;
         let mut rows = q.query(params![
+            &self.scope,
             self.project,
             self.lead,
-            self.selection.tool,
-            self.scope
+            self.selection.tool
         ])?;
         let mut ids = Vec::new();
         while let Some(row) = rows.next()? {

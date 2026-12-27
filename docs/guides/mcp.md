@@ -260,6 +260,12 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 ## 会话控制与信箱
 
+在原有可见范围内，用 `session_terminals` 指定单个本机会话，例如 `workspace_read {name:"session_terminals",arguments:{session:"会话 ID"}}`。即使没有运行中的终端，也可查看返回的 `dispatch_status`。
+
+- `state` 为 `stopped`、`idle`、`working`、`waiting`、`error` 或 `unknown`。
+- `available` 表示当前是否具备项目自动派工的一般条件。暂不可用时查看 `reason`。`retry_after_ms` 仅建议何时复查，不代表到时一定可用。
+- 省略 `session` 只列终端。查询不预留会话，不触发启动或派工。正式分配仍会检查本轮约束。
+
 ### 新建与续接
 
 普通项目和智能体项目的启动范围相同。仅可在本项目或本会话负责的进行中任务所关联的项目内新建或续接。查看任务、接受派工或查到联系人都不会扩大启动范围。联机派工使用 `task_assign`，不要把对端地址当作本机目录。

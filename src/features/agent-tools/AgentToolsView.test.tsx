@@ -1,7 +1,7 @@
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import { clearRuntimeCatalog } from "./useAgentRuntime";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFixture, toolStatus } from "./runtimeFixtures";
 import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
@@ -329,6 +329,15 @@ describe("AgentToolsView", () => {
     expect(api.reconcileSource).toHaveBeenCalledWith("src-2");
     expect(api.reconcileSource).toHaveBeenCalledWith("src-3");
     expect(api.reconcileAll).not.toHaveBeenCalled();
+  });
+
+  it("clears a dispatch warning on recovery without discovering models", async () => {
+    vi.mocked(api.getToolRuntimeSettings).mockResolvedValueOnce({ ...runtimeFixture(), dispatch_block: "模型限流" });
+    render(<AgentToolsView navigate={vi.fn()} initialTool="codex" />);
+    await screen.findByText(/当前配置暂停自动派工 · 模型限流/);
+    act(() => { window.dispatchEvent(new Event("noending:terminal-activity")); });
+    await waitFor(() => expect(screen.queryByText(/当前配置暂停自动派工/)).toBeNull());
+    expect(api.refreshToolRuntimeOptions).not.toHaveBeenCalled();
   });
 
   it("restores the catalog after restart, replaces successful results and keeps them on failure", async () => {

@@ -47,7 +47,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         (false, ["history-search"]) => &["q", "session_id"],
         (false, ["sessions"]) => &["project_id", "limit", "offset", "resume"],
         (false, ["tasks"]) => &["project_id"],
-        (false, ["sessions", _, "task-work"]) => &[],
+        (false, ["sessions", _, "task-work" | "dispatch-status"]) => &[],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
         (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
         (

@@ -1114,9 +1114,20 @@ pub(crate) fn dispatch(
             &instance_id,
             sender_terminal.is_some(),
         ),
-        ControlCommand::List { session } => Ok(
-            json!({"items":registry.list().into_iter().filter(|t|session.as_ref().is_none_or(|s|t.session_id.as_ref()==Some(s))).collect::<Vec<_>>()}),
-        ),
+        ControlCommand::List { session } => {
+            let mut result = json!({"items":registry.list().into_iter().filter(|t|session.as_ref().is_none_or(|s|t.session_id.as_ref()==Some(s))).collect::<Vec<_>>()});
+            // A targeted read is scoped by dispatch_verified. Do not probe
+            // every session for list or startup-binding requests.
+            if let Some(id) = session {
+                if let Some(row) = state.db.get_session(&id)? {
+                    result["dispatch_status"] =
+                        json!(crate::workspace::dispatch::automatic::status::session(
+                            &state.db, &registry, &row
+                        ));
+                }
+            }
+            Ok(result)
+        }
         ControlCommand::Identity { claimed } => Ok(
             json!({"session_id":sender_session(&registry,&state.db,sender_terminal,claimed.as_deref())?}),
         ),

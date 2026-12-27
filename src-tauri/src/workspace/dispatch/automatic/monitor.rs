@@ -5,18 +5,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::availability::{self, Fault};
+use super::availability::{self, Fault, Observation};
 use crate::workspace::dispatch::issue::{AUTH, NETWORK};
 use crate::workspace::dispatch::issue::{EXIT, FAILED, LIMIT, OFFLINE, STALE, WAIT};
 
 /// Only an observed, matching turn on the current terminal can change
 /// a model's availability. The signal is never a new claim or a submission.
-pub(crate) fn observe_runtime(
+pub(crate) fn observe_runtime<'a>(
     db: &Db,
     session: &str,
     terminal: &str,
-    fault: Option<Fault>,
+    event: impl Into<availability::RuntimeEvent<'a>>,
 ) -> Result<()> {
+    let availability::RuntimeEvent {
+        observation,
+        launch,
+    } = event.into();
     db.tx(|c| {
         let mut q = c.prepare(
             "SELECT d.id,d.model,d.issue,d.feedback FROM dispatch_state d
@@ -33,26 +37,25 @@ pub(crate) fn observe_runtime(
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        if orders.is_empty() {
+            if let Some((native, key)) = launch {
+                if availability::standalone(c, session, native, key)? {
+                    observation.apply(c, key)?;
+                }
+            }
+            return Ok(());
+        }
         for (id, key, issue, feedback) in orders {
             if !should_monitor(c, &id, &feedback)? {
                 continue;
             }
-            let status = match fault {
-                Some(fault) => {
-                    availability::record(c, &key, fault)?;
-                    match fault {
-                        Fault::Limit => LIMIT,
-                        Fault::Auth => AUTH,
-                        Fault::Network => NETWORK,
-                    }
-                }
-                None => {
-                    availability::clear(c, &key)?;
-                    if !matches!(issue.as_str(), LIMIT | AUTH | NETWORK) {
-                        continue;
-                    }
-                    ""
-                }
+            observation.apply(c, &key)?;
+            let status = match observation {
+                Observation::LimitUntil(_) | Observation::Failure(Fault::Limit) => LIMIT,
+                Observation::Failure(Fault::Auth) => AUTH,
+                Observation::Failure(Fault::Network) => NETWORK,
+                Observation::Success if matches!(issue.as_str(), LIMIT | AUTH | NETWORK) => "",
+                Observation::Success => continue,
             };
             if status != issue {
                 c.execute(
@@ -574,6 +577,54 @@ mod tests {
             assert!(!check(&[], &[]));
         }
     }
+    #[test]
+    fn runtime_limit_tracks_the_reset_and_only_matching_success_clears_it() {
+        let (_dir, db) = accepted_order();
+        let key = "codex:p:m";
+        db.write()
+            .execute("UPDATE dispatches SET model=?", [key])
+            .unwrap();
+        let deadline = chrono::Utc::now().timestamp() + 3600;
+        let expiry = || {
+            let sql = "SELECT expires FROM dispatch_exclusions WHERE scope='' AND kind='model' AND subject=?";
+            db.read()
+                .query_row(sql, [key], |r| r.get::<_, i64>(0))
+                .optional()
+                .unwrap()
+        };
+        observe_runtime(
+            &db,
+            "x",
+            "old",
+            Observation::LimitUntil(deadline).with_launch(None, None),
+        )
+        .unwrap();
+        assert_eq!(expiry(), Some(deadline));
+        observe_runtime(&db, "x", "old", Some(Fault::Limit)).unwrap();
+        observe_runtime(&db, "x", "stale", None).unwrap();
+        assert_eq!(expiry(), Some(deadline));
+        let sooner = chrono::Utc::now().timestamp() + 90;
+        observe_runtime(
+            &db,
+            "x",
+            "old",
+            Observation::LimitUntil(sooner).with_launch(None, None),
+        )
+        .unwrap();
+        observe_runtime(&db, "x", "old", Some(Fault::Limit)).unwrap();
+        assert_eq!(expiry(), Some(sooner));
+        observe_runtime(&db, "x", "old", None).unwrap();
+        assert_eq!(expiry(), None);
+        assert!(db
+            .read()
+            .query_row(
+                "SELECT active AND issue='' AND attempt=1 FROM dispatches",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
+
     #[test]
     fn scoped_failures_do_not_replace_workers_or_penalize_the_session() {
         let (_dir, db) = accepted_order();

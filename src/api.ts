@@ -164,6 +164,7 @@ export const api = {
       replacement: { view: "sessions", scope: "archived" } });
     return result;
   },
+  getSessionDispatchStatus: (sessionId: string) => invoke<import("./types").SessionDispatchStatus>("get_session_dispatch_status", { sessionId }),
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
   revealSessionSource: (sessionId: string) => invoke<void>("reveal_session_source", { sessionId }),

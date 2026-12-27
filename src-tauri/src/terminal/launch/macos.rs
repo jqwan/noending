@@ -1491,6 +1491,7 @@ pub(super) mod tests {
             let path = transcripts.join(format!("rollout-test-{id}.jsonl"));
             fs::write(&path, "").unwrap();
             NativeIdentityEvent {
+                runtime: None,
                 native_id: id.into(),
                 cwd: Some(cwd.to_str().unwrap().into()),
                 source_path: Some(path.to_str().unwrap().into()),

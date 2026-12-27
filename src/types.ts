@@ -477,6 +477,13 @@ export interface SessionTask {
   total: number;
 }
 
+export interface SessionDispatchStatus {
+  state: "stopped" | "idle" | "working" | "waiting" | "error" | "unknown";
+  available: boolean;
+  reason?: string;
+  retry_after_ms?: number;
+}
+
 export interface SessionDetail {
   session: Session;
   managed_tasks?: SessionTask[];
@@ -642,6 +649,7 @@ interface RuntimeModelOption {
 }
 
 export interface AgentRuntimeSettings {
+  dispatch_block?: string | null;
   agent: AgentTool;
   detected: boolean;
   executable: string | null;
@@ -656,6 +664,7 @@ export interface AgentRuntimeSettings {
 
 /** refresh_tool_runtime_options 的结果：不含安装状态，只含建议信息。 */
 export type AgentRuntimeDiscovery = Omit<AgentRuntimeSettings,
+  "dispatch_block" |
   "agent" | "detected" | "executable" | "version" | "overrides">;
 
 /** get_tool_status 的一行：CLI 安装状态 + 两个启动面（终端 / 桌面应用）的能力与在场。 */

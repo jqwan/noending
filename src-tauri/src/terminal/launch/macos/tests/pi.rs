@@ -158,6 +158,7 @@ fn installed_pi_runs_new_and_resumed_sessions_with_normal_user_access() {
             if relocate && !interrupted {
                 let mut identity = LaunchIdentity::new(&state, &scope, None);
                 let event = crate::terminal::identity::NativeIdentityEvent {
+                    runtime: None,
                     native_id: id.clone(),
                     cwd: project.to_str().map(str::to_owned),
                     source_path: original.to_str().map(str::to_owned),
@@ -466,6 +467,7 @@ fn switching_pi_conversations_retires_the_previous_terminal_credential() {
     };
     assert!(registry.verify_session_access(&terminal, &token).is_ok());
     let mut event = NativeIdentityEvent {
+        runtime: None,
         native_id: crate::storage::new_id(),
         cwd: None,
         source_path: None,

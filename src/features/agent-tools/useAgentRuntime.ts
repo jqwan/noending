@@ -17,7 +17,7 @@ export function clearRuntimeCatalog(agent?: AgentTool) {
 }
 
 /** Catalogs are advisory, persisted for immediate display, and refreshed only on user action. */
-export function useAgentRuntime(agent: AgentTool, enabled = true) {
+export function useAgentRuntime(agent: AgentTool, enabled = true, settingsRevision = 0) {
   const [loaded, setLoaded] = useState<AgentRuntimeSettings | null>(null);
   const [catalog, setCatalog] = useState<{ agent: AgentTool; value: AgentRuntimeDiscovery } | null>(null);
   const [error, setError] = useState("");
@@ -27,8 +27,8 @@ export function useAgentRuntime(agent: AgentTool, enabled = true) {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
+  useEffect(() => { setLoading(false); }, [agent, enabled]);
   useEffect(() => {
-    setLoading(false);
     if (!enabled) return;
     let cancelled = false;
     setError("");
@@ -36,7 +36,7 @@ export function useAgentRuntime(agent: AgentTool, enabled = true) {
       if (!cancelled) setLoaded(value);
     }).catch((e) => { if (!cancelled) setError(String(e)); });
     return () => { cancelled = true; };
-  }, [agent, enabled]);
+  }, [agent, enabled, settingsRevision]);
 
   const refresh = useCallback(async (force = false) => {
     const settings = loaded?.agent === agent ? loaded : null;

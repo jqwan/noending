@@ -15,6 +15,7 @@ import { useRead } from "../../mobile/hooks";
 import { useIntent } from "../../mobile/intent";
 import type { MobileApi, Session } from "../../mobile/contracts";
 import type { AgentTool } from "../../types";
+import SessionDispatchField from "../sessions/SessionDispatchField";
 import { SessionProperties } from "../sessions/SessionDetailPanel";
 import TerminalActivityIndicator from "../sessions/TerminalActivityIndicator";
 import { terminalActivityLabel } from "../sessions/terminalActivity";
@@ -31,7 +32,8 @@ import { SessionTaskWorkList } from "../sessions/SessionTaskWorkPanel";
 type Props = { source: LinkedSource; id: string; target: Destination; navigate: (route: Route) => void };
 type Connection = ReturnType<typeof useWorkspaceConnection>;
 
-function Properties({ session, source, open }: {
+function Properties({ session, source, open, api, online, onError }: {
+  api: MobileApi; online: boolean; onError: (error: unknown) => void;
   session: Session; source: LinkedSource; open: (next: Destination) => void;
 }) {
   const project = source.projects.find(p => p.id === session.project_id);
@@ -41,6 +43,7 @@ function Properties({ session, source, open }: {
   return <>
     <SessionProperties session={session}>
       <Field label="运行工具">{agentDisplayLabel(session.agent as AgentTool)}</Field>
+      <SessionDispatchField key={session.id} id={session.id} remote={api} online={online} onError={onError} revision={session.live ? session.activity?.revision ?? 0 : -1} />
       <Field label="项目">{projectTarget ? <button type="button" className="link"
         onClick={() => open(projectTarget)}>{projectTarget.title}</button>
         : <span className="small muted">{session.project_id ? "项目信息暂不可用" : "无关联项目"}</span>}</Field>
@@ -175,7 +178,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
       <DetailLayout
         mainClassName={detail ? "" : "detail-main-conversation"}
         panel={session ? <>
-          <Properties session={session} source={source} open={open} />
+          <Properties session={session} source={source} open={open} api={api} online={online && !!data && !error && memory.grant === status?.device_id} onError={onError} />
           <LinkedSessionTasks id={id} api={api}
             online={online} epoch={epoch + revision} onError={onError} open={open} />
         </> : null}>

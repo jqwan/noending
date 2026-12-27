@@ -2,12 +2,78 @@
 //! task-wide bans; absent identities cannot stand in for every model/provider.
 use crate::{domain::AgentTool, error::Result};
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Fault {
     Limit,
     Auth,
     Network,
+}
+
+/// Hooks carry only the final outcome. Only the pinned Codex client can
+/// supply a provider deadline, never an arbitrary hook payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Observation {
+    Success,
+    Failure(Fault),
+    #[serde(skip)]
+    LimitUntil(i64),
+}
+
+// Only the registry supplies a launch identity. Never deserialize it from a hook.
+pub(crate) struct RuntimeEvent<'a> {
+    pub(super) observation: Observation,
+    pub(super) launch: Option<(&'a str, &'a str)>,
+}
+
+impl Observation {
+    pub(crate) fn with_launch<'a>(
+        self,
+        native: Option<&'a str>,
+        key: Option<&'a str>,
+    ) -> RuntimeEvent<'a> {
+        RuntimeEvent {
+            observation: self,
+            launch: native.zip(key),
+        }
+    }
+
+    pub(super) fn apply(self, c: &Connection, key: &str) -> Result<()> {
+        match self {
+            Self::LimitUntil(at) => record_with_reset(c, key, Fault::Limit, Some(at)),
+            Self::Failure(fault) => record(c, key, fault),
+            Self::Success => clear(c, key),
+        }
+    }
+}
+
+impl From<Option<Fault>> for RuntimeEvent<'_> {
+    fn from(value: Option<Fault>) -> Self {
+        value
+            .map_or(Observation::Success, Observation::Failure)
+            .with_launch(None, None)
+    }
+}
+
+/// A different terminal's assignment or a pending order must never be
+/// bypassed via the standalone path, even on the same native session.
+pub(super) fn standalone(c: &Connection, session: &str, native: &str, key: &str) -> Result<bool> {
+    let Some(identity) = Key::parse(key) else {
+        return Ok(false);
+    };
+    if identity.provider.is_empty() && identity.model.is_empty() {
+        return Ok(false);
+    }
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND root_native_session_id=?2
+         AND agent_tool=?3 AND archived_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM dispatches WHERE active=1 AND target_session_id=?1))",
+        params![session, native, identity.tool],
+        |r| r.get(0),
+    )?)
 }
 
 /// Shared by launch-intent capture and the automatic scheduler. Encode each
@@ -51,6 +117,10 @@ impl<'a> Key<'a> {
 }
 
 pub(crate) fn record(c: &Connection, key: &str, fault: Fault) -> Result<()> {
+    record_with_reset(c, key, fault, None)
+}
+
+fn record_with_reset(c: &Connection, key: &str, fault: Fault, reset: Option<i64>) -> Result<()> {
     let Some(subject) = Key::parse(key).and_then(|parsed| parsed.subject(key, fault)) else {
         return Ok(());
     };
@@ -58,10 +128,15 @@ pub(crate) fn record(c: &Connection, key: &str, fault: Fault) -> Result<()> {
         Fault::Limit | Fault::Auth => 300,
         Fault::Network => 30,
     };
+    // Accept Unix seconds only. Do not turn malformed millisecond values
+    // into cooldowns lasting millennia. A fallback must not erase a known reset.
+    let reset = reset.filter(|&at| fault == Fault::Limit && at <= 253_402_300_799);
     c.execute(
-        "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject,expires)
-        VALUES('','model',?1,unixepoch()+?2)",
-        params![subject, seconds],
+        "INSERT INTO dispatch_exclusions(scope,kind,subject,expires)
+         VALUES('','model',?1,CASE WHEN ?3>unixepoch() THEN ?3 ELSE unixepoch()+?2 END)
+         ON CONFLICT(scope,kind,subject) DO UPDATE SET expires=excluded.expires
+         WHERE ?4 OR ?3>unixepoch() OR expires<=unixepoch()",
+        params![subject, seconds, reset, fault != Fault::Limit],
     )?;
     Ok(())
 }
@@ -154,6 +229,10 @@ mod tests {
     fn unknown_models_and_providers_never_expand_a_cooldown() {
         let (_dir, db, _) = dispatch::tests::fixture();
         let c = db.write();
+        assert!(standalone(&c, "x", "nx", "codex:p:m").unwrap());
+        for (native, launch) in [("stale", "codex:p:m"), ("nx", "pi:p:m"), ("nx", "codex::")] {
+            assert!(!standalone(&c, "x", native, launch).unwrap());
+        }
         record(&c, "codex:provider-a:", Fault::Limit).unwrap();
         record(&c, "codex::model-one", Fault::Auth).unwrap();
         for invalid in ["", "codex:model", "codex:provider:with:colon:model"] {

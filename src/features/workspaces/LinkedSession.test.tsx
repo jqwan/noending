@@ -21,6 +21,7 @@ function peer(name: string) {
     if (grant !== status.device_id) throw Error("unbound");
     if (path === "/agents") return agents;
     if (path === "/projects") return [{ id: "p", name: "代码" }];
+    if (path === "/sessions/s/dispatch-status") return { state: "working", available: false, reason: "已有派工" };
     if (path === "/sessions/s/task-work") return taskWork;
     if (path === "/sessions/s") return { ...session };
     if (path.startsWith("/sessions?")) return [{ ...session }];
@@ -40,6 +41,7 @@ it("shows the linked session's active assigned task and item", async () => {
     items: [{ id: "i1", title: "检查日志", status: "active", blocked: false, activity_status: "已接单", dispatch_id: "d1" }] });
   setup(a);
   await screen.findByText("历史 desk");
+  expect(await screen.findByText("工作中 · 已有派工")).toBeTruthy();
   expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "远程验收" }));
   expect(screen.getByRole("button", { name: "打开事项 检查日志" })).toBeTruthy();

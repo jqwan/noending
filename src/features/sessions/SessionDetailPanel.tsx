@@ -7,6 +7,7 @@ import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
 import type { Project, SessionDetail, SessionTask } from "../../types";
 import { taskStatus } from "../../taskLabels";
+import SessionDispatchField from "./SessionDispatchField";
 import TaskProgress from "../workstreams/TaskProgress";
 import { agentDisplayLabel, formatDateTime, projectCellFor, sessionDisplayTitle, NO_CWD, UNTITLED_SESSION } from "./SessionTable";
 
@@ -91,6 +92,7 @@ export default function SessionDetailPanel({ detail, navigate }: {
         </button>
       </span>
     </Field>
+    <SessionDispatchField key={sessionId} id={sessionId} />
     <Field label="项目">
       {workspacePath ? (
         derivedProjectName ? (
