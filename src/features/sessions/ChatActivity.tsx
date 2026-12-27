@@ -41,24 +41,29 @@ function Elapsed({ since }: { since: string | null }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  const seconds = Math.max(0, Math.floor((now - (Date.parse(since ?? "") || start)) / 1000));
-  return <span className="chat-elapsed" aria-hidden="true">{seconds >= 60 && Math.floor(seconds / 60) + " 分 "}{seconds % 60} 秒</span>;
+  const origin = since ? Date.parse(since) : start;
+  const seconds = Math.max(0, Math.floor((now - origin) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const elapsed = minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+    : minutes ? `${minutes} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+  return <span className="chat-elapsed" aria-hidden="true">{elapsed}</span>;
 }
 
-export function ChatActivity({ terminal, since, open }: {
+export function ChatActivity({ terminal, since, open, waiting }: {
+  waiting?: boolean;
   terminal: TerminalSummary;
   since: string | null;
   open: () => void;
 }) {
-  const state = terminal.activity?.state;
+  const state = waiting ? "waiting" : terminal.activity?.state;
   if (!terminal.live || state === "idle" || state === "completed") return null;
-  const label = state === "working" ? "正在处理" : state === "waiting" ? "需要在终端中确认"
+  const label = state === "working" ? "正在处理" : state === "waiting" ? "等待确认"
     : !state || state === "unknown" ? "终端已连接，状态未知" : terminalActivityLabel(terminal);
   const current = since && Date.parse(since) >= Date.parse(terminal.created_at) ? since : null;
   return <div className="chat-activity small muted">
     <span aria-hidden="true"><TerminalActivityIndicator terminal={terminal} /></span>
     <span role="status">{label}</span>
     {state === "working" && <Elapsed since={current} />}
-    <button className="btn small ghost" onClick={open}>查看终端</button>
+    <button type="button" className="btn small ghost" onClick={open}>{state === "waiting" ? "前往终端" : "查看终端"}</button>
   </div>;
 }

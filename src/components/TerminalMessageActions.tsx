@@ -7,19 +7,20 @@ interface Props {
   delivery: TerminalMessageDelivery;
   onDeliveryChange: (value: TerminalMessageDelivery) => void;
   disableMode: boolean;
+  hideMode?: boolean;
   disableSend: boolean;
   desktop?: boolean;
   manualInput?: boolean;
 }
 
 export default function TerminalMessageActions({
-  delivery, onDeliveryChange, disableMode, disableSend, desktop, manualInput,
+  delivery, onDeliveryChange, disableMode, disableSend, desktop, manualInput, hideMode,
 }: Props) {
   const [showHelp, setShowHelp] = useState(false);
   const helpId = useId();
   return <>
     <div className="terminal-message-actions">
-      <TerminalMessageDeliveryButton value={delivery} onChange={onDeliveryChange} disabled={disableMode} />
+      {!hideMode && <TerminalMessageDeliveryButton value={delivery} onChange={onDeliveryChange} disabled={disableMode} />}
       <button type="button" className="btn ghost icon-button" aria-label="输入提示" title="输入提示"
         aria-expanded={showHelp} aria-controls={helpId} onClick={() => setShowHelp(open => !open)}>
         <Icon name="info" />

@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DetailLoading } from "../../components/DetailSection";
-import Icon from "../../components/Icon";
 import Notice from "../../components/Notice";
 import type { ConversationMessage, MobileApi } from "../../mobile/contracts";
 import { mergeHistory } from "../../mobile/History";
 import type { WorkspaceMemory } from "../../mobile/MobileApp";
 import type { AgentTool } from "../../types";
-import { ConversationNav, TurnToggle } from "../sessions/SessionConversationView";
+import ConversationNav, { JumpToLatest, useConversationResize, AT_LATEST_SLACK as slack } from "../sessions/ConversationNav";
+import { TurnToggle } from "../sessions/SessionConversationView";
 import SessionMessage from "../sessions/SessionMessage";
+import { QuoteSelection } from "../sessions/ChatDraft";
 import type { Echo } from "../sessions/useChatTurn";
 import { agentDisplayLabel } from "../sessions/sessionDisplay";
 import type { Destination } from "./clients";
@@ -21,7 +22,7 @@ type Props = {
   onHistory?: (messages: ConversationMessage[], rewritten: boolean) => void;
 };
 type Anchor = Destination["messageAnchor"];
-const slack = 24;
+
 
 type Move = { kind: "position"; top?: number; height?: number } | { kind: "anchor"; seq: number };
 export default function LinkedConversation({
@@ -32,11 +33,13 @@ export default function LinkedConversation({
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
   const [working, setWorking] = useState(false);
+  const [fresh, setFresh] = useState(false);
   const [latest, setLatest] = useState(saved?.top === undefined);
   const [revealing, setRevealing] = useState<Set<string>>(() => new Set());
   const following = useRef(latest);
   const synced = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
+  useConversationResize(scroll, following, !!page);
   const pending = useRef(false);
   const move = useRef<Move | undefined>({ kind: "position", top: saved?.top });
   const lastAnchor = useRef<Anchor>();
@@ -49,7 +52,8 @@ export default function LinkedConversation({
     const node = scroll.current;
     if (!node || memory.grant !== grant) return;
     const reading = memory.readings.get(id);
-    const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= slack;
+    const atBottom = !!page && !newer && node.scrollHeight - node.scrollTop - node.clientHeight <= slack;
+    if (atBottom) setFresh(false);
     if (reading) reading.top = atBottom ? undefined : node.scrollTop;
     following.current = atBottom;
     setLatest(atBottom);
@@ -103,7 +107,11 @@ export default function LinkedConversation({
       const rewritten = !!page && (next.generation !== page.generation || next.tail_ordinal < last);
       const refresh = synced.current && action === "refresh" && !seek && !rewritten;
       synced.current = true;
-      if (checkOnly && !rewritten) { setError(""); return; }
+      if (checkOnly && !rewritten) {
+        if (next.tail_ordinal > page.tail_ordinal) setFresh(true);
+        setError("");
+        return;
+      }
       const found = seek && next.messages.find(m => m.id === anchor.id);
       if ((!reset && rewritten) || (seek && !found)) {
         next = await api.history(id);
@@ -117,6 +125,7 @@ export default function LinkedConversation({
       }
       const node = scroll.current;
       const append = refresh && chat && page && next.tail_ordinal > page.tail_ordinal;
+      if (append && !following.current) setFresh(true);
       if (append && following.current && !document.hidden) {
         setRevealing(new Set(next.messages
           .filter(m => m.role === "assistant" && m.ordinal > page.tail_ordinal)
@@ -130,7 +139,7 @@ export default function LinkedConversation({
       } else {
         if (!next.messages.length && older == null && next.tail_ordinal === page.tail_ordinal) return;
         if (node && older != null) move.current = { kind: "position", top: node.scrollTop, height: node.scrollHeight };
-        else if (node && action === "refresh" && node.scrollHeight - node.scrollTop - node.clientHeight <= slack)
+        else if (node && action === "refresh" && following.current)
           move.current = { kind: "position" };
         next = { ...next, messages: mergeHistory(page.messages, next.messages),
           next_before_ordinal: older != null ? next.next_before_ordinal : page.next_before_ordinal };
@@ -165,9 +174,9 @@ export default function LinkedConversation({
     }
     return rows;
   }, [page, chat, anchor, newer, settled]);
-  const renderMessage = (m: ConversationMessage, animate = false) => <SessionMessage key={m.id}
-    ordinal={m.ordinal} highlighted={anchor?.id === m.id} chat={chat} animate={animate} onReveal={followReveal}
-    msg={{ sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
+  const renderMessage = (m: ConversationMessage, previousTs?: string | null, animate = false) => <SessionMessage key={m.id}
+    ordinal={m.ordinal} previousTs={previousTs} highlighted={anchor?.id === m.id} chat={chat} animate={animate} onReveal={followReveal}
+    msg={{ agent, sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
       role: m.role === "user" ? "user" : "assistant",
       who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
     }} />;
@@ -193,14 +202,14 @@ export default function LinkedConversation({
         {page && !page.messages.length && (chat
           ? !echoes?.length && <div className="chat-empty muted">发送消息，继续这段对话</div>
           : <div className="empty">还没有同步消息。</div>)}
-        {groups.map(({ message, earlier, start }) => <Fragment key={message.id}>
+        {groups.map(({ message, earlier, start }, index) => <Fragment key={message.id}>
           {earlier && <div className="turn-block">
             <TurnToggle turn={{ boundary_ordinal: start?.ordinal ?? 0, boundary_ts: start?.ts ?? null, count: earlier.length }}
               finalTs={message.ts} open={openTurn === message.id}
               onToggle={() => setOpenTurn(openTurn === message.id ? undefined : message.id)} />
-            {openTurn === message.id && <div className="turn-body">{earlier.map(m => renderMessage(m))}</div>}
+            {openTurn === message.id && <div className="turn-body">{earlier.map(m => renderMessage(m, m.ts))}</div>}
           </div>}
-          {renderMessage(message, chat && revealing.has(message.id))}
+          {renderMessage(message, groups[index-1]?.message.ts, chat && revealing.has(message.id))}
         </Fragment>)}
         {chat && !newer && echoes?.map(e => <div className="event is-user chat-pending" key={e.time}>
           <div className="head">已提交 · 等待同步</div><div className="body">{e.text}</div>
@@ -208,13 +217,14 @@ export default function LinkedConversation({
         {newer && <div className="conversation-more"><button className="btn small ghost" disabled={!online || working}
           onClick={() => void read("newer")}>加载更新的消息</button></div>}
       </div>
-      {!!marks.length && <ConversationNav scrollerRef={scroll} marks={marks} ordinalBySeq={ordinals} busyMark={null}
+      {chat && <QuoteSelection scroller={scroll} />}
+      {!!marks.length && <ConversationNav reachesTail={!newer} scrollerRef={scroll} marks={marks} ordinalBySeq={ordinals} busyMark={null}
         onJump={seq => scroll.current?.querySelector<HTMLElement>(`[data-seq="${seq}"]`)?.scrollIntoView?.({ block: "center" })} />}
-      {(!latest || newer) && <button className="btn small conversation-jump" aria-label="跳到最新" title="跳到最新"
+      {(!latest || newer) && <JumpToLatest fresh={fresh}
         disabled={newer && !online} onClick={() => {
           if (newer) void read("tail");
           else if (scroll.current) { scroll.current.scrollTop = scroll.current.scrollHeight; record(); }
-        }}><Icon name="arrowDown" /></button>}
+        }} />}
     </div>
   </>;
 }

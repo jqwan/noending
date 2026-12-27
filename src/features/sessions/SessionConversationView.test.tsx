@@ -1,3 +1,4 @@
+import { open } from "@tauri-apps/plugin-dialog";
 import { reconcileEchoes } from "./useChatTurn";
 import { detail, session as makeSession } from "./sessionFixtures";
 import { EVT_TERMINAL_ACTIVITY, notifyDataChanged } from "../../app/routes";
@@ -20,6 +21,7 @@ import type {
 // 只覆盖阅读界面自己的规则：从最新一页打开、按 ordinal 拼页不重不乱、会话被改写时
 // 回到最新、导航条跳转（含未加载的目标）、跳转后向下续读、读失败不当成空会话、
 // 中间回复块的展开与收起。
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("../../api", () => ({
   api: {
@@ -32,6 +34,8 @@ vi.mock("../../api", () => ({
     terminalList: vi.fn().mockResolvedValue([]),
     getToolStatus: vi.fn().mockResolvedValue({}),
     getSessionDetail: vi.fn(),
+    listProjects: async () => [], getProjectFileRoots: vi.fn(), locateProjectFile: vi.fn(), listProjectFiles: vi.fn(),
+    readProjectFile: vi.fn(), getProjectFileRevision: vi.fn(),
     mailboxList: vi.fn(),
     getSessionMessages: vi.fn(),
     getSessionMessageContext: vi.fn(),
@@ -188,6 +192,7 @@ it("resumes and sends once, then reconciles the echo and reuses the verified ter
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
   const input = screen.getByRole("textbox", { name: "发送消息" });
   expect(input).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(input);
   fireEvent.change(input, { target: { value: "补充" } });
   fireEvent.click(screen.getByRole("button", { name: "发送模式：排队发送" }));
   fireEvent.keyDown(input, { key: "Enter" });
@@ -197,7 +202,7 @@ it("resumes and sends once, then reconciles the echo and reuses the verified ter
   vi.mocked(api.getSessionDetail).mockResolvedValue(detail({ ...session("me"), latest_message_seq: 4 }));
   vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(1, "user", "请继续"), message(2, "assistant", "新回复")], total: 2, tail_ordinal: 2 }));
   act(() => notifyDataChanged([]));
-  await screen.findByRole("button", { name: "新回复" });
+  await screen.findByText("新回复", { selector: ".body" });
   expect(screen.getAllByText("请继续")).toHaveLength(1);
   expect(screen.getAllByText("补充")).toHaveLength(1);
   expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(input);
@@ -570,7 +575,11 @@ it("opens at the newest window with navigation marks and preserves the reader po
   expect(api.getSessionMessages).toHaveBeenCalledWith("me", { limit: expect.any(Number) });
   const ticks = container.querySelectorAll(".conversation-nav .nav-tick");
   expect(ticks).toHaveLength(2);
-  expect(ticks[0].getAttribute("title")).toBe("第一次提问");
+  expect(ticks[0].getAttribute("aria-label")).toBe("第一次提问");
+  fireEvent.mouseMove(ticks[0]);
+  expect(screen.getByText("第一次提问")).toBeTruthy();
+  fireEvent.mouseLeave(ticks[0]);
+  expect(screen.queryByText("第一次提问")).toBeNull();
   expect(container.querySelector(".turn-toggle")).toBeNull();
   const scroller = fakeRows(container);
   const topRowSeq = () => {
@@ -726,6 +735,13 @@ it("reports a failed read instead of showing an empty conversation", async () =>
   await screen.findByText(/读不到这个会话的消息/);
   expect(screen.queryByText(/还没有同步消息/)).toBeNull();
   await waitFor(() => expect(api.getSessionMessages).toHaveBeenCalledTimes(1));
+  vi.mocked(api.getSessionMessages).mockResolvedValueOnce(page({
+    messages: [message(1, "user", "重试后可读")], total: 1, tail_ordinal: 1,
+  }));
+  vi.mocked(api.getSessionUserMessageMarks).mockRejectedValueOnce(new Error("missing previews"));
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByText("重试后可读")).toBeTruthy();
+  expect(screen.queryByRole("navigation", { name: "用户消息" })).toBeNull();
 });
 
 it("shows the supplied title while session details are still loading", async () => {
@@ -813,7 +829,7 @@ it("does not replay a burst or follow it while the reader is reviewing earlier m
   await waitFor(() => expect(container.querySelector('[data-seq="2"] .body')?.textContent).toContain("批量回复"));
   expect(screen.queryByRole("button", { name: "立即显示完整消息" })).toBeNull();
   expect(scroll.scrollTop).toBe(1000);
-  expect(screen.getByRole("button", { name: "跳到最新" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "跳到最新" }).textContent).toContain("有新消息");
 });
 
 it("reconciles identical queued messages once per new native record, even with overlapping updates", () => {
@@ -823,4 +839,134 @@ it("reconciles identical queued messages once per new native record, even with o
   const pending = reconcileEchoes([first, second], page);
   expect(reconcileEchoes(pending, page)).toEqual([{ ...second, after: 6 }]);
   expect(reconcileEchoes(pending, [...page, message(7, "user", first.text)])).toEqual([]);
+});
+
+it("引用、重新编辑和插入文件路径仅追加到当前草稿，超限不覆盖原文", async () => {
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({
+    messages: [message(1, "user", "先复核"), message(2, "assistant", "第一行\n第二行")], total: 2, tail_ordinal: 2,
+  }));
+  await renderConversation();
+  const input = await screen.findByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "手头草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "引用到输入框" }));
+  expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n");
+  expect(document.activeElement).toBe(input);
+  fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
+  expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n先复核");
+  const files = ["/tmp/示例.ts", "C:\\My Project\\test.txt"];
+  vi.mocked(open).mockResolvedValueOnce(files);
+  fireEvent.click(screen.getByRole("button", { name: "插入文件路径" }));
+  await waitFor(() => expect(input).toHaveProperty("value", "手头草稿\n\n> 第一行\n> 第二行\n\n先复核\n\n" + files.join("\n")));
+  const full = "字".repeat(5461);
+  fireEvent.change(input, { target: { value: full } });
+  fireEvent.click(screen.getByRole("button", { name: "重新编辑" }));
+  expect(input).toHaveProperty("value", full);
+  expect(screen.getByText("还可输入 1 字节")).toBeTruthy();
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  expect(api.historySendMessage).not.toHaveBeenCalled();
+});
+
+it("从正文选段引用时只插入已选部分，跨消息选择不提供引用", async () => {
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({
+    messages: [message(1, "user", "问题"), message(2, "assistant", "一条回答里的片段")], total: 2, tail_ordinal: 2,
+  }));
+  await renderConversation();
+  const body = await screen.findByText("一条回答里的片段");
+  const text = body.firstChild!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(text, 2);
+  range.setEnd(text, 4);
+  range.getBoundingClientRect = () => new DOMRect(30, 60, 40, 20);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent.mouseUp(body);
+  fireEvent.click(screen.getByRole("button", { name: "引用所选文字" }));
+  expect(screen.getByRole("textbox", { name: "发送消息" })).toHaveProperty("value", "> 回答\n\n");
+  range.setStart(screen.getByText("问题").firstChild!, 0);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent.mouseUp(body);
+  expect(screen.queryByRole("button", { name: "引用所选文字" })).toBeNull();
+  selection.removeAllRanges();
+});
+
+it("切页只保存阅读锚点，历史改写后相同序号不能恢复到另一条消息", async () => {
+  const messages = Array.from({ length: 10 }, (_, i) => message(100 + i, "user", "问题 " + i));
+  const current = page({ messages, total: 109, tail_ordinal: 109 });
+  vi.mocked(api.getSessionMessages).mockResolvedValue(current);
+  const first = await renderConversation();
+  const node = fakeRows(first);
+  node.scrollTop = 318;
+  fireEvent.scroll(node);
+  cleanup();
+  expect(viewState.get("conversation.me.position")).toMatchObject({ id: "m103", ordinal: 103, offset: -18, generation: 1 });
+  vi.mocked(api.getSessionMessages).mockResolvedValueOnce({ ...current, generation: 2 })
+    .mockResolvedValueOnce(page({ messages: [message(200, "assistant", "改写后的最新消息")], generation: 2, tail_ordinal: 200 }));
+  await renderConversation();
+  expect(api.getSessionMessages).toHaveBeenCalledWith("me", { beforeOrdinal: 144, limit: 120 });
+  expect(await screen.findByText("改写后的最新消息")).toBeTruthy();
+  expect(screen.queryByText("问题 3")).toBeNull();
+});
+
+it("提问目录可用键盘定位，组合输入和已处理的快捷键不打开搜索", async () => {
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({
+    messages: [message(1, "user", "开头"), message(2, "assistant", "回答"), message(3, "user", "最后一问")],
+    total: 3, tail_ordinal: 3,
+  }));
+  const container = await renderConversation([mark(1, "开头"), mark(3, "最后一问")]);
+  const node = fakeRows(container);
+  node.scrollTop = 150;
+  fireEvent.scroll(node);
+  fireEvent.click(screen.getByRole("button", { name: "提问目录" }));
+  const menu = screen.getByRole("menu", { name: "提问目录" });
+  const rows = within(menu).getAllByRole("menuitem");
+  expect(document.activeElement).toBe(rows[1]);
+  fireEvent.keyDown(menu, { key: "Home" });
+  expect(document.activeElement).toBe(rows[0]);
+  fireEvent.click(rows[0]);
+  expect(node.scrollTop).toBeLessThanOrEqual(0);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true, isComposing: true });
+  const handled = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, cancelable: true });
+  handled.preventDefault();
+  fireEvent(window, handled);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+  expect(screen.getByRole("dialog", { name: "搜索当前会话" })).toBeTruthy();
+});
+
+it("点击聊天中项目位置才在当前项目文件栏解析，忽略 URL、网络路径和代码块", async () => {
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail({
+    ...session("me"), project_id: "demo", cwd: "/work",
+  }));
+  vi.mocked(api.getProjectFileRoots).mockResolvedValue({
+    project: { id: "demo" }, workspace_paths: [{ id: "root", canonical_path: "/work", exists: true }],
+  } as never);
+  vi.mocked(api.listProjectFiles).mockResolvedValue({ entries: [], next_cursor: null });
+  vi.mocked(api.locateProjectFile).mockResolvedValue([{ rootId: "root", path: ["demo.ts"] }]);
+  vi.mocked(api.getProjectFileRevision).mockResolvedValue("rev");
+  vi.mocked(api.readProjectFile).mockResolvedValue({
+    revision: "rev", kind: "text", size: 12, truncated: false, text: "const value = 42;\nreturn value;",
+  });
+  const text = [
+    "在 `demo.ts:2` 和 [源文件](src/hello%20world.ts#L1) 中。",
+    "[链接](https://example.org/other.ts) `//server/share/other.ts` `obj.value`",
+    "```sh\ncat demo.ts\n```",
+  ].join("\n\n");
+  vi.mocked(api.getSessionMessages).mockResolvedValue(page({
+    messages: [message(1, "assistant", text)], total: 1, tail_ordinal: 1,
+  }));
+  vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
+  render(<SessionConversationView sessionId="me" navigate={vi.fn()} />);
+  const target = await screen.findByRole("button", { name: "demo.ts:2" });
+  expect(screen.getAllByTitle(/^在文件栏打开 /)).toHaveLength(2);
+  expect(api.locateProjectFile).not.toHaveBeenCalled();
+  expect(api.readProjectFile).not.toHaveBeenCalled();
+  fireEvent.click(target);
+  await waitFor(() => expect(api.locateProjectFile).toHaveBeenCalledWith("demo", "demo.ts", "/work"));
+  await waitFor(() => expect(screen.getByRole("region", { name: "预览内容" }).textContent).toContain("return value;"));
+  expect(screen.getByRole("button", { name: "第 2 行" }).getAttribute("aria-current")).toBe("location");
+  fireEvent.click(screen.getByRole("button", { name: "源文件" }));
+  await waitFor(() => expect(api.locateProjectFile).toHaveBeenLastCalledWith("demo", "src/hello world.ts", "/work"));
 });

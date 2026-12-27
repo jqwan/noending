@@ -1,5 +1,5 @@
 import { RemoteMailboxWriteButton } from "../sessions/MailboxCompose";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import MessageBar from "../sessions/MessageBar";
 import { useRead } from "../../mobile/hooks";
 import type { useIntent } from "../../mobile/intent";
@@ -33,12 +33,12 @@ function useDraft({ source, id, intents, disabled }: Props) {
   return { text, change, send, oversize, locked };
 }
 
-export function LinkedComposer(props: Props) {
+export function LinkedComposer(props: Props & { activity?: ReactNode }) {
   const { text, change, send, locked } = useDraft(props);
   const modes = props.source.memory.drafts;
   const key = "delivery:" + props.id;
   const [delivery, setDelivery] = useState<TerminalMessageDelivery>(() => modes.get(key) === "steer" ? "steer" : "queue");
-  return <MessageBar label="消息内容" text={text} change={change} delivery={delivery}
+  return <MessageBar context={props.activity} label="消息内容" text={text} change={change} delivery={delivery}
     setDelivery={value => { modes.set(key, value); setDelivery(value); }}
     send={() => send(delivery)} disableMode={props.disabled} disableSend={locked}
     manualInput />;

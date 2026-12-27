@@ -299,13 +299,17 @@ it("does not load a desktop directory or open its contents without a bound devic
 it("uses desktop conversation controls without submitting IME confirmation, repeats or line breaks", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  const message = await screen.findByRole("button", { name: "历史 " + alpha });
-  fireEvent.click(message);
+  await screen.findByText("历史 " + alpha);
+  fireEvent.click(button("查看完整消息"));
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("历史 " + alpha)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
   expect(screen.getByRole("group", { name: "会话子页" })).toBeTruthy();
   const input = screen.getByLabelText("消息内容");
+  expect(screen.queryByRole("button", { name: "插入文件路径" })).toBeNull();
+  fireEvent.click(button("引用到输入框"));
+  expect(input).toHaveProperty("value", "> 历史 " + alpha + "\n\n");
+  expect(document.activeElement).toBe(input);
   fireEvent.change(input, { target: { value: "保留草稿" } });
   fireEvent.click(button("收起详情栏"));
   fireEvent.click(button("展开详情栏"));
@@ -446,13 +450,13 @@ it("shows overlapping remote updates once and folds them together only after com
   const chat = within(await screen.findByLabelText("会话聊天"));
   const refresh = () => act(() => window.dispatchEvent(new Event("online")));
   // Count message bodies separately from screen reader announcements.
-  const expectOnce = (name: string) => expect(chat.getAllByRole("button", { name })).toHaveLength(1);
+  const expectOnce = (name: string) => expect(chat.getAllByText(name, { selector: ".body" })).toHaveLength(1);
   for (const [i, reply] of replies.entries()) {
     if (i > 0) {
       tail++;
       refresh();
     }
-    await chat.findByRole("button", { name: reply });
+    await chat.findByText(reply, { selector: ".body" });
     replies.slice(0, i + 1).forEach(expectOnce);
     expect(chat.queryByRole("button", { name: /中间回复/ })).toBeNull();
   }
@@ -460,7 +464,7 @@ it("shows overlapping remote updates once and folds them together only after com
   refresh();
   const toggle = await chat.findByRole("button", { name: "3 条中间回复", expanded: false });
   expect(chat.getAllByRole("button", { name: /中间回复/ })).toHaveLength(1);
-  for (const name of steps) expect(chat.queryByRole("button", { name })).toBeNull();
+  for (const name of steps) expect(chat.queryByText(name, { selector: ".body" })).toBeNull();
   expectOnce("最终结果");
   fireEvent.click(toggle);
   replies.forEach(expectOnce);

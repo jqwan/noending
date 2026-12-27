@@ -1,5 +1,6 @@
 import MailboxWriteButton from "./MailboxCompose";
-import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
+import { MessageFileOpen } from "./MessageMarkdown";
+import { nextSessionFileRequest, sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { removedTargets } from "../../app/removedTargets";
 import {
   Fragment,
@@ -27,15 +28,18 @@ import { useSessionTerminals } from "./useSessionTerminals";
 import { useTerminalResumeStates } from "./useTerminalResumeStates";
 import { useTerminalActivitySeen } from "./useTerminalActivitySeen";
 import { capsOf } from "./sessionFormats";
-import { ChatActivity, useChatSync } from "./ChatActivity";
+import { useChatSync } from "./ChatActivity";
 import { reconcileEchoes, useChatTurn, type Echo } from "./useChatTurn";
+import { ChatDraftProvider, QuoteSelection } from "./ChatDraft";
 import HistoryComposer from "./HistoryComposer";
 import SessionMessage, { messageData } from "./SessionMessage";
 import SessionSubpageTabs from "./SessionSubpageTabs";
 import SessionHeaderActions from "./SessionHeaderActions";
+import ConversationNav, { AT_LATEST_SLACK, JumpToLatest, rowAtLine, useConversationResize } from "./ConversationNav";
 import SessionSearchButton from "./SessionSearchButton";
 import { sessionDisplayTitle, UNTITLED_SESSION } from "./sessionDisplay";
 import { sessionDetailCache } from "./sessionDetailCache";
+import { viewState } from "../../hooks/useViewState";
 import { useLoadingDelay } from "../../hooks/useLoadingDelay";
 
 import type {
@@ -57,19 +61,8 @@ const JUMP_PAGE = 120;
 const JUMP_LEAD = 40;
 /** 距顶部/底部多少像素开始加载下一页。 */
 const LOAD_MORE_AT = 240;
-/** 距底部多少像素算「在最新处」。 */
-const AT_LATEST_SLACK = 24;
 /** 滚动停稳多久之后才去取更早的一页：滑动中位置归手势，这一帧写进去的补偿下一帧就被覆盖。 */
 const SCROLL_SETTLE_MS = 160;
-
-/** 导航条刻度的固定间距：不按消息位置等比压缩，再长的会话也不会挤成一条线。 */
-const RAIL_PITCH = 10;
-/** 阶梯首尾各留的边。 */
-const RAIL_INSET = 6;
-/** 轨道两端渐隐的宽度，也是「高亮那根算不算露在可视区外」的余量。 */
-const RAIL_FADE = 24;
-/** 阅读线离视口顶部最多这么远。 */
-const READING_LINE_MAX = 96;
 
 /** 用投影序号合并两批消息：同一序号只留一条，按序号排序——渲染顺序因此与分页到达的先后无关。 */
 function mergeMessages(
@@ -101,8 +94,8 @@ function formatDuration(totalSeconds: number): string {
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
   const s = totalSeconds % 60;
-  if (h > 0) return `${h} 时 ${m} 分`;
-  if (m > 0) return `${m} 分 ${s} 秒`;
+  if (h > 0) return m ? `${h} 时 ${m} 分` : `${h} 小时`;
+  if (m > 0) return s ? `${m} 分 ${s} 秒` : `${m} 分钟`;
   return `${s} 秒`;
 }
 
@@ -118,30 +111,17 @@ function flowTop(row: HTMLElement, scroller: HTMLElement): number {
   return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 }
 
-/**
- * 视口里某条水平线上那条消息。滚动帧是热路径：先按坐标命中（嵌套元素也能落到正确的行上），
- * 没命中就二分——行本来就是有序的，二分只要 log n 次读，而每次读都要强制一次布局。
- */
-function rowAtLine(node: HTMLElement, line: number): HTMLElement | null {
-  const box = node.getBoundingClientRect();
-  if (typeof document.elementsFromPoint === "function" && box.width > 0) {
-    for (const element of document.elementsFromPoint(box.left + box.width / 2, line)) {
-      const row = element instanceof HTMLElement ? element.closest<HTMLElement>("[data-seq]") : null;
-      if (row !== null && node.contains(row)) return row;
-    }
-  }
-  const rows = node.querySelectorAll<HTMLElement>("[data-seq]");
-  let low = 0;
-  let high = rows.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (rows[middle].getBoundingClientRect().bottom > line) high = middle;
-    else low = middle + 1;
-  }
-  return rows[low] ?? null;
+/** 临时阅读位置。只记消息的身份和位置，重新打开时再验证。 */
+interface ReadingPosition {
+  generation: number;
+  id: string;
+  ordinal: number;
+  offset: number;
+  tail: number;
+  fresh: boolean;
 }
 
-/** 翻页锚点：读者停住的那一行（用 data-seq 认），加它相对滚动区的顶边。 */
+/** 翻页时用 data-seq 认出同一行，恢复相对滚动区的偏移。 */
 interface PagingAnchor {
   sequence: number;
   top: number;
@@ -155,7 +135,7 @@ function captureAnchor(scroller: HTMLElement | null): PagingAnchor | null {
 }
 
 /**
- * 会话消息阅读界面：把整屏交给消息列，从最新一条往前读。
+ * 聊天和历史阅读共用消息列。初次读最新一页，返回时恢复尚未读完的位置。
  *
  * 页面走会话的骨架——用户消息 + 每轮最终回复；每轮的中间回复收成一个可展开的
  * 块（一行摘要，点了把这轮的中间消息就地插在提问与最终回复之间）。不设条数上限
@@ -185,6 +165,12 @@ export default function SessionConversationView({
   );
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
   const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
+  const [location, setLocation] = useState<{ sequence: number; text: string; projectId: string; cwd: string | null }>();
+  const projectId = fileContext?.project.project.id;
+  const cwd = fileContext?.cwd ?? null;
+  const showFile = useCallback((text: string) => {
+    if (projectId) setLocation({ text, projectId, cwd, sequence: nextSessionFileRequest() });
+  }, [projectId, cwd]);
   const detailRequest = useRef(0);
   const appliedDetailRequest = useRef(0);
   const [messages, setMessages] = useState<SessionWindowMessage[]>([]);
@@ -198,6 +184,7 @@ export default function SessionConversationView({
   const [reloadSeq, setReloadSeq] = useState(0);
   const [working, setWorking] = useState(false);
   const [atLatest, setAtLatest] = useState(true);
+  const [newMessages, setNewMessages] = useState(false);
   /** 每轮的中间回复块：键是那轮最终回复的投影序号。默认收起，展开现取一轮的
    *  范围（本地库，代价小），收起即丢弃。 */
   const [expansions, setExpansions] = useState<Map<number, TurnExpansion>>(new Map());
@@ -208,7 +195,7 @@ export default function SessionConversationView({
   /** 每次读到最新一页就自增：滚到底的时机挂在它上面，而不是每次 messages 变化。 */
   const [tailToken, setTailToken] = useState(0);
   /** 跳转落地后要滚到哪一条（投影序号）。 */
-  const [pendingJump, setPendingJump] = useState<number | null>(null);
+  const [pendingJump, setPendingJump] = useState<{ ordinal: number; offset?: number } | null>(null);
   /** 正在为它翻页的那条用户消息：导航条上那根刻度脉冲。 */
   const [busyMark, setBusyMark] = useState<number | null>(null);
 
@@ -252,9 +239,10 @@ export default function SessionConversationView({
     return null;
   }, [messages]);
   useChatSync(sessionId, activity);
-  useTerminalActivitySeen(activity === "completed" && atLatest && reachesTail && tail?.role === "assistant" ? terminal : undefined);
+  useTerminalActivitySeen(pendingJump === null && activity === "completed" && atLatest && reachesTail && tail?.role === "assistant" ? terminal : undefined);
 
   const followRef = useRef(true);
+  useConversationResize(scrollRef, followRef, loaded && !failed);
   const followReveal = useCallback(() => {
     const node = scrollRef.current;
     if (node && followRef.current) node.scrollTop = node.scrollHeight;
@@ -359,22 +347,60 @@ export default function SessionConversationView({
     })();
   }, [sessionId, expansions]);
 
+  // Preserve a place, not a transcript. An explicit search destination always
+  // wins. Never restore an ordinal alone after a transcript has been rewritten.
+  const readingKey = `conversation.${sessionId}.position`;
+  const reading = useRef({ messages, tailOrdinal, newMessages });
+  useLayoutEffect(() => { reading.current = { messages, tailOrdinal, newMessages }; });
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node || messageAnchor || !loaded) return;
+    return () => {
+      if (!node.clientHeight) return;
+      viewState.delete(readingKey);
+      if (followRef.current || generationRef.current === null || removedTargets.sessions.has(sessionId)) return;
+      const anchor = captureAnchor(node);
+      const previous = reading.current;
+      const row = previous.messages.find(m => m.sequence === anchor?.sequence);
+      if (anchor && row) viewState.set(readingKey, {
+        generation: generationRef.current, id: row.id, ordinal: row.ordinal,
+        offset: anchor.top, tail: previous.tailOrdinal, fresh: previous.newMessages,
+      } satisfies ReadingPosition);
+    };
+  }, [sessionId, readingKey, messageAnchor, loaded]);
+
+  // Directory previews are auxiliary. A failed preview query must not block
+  // either the first page or incoming replies.
+  const readMarks = useCallback(async () => {
+    try { return await api.getSessionUserMessageMarks(sessionId); }
+    catch (error) { console.error(error); return null; }
+  }, [sessionId]);
+
   useEffect(() => {
     let live = true;
     const request = ++detailRequest.current;
     setFailed(false);
     setMissingAnchor(false);
     const readTail = () => api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE });
-    const pageRequest = messageAnchor
-      ? api.getSessionMessageContext(sessionId, messageAnchor.id).then(async page => ({
-          target: page?.messages.find(message => message.id === messageAnchor.id),
-          page: page ?? await readTail(),
-        }))
-      : readTail().then(page => ({ page, target: undefined }));
+    const saved = !messageAnchor && !reloadSeq ? viewState.get(readingKey) as ReadingPosition | undefined : undefined;
+    const readWindow = async () => {
+      if (messageAnchor) {
+        const page = await api.getSessionMessageContext(sessionId, messageAnchor.id);
+        const target = page?.messages.find(m => m.id === messageAnchor.id);
+        if (page && target) return { page, target };
+      } else if (saved) {
+        const page = await api.getSessionMessages(sessionId, {
+          beforeOrdinal: saved.ordinal + JUMP_LEAD + 1, limit: JUMP_PAGE,
+        });
+        const target = page.messages.find(m => m.id === saved.id && m.ordinal === saved.ordinal);
+        if (page.generation === saved.generation && target) return { page, target };
+      }
+      return { page: await readTail(), target: undefined };
+    };
     void Promise.all([
       api.getSessionDetail(sessionId),
-      pageRequest,
-      api.getSessionUserMessageMarks(sessionId),
+      readWindow(),
+      readMarks(),
     ])
       .then(([detail, { page, target }, markList]) => {
         if (!live || removedTargets.sessions.has(sessionId)) return;
@@ -384,11 +410,12 @@ export default function SessionConversationView({
           setSession(detail.session);
           setDetail(detail);
         }
-        setMarks(markList);
+        setMarks(markList ?? []);
         if (target) {
           anchorRef.current = null;
           applyPage(page);
-          setPendingJump(target.ordinal);
+          setPendingJump({ ordinal: target.ordinal, offset: saved?.offset });
+          if (saved && (saved.fresh || page.tail_ordinal > saved.tail)) setNewMessages(true);
         } else {
           setMissingAnchor(Boolean(messageAnchor));
           applyTail(page);
@@ -399,7 +426,7 @@ export default function SessionConversationView({
         if (live) setFailed(true);
       });
     return () => { live = false; ++detailRequest.current; };
-  }, [sessionId, messageAnchor, applyPage, applyTail, pagingOptions, reloadSeq]);
+  }, [sessionId, messageAnchor, applyPage, applyTail, pagingOptions, readingKey, readMarks, reloadSeq]);
   // 元数据刷新不重载消息，保留分页窗口与阅读位置。
   const refreshDetails = useCallback(() => {
     const request = ++detailRequest.current;
@@ -423,6 +450,8 @@ export default function SessionConversationView({
     node.scrollTop = node.scrollHeight;
     setAtLatest(true);
   }, [tailToken]);
+
+  useEffect(() => { if (atLatest) setNewMessages(false); }, [atLatest]);
 
   /**
    * 插入更早的消息后，把读者停住的那一行放回它原来的位置。
@@ -454,14 +483,16 @@ export default function SessionConversationView({
    */
   useLayoutEffect(() => {
     if (pendingJump === null) return;
-    const target = messages.find((m) => m.ordinal === pendingJump);
+    const target = messages.find((m) => m.ordinal === pendingJump.ordinal);
     setPendingJump(null);
     const node = scrollRef.current;
     if (!target || node === null) return;
     const row = node.querySelector<HTMLElement>(`[data-seq="${target.sequence}"]`);
     if (!row) return;
     const matched = target.id === messageAnchor?.id;
-    const margin = matched ? Math.min(node.clientHeight / 3, 160) : 16;
+    const margin = pendingJump.offset === undefined
+      ? (matched ? Math.min(node.clientHeight / 3, 160) : 16)
+      : Math.max(pendingJump.offset, -row.getBoundingClientRect().height + 1);
     const top = () => node.scrollTop + flowTop(row, node) - margin;
     let pin = top();
     node.scrollTop = pin;
@@ -545,6 +576,7 @@ export default function SessionConversationView({
       }
       // 追加在下方：首页没变，锚点那一关就不会过，视口不动。
       setMessages((previous) => mergeMessages(previous, page.messages));
+      setTailOrdinal(page.tail_ordinal);
     } catch (error) {
       console.error(error);
       showToast(String(error));
@@ -576,13 +608,10 @@ export default function SessionConversationView({
         await loadTail();
         return;
       }
-      cursorRef.current = page.next_before_ordinal;
       // 整窗替换：新首页完全可能是更早的序号，这里不留下会让锚点误判的旧锚。
       anchorRef.current = null;
-      setMessages(page.messages);
-      setCursor(page.next_before_ordinal);
-      setRemaining(page.remaining);
-      setPendingJump(ordinal);
+      applyPage(page);
+      setPendingJump({ ordinal });
     } catch (error) {
       console.error(error);
       showToast(String(error));
@@ -614,18 +643,23 @@ export default function SessionConversationView({
     let active = true;
     void Promise.all([
       api.getSessionMessages(sessionId, { ...pagingOptions, limit: PAGE_SIZE }),
-      api.getSessionUserMessageMarks(sessionId),
+      readMarks(),
     ]).then(([page, nextMarks]) => {
       if (!active) return;
       lastSync.current = stamp;
-      setMarks(nextMarks);
+      if (nextMarks || generationRef.current !== page.generation) setMarks(nextMarks ?? []);
       const follow = !messages.length || atLatestNow();
+      if (!follow && page.tail_ordinal > tailOrdinal) setNewMessages(true);
       const newest = page.messages[page.messages.length - 1];
       const reveal = chat && follow && !document.hidden && generationRef.current === page.generation &&
         newest?.role === "assistant" && newest.ordinal > tailOrdinal ? tailOrdinal : undefined;
       const first = page.messages[0]?.ordinal;
       const last = messages[messages.length - 1]?.ordinal;
-      if (generationRef.current !== page.generation || !first || !last || first > last + 1) {
+      if (generationRef.current !== page.generation) {
+        applyTail(page);
+        return;
+      }
+      if (first === undefined || last === undefined || first > last + 1) {
         if (follow) { applyTail(page); setAnimateAfter(reveal); }
         else { setTailOrdinal(page.tail_ordinal); setAtLatest(false); }
         return;
@@ -638,28 +672,33 @@ export default function SessionConversationView({
       if (follow) setTailToken(token => token + 1);
     }).catch(error => { if (active) console.error(error); });
     return () => { active = false; };
-  }, [loaded, working, sessionId, session, messages, pagingOptions, atLatestNow, applyTail, chat, tailOrdinal]);
+  }, [loaded, working, sessionId, session, messages, pagingOptions, atLatestNow, applyTail, chat, tailOrdinal, readMarks]);
 
   /** 展开/收起会就地改变内容高度：跟一次「在最新处」的判定，否则展开最尾的
    *  一轮后，跳到最新按钮的出现与否要等下一次滚动才对。首屏数据未到时跳过
    *  （空列表判定必为假，会把按钮闪出来）。 */
   useLayoutEffect(() => {
     if (messages.length === 0) return;
-    setAtLatest(atLatestNow());
+    followRef.current = atLatestNow();
+    setAtLatest(followRef.current);
   }, [expansions, atLatestNow, messages.length]);
 
   // 右栏展开或调宽会改变消息换行，重新判断是否仍在最新处。
   useEffect(() => {
     const node = scrollRef.current;
     if (!node || messages.length === 0 || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setAtLatest(atLatestNow()));
+    const observer = new ResizeObserver(() => {
+      if (!node.clientHeight) return;
+      followRef.current = atLatestNow();
+      setAtLatest(followRef.current);
+    });
     observer.observe(node);
     return () => observer.disconnect();
   }, [atLatestNow, messages.length]);
 
   const onScroll = () => {
     const node = scrollRef.current;
-    if (!node) return;
+    if (!node || !node.clientHeight) return;
     followRef.current = atLatestNow();
     setAtLatest(followRef.current);
     // 向下续读是往下方追加，不会挪动读者正看的内容，立刻取没有风险。
@@ -678,7 +717,7 @@ export default function SessionConversationView({
       return;
     }
     const node = scrollRef.current;
-    node?.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+    node?.scrollTo({ top: node.scrollHeight, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
 
   const currentAgent = session?.agent ?? initialTool;
@@ -697,18 +736,19 @@ export default function SessionConversationView({
         <PageHeader
           title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
           navigation={<SessionSubpageTabs sessionId={sessionId} title={displayTitle} agent={currentAgent ?? undefined} entry="conversation" navigate={navigate} />}
-          actions={<SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />}
+          actions={<SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} />}
         />
         <div className="empty">
           读不到这个会话的消息。
-          <div className="small" style={{ marginTop: 4 }}>请返回后重试；若持续失败，可从概览页增量同步。</div>
+          <div><button type="button" className="btn small" onClick={reload}>重试</button></div>
         </div>
       </div>
     );
   }
 
   return (
-    <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main fill detail-page">
+    <DetailPanelProvider kind="session" fileContext={fileContext}
+      fileRequest={location && location.projectId === projectId && location.cwd === cwd ? location : null}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
         navigation={<SessionSubpageTabs resumeRuntime={resumeRuntime}
@@ -723,7 +763,7 @@ export default function SessionConversationView({
         actions={(
           <>
             <MailboxWriteButton key={`mail:${sessionId}`} sessionId={sessionId} disabled={!cachedDetail || !!cachedDetail.session.archived_at} />
-            <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
+            <SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
               <SessionHeaderActions key={`actions:${sessionId}`}
                 sessionId={sessionId} projectId={sessionFilesProjectId(cachedDetail)} navigate={cachedDetail ? navigate : undefined}
@@ -745,7 +785,9 @@ export default function SessionConversationView({
           <SessionTaskWorkPanel key={`work:${sessionId}`} sessionId={sessionId} navigate={navigate} />
         </>
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
+      <ChatDraftProvider enabled={chat}>
       {missingAnchor && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
+      <MessageFileOpen.Provider value={projectId ? showFile : null}>
       <div className="conversation-body">
         <div className="conversation-scroll" ref={scrollRef} tabIndex={0} aria-label={chat ? "会话聊天" : "会话历史"} onScroll={onScroll}>
           {cursor !== null && remaining > 0 && (
@@ -771,7 +813,7 @@ export default function SessionConversationView({
               </div>
             </div>
           ) : (
-            visible.map((m) => (
+            visible.map((m, index) => (
               <Fragment key={m.id}>
                 {m.turn && (m !== tail || liveRows.length === 0) && (
                   <TurnBlock
@@ -782,7 +824,7 @@ export default function SessionConversationView({
                     onToggle={() => toggleTurn(m)}
                   />
                 )}
-                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} highlighted={m.id === messageAnchor?.id}
+                <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} previousTs={visible[index - 1]?.ts} highlighted={m.id === messageAnchor?.id}
                   chat={chat} animate={chat && animateAfter !== undefined && m.ordinal > animateAfter} onReveal={followReveal} />
               </Fragment>
             ))
@@ -792,7 +834,7 @@ export default function SessionConversationView({
               <div className="head">已提交 · 等待同步</div><div className="body">{p.text}</div>
             </div>
           ))}
-          {includeIntermediates && messages.length > 0 && !reachesTail && (
+          {messages.length > 0 && !reachesTail && (
             <div className="conversation-more">
               <button type="button" className="btn small ghost" disabled={working} onClick={() => void loadNewer()}>
                 {working ? "正在加载…" : "加载更新的消息"}
@@ -800,25 +842,25 @@ export default function SessionConversationView({
             </div>
           )}
         </div>
+        {chat && <QuoteSelection scroller={scrollRef} />}
         {marks.length > 0 && (
           <ConversationNav
             scrollerRef={scrollRef}
+            reachesTail={reachesTail}
             marks={marks}
             ordinalBySeq={ordinalBySeq}
             busyMark={busyMark}
             onJump={(ordinal) => void jumpToMark(ordinal)}
           />
         )}
-        {!atLatest && (
-          <button className="btn small conversation-jump" aria-label="跳到最新" title="跳到最新" onClick={jumpToLatest}>
-            <Icon name="arrowDown" />
-          </button>
-        )}
+        {!atLatest && <JumpToLatest fresh={newMessages} onClick={jumpToLatest} />}
       </div>
-      {chat && terminal && <ChatActivity terminal={terminal} since={reachesTail && !pending.length ? questionTime : null}
-        open={() => navigate(terminalDestination(terminal))} />}
+      </MessageFileOpen.Provider>
       {chat && <HistoryComposer key={sessionId} session={session} onSubmitted={submitted}
+        activity={terminal ? { terminal, since: reachesTail && !pending.length ? questionTime : null,
+          open: () => navigate(terminalDestination(terminal)) } : undefined}
         choice={resumeRuntime} onChoose={value => setChoice({ id: sessionId, value })} />}
+      </ChatDraftProvider>
       </DetailLayout>
     </div></DetailPanelProvider>
   );
@@ -868,7 +910,7 @@ function TurnBlock({ turn, finalTs, expansion, agent, onToggle }: {
       {expansion?.status === "loaded" && (
         <div className="turn-body">
           {expansion.messages.map((m) => (
-            <SessionMessage key={m.sequence} msg={messageData(m, agent)} ordinal={m.ordinal} />
+            <SessionMessage key={m.sequence} msg={messageData(m, agent)} ordinal={m.ordinal} previousTs={m.ts} />
           ))}
           {expansion.truncated && (
             <div className="turn-truncated muted small">
@@ -878,132 +920,5 @@ function TurnBlock({ turn, finalTs, expansion, agent, onToggle }: {
         </div>
       )}
     </div>
-  );
-}
-
-/**
- * 用户消息导航条：一条用户消息一根短横，按固定间距排成阶梯。
- *
- * 刻度位置只由它在用户消息里的序号决定，不映射到消息在文档里的位置——它是「跳到第几条
- * 提问」的目录，不是滚动条的替身。所以刻度永不重叠、不需要合并，阶梯高过上限时也是轨道
- * 自己滚。滚动监听留在这里，滚动只重渲染这几根刻度，不牵动上面几百条消息。
- */
-export function ConversationNav({ scrollerRef, marks, ordinalBySeq, busyMark, onJump }: {
-  scrollerRef: React.RefObject<HTMLDivElement | null>;
-  marks: SessionMessageMark[];
-  /** 已加载消息的 序号 → 投影序号。 */
-  ordinalBySeq: Map<number, number>;
-  /** 正在为它翻页的刻度。 */
-  busyMark: number | null;
-  onJump: (ordinal: number) => void;
-}) {
-  const [active, setActive] = useState<number | null>(null);
-  const [railEnds, setRailEnds] = useState({ up: false, down: false });
-  const railRef = useRef<HTMLDivElement | null>(null);
-
-  const loaded = useMemo(() => new Set(ordinalBySeq.values()), [ordinalBySeq]);
-  const naturalHeight = Math.max((marks.length - 1) * RAIL_PITCH + 2 * RAIL_INSET, 0);
-
-  /** 阅读线落在哪一行的那条消息，再取不晚于它的最后一条用户消息当「正在读的」。 */
-  const syncActive = useCallback(() => {
-    const node = scrollerRef.current;
-    if (node === null || marks.length === 0) return;
-    // 贴在最底下时高亮最后一条：阅读线那时落在更早的行上，读者却已经读完了。
-    if (node.scrollHeight - node.scrollTop - node.clientHeight <= AT_LATEST_SLACK) {
-      const latest = marks[marks.length - 1].ordinal;
-      setActive((current) => (current === latest ? current : latest));
-      return;
-    }
-    const box = node.getBoundingClientRect();
-    const row = rowAtLine(node, box.top + Math.min(READING_LINE_MAX, box.height * 0.2));
-    const reading = row === null ? undefined : ordinalBySeq.get(Number(row.dataset.seq));
-    let next = marks[0].ordinal;
-    if (reading !== undefined) {
-      for (const mark of marks) {
-        if (mark.ordinal > reading) break;
-        next = mark.ordinal;
-      }
-    }
-    setActive((current) => (current === next ? current : next));
-  }, [marks, ordinalBySeq, scrollerRef]);
-
-  const syncRailScroll = useCallback(() => {
-    const rail = railRef.current;
-    if (rail === null) return;
-    const next = {
-      up: rail.scrollTop > 1,
-      down: rail.scrollTop < rail.scrollHeight - rail.clientHeight - 1,
-    };
-    setRailEnds((current) => (current.up === next.up && current.down === next.down ? current : next));
-  }, []);
-
-  useEffect(() => {
-    const node = scrollerRef.current;
-    if (node === null) return;
-    syncActive();
-    node.addEventListener("scroll", syncActive);
-    let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(syncActive);
-      observer.observe(node);
-    }
-    return () => {
-      node.removeEventListener("scroll", syncActive);
-      observer?.disconnect();
-    };
-  }, [scrollerRef, syncActive]);
-
-  /** 高亮那条要留在轨道可视范围内，否则阶梯一长就看不见自己读到哪了。 */
-  useEffect(() => {
-    const rail = railRef.current;
-    const index = marks.findIndex((mark) => mark.ordinal === active);
-    if (rail === null || index < 0) return;
-    const markTop = index * RAIL_PITCH + RAIL_INSET;
-    const viewHeight = rail.clientHeight;
-    if (viewHeight <= 0 || (markTop >= rail.scrollTop + RAIL_FADE && markTop <= rail.scrollTop + viewHeight - RAIL_FADE)) return;
-    const target = Math.max(0, markTop - viewHeight / 2);
-    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (typeof rail.scrollTo === "function") rail.scrollTo({ top: target, behavior: reduced ? "auto" : "smooth" });
-    else rail.scrollTop = target;
-    syncRailScroll();
-  }, [active, marks, syncRailScroll]);
-
-  const fade = ["nav-scroll", railEnds.up ? "fade-up" : "", railEnds.down ? "fade-down" : ""]
-    .filter(Boolean)
-    .join(" ");
-
-  return (
-    <nav
-      className="conversation-nav"
-      aria-label="用户消息"
-      style={{ "--nav-natural-height": `${naturalHeight}px` } as React.CSSProperties}
-    >
-      <div ref={railRef} className={fade} onScroll={syncRailScroll}>
-        <div className="nav-marks">
-          {marks.map((mark, index) => {
-            const label = mark.preview || `第 ${mark.ordinal} 条消息`;
-            const isActive = mark.ordinal === active;
-            const isBusy = mark.ordinal === busyMark;
-            const classes = ["nav-tick"];
-            if (!loaded.has(mark.ordinal)) classes.push("is-unloaded");
-            if (isActive) classes.push("is-active");
-            if (isBusy) classes.push("is-busy");
-            return (
-              <div key={mark.ordinal} className="nav-mark" style={{ top: index * RAIL_PITCH + RAIL_INSET }}>
-                <button
-                  type="button"
-                  className={classes.join(" ")}
-                  title={label}
-                  aria-label={label}
-                  aria-current={isActive ? "true" : undefined}
-                  aria-busy={isBusy ? "true" : undefined}
-                  onClick={() => onJump(mark.ordinal)}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </nav>
   );
 }

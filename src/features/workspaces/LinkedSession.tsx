@@ -25,6 +25,7 @@ import { SessionPageButtons } from "../sessions/SessionSubpageTabs";
 import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
 import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
+import { ChatDraftProvider } from "../sessions/ChatDraft";
 import LinkedConversation from "./LinkedConversation";
 import { LinkedComposer, LinkedMailbox } from "./LinkedMailbox";
 import { SessionTaskWorkList } from "../sessions/SessionTaskWorkPanel";
@@ -169,7 +170,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         </div>}
         actions={<>
           <DeviceMark {...source} />
-          <SessionSearchButton sessionId={id} origin={origin} navigate={navigate} />
+          <SessionSearchButton shortcut={!detail} sessionId={id} origin={origin} navigate={navigate} />
           <PageActionMenu>
             <PopupMenuItem role="menuitem" onClick={() => select("mailbox")}><Icon name="inbox" />信箱</PopupMenuItem>
             <PopupMenuItem role="menuitem" onClick={reconnect}><Icon name="refresh" />重新检测</PopupMenuItem>
@@ -186,18 +187,18 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
           <button className="btn small ghost" onClick={reconnect}>重新连接</button></Notice>}
         {error && online && <Notice>{error} <button className="btn small ghost" onClick={update}>重试</button></Notice>}
         <OperationStatus intents={intents} online={online} />
+        <ChatDraftProvider enabled={!detail && chat && !!session}>
         {detail ? mailbox
           : <LinkedConversation {...props} anchor={target.messageAnchor} chat={chat} echoes={echoes}
             settled={online && (!session?.live || ["completed", "idle"].includes(session.activity?.state ?? ""))}
             onHistory={(messages, rewritten) => setEchoes(current => rewritten ? [] :
               current.length ? reconcileEchoes(current, messages) : current)} />}
-        {!detail && chat && session && <>
-          {online && !error && <div className="chat-activity small muted">
+        {!detail && chat && session && <LinkedComposer source={source} id={id} intents={intents} disabled={disabled || !!waiting}
+          activity={online && !error && <div className="chat-activity small muted">
             {session.live && <span aria-hidden="true"><TerminalActivityIndicator terminal={session} /></span>}
             <span role="status">{activity}</span>
-          </div>}
-          <LinkedComposer source={source} id={id} intents={intents} disabled={disabled || !!waiting} />
-        </>}
+          </div>} />}
+        </ChatDraftProvider>
       </DetailLayout>
     </div>
   </DetailPanelProvider>;

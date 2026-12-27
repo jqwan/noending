@@ -13,14 +13,28 @@ import { remoteOrigin } from "./mailboxOrigin";
 
 type Props = { sessionId: string; navigate: (route: Route) => void };
 
-export default function SessionSearchButton({ sessionId, navigate, origin }: Props & { origin?: string }) {
+export default function SessionSearchButton({ sessionId, navigate, origin, shortcut }: Props & { origin?: string; shortcut?: boolean }) {
   const button = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mailId, setMailId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shortcut || searchOpen || mailId) return;
+    const find = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
+      const trigger = button.current;
+      if (!trigger || trigger.closest("[hidden]") || document.querySelector('.modal-backdrop:not([hidden] *), .popup-menu:not([hidden] *)')) return;
+      event.preventDefault();
+      trigger.click();
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, [shortcut, searchOpen, mailId]);
   // Stay inside the session surface when AppShell hides it to preserve the terminal.
   const portal = button.current?.closest(".session-content") ?? document.body;
   return <>
-    <button ref={button} type="button" className="btn ghost icon-button" aria-label="搜索当前会话" title="搜索当前会话"
+    <button ref={button} type="button" className="btn ghost icon-button" aria-label="搜索当前会话"
+      title={shortcut ? "搜索当前会话 (⌘/Ctrl+F)" : "搜索当前会话"} aria-keyshortcuts={shortcut ? "Meta+f Control+f" : undefined}
       aria-haspopup="dialog" onClick={event => {
         event.currentTarget.focus();
         setSearchOpen(true);

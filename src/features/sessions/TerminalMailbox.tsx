@@ -1,7 +1,7 @@
 import MailboxWriteButton from "./MailboxCompose";
 import { DetailPanelBadge } from "../../components/DetailLayout";
 import { DetailLoading, DetailSection } from "../../components/DetailSection";
-import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type ReactNode, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
 import MessageBar from "./MessageBar";
@@ -113,9 +113,10 @@ function useMessageDraft(id: string, refresh: TerminalProps["refresh"]) {
   return { ...state, run, setDraft: (text: string) => update({ text, error: "" }) };
 }
 
-export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, sendStopped, cacheImage, stoppedReady = true, onSubmitted }: TerminalProps & {
+export function TerminalMessageComposer({ terminalId, sessionId: session, notification, refresh, live, inputRef, history, context, sendStopped, cacheImage, stoppedReady = true, onSubmitted }: TerminalProps & {
   live: boolean;
   history?: boolean;
+  context?: ReactNode;
   sendStopped?: (body: string) => Promise<void>;
   cacheImage?: (image: { mime: string; data_base64: string }) => Promise<string>;
   stoppedReady?: boolean;
@@ -151,10 +152,10 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
     });
   };
   return <MessageBar label="发送消息" text={draft} change={setDraft} delivery={delivery} setDelivery={setDelivery}
-    disabled={!canEdit} disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
+    allowFilePaths={history} context={context} hideMode={!live} busy={busy} disabled={!canEdit && !busy} disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
     onPaste={live || cacheImage ? pasteImage : undefined} error={error || (history && live && notification && !notification.managed ? "终端处于手动接管，请先开启自动托管。"
       : history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
-      : history && notification?.waiting ? "请先在原终端处理确认请求。" : "")}
+      : history && notification?.waiting && !context ? "请先在原终端处理确认请求。" : "")}
     send={() => {
       if (!canSend) return;
       const submitted = draft;
