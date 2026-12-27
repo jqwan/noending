@@ -69,12 +69,12 @@ pub(in crate::workspace) fn issues(c: &Connection, task: &str) -> Result<BTreeMa
     Ok(result)
 }
 
-fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
+fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
     let mut stmt = c.prepare_cached(&format!(
         "{CURRENT} ORDER BY d.sender_session_id,d.task_id,d.id"
     ))?;
     let mut rows = stmt.query([])?;
-    let mut by_lead = BTreeMap::<String, Vec<Alert>>::new();
+    let mut by_lead = BTreeMap::<(String, bool), Vec<Alert>>::new();
     while let Some(row) = rows.next()? {
         if !current(c, row)? {
             continue;
@@ -113,7 +113,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
             format!("{label} · {cause}")
         };
         if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
-            by_lead.entry(lead).or_default().push(Alert {
+            by_lead.entry((lead, false)).or_default().push(Alert {
                 task,
                 title: super::subject(&row.get::<_, String>(7)?, &row.get::<_, String>(8)?),
                 dispatch: row.get(2)?,
@@ -144,7 +144,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
         if !can_manage_task_conn(c, &lead, &task)? {
             continue;
         }
-        by_lead.entry(lead).or_default().push(Alert {
+        by_lead.entry((lead, true)).or_default().push(Alert {
             task,
             dispatch: row.get(2)?,
             title: super::subject(&row.get::<_, String>(3)?, &row.get::<_, String>(4)?),
@@ -159,11 +159,8 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
 pub(crate) fn sweep(db: &Db) -> Result<bool> {
     db.tx(|c| {
         let mut sent = false;
-        for (lead, alerts) in collect(c)? {
+        for ((lead, review), alerts) in collect(c)? {
             let mut lines = Vec::new();
-            let review = alerts
-                .iter()
-                .any(|a| a.pending.iter().any(|key| key == "review"));
             let mut fields = LetterFields::titled(if review {
                 "任务跟进"
             } else {
@@ -243,21 +240,40 @@ mod tests {
             .unwrap();
         assert!(sweep(&db).unwrap());
         assert!(!sweep(&db).unwrap());
-        let notices = batch(&db, "s", "followup").unwrap();
-        assert_eq!(notices["items"].as_array().unwrap().len(), 1);
-        let notice = &notices["items"][0];
-        assert_eq!(notice["type"], "task_notice");
-        assert_eq!(notice["dispatch_refs"].as_array().unwrap().len(), 2);
-        assert!(!notice.to_string().contains("private proof"));
-        assert!(notices["hint"].as_str().unwrap().contains("task_context"));
-        for id in ids {
+        let approve = |id: &str| {
             let recovered =
                 task_space::read(&db, Some("s"), "task_context", &json!({"dispatch_id":id}))
                     .unwrap();
             assert_eq!(recovered["letter"]["body"], "private proof");
             task_space::write(&db,Some("s"),"task_review",&json!({"task_id":"t","item_id":recovered["item_id"],"reply_id":recovered["letter"]["id"],"approved":true}),&crate::storage::new_id()).unwrap();
-        }
+        };
+        assert_eq!(db.mailbox_unread_ids("s").unwrap().len(), 1);
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=change_seq", [])
+            .unwrap();
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
+        assert!(batch(&db, "s", "no-longer-pending").unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=0", [])
+            .unwrap();
+        approve(&ids[0]);
+        let notices = batch(&db, "s", "followup").unwrap();
+        assert_eq!(notices["items"].as_array().unwrap().len(), 1);
+        let notice = &notices["items"][0];
+        assert_eq!(notice["type"], "task_notice");
+        assert_eq!(notice["dispatch_refs"].as_array().unwrap().len(), 1);
+        assert_eq!(notice["dispatch_refs"][0]["dispatch_id"], ids[1]);
+        assert!(!notice.to_string().contains(&ids[0]));
+        assert_eq!(notice["body"].as_str().unwrap().lines().count(), 1);
+        assert!(!notice.to_string().contains("private proof"));
+        assert!(notices["hint"].as_str().unwrap().contains("task_context"));
+        approve(&ids[1]);
         assert!(!sweep(&db).unwrap());
+        assert_eq!(notices, batch(&db, "s", "followup").unwrap());
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
         assert!(dispatch::next(&db).unwrap().is_none());
     }
 

@@ -150,21 +150,41 @@ pub(crate) struct MailboxHeader {
 const MESSAGE_COLUMNS: &str =
     "id,recipient_session_id,sender_session_id,body,created_at,read_at,revision,dispatch_id,reply_to,peer_id,replied,feedback,reply_required,headers";
 
-// Work orders use their own delivery path. Replies to them may themselves
-// request an answer. Answered letters stay out of both polling and wakeups,
-// even when the recipient replied from a header without reading the body.
-// Keep retired supplements in history, out of both unread counts and reminders.
-macro_rules! current_letter {
+// A delayed review notice may become partially obsolete before delivery.
+// Use the same current-round predicate for wakeups and first receipt.
+macro_rules! current_reviews {
     () => {
-        "(json_extract(inbox.headers,'$.supplement_to') IS NULL OR EXISTS (
-        SELECT 1 FROM dispatches d WHERE d.message_id=json_extract(inbox.headers,'$.supplement_to')
-          AND d.active=1 AND d.target_session_id=inbox.recipient_session_id
-          AND d.sender_session_id=inbox.sender_session_id))"
+        "json_each(inbox.headers,'$.dispatch_refs') ref
+         JOIN dispatch_review_candidate candidate
+           ON candidate.id=json_extract(ref.value,'$.dispatch_id')
+          AND candidate.task_id=json_extract(ref.value,'$.task_id')
+          AND candidate.sender_session_id=inbox.recipient_session_id
+         JOIN mailbox_messages reply ON reply.id=candidate.reply_id
+          AND reply.feedback='review' AND reply.read_at IS NOT NULL
+         JOIN workstreams task ON task.id=candidate.task_id AND task.change_seq>task.reviewed_through"
     };
 }
-pub(crate) const REMINDABLE: &str = concat!("EXISTS (SELECT 1 FROM visible_mailbox_messages inbox
- WHERE inbox.id=m.id AND NOT inbox.replied AND (inbox.dispatch_id IS NULL OR inbox.reply_to IS NOT NULL) AND ",
- current_letter!(),")");
+pub(crate) const REVIEW_LINES: &str = concat!(
+    "SELECT ref.key FROM mailbox_messages inbox JOIN ",
+    current_reviews!(),
+    " WHERE inbox.id=? AND inbox.read_at IS NULL ORDER BY ref.key"
+);
+
+// Work orders use their own delivery path. Retired supplements and fully
+// resolved batches have no reason to wake the recipient.
+pub(crate) const REMINDABLE: &str = concat!(
+    "EXISTS (SELECT 1 FROM visible_mailbox_messages inbox WHERE inbox.id=m.id
+       AND NOT inbox.replied AND (inbox.dispatch_id IS NULL OR inbox.reply_to IS NOT NULL)
+       AND (json_extract(inbox.headers,'$.supplement_to') IS NULL OR EXISTS (
+        SELECT 1 FROM dispatches d WHERE d.message_id=json_extract(inbox.headers,'$.supplement_to')
+          AND d.active=1 AND d.target_session_id=inbox.recipient_session_id
+          AND d.sender_session_id=inbox.sender_session_id))
+       AND (json_extract(inbox.headers,'$.task_notice') IS NOT 1
+          OR json_extract(inbox.headers,'$.dispatch_refs') IS NULL
+          OR EXISTS (SELECT 1 FROM ",
+    current_reviews!(),
+    ")))"
+);
 // User-facing mailbox queries exclude task traffic BEFORE counting or paging.
 // Wakeups and inbox_receive still see the full stream. Older answers were
 // ordinary replies to a help letter, including across personal links.

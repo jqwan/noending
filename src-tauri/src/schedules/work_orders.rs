@@ -79,10 +79,14 @@ fn pass(
         return Ok(());
     }
     let monitored = monitor.poll(db, &live, &restoring)?;
-    if dispatch::confirm(db)? | planned | monitored {
+    let changed = dispatch::confirm(db)? | planned | monitored;
+    let alerted = dispatch::alerts::sweep(db)?;
+    // A deadline (for example delivery without acceptance) can expire
+    // without another database change or terminal event.
+    if changed || alerted {
         let _ = app.emit("tasks-changed", ());
     }
-    if dispatch::alerts::sweep(db)? {
+    if alerted {
         crate::commands::notify_mailbox_changed(app);
     }
     // One head per destination. Independent cold launches must not delay the
