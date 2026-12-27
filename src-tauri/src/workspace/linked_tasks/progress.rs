@@ -20,7 +20,12 @@ pub(super) fn export(
     link: &str,
     answers: bool,
 ) -> Result<BTreeMap<String, Progress>> {
-    let mut q=c.prepare("SELECT d.message_id,d.target_session_id,d.attempt,d.accepted_at,d.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason,
+    // The scheduler may still change an automatic recipient during preflight.
+    // Publishing that provisional ID would pin the lead to the wrong worker
+    // when the same attempt switches models before writing anything.
+    let mut q=c.prepare("SELECT d.message_id,
+ CASE WHEN d.selection IS NOT NULL AND d.delivery='queued' AND d.attempted_at IS NULL AND d.accepted_at IS NULL
+      THEN '' ELSE d.target_session_id END,d.attempt,d.accepted_at,d.issue,d.delivery='queued' AND d.attempted_at IS NULL,d.delivery,d.reason,
  CASE WHEN ?2 THEN (SELECT a.id FROM mailbox_messages a WHERE a.recipient_session_id=d.target_session_id
   AND a.peer_id=d.workspace_id AND a.sender_session_id=d.sender_session_id
   AND json_extract(a.headers,'$.supplement_to')=d.message_id

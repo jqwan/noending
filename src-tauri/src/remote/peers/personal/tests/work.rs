@@ -520,11 +520,16 @@ fn changed_binding_rejects_personal_work_and_an_ordinary_letter_has_no_authority
     assert_eq!(info["dispatches"][0]["delivery"], "failed");
 }
 #[test]
-fn a_remote_launch_block_reports_only_the_safe_cause_once() {
+fn remote_tool_fallback_reports_only_the_final_safe_cause_once() {
     let a = Site::new("lead");
     let b = Site::new("worker");
     let local = a.project("https://example.org/demo");
-    b.project("https://example.org/demo");
+    let project = b.project("https://example.org/demo");
+    let alternate = new_id();
+    b.db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path,workspace_path_id)
+        VALUES(?1,'pi',?1,'test','/alternate',?2)",params![alternate,project]).unwrap();
+    b.db.set_setting("dispatch.tools", r#"["codex","pi"]"#)
+        .unwrap();
     a.work(&b);
     b.work(&a);
     a.work(&b);
@@ -543,6 +548,39 @@ fn a_remote_launch_block_reports_only_the_safe_cause_once() {
     b.work(&a);
     dispatch::automatic::test_bind(&b.db, mid, &b.session).unwrap();
     let d = dispatch::next(&b.db).unwrap().unwrap();
+    a.work(&b);
+    let target = || {
+        a.db.read()
+            .query_row(
+                "SELECT target_session_id FROM dispatches WHERE message_id=?",
+                [mid],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert!(
+        target().is_empty(),
+        "preflight does not reserve a remote recipient"
+    );
+    dispatch::automatic::launch_failed(
+        &b.db,
+        &d.id,
+        &crate::error::AppError::ToolUnavailable("private".into()),
+    )
+    .unwrap();
+    a.work(&b);
+    assert!(!dispatch::alerts::sweep(&a.db).unwrap());
+    assert!(dispatch::automatic::test_bind(&b.db, mid, &b.session).is_err());
+    dispatch::automatic::test_bind(&b.db, mid, &alternate).unwrap();
+    let retry = dispatch::next(&b.db).unwrap().unwrap();
+    assert_eq!(
+        (
+            retry.id.as_str(),
+            retry.message_id.as_str(),
+            retry.tool.as_str()
+        ),
+        (d.id.as_str(), mid, "pi")
+    );
     dispatch::automatic::launch_failed(
         &b.db,
         &d.id,
@@ -564,7 +602,8 @@ fn a_remote_launch_block_reports_only_the_safe_cause_once() {
     )
     .unwrap();
     assert_eq!(detail["dispatches"][0]["issue"], "运行工具配置不可用");
-    assert_eq!(detail["dispatches"][0]["attempt"], 1);
+    assert_eq!(detail["dispatches"][0]["attempt"], 2);
+    assert!(target().ends_with(&alternate));
     a.work(&b);
     assert!(!dispatch::alerts::sweep(&a.db).unwrap());
 }
@@ -1020,6 +1059,10 @@ fn independent_review_requires_peer_support_and_filters_the_actual_worker() {
     assert!(dispatch::automatic::test_bind(&b.db, mid, &b.session).is_err());
     assert!(dispatch::pending(&b.db).unwrap().is_empty());
     dispatch::automatic::test_bind(&b.db, mid, &alternate).unwrap();
+    let review = dispatch::next(&b.db).unwrap().unwrap();
+    assert_eq!(review.target_session_id, alternate);
+    dispatch::claim(&b.db, &review, false).unwrap();
+    dispatch::finish(&b.db, &review.id, "delivered", "review received").unwrap();
     a.work(&b);
     let detail = task_space::read(
         &a.db,

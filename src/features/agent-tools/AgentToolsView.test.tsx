@@ -27,6 +27,8 @@ vi.mock("../../api", () => ({
     listPackages: vi.fn(async () => ({ packages: [], warnings: [] })),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn(),
+    getDispatchTools: vi.fn(),
+    setDispatchTools: vi.fn(),
     getModelAvailability: vi.fn(),
     setDispatchModels: vi.fn(),
     desktopLaunchStatus: vi.fn(),
@@ -90,6 +92,8 @@ const mockIngestStatus: IngestTaskStatus = {
 
 beforeEach(() => {
   clearReadResources();
+  vi.mocked(api.getDispatchTools).mockReset().mockResolvedValue([]);
+  vi.mocked(api.setDispatchTools).mockReset().mockImplementation(async tools => tools);
   vi.mocked(api.getModelAvailability).mockReset().mockImplementation(async agent => ({
     agent, models: [], choices: [{ model: agent + "-model", provider: null, state: "unknown", reason: null }],
     quotas: [], checked_at: null, note: null,
@@ -337,6 +341,59 @@ describe("AgentToolsView", () => {
     expect(api.reconcileAll).not.toHaveBeenCalled();
   });
 
+  it("edits the TUI dispatch order independently of installation and restores default selection", async () => {
+    vi.mocked(api.getDispatchTools).mockResolvedValueOnce(["pi", "codex"]).mockResolvedValueOnce(["antigravity", "codex"]);
+    render(<AgentToolsView navigate={vi.fn()} />);
+    await screen.findByText("codex-model");
+    const open = screen.getByRole("button", { name: "派工顺序" });
+    expect(api.getDispatchTools).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "派工顺序" }));
+    const boxes = await dialog.findAllByRole("checkbox");
+    expect(boxes.map(box => box.getAttribute("aria-label"))).toEqual(["Pi", "Codex", "Claude Code", "Antigravity"]);
+    expect(dialog.getByRole("button", { name: "上移 Pi" })).toHaveProperty("disabled", true);
+    expect(dialog.getByRole("button", { name: "下移 Codex" })).toHaveProperty("disabled", true);
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Pi" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Antigravity" }));
+    fireEvent.click(dialog.getByRole("button", { name: "上移 Antigravity" }));
+    expect(api.setDispatchTools).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.setDispatchTools).toHaveBeenCalledWith(["antigravity", "codex"]);
+
+    fireEvent.click(open);
+    const reset = within(screen.getByRole("dialog", { name: "派工顺序" }));
+    fireEvent.click(await reset.findByRole("button", { name: "恢复默认" }));
+    expect(reset.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
+    fireEvent.click(reset.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.setDispatchTools).toHaveBeenLastCalledWith([]);
+    fireEvent.click(screen.getByRole("button", { name: "桌面端" }));
+    expect(screen.queryByRole("button", { name: "派工顺序" })).toBeNull();
+  });
+
+  it("prevents saving after a failed read and keeps dispatch edits for retry or cancellation", async () => {
+    vi.mocked(api.getDispatchTools).mockRejectedValueOnce("读取失败");
+    vi.mocked(api.setDispatchTools).mockRejectedValueOnce("写入失败");
+    render(<AgentToolsView navigate={vi.fn()} />);
+    await screen.findByText("codex-model");
+    fireEvent.click(screen.getByRole("button", { name: "派工顺序" }));
+    const dialog = within(screen.getByRole("dialog", { name: "派工顺序" }));
+    await dialog.findByText("读取失败");
+    expect(dialog.queryByRole("button", { name: "保存" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "重试读取" }));
+    fireEvent.click(await dialog.findByRole("checkbox", { name: "Claude Code" }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Pi" }));
+    fireEvent.click(dialog.getByRole("button", { name: "下移 Claude Code" }));
+    fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+    await dialog.findByText("写入失败");
+    expect(api.setDispatchTools).toHaveBeenCalledWith(["pi", "claude_code"]);
+    expect(dialog.getByRole("button", { name: "上移 Pi" })).toHaveProperty("disabled", true);
+    fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.setDispatchTools).toHaveBeenCalledOnce();
+  });
+
   it("shows local model status on installed TUI cards and rows without opening tool details", async () => {
     const navigate = vi.fn();
     render(<AgentToolsView navigate={navigate} />);
@@ -429,7 +486,7 @@ describe("AgentToolsView", () => {
     expect(screen.getByText("Claude Code CLI v1.0.0")).toBeTruthy();
     expect(screen.getByText("Codex CLI v0.1.0")).toBeTruthy();
     expect(screen.getByText("602 个会话")).toBeTruthy();
-    expect(within(screen.getByRole("button", { name: "查看 Pi 运行工具详情" })).getByText("未检测到CLI")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: "查看 Pi 运行工具详情" })).getByText("未检测到 CLI")).toBeTruthy();
     expect(api.listSessions).not.toHaveBeenCalled();
     expect(screen.queryByText(/仅同步历史/)).toBeNull();
 

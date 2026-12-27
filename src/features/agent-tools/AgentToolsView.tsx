@@ -16,6 +16,7 @@ import { onEvent, EVT_SYNCED, type Route } from "../../app/routes";
 import { agentToolsCache, clearAgentToolsCache, toolStatusResource } from "./agentToolsCache";
 
 import AgentToolConfiguration from "./AgentToolConfiguration";
+import DispatchToolsDialog from "./DispatchToolsDialog";
 import { ModelAvailabilityTool } from "./ModelAvailability";
 import DesktopAuthorizationStatus from "./DesktopAuthorizationStatus";
 import AgentToolPackagesSection from "../packages/AgentToolPackagesSection";
@@ -82,7 +83,7 @@ function ToolBadge({ surface, entry }: { surface: SurfaceMode; entry?: AgentTool
 function surfaceStatus(agent: AgentTool, surface: SurfaceMode, entry?: AgentToolStatusEntry): string {
   if (surface === "desktop") return `${entry?.desktop_app}（${entry?.desktop_app_present ? "已检测到" : "未检测到"}）`;
   if (!entry?.detected) {
-    return "未检测到CLI";
+    return "未检测到 CLI";
   }
   const ver = extractVersion(entry.version);
   if (!ver) return `${AGENT_TOOL_LABELS[agent]} CLI 已就绪`;
@@ -150,6 +151,7 @@ export default function AgentToolsView({
   const [requestRunning, setRunning] = useState(false);
   const running = requestRunning || sync.busy || sync.checking;
   const [error, setError] = useState("");
+  const [dispatchToolsOpen, setDispatchToolsOpen] = useState(false);
   const [reingestTarget, setReingestTarget] = useState<IngestSource | null>(null);
   const [surface, setSurface] = useViewPreference<SurfaceMode>("agent-tools.surface", "tui", preferenceValues("tui", "desktop"));
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>(() => agentToolsCache.sessionCounts ?? {});
@@ -558,7 +560,11 @@ export default function AgentToolsView({
                 <Icon name="desktop" />
               </button>
             </div>}
-        actions={
+        actions={<>
+            {surface === "tui" && <button type="button" className="btn ghost small" aria-haspopup="dialog"
+              disabled={!surfaceCandidates.length} onClick={() => setDispatchToolsOpen(true)}>
+              <Icon name="sliders" />派工顺序
+            </button>}
             <button
               className="btn ghost icon-button"
               disabled={running || sources.length === 0}
@@ -568,7 +574,7 @@ export default function AgentToolsView({
             >
               <Icon name="refresh" className={running ? "spinning" : ""} />
             </button>
-        }
+        </>}
       />
 
       <div className="board-scroll" ref={scrollRef}>
@@ -756,11 +762,14 @@ export default function AgentToolsView({
           <ObjectSearchFeedback search={search} />
           {toolStatus !== null && visibleAgents.length === 0 && !search.pending && !search.error && (
             <div className="card muted small" style={{ textAlign: "center", padding: "36px 20px" }}>
-              {searchQuery.trim() ? `未找到匹配「${searchQuery}」的 运行工具。` : "未找到匹配的 运行工具。"}
+              {searchQuery.trim() ? `未找到匹配「${searchQuery}」的运行工具。` : "未找到匹配的运行工具。"}
             </div>
           )}
         </div>
       </div>
+
+      {dispatchToolsOpen && surface === "tui" &&
+        <DispatchToolsDialog tools={surfaceCandidates} onClose={() => setDispatchToolsOpen(false)} />}
 
       {/* 全量同步确认 Modal */}
       {reingestTarget && (

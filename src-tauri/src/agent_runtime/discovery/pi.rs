@@ -32,7 +32,7 @@ pub(crate) fn discover() -> (ModelCatalog, Vec<String>) {
     }
 }
 
-fn parse(raw: &str) -> Vec<ModelOption> {
+pub(in crate::agent_runtime) fn parse(raw: &str) -> Vec<ModelOption> {
     let mut out = Vec::new();
     for line in raw.lines() {
         let columns: Vec<&str> = line.split_whitespace().collect();

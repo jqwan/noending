@@ -17,6 +17,7 @@ pub(crate) struct Status {
 
 pub(super) fn reason(code: &str) -> &'static str {
     match code {
+        "tool_not_allowed" => "此工具未参与自动派工",
         "model_not_allowed" => "当前模型不在自动派工列表",
         "active_order" => "已有派工",
         "unverified_stop" => "上一轮尚未确认结束",

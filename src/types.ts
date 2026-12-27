@@ -481,7 +481,7 @@ export type DispatchModel = { model: string; provider: string | null };
 export interface ModelAvailability {
   agent: AgentTool;
   models: DispatchModel[];
-  choices: { model: string | null; provider: string | null; state: "available" | "unavailable" | "unknown"; reason: string | null }[];
+  choices: { model: string | null; provider: string | null; state: "available" | "ready" | "unknown" | "unavailable"; reason: string | null }[];
   quotas: { group: string; window: string; remaining_percent: number | null; remaining_count: number | null;
     reset_at: number | null; model: string | null; allowed: boolean | null }[];
   checked_at: number | null;

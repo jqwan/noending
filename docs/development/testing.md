@@ -62,9 +62,9 @@
 
 ## 内嵌模型与派工
 
-在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖额度解析、过期、候选回退与未投递重选。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。
+在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖工具顺序与限定、Pi 目录和认证、额度过期、同一工具的模型优先级与未投递重选。验证切换工具时工作信和轮次保持不变、失败工具不影响其他事项，已写入或结果不明时不重发。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。
 
-如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。常规测试使用合成数据。
+如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。Pi 已配置可用的默认模型时可运行 `cargo test --locked --lib installed_pi_preflight_without_a_turn -- --ignored`，核对默认模型就绪及不存在的模型不误报。常规测试使用合成数据。
 
 ## macOS 内嵌会话专项
 

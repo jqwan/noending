@@ -9,6 +9,18 @@ beforeEach(() => {
   Object.values(removedTargets).forEach(ids => ids.clear());
 });
 
+it("reads and saves the ordered dispatch tools, including an empty reset", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(["pi"]).mockResolvedValueOnce(["pi", "codex"]).mockResolvedValueOnce([]);
+  await expect(api.getDispatchTools()).resolves.toEqual(["pi"]);
+  await expect(api.setDispatchTools(["pi", "codex"])).resolves.toEqual(["pi", "codex"]);
+  await expect(api.setDispatchTools([])).resolves.toEqual([]);
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["get_dispatch_tools"],
+    ["set_dispatch_tools", { tools: ["pi", "codex"] }],
+    ["set_dispatch_tools", { tools: [] }],
+  ]);
+});
+
 const impact = { revision: "v1", delete_tasks: [{id:"one",title:"随项目删除"}], unlink_tasks: [{id:"two",title:"解除关联"}] };
 it("previews deletion against the whole project set without invalidating routes", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(impact);

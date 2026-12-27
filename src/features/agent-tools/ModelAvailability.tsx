@@ -19,13 +19,14 @@ function modelName(model: ModelAvailability["choices"][number], catalog: AgentRu
   return found?.display_name || model.model || "工具默认模型";
 }
 
-function statusLabel(state: ModelAvailability["choices"][number]["state"]) {
-  if (state === "available") return "可用";
-  if (state === "unavailable") return "不可用";
-  return "未知";
-}
+type ModelState = ModelAvailability["choices"][number]["state"];
+const priority: ModelState[] = ["available", "ready", "unknown", "unavailable"];
+const statusLabels: Record<ModelState, string> = {
+  available: "可用", ready: "已就绪", unknown: "未知", unavailable: "不可用",
+};
 
-function statusClass(state: ModelAvailability["choices"][number]["state"]) {
+function statusClass(state: ModelState) {
+  if (state === "ready") return "badge accent";
   if (state === "available") return "badge success";
   if (state === "unavailable") return "badge warn";
   return "badge";
@@ -137,7 +138,7 @@ export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
     <Notice role="alert">{error} <button className="btn ghost small" onClick={() => void load()}>重试</button></Notice>;
 
   const choices = availability.choices;
-  const first = choices.find(c => c.state !== "unavailable") ?? choices[0];
+  const first = priority.map(state => choices.find(choice => choice.state === state)).find(Boolean);
   const label = first && [first.provider, modelName(first, catalog)].filter(Boolean).join(" / ");
   const refresh = <button type="button" className="btn ghost small icon-button"
     aria-label={`刷新 ${name} 模型可用性`} disabled={refreshing || saving}
@@ -163,7 +164,7 @@ export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
         {choices.length > 1 && <span className="muted small">+{choices.length - 1}</span>}
       </button>
       {first && <span className={statusClass(first.state)} title={first.reason ??
-        (first.state === "unknown" ? "暂无明确判断，派工仍可尝试" : undefined)}>{statusLabel(first.state)}</span>}
+        (first.state === "unknown" ? "状态未知，仍可尝试" : undefined)}>{statusLabels[first.state]}</span>}
       {!editing && refresh}
     </div>
     {first?.reason && <span className="muted small">{first.reason}</span>}
@@ -176,7 +177,7 @@ export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
       </div>;
     })}
     {availability.quotas.length > 2 && <button className="link small" onClick={openEditor}>全部 {availability.quotas.length} 项额度</button>}
-    {availability.note && <span className="muted small agent-model-note">{availability.note}</span>}
+    {availability.note && availability.note !== first?.reason && <span className="muted small agent-model-note">{availability.note}</span>}
     {!availability.checked_at && !availability.note && (agent === "codex" || agent === "antigravity") &&
       <button type="button" className="link small" disabled={refreshing || saving} onClick={() => void load(true)}>
         {refreshing ? "读取中…" : "读取剩余额度"}
@@ -193,7 +194,7 @@ export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
         {availability.choices.map(choice => <div key={JSON.stringify([choice.provider, choice.model])}>
           <div className="agent-model-line">
             <span>{modelName(choice, catalog)}{choice.provider && <span className="muted"> · {choice.provider}</span>}</span>
-            <span className={statusClass(choice.state)}>{statusLabel(choice.state)}</span>
+            <span className={statusClass(choice.state)}>{statusLabels[choice.state]}</span>
           </div>
           {choice.reason && <div className="muted small">{choice.reason}</div>}
         </div>)}
@@ -209,7 +210,7 @@ export function ModelAvailabilityTool({ agent }: { agent: AgentTool }) {
       </div>
       <div>
         {dirty && <span className="muted small">有未保存更改</span>}
-        <p className="muted small agent-model-help">新建和续接按顺序选择，跳过已确认不可用的模型。</p>
+        <p className="muted small agent-model-help">优先选择可用模型，其次是已就绪、未知。同级按列表顺序选择，跳过不可用模型。</p>
         {draft.length ? <div className="agent-model-candidate-list" aria-label="候选模型顺序">
           {draft.map((candidate, index) => <div className="agent-model-candidate" key={modelKey(candidate)}>
             <div className="agent-model-candidate-name">

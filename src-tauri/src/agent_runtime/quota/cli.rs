@@ -20,6 +20,7 @@ fn program(db: &Db, agent: AgentTool) -> Option<PathBuf> {
     let name = match agent {
         AgentTool::Codex => "codex",
         AgentTool::Antigravity => "agy",
+        AgentTool::Pi => "pi",
         _ => return None,
     };
     // Do not run --version as part of resolution, or let a relative path
@@ -36,6 +37,13 @@ fn program(db: &Db, agent: AgentTool) -> Option<PathBuf> {
         if agent == AgentTool::Codex {
             return crate::adapters::codex::events::windows::binary(&path);
         }
+        if agent == AgentTool::Pi {
+            return matches!(
+                path.file_name()?.to_str()?.to_ascii_lowercase().as_str(),
+                "pi.exe" | "pi.cmd"
+            )
+            .then_some(path);
+        }
         path.file_name()?
             .eq_ignore_ascii_case("agy.exe")
             .then_some(path)
@@ -44,6 +52,97 @@ fn program(db: &Db, agent: AgentTool) -> Option<PathBuf> {
     {
         (path.file_name()? == name).then_some(path)
     }
+}
+
+/// Pi's catalog and auth check are local, non-interactive probes. Never ask
+/// for credentials and never surface either output stream to callers.
+fn pi_program(db: &Db) -> Option<(PathBuf, Option<PathBuf>)> {
+    let path = program(db, AgentTool::Pi)?;
+    #[cfg(windows)]
+    if path.file_name()?.to_str()?.eq_ignore_ascii_case("pi.cmd") {
+        let (node, script) = exec_resolver::npm_entry(&path)?;
+        Some((node, Some(script)))
+    } else {
+        Some((path, None))
+    }
+    #[cfg(not(windows))]
+    {
+        Some((path, None))
+    }
+}
+
+pub(super) fn pi_probe(db: &Db, args: &[&str], timeout_secs: u64) -> Option<(String, i32)> {
+    let (program, prefix) = pi_program(db)?;
+    let cwd = tempfile::tempdir().ok()?;
+    let mut argv = Vec::with_capacity(args.len() + usize::from(prefix.is_some()));
+    if let Some(ref script) = prefix {
+        argv.push(script.to_str()?);
+    }
+    argv.extend_from_slice(args);
+    let out = crate::platform::exec_runner::run_with_env(
+        &program,
+        &argv,
+        Some(cwd.path()),
+        timeout_secs,
+        &[
+            ("PI_OFFLINE", "1"),
+            ("NODE_OPTIONS", ""),
+            ("NOENDING_SESSION_ACCESS", ""),
+            ("NOENDING_TERMINAL_ID", ""),
+            ("NOENDING_TERMINAL_RPC_SOCKET", ""),
+        ],
+    )
+    .ok()?;
+    if out.stdout.len() > LIMIT as usize || out.stderr.len() > LIMIT as usize {
+        return None;
+    }
+    let code = out.exit_code?;
+    // Pi may print non-ready JSON on stderr. Never return both streams.
+    let text = if out.stdout.trim().is_empty() {
+        out.stderr
+    } else {
+        out.stdout
+    };
+    Some((text, code))
+}
+
+/// Ask an ephemeral, tool-free RPC process for Pi's effective default model.
+/// No prompt is sent and the process group is stopped after the one response.
+pub(super) fn pi_default_model(db: &Db, timeout: Duration) -> Option<(String, String)> {
+    let (program, prefix) = pi_program(db)?;
+    let cwd = tempfile::tempdir().ok()?;
+    let mut cmd = Command::new(program);
+    if let Some(script) = prefix {
+        cmd.arg(script);
+    }
+    cmd.args([
+        "--offline",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-context-files",
+        "--no-approve",
+        "--mode",
+        "rpc",
+    ])
+    .current_dir(cwd.path())
+    .env_remove("NOENDING_SESSION_ACCESS")
+    .env_remove("NOENDING_TERMINAL_ID")
+    .env_remove("NODE_OPTIONS")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(target_os = "macos")]
+    {
+        let executable = PathBuf::from(cmd.get_program());
+        exec_resolver::use_nvm_node(&mut cmd, &executable);
+    }
+    let model = run(&mut cmd, AgentTool::Pi, timeout).ok()?;
+    Some((
+        model["provider"].as_str()?.into(),
+        model["id"].as_str()?.into(),
+    ))
 }
 
 pub(super) fn probe(db: &Db, agent: AgentTool) -> Result<Value> {
@@ -86,6 +185,21 @@ fn exchange(mut input: impl Write, output: impl Read, agent: AgentTool) -> Optio
         return serde_json::from_slice(&bytes).ok();
     }
 
+    if agent == AgentTool::Pi {
+        writeln!(input, "{}", json!({"id":"noending","type":"get_state"})).ok()?;
+        input.flush().ok()?;
+        loop {
+            let mut line = Vec::new();
+            if output.read_until(b'\n', &mut line).ok()? == 0 || output.limit() == 0 {
+                return None;
+            }
+            let packet: Value = serde_json::from_slice(&line).ok()?;
+            if packet["type"] == "response" && packet["id"] == "noending" {
+                return (packet["command"] == "get_state" && packet["success"] == true)
+                    .then(|| packet["data"]["model"].clone());
+            }
+        }
+    }
     let mut response = |id: u8| loop {
         let mut line = Vec::new();
         if output.read_until(b'\n', &mut line).ok()? == 0 || output.limit() == 0 {

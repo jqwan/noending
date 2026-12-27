@@ -57,6 +57,25 @@ it("summarizes the first eligible candidate and keeps the full list available", 
   expect(screen.getByText("额度受限")).toBeTruthy();
 });
 
+it.each([
+  { state: "available", label: "可用" },
+  { state: "ready", label: "已就绪" },
+] as const)("prefers the first $state candidate over lower states without reordering the editor", async ({ state, label }) => {
+  const result = availability("pi", ["unknown", "lower", "first", "second"].map(model => ({ model, provider: null })));
+  result.choices[0].state = "unknown";
+  result.choices[1].state = state === "ready" ? "unavailable" : "ready";
+  result.choices[2].state = result.choices[3].state = state;
+  result.choices[2].reason = result.note = "状态说明";
+  vi.mocked(api.getModelAvailability).mockResolvedValue(result);
+  render(<ModelAvailabilityTool agent="pi" />);
+  expect(await screen.findByText("first")).toBeTruthy();
+  expect(screen.getByText(label)).toBeTruthy();
+  expect(screen.getAllByText("状态说明")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /派工候选模型/ }));
+  expect(screen.getAllByRole("button", { name: /^上移 / }).map(button => button.getAttribute("aria-label")))
+    .toEqual(["上移 unknown", "上移 lower", "上移 first", "上移 second"]);
+});
+
 it("keeps a dirty candidate draft through quota refresh and explicitly saves its order", async () => {
   const initial = availability("codex", [{ model: "alpha", provider: null }, { model: "beta", provider: null }]);
   const refreshed = availability("codex", [{ model: "server-value", provider: null }]);

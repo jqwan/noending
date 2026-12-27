@@ -7,6 +7,144 @@ use crate::{
     storage::Db,
 };
 use serde_json::Value;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+/// One bounded pass for the scheduler's ordered Pi choices. Unknown never
+/// excludes a candidate; only a conclusive missing-credentials result does.
+pub(crate) fn pi_readiness(db: &Db, choices: &[super::AgentRuntimeOverrides]) -> Vec<Option<bool>> {
+    fn safe_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 160
+            && !id.starts_with('-')
+            && !id.chars().any(char::is_whitespace)
+            && !id.chars().any(char::is_control)
+    }
+    let mut results = vec![None; choices.len()];
+    if choices.is_empty()
+        || !super::store::launch_enabled(db, AgentTool::Pi).unwrap_or(false)
+        || !crate::packages::official::enabled(db, AgentTool::Pi)
+    {
+        return results;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let remaining = || deadline.saturating_duration_since(Instant::now()).as_secs();
+    let default = if choices
+        .iter()
+        .any(|r| r.model.as_deref().is_none_or(|m| m.trim().is_empty()))
+    {
+        cli::pi_default_model(db, Duration::from_secs(remaining().min(8)))
+    } else {
+        None
+    };
+    if remaining() == 0 {
+        return results;
+    }
+    let Some((catalog, code)) = cli::pi_probe(db, &["--list-models"], remaining().min(8)) else {
+        return results;
+    };
+    if code != 0 {
+        return results;
+    }
+    // Older CLIs can interpret unrecognised subcommands as prompts.
+    if remaining() == 0
+        || !cli::pi_probe(db, &["auth", "--help"], remaining().min(4)).is_some_and(
+            |(help, code)| {
+                code == 0 && help.contains("auth check") && help.contains("--no-refresh")
+            },
+        )
+    {
+        return results;
+    }
+    let catalog = super::discovery::pi::parse(&catalog);
+    let mut checked = HashMap::new();
+    for (choice, result) in choices.iter().zip(&mut results) {
+        let runtime = choice.normalized();
+        let model = runtime
+            .model
+            .as_deref()
+            .or(default.as_ref().map(|(_, model)| model.as_str()));
+        let provider = runtime.provider.as_deref().or_else(|| {
+            if runtime.model.is_none() {
+                default.as_ref().map(|(provider, _)| provider.as_str())
+            } else {
+                None
+            }
+        });
+        let Some(model) = model.filter(|m| safe_id(m)) else {
+            continue;
+        };
+        if provider.is_some_and(|p| !safe_id(p)) {
+            continue;
+        }
+        let Some(provider) = pi_catalog_provider(&catalog, provider, model).filter(|p| safe_id(p))
+        else {
+            continue;
+        };
+        let key = (provider.clone(), model.to_owned());
+        if let Some(ready) = checked.get(&key) {
+            *result = *ready;
+            continue;
+        }
+        let seconds = remaining();
+        if seconds == 0 {
+            break;
+        }
+        let ready = cli::pi_probe(
+            db,
+            &[
+                "auth",
+                "check",
+                "--provider",
+                &provider,
+                "--model",
+                model,
+                "--no-refresh",
+                "--json",
+            ],
+            seconds.min(8),
+        )
+        .and_then(|(auth, code)| pi_auth_result(&auth, code, &provider, model));
+        checked.insert(key, ready);
+        *result = ready;
+    }
+    results
+}
+
+fn pi_catalog_provider(
+    catalog: &[super::ModelOption],
+    requested: Option<&str>,
+    model: &str,
+) -> Option<String> {
+    let mut matches = catalog
+        .iter()
+        .filter(|m| m.id == model)
+        .filter_map(|m| m.provider.as_deref())
+        .filter(|p| requested.is_none_or(|r| r == *p));
+    let provider = matches.next()?;
+    matches.all(|p| p == provider).then(|| provider.into())
+}
+
+fn pi_auth_result(raw: &str, code: i32, provider: &str, model: &str) -> Option<bool> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if value.get("provider")?.as_str()? != provider
+        || value
+            .get("model")
+            .is_some_and(|v| v.as_str() != Some(model))
+        || value.get("credentials").is_some()
+    {
+        return None;
+    }
+    match (code, value.get("status")?.as_str()?) {
+        (0, "ready") => Some(true),
+        (1, "not_ready") if value.get("reason")?.as_str()? == "credentials_not_configured" => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub(crate) struct Quota {
@@ -201,6 +339,120 @@ fn agy(result: &Value) -> Result<Vec<Quota>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pi_readiness_requires_an_exact_catalog_pair_and_explicit_auth_result() {
+        let catalog = "provider model context max-out thinking images\nopenai gpt-x 100K 10K yes no\nother gpt-x 100K 10K yes no\nlocal qwen/y 100K 10K no no\n";
+        let catalog = super::super::discovery::pi::parse(catalog);
+        assert_eq!(
+            pi_catalog_provider(&catalog, Some("openai"), "gpt-x"),
+            Some("openai".into())
+        );
+        assert_eq!(pi_catalog_provider(&catalog, None, "gpt-x"), None);
+        assert_eq!(pi_catalog_provider(&catalog, Some("openai"), "gpt"), None);
+        assert_eq!(
+            pi_catalog_provider(&catalog, None, "qwen/y"),
+            Some("local".into())
+        );
+        for (code, response, expected) in [
+            (0, json!({"status":"ready","provider":"openai"}), Some(true)),
+            (
+                1,
+                json!({"status":"not_ready","provider":"openai","reason":"credentials_not_configured"}),
+                Some(false),
+            ),
+            (
+                1,
+                json!({"status":"not_ready","provider":"openai","reason":"credential_expired"}),
+                None,
+            ),
+            (2, json!({"status":"invalid","provider":"openai"}), None),
+            (0, json!({"status":"ready","provider":"other"}), None),
+            (
+                0,
+                json!({"status":"ready","provider":"openai","credentials":"private"}),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                pi_auth_result(&response.to_string(), code, "openai", "gpt-x"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local Pi CLI with an authenticated default model"]
+    fn installed_pi_preflight_without_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("fixture.db")).unwrap();
+        let absent = super::super::AgentRuntimeOverrides {
+            model: Some("noending-nonexistent-model".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            pi_readiness(&db, &[Default::default(), absent]),
+            [Some(true), None]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_probe_uses_only_catalog_and_read_only_auth_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("pi");
+        std::fs::write(&program, r#"#!/bin/sh
+if [ "$1" = "--list-models" ] && [ "$#" = 1 ]; then
+  printf 'provider model context max-out thinking images\nopenai gpt-x 100K 10K yes no\n'
+elif [ "$1" = --offline ] && [ "$2" = --no-session ] &&
+     [ "$3" = --no-tools ] && [ "$4" = --no-extensions ] &&
+     [ "$5" = --no-mcp ] && [ "$6" = --no-context-files ] &&
+     [ "$7" = --no-approve ] && [ "$8" = --mode ] &&
+     [ "$9" = rpc ] && [ "$#" = 9 ]; then
+  read request
+  case "$request" in
+    *get_state*) printf '{"id":"noending","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"openai","id":"gpt-x"}}}\n' ;;
+    *) exit 9 ;;
+  esac
+elif [ "$1" = auth ] && [ "$2" = --help ]; then
+  echo 'pi auth check [--no-refresh]'
+elif [ "$1" = auth ] && [ "$2" = check ] &&
+     [ "$3" = --provider ] && [ "$4" = openai ] &&
+     [ "$5" = --model ] && [ "$6" = gpt-x ] &&
+     [ "$7" = --no-refresh ] && [ "$8" = --json ] && [ "$#" = 8 ]; then
+  printf '{"status":"not_ready","provider":"openai","reason":"credentials_not_configured"}\n'
+  exit 1
+else
+  exit 9
+fi
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let db = Db::open(&dir.path().join("fixture.db")).unwrap();
+        db.save_installation(&crate::platform::exec_resolver::AgentToolInstallation {
+            agent: AgentTool::Pi,
+            executable_path: program.to_string_lossy().into_owned(),
+            version: None,
+        })
+        .unwrap();
+        let choices = [
+            super::super::AgentRuntimeOverrides {
+                model: Some("gpt-x".into()),
+                provider: Some("openai".into()),
+                effort: None,
+            },
+            super::super::AgentRuntimeOverrides {
+                model: Some("gpt".into()),
+                provider: Some("openai".into()),
+                effort: None,
+            },
+            super::super::AgentRuntimeOverrides::default(),
+        ];
+        assert_eq!(
+            pi_readiness(&db, &choices),
+            vec![Some(false), None, Some(false)]
+        );
+    }
 
     #[test]
     fn codex_deduplicates_the_default_bucket_and_keeps_permissions_scoped() {

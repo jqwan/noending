@@ -164,6 +164,8 @@ export const api = {
       replacement: { view: "sessions", scope: "archived" } });
     return result;
   },
+  getDispatchTools: () => invoke<AgentTool[]>("get_dispatch_tools"),
+  setDispatchTools: (tools: AgentTool[]) => invoke<AgentTool[]>("set_dispatch_tools", { tools }),
   getModelAvailability: (agent: AgentTool, refresh = false) =>
     invoke<import("./types").ModelAvailability>("get_model_availability", { agent, refresh }),
   setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[]) =>

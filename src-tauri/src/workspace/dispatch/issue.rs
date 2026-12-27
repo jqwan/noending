@@ -14,10 +14,11 @@ pub(super) const OFFLINE: &str = "对端暂时离线";
 const TRUST: &str = "工作目录未受信任";
 const REFUSED: &str = "运行工具拒绝信任工作目录";
 const DIRECTORY: &str = "项目工作目录不可用";
-const TOOL: &str = "运行工具不可用";
-const CONFIG: &str = "运行工具配置不可用";
+pub(super) const NOT_ALLOWED: &str = "指定工具未参与自动派工";
+pub(super) const TOOL: &str = "运行工具不可用";
+pub(super) const CONFIG: &str = "运行工具配置不可用";
 
-/// A different worker would still need this directory or runtime.
+/// Map typed launch errors to public causes without exposing diagnostics.
 pub(crate) fn common(error: &AppError) -> Option<&'static str> {
     Some(match error {
         AppError::DirectoryConfirmationRequired => TRUST,
@@ -44,6 +45,7 @@ pub(crate) fn public(issue: &str) -> &str {
         | TRUST
         | REFUSED
         | DIRECTORY
+        | NOT_ALLOWED
         | TOOL
         | CONFIG
         | "暂无可用会话"

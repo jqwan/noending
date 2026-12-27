@@ -768,7 +768,7 @@ fn archive_launch_identity(
     Ok(Some((agent_id, id)))
 }
 
-fn resolve_install(
+pub(crate) fn resolve_install(
     db: &Db,
     agent: AgentTool,
 ) -> Result<crate::platform::exec_resolver::AgentToolInstallation> {

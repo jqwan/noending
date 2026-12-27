@@ -391,6 +391,8 @@ pub fn run() {
             commands::wait_for_startup_tool_detection,
             commands::redetect_tool,
             commands::get_tool_runtime_settings,
+            workspace::dispatch::automatic::tools::get_dispatch_tools,
+            workspace::dispatch::automatic::tools::set_dispatch_tools,
             workspace::dispatch::automatic::models::get_model_availability,
             workspace::dispatch::automatic::models::set_dispatch_models,
             commands::refresh_tool_runtime_options,

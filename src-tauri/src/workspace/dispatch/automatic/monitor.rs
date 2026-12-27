@@ -21,7 +21,7 @@ pub(crate) fn observe_runtime<'a>(
         observation,
         launch,
     } = event.into();
-    let mut success = None;
+    let mut observed = None;
     db.tx(|c| {
         let mut q = c.prepare(
             "SELECT d.id,d.model,d.issue,d.feedback FROM dispatch_state d
@@ -42,7 +42,7 @@ pub(crate) fn observe_runtime<'a>(
             if let Some((native, key)) = launch {
                 if availability::standalone(c, session, native, key)? {
                     observation.apply(c, key)?;
-                    success = Some(key.to_owned());
+                    observed = Some(key.to_owned());
                 }
             }
             return Ok(());
@@ -52,7 +52,7 @@ pub(crate) fn observe_runtime<'a>(
                 continue;
             }
             observation.apply(c, &key)?;
-            success = Some(key);
+            observed = Some(key);
             let status = match observation {
                 Observation::LimitUntil(_) | Observation::Failure(Fault::Limit) => LIMIT,
                 Observation::Failure(Fault::Auth) => AUTH,
@@ -70,10 +70,9 @@ pub(crate) fn observe_runtime<'a>(
         }
         Ok(())
     })?;
-    if matches!(observation, Observation::Success) {
-        if let Some(key) = success {
-            db.model_cache.succeeded(&key);
-        }
+    if let Some(key) = observed {
+        db.model_cache
+            .observed(&key, matches!(observation, Observation::Success));
     }
     Ok(())
 }

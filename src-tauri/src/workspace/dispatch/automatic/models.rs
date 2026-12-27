@@ -1,4 +1,4 @@
-//! The only persistent preference is the ordered, explicit list for each tool.
+//! Candidate models are ordered per tool. Only the preferences persist.
 //! Quota reads belong to this desktop instance and never contain credentials.
 use super::*;
 use crate::agent_runtime::{self, quota::Quota, AgentRuntimeOverrides as Runtime};
@@ -20,10 +20,7 @@ fn setting(tool: AgentTool) -> String {
 }
 
 fn supported(tool: AgentTool) -> Result<()> {
-    if matches!(
-        tool,
-        AgentTool::Codex | AgentTool::Antigravity | AgentTool::ClaudeCode | AgentTool::Pi
-    ) {
+    if tools::SUPPORTED.contains(&tool) {
         Ok(())
     } else {
         Err(other("该工具不支持内嵌派工"))
@@ -98,6 +95,7 @@ fn options(db: &Db, tool: AgentTool, models: &[DispatchModel]) -> Result<Vec<Run
 #[derive(Clone, Default)]
 struct Sample {
     rows: Vec<Quota>,
+    readiness: BTreeMap<String, bool>,
     checked_at: Option<i64>,
     note: Option<&'static str>,
     refreshing: bool,
@@ -114,7 +112,10 @@ fn now_s() -> i64 {
     chrono::Utc::now().timestamp()
 }
 fn probeable(tool: AgentTool) -> bool {
-    matches!(tool, AgentTool::Codex | AgentTool::Antigravity)
+    matches!(
+        tool,
+        AgentTool::Codex | AgentTool::Antigravity | AgentTool::Pi
+    )
 }
 
 impl Cache {
@@ -126,11 +127,15 @@ impl Cache {
             .cloned()
             .unwrap_or_default()
     }
-    pub(super) fn succeeded(&self, key: &str) {
+    pub(super) fn observed(&self, key: &str, succeeded: bool) {
         let mut success = self.success.lock().unwrap();
         let now = now_s();
         success.retain(|_, at| *at > now - FRESH);
-        success.insert(key.into(), now);
+        if succeeded {
+            success.insert(key.into(), now);
+        } else {
+            success.remove(key);
+        }
     }
     fn begin(&self, tool: AgentTool, force: bool) -> bool {
         let mut all = self.samples.lock().unwrap();
@@ -150,20 +155,29 @@ impl Cache {
 
 fn probe(db: &Db, tool: AgentTool) {
     // No DB or cache lock while a native process is in flight.
-    let (rows, note) = match agent_runtime::quota::read(db, tool) {
-        Ok(rows) if !rows.is_empty() => (rows, None),
-        Ok(_) => (vec![], Some("当前配置未提供额度")),
-        Err(_) => (vec![], Some("额度读取失败，按运行反馈判断")),
-    };
-    db.model_cache.samples.lock().unwrap().insert(
-        tool.as_str(),
-        Sample {
-            rows,
-            checked_at: Some(now_s()),
-            note,
-            refreshing: false,
-        },
-    );
+    let mut snapshot = Sample::default();
+    if tool == AgentTool::Pi {
+        let configured = list(&db.read(), tool);
+        if let Ok(choices) = configured.and_then(|models| options(db, tool, &models)) {
+            let ready = agent_runtime::quota::pi_readiness(db, &choices);
+            for (runtime, result) in choices.iter().zip(ready) {
+                if let Some(ready) = result {
+                    snapshot.readiness.insert(key(tool, runtime), ready);
+                }
+            }
+        }
+    } else {
+        match agent_runtime::quota::read(db, tool) {
+            Ok(rows) if !rows.is_empty() => snapshot.rows = rows,
+            Ok(_) => snapshot.note = Some("当前配置未提供额度"),
+            Err(_) => snapshot.note = Some("额度读取失败，按运行反馈判断"),
+        }
+    }
+    snapshot.checked_at = Some(now_s());
+    let mut samples = db.model_cache.samples.lock().unwrap();
+    if let Some(sample) = samples.get_mut(tool.as_str()) {
+        *sample = snapshot;
+    }
 }
 
 // The scheduler polls every two seconds. Defer just this unbound order until
@@ -187,10 +201,18 @@ pub(super) fn refreshing(db: &Arc<Db>, tool: AgentTool) -> bool {
     db.model_cache.sample(tool).refreshing
 }
 
-// An exhausted-looking bar can coexist with paid credits. Never infer a
-// rejection from a percentage, another bucket or a different provider.
-fn evidence(db: &Db, tool: AgentTool, key: &str) -> Option<bool> {
-    let sample = db.model_cache.sample(tool);
+// Only an observed successful turn proves that a model worked. A positive
+// account check or a matching catalog entry with auth only proves readiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Available,
+    Ready,
+    Unknown,
+    Unavailable,
+}
+
+fn evidence(db: &Db, tool: AgentTool, key: &str) -> State {
     let now = now_s();
     let success = db
         .model_cache
@@ -200,15 +222,22 @@ fn evidence(db: &Db, tool: AgentTool, key: &str) -> Option<bool> {
         .get(key)
         .copied()
         .filter(|at| (0..FRESH).contains(&(now - at)));
-    if success.is_some() && success > sample.checked_at {
-        return Some(true);
-    }
-    if sample
-        .checked_at
-        .is_some_and(|at| (0..FRESH).contains(&(now - at)))
-    {
-        let mut result = None;
-        for q in &sample.rows {
+    let samples = db.model_cache.samples.lock().unwrap();
+    let sample = samples.get(tool.as_str()).filter(|s| {
+        s.checked_at
+            .is_some_and(|at| (0..FRESH).contains(&(now - at)))
+    });
+    let mut ready = false;
+    if let Some(s) = sample {
+        if success > s.checked_at {
+            return State::Available;
+        }
+        match s.readiness.get(key) {
+            Some(false) => return State::Unavailable,
+            Some(true) => ready = true,
+            None => {}
+        }
+        for q in &s.rows {
             if q.reset_at.is_some_and(|at| at <= now) {
                 continue;
             }
@@ -218,23 +247,44 @@ fn evidence(db: &Db, tool: AgentTool, key: &str) -> Option<bool> {
             };
             if applies {
                 match q.allowed {
-                    Some(false) => return Some(false),
-                    Some(true) => result = Some(true),
+                    Some(false) => return State::Unavailable,
+                    Some(true) => ready = true,
                     None => {}
                 }
             }
         }
-        return result.or(success.map(|_| true));
     }
-    success.map(|_| true)
+    if success.is_some() {
+        State::Available
+    } else if ready {
+        State::Ready
+    } else {
+        State::Unknown
+    }
 }
 
+impl State {
+    fn block(self, tool: AgentTool) -> Option<&'static str> {
+        (self == Self::Unavailable).then_some(if tool == AgentTool::Pi {
+            "provider_auth_blocked"
+        } else {
+            "model_blocked"
+        })
+    }
+}
 pub(super) fn quota_block(db: &Db, tool: AgentTool, key: &str) -> Option<&'static str> {
-    (evidence(db, tool, key) == Some(false)).then_some("model_blocked")
+    evidence(db, tool, key).block(tool)
 }
 
 pub(super) fn reason(db: &Db, tool: AgentTool, key: &str) -> Result<Option<&'static str>> {
     Ok(availability_reason(&db.read(), tool, key)?.or_else(|| quota_block(db, tool, key)))
+}
+
+pub(super) fn rank(db: &Db, tool: AgentTool, k: &str) -> Result<(State, usize)> {
+    let index = list(&db.read(), tool)?
+        .iter()
+        .position(|m| availability::key(tool, m.provider.as_deref(), Some(&m.model)) == k);
+    Ok((evidence(db, tool, k), index.unwrap_or(0)))
 }
 
 pub(crate) fn validate(db: &Db, tool: AgentTool, key: &str) -> Result<()> {
@@ -246,37 +296,50 @@ pub(crate) fn validate(db: &Db, tool: AgentTool, key: &str) -> Result<()> {
     Ok(())
 }
 
-// Return the first eligible choice, or the first blocked one so the existing
-// wait path records its reason without launching anything.
-pub(crate) fn preferred(db: &Db, tool: AgentTool) -> Result<Runtime> {
-    let models = list(&db.read(), tool)?;
-    let mut choices = options(db, tool, &models)?;
-    for runtime in &choices {
-        if reason(db, tool, &key(tool, runtime))?.is_none() {
-            return Ok(runtime.clone());
-        }
-    }
-    Ok(choices.remove(0))
+// One ranking for the card and launch. Ties retain the user's model order.
+// Keep a blocked first choice if all fail, so the wait path reports its cause.
+fn evaluated(
+    db: &Db,
+    tool: AgentTool,
+    models: &[DispatchModel],
+) -> Result<Vec<(Runtime, State, Option<&'static str>)>> {
+    // These keys come from the configured list. Checking membership again
+    // for each row is quadratic and confuses tool preferences with health.
+    let runtimes = options(db, tool, models)?;
+    let c = db.read();
+    let common = tool_block(&c, tool)?;
+    runtimes
+        .into_iter()
+        .map(|runtime| {
+            let k = key(tool, &runtime);
+            let evidence = evidence(db, tool, &k);
+            let block = common
+                .or(model_fault(&c, &k)?)
+                .or_else(|| evidence.block(tool));
+            let state = if block.is_some() {
+                State::Unavailable
+            } else {
+                evidence
+            };
+            Ok((runtime, state, block))
+        })
+        .collect()
 }
-
+pub(crate) fn preferred(db: &Db, tool: AgentTool) -> Result<Runtime> {
+    let choices = list(&db.read(), tool)?;
+    evaluated(db, tool, &choices)?
+        .into_iter()
+        .min_by_key(|(_, state, _)| *state)
+        .map(|(runtime, _, _)| runtime)
+        .ok_or_else(denied)
+}
 fn report(db: &Db, agent: AgentTool) -> Result<Value> {
     let models = list(&db.read(), agent)?;
-    let mut choices = vec![];
-    for r in options(db, agent, &models)? {
-        let k = key(agent, &r);
-        let block = reason(db, agent, &k)?;
-        let state = if block.is_some() {
-            "unavailable"
-        } else if evidence(db, agent, &k) == Some(true) {
-            "available"
-        } else {
-            "unknown"
-        };
-        choices.push(json!({"model":r.model,"provider":r.provider,"state":state,"reason":block.map(status::reason)}));
-    }
+    let choices:Vec<_>=evaluated(db,agent,&models)?.into_iter().map(|(r,state,block)|{
+        json!({"model":r.model,"provider":r.provider,"state":state,"reason":block.map(status::reason)})
+    }).collect();
     let s = db.model_cache.sample(agent);
     let note = match agent {
-        AgentTool::Pi => Some("按供应商运行反馈判断，无统一额度"),
         AgentTool::ClaudeCode => Some("按运行反馈判断，额度可在工具内用 /usage 查看"),
         _ if s.refreshing => Some("正在刷新额度"),
         _ if s
@@ -285,6 +348,8 @@ fn report(db: &Db, agent: AgentTool) -> Result<Value> {
         {
             Some("额度快照已过期")
         }
+        AgentTool::Pi if s.readiness.is_empty() => Some("未确认供应商认证，按运行反馈判断"),
+        AgentTool::Pi => Some("已核对模型目录和供应商认证，无统一额度"),
         _ => s.note,
     };
     Ok(
@@ -322,6 +387,13 @@ pub(crate) fn set_dispatch_models(
     } else {
         db.set_setting(&setting(agent), &serde_json::to_string(&models)?)?
     }
+    if agent == AgentTool::Pi {
+        db.model_cache
+            .samples
+            .lock()
+            .unwrap()
+            .remove(agent.as_str());
+    }
     report(db, agent)
 }
 
@@ -332,7 +404,7 @@ pub(crate) fn reselect_if_needed(
     d: &Delivery,
     registry: &TerminalRegistry,
 ) -> Result<bool> {
-    if !d.automatic {
+    if !d.automatic || d.resumed {
         return Ok(false);
     }
     let tool = AgentTool::parse(&d.tool).ok_or_else(denied)?;
@@ -340,10 +412,8 @@ pub(crate) fn reselect_if_needed(
         registry
             .launch_runtime(&live.terminal_id)
             .unwrap_or_default()
-    } else if !d.resumed {
-        model(db, tool)?
     } else {
-        return Ok(false);
+        model(db, tool)?
     };
     if reason(db, tool, &current)?.is_none() {
         return Ok(false);
@@ -352,7 +422,7 @@ pub(crate) fn reselect_if_needed(
         if c.execute("UPDATE dispatches SET target_session_id='',tool='',native_id='',path_id='',terminal_id=NULL,
             model='',resumed=0,issue='',reason='',updated_at=?4
             WHERE id=?1 AND target_session_id=?2 AND message_id=?3 AND active=1 AND selection IS NOT NULL
-              AND accepted_at IS NULL AND attempted_at IS NULL AND delivery='queued' AND NOT EXISTS(SELECT 1 FROM mailbox_messages WHERE reply_to=dispatches.message_id AND dispatch_late=0)",
+              AND resumed=0 AND accepted_at IS NULL AND attempted_at IS NULL AND delivery='queued' AND NOT EXISTS(SELECT 1 FROM mailbox_messages WHERE reply_to=dispatches.message_id AND dispatch_late=0)",
             params![d.id,d.target_session_id,d.message_id,now()])?==0 {return Ok(false)}
         if c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",
             params![d.message_id,d.target_session_id])?!=1 {return Err(denied())}
@@ -429,18 +499,64 @@ mod tests {
         snapshot(&db, None, 0);
         assert_eq!(state(), "unknown");
         snapshot(&db, Some(true), 0);
-        assert_eq!(state(), "available");
+        assert_eq!(state(), "ready");
         snapshot(&db, Some(false), 0);
         assert_eq!(state(), "unavailable");
-        assert_eq!(evidence(&db, TOOL, "codex::other"), None);
-        db.model_cache.succeeded("codex::other");
-        assert_eq!(evidence(&db, TOOL, "codex::other"), Some(true));
+        assert_eq!(evidence(&db, TOOL, "codex::other"), State::Unknown);
+        db.model_cache.observed("codex::other", true);
+        assert_eq!(evidence(&db, TOOL, "codex::other"), State::Available);
         snapshot(&db, Some(false), FRESH + 1);
         assert_eq!(state(), "unknown");
         assert!(!db.model_cache.sample(TOOL).refreshing);
         assert!(db.model_cache.begin(TOOL, false));
         assert!(!db.model_cache.begin(TOOL, true));
     }
+    #[test]
+    fn readiness_is_model_specific_and_a_recent_success_wins_until_a_failure() {
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let tool = AgentTool::Pi;
+        db.set_setting(
+            &setting(tool),
+            r#"[{"model":"shared","provider":"a"},{"model":"shared","provider":"b"}]"#,
+        )
+        .unwrap();
+        let pick = || key(tool, &preferred(&db, tool).unwrap());
+        assert_eq!(pick(), "pi:a:shared");
+        db.model_cache.samples.lock().unwrap().insert(
+            "pi",
+            Sample {
+                readiness: BTreeMap::from([("pi:b:shared".into(), true)]),
+                checked_at: Some(now_s()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(pick(), "pi:b:shared");
+        assert_eq!(report(&db, tool).unwrap()["choices"][1]["state"], "ready");
+        db.model_cache.observed("pi:a:shared", true);
+        assert_eq!(pick(), "pi:a:shared");
+        db.model_cache.observed("pi:a:shared", false);
+        assert_eq!(pick(), "pi:b:shared");
+        db.model_cache
+            .samples
+            .lock()
+            .unwrap()
+            .get_mut("pi")
+            .unwrap()
+            .readiness
+            .insert("pi:b:shared".into(), false);
+        assert_eq!(
+            reason(&db, tool, "pi:b:shared").unwrap(),
+            Some("provider_auth_blocked")
+        );
+        assert_eq!(pick(), "pi:a:shared");
+        db.set_setting("dispatch.tools", r#"["codex"]"#).unwrap();
+        assert_eq!(
+            reason(&db, tool, "pi:a:shared").unwrap(),
+            Some("tool_not_allowed")
+        );
+        assert_eq!(report(&db, tool).unwrap()["choices"][0]["state"], "unknown");
+    }
+
     #[test]
     fn explicit_order_only_falls_back_to_allowed_models_and_respects_provider() {
         let (_dir, db, _) = dispatch::tests::fixture();

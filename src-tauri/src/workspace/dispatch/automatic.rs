@@ -10,6 +10,7 @@ pub(crate) mod availability;
 pub(crate) mod models;
 mod monitor;
 pub(crate) mod status;
+pub(crate) mod tools;
 pub(crate) use monitor::{follow_recovery, observe_runtime, Monitor};
 
 // The single-session projection uses an empty scope. Selection also applies
@@ -176,14 +177,18 @@ struct Order {
     link: String,
     scope: String,
     selection: Selection,
+    // An unbound retry retains only the tool whose launch failed. Binding
+    // the next recipient replaces it. No session or other order is penalized.
+    failed_tool: Option<AgentTool>,
     mid: String,
 }
 impl Order {
     fn load(c: &Connection, id: &str) -> Result<Self> {
-        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.exclusion_scope,d.selection,d.message_id
+        c.query_row("SELECT d.project_id,d.task_id,d.item_id,d.sender_session_id,d.workspace_id,d.exclusion_scope,d.selection,d.message_id,
+ CASE WHEN d.delivery='queued' AND d.attempt=2 THEN d.tool ELSE '' END
  FROM dispatch_state d
  WHERE d.id=? AND d.active=1 AND d.target_session_id='' AND d.selection IS NOT NULL AND d.project_id NOT LIKE 'peer:%'",
- [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?})).optional()?.ok_or_else(denied)
+ [id],|r|Ok(Self{id:id.into(),project:r.get(0)?,task:r.get(1)?,item:r.get(2)?,lead:r.get(3)?,link:r.get(4)?,scope:r.get(5)?,selection:r.get(6)?,mid:r.get(7)?,failed_tool:AgentTool::parse(&r.get::<_,String>(8)?)})).optional()?.ok_or_else(denied)
     }
     fn valid(&self, c: &Connection) -> Result<()> {
         project_scope(c, self.task.as_deref(), &self.project)?;
@@ -202,10 +207,18 @@ impl Order {
         Ok(())
     }
     fn candidates(&self, c: &Connection) -> Result<Vec<String>> {
-        self.scan(c, |_, _| {})
+        Ok(self
+            .scan(c, |_, _| {})?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
     }
 
-    fn scan(&self, c: &Connection, mut skip: impl FnMut(String, String)) -> Result<Vec<String>> {
+    fn scan(
+        &self,
+        c: &Connection,
+        mut skip: impl FnMut(String, String),
+    ) -> Result<Vec<(String, AgentTool)>> {
         // Local review and peer confirmation both establish a verified stop. Losing
         // sight of an order (even a replied one) never proves that it stopped.
         let mut verified = std::collections::HashSet::new();
@@ -226,7 +239,7 @@ impl Order {
             )?;
         }
         let mut q = c.prepare(&format!(
-            "SELECT s.id, {CANDIDATE_BLOCK}
+            "SELECT s.id, {CANDIDATE_BLOCK}, s.agent_tool
  FROM sessions s JOIN workspace_paths w ON w.id=s.workspace_path_id
  WHERE w.project_id=?2 AND s.id!=?3 AND s.archived_at IS NULL AND trim(s.root_native_session_id)!=''
  AND s.agent_tool IN ('codex','claude_code','pi','antigravity') AND (?4='' OR s.agent_tool=?4)
@@ -248,7 +261,12 @@ impl Order {
             } else if scope == Scope::Agent && !verified.contains(&id) {
                 skip(id, "agent_session_unavailable".into());
             } else {
-                ids.push(id);
+                let tool = AgentTool::parse(&row.get::<_, String>(2)?).ok_or_else(denied)?;
+                if Some(tool) == self.failed_tool {
+                    skip(id, "tool_launch_failed".into());
+                } else {
+                    ids.push((id, tool));
+                }
             }
         }
         Ok(ids)
@@ -327,9 +345,19 @@ fn availability_reason(c: &Connection, tool: AgentTool, key: &str) -> Result<Opt
     if key.split(':').next() != Some(tool.as_str()) {
         return Ok(Some("runtime_identity_changed"));
     }
+    if !tools::permits(c, tool)? {
+        return Ok(Some("tool_not_allowed"));
+    }
     if !models::permits(c, tool, key)? {
         return Ok(Some("model_not_allowed"));
     }
+    if let Some(reason) = tool_block(c, tool)? {
+        return Ok(Some(reason));
+    }
+    model_fault(c, key)
+}
+
+fn tool_block(c: &Connection, tool: AgentTool) -> Result<Option<&'static str>> {
     if !crate::packages::official::enabled_conn(c, tool)? {
         return Ok(Some("plugin_disabled"));
     }
@@ -346,6 +374,10 @@ fn availability_reason(c: &Connection, tool: AgentTool, key: &str) -> Result<Opt
     if blocked(c, "tool", tool.as_str())? {
         return Ok(Some("tool_blocked"));
     }
+    Ok(None)
+}
+
+fn model_fault(c: &Connection, key: &str) -> Result<Option<&'static str>> {
     Ok(availability::blocked(c, key)?.map(|fault| match fault {
         availability::Fault::Limit => "model_blocked",
         availability::Fault::Auth => "provider_auth_blocked",
@@ -477,42 +509,66 @@ fn select_worker(
     skipped: &mut Skipped,
 ) -> Result<Option<bool>> {
     let registry = app.state::<TerminalRegistry>();
-    let candidates = {
+    let mut candidates = {
         let c = db.read();
         order.valid(&c)?;
         order.scan(&c, |id, reason| {
             skipped.insert(id, reason);
         })?
     };
+    let tools = tools::order(db, &order.selection.tool, order.failed_tool)?;
+    let client = app.state::<crate::commands::AppState>();
     let mut writers = None;
-    // Keep SQL's random order within each group. Reuse a live worker
-    // before paying the cost of a new terminal.
-    let (live, closed): (Vec<_>, Vec<_>) =
-        candidates.into_iter().partition(|id| registry.has_live(id));
-    for id in live.into_iter().chain(closed) {
-        let Some(s) = db.get_session(&id)? else {
-            skipped.insert(id, "session_missing".into());
-            continue;
-        };
-        let key = match check_worker(db, &registry, &s, &mut writers) {
-            Ok(key) => key,
-            Err(reason) => {
-                skipped.insert(id, reason.into());
-                continue;
-            }
-        };
-        if models::refreshing(&app.state::<crate::commands::AppState>().db, s.agent) {
-            return Ok(None);
+    candidates.retain(|(id, agent)| {
+        if tools.contains(agent) {
+            true
+        } else {
+            skipped.insert(id.clone(), "tool_not_allowed".into());
+            false
         }
-        if let Err(error) = db.tx(|c| order.bind(c, &id, None, &key)) {
-            if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
-                skipped.insert(id, "runtime_unavailable".into());
-                continue;
+    });
+    // Reuse before opening a terminal. SQL shuffled the candidates, so a
+    // stable ordering preserves random selection among equal choices.
+    let (live, closed): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|(id, _)| registry.has_live(id));
+    for group in [live, closed] {
+        for &tool in &tools {
+            let mut ready = vec![];
+            for (id, _) in group.iter().filter(|(_, a)| *a == tool) {
+                let Some(s) = db.get_session(id)? else {
+                    skipped.insert(id.clone(), "session_missing".into());
+                    continue;
+                };
+                let key = match check_worker(db, &registry, &s, &mut writers) {
+                    Ok(key) => key,
+                    Err(reason) => {
+                        skipped.insert(id.clone(), reason.into());
+                        continue;
+                    }
+                };
+                if models::refreshing(&client.db, tool) {
+                    return Ok(None);
+                }
+                ready.push((models::rank(db, tool, &key)?, id, key));
+                // All closed sessions of one tool would use the same override.
+                if !registry.has_live(id) {
+                    break;
+                }
             }
-            skipped.insert(id, "binding_failed".into());
-            return Err(error);
+            ready.sort_by_key(|r| r.0);
+            for (_, id, key) in ready {
+                if let Err(error) = db.tx(|c| order.bind(c, id, None, &key)) {
+                    if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
+                        skipped.insert(id.clone(), "runtime_unavailable".into());
+                        continue;
+                    }
+                    skipped.insert(id.clone(), "binding_failed".into());
+                    return Err(error);
+                }
+                return Ok(Some(true));
+            }
         }
-        return Ok(Some(true));
     }
     Ok(Some(false))
 }
@@ -609,20 +665,68 @@ fn reserve_launch(
     ))
 }
 
-fn launch_tool(db: &Db, o: &Order) -> Result<AgentTool> {
-    let agent = if o.selection.tool.is_empty() {
-        crate::commands::default_tool_of(db)?
-    } else {
-        AgentTool::parse(&o.selection.tool)
+// Do not enter the sending state until a launchable tool is found. Remember
+// a temporary model block only if no other permitted tool can run.
+enum Launch {
+    Ready(AgentTool),
+    Pending(bool),
+    Failed(&'static str),
+}
+fn choose_launch(
+    db: &Db,
+    o: &Order,
+    mut probe: impl FnMut(AgentTool) -> bool,
+    mut installed: impl FnMut(AgentTool) -> Result<bool>,
+) -> Result<Launch> {
+    let mut waiting = None;
+    let mut failure = issue::TOOL;
+    let allowed = tools::order(db, &o.selection.tool, o.failed_tool)?;
+    if allowed.is_empty() && !o.selection.tool.is_empty() {
+        return Ok(Launch::Failed(issue::NOT_ALLOWED));
     }
-    .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
-    .ok_or_else(|| crate::error::AppError::ToolUnavailable("无可用工具".into()))?;
-    Ok(agent)
+    for agent in allowed {
+        let Ok(k) = model(db, agent) else {
+            failure = issue::CONFIG;
+            continue;
+        };
+        let block = models::reason(db, agent, &k)?;
+        if let Some(reason) = block {
+            if matches!(
+                reason,
+                "model_blocked" | "provider_auth_blocked" | "network_cooldown"
+            ) {
+                waiting.get_or_insert((agent, k));
+            }
+            continue;
+        }
+        if !installed(agent)? {
+            continue;
+        }
+        if probe(agent) {
+            return Ok(Launch::Pending(false));
+        }
+        return Ok(Launch::Ready(agent));
+    }
+    if let Some((agent, k)) = waiting {
+        return Ok(Launch::Pending(
+            wait_for_cooldown(db, o, agent, &k)?.unwrap_or(false),
+        ));
+    }
+    Ok(Launch::Failed(failure))
 }
 
-fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
-    let agent = launch_tool(db, o)?;
-    Ok((agent, model(db, agent)?))
+fn installed(db: &Db, tool: AgentTool) -> Result<bool> {
+    match crate::launcher::resolve_install(db, tool) {
+        Ok(_) => Ok(true),
+        Err(crate::error::AppError::ToolUnavailable(_)) => {
+            db.write().execute(
+                "INSERT OR REPLACE INTO dispatch_exclusions VALUES('','tool',?,unixepoch()+60)",
+                [tool.as_str()],
+            )?;
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // Only an automatic, unattempted letter can wait for a cooldown. The unchanged
@@ -656,30 +760,20 @@ fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<
     })
 }
 
-fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
-    let agent = launch_tool(db, o)?;
+fn start(app: &AppHandle, db: &Db, o: &Order, agent: AgentTool) -> Result<()> {
     let runtime = models::preferred(db, agent)?;
     let key = models::key(agent, &runtime);
     let tool = agent.as_str();
-    let installed = db
-        .get_installation(agent)?
-        .is_some_and(|i| std::path::Path::new(&i.executable_path).is_file());
-    if installed {
-        db.write().execute(
-            "DELETE FROM dispatch_exclusions WHERE scope='' AND kind='tool' AND subject=?",
-            [tool],
-        )?;
-    } else if !blocked(&db.read(), "tool", tool)?
-        && crate::platform::exec_resolver::resolve(agent).is_err()
-    {
-        db.write().execute(
-            "INSERT OR REPLACE INTO dispatch_exclusions VALUES('','tool',?,unixepoch()+60)",
-            [tool],
-        )?;
-    }
-    models::validate(db, agent, &key)?;
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
-    let path = reserve_launch(db, &home, o, tool, &key)?;
+    // Settings or quota changed since selection. No reservation yet, so the
+    // next pass can choose again without spending the worker retry.
+    if models::reason(db, agent, &key)?.is_some() {
+        return Ok(());
+    }
+    let path = match reserve_launch(db, &home, o, tool, &key) {
+        Err(crate::error::AppError::ToolUnavailable(_)) => return Ok(()),
+        path => path?,
+    };
     let result = crate::commands::launch_embedded_new_with_origin(
         app.clone(),
         app.state(),
@@ -702,8 +796,8 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         }
         Err(crate::error::AppError::AgentLaunchUncertain(_)) => dispatch_uncertain(db, &o.id),
         Err(error) => {
-            if let Some(reason) = issue::common(&error) {
-                return blocked_launch(db, &o.id, reason, true);
+            if issue::common(&error).is_some() {
+                return reject_launch(db, &o.id, &error, true);
             }
             // No terminal identity was bound. Even if an orphan process saw
             // the wake signal it has no recipient row and cannot claim work.
@@ -726,43 +820,54 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
 enum Failure {
     Worker(&'static str),
     Shared(&'static str),
+    Runtime(&'static str),
 }
 
 fn reject(c: &Connection, id: &str, failure: Failure, unbound: bool) -> Result<()> {
     let row = c.query_row(
         "SELECT d.exclusion_scope,d.attempt,d.target_session_id,d.message_id,
-                d.selection IS NOT NULL,d.resumed
+                d.selection IS NOT NULL,d.resumed,d.tool,coalesce(json_extract(d.selection,'$.tool'),'')
          FROM dispatch_state d
          WHERE d.id=?1 AND d.active=1 AND d.accepted_at IS NULL AND d.feedback='none'
            AND d.project_id NOT LIKE 'peer:%' AND (
              (d.delivery='queued' AND d.attempted_at IS NULL)
              OR (?2 AND d.target_session_id='' AND d.delivery='sending' AND d.terminal_id IS NULL))",
         params![id,unbound], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?,
-            r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,bool>(4)?, r.get::<_,bool>(5)?))
+            r.get::<_,String>(2)?, r.get::<_,String>(3)?, r.get::<_,bool>(4)?, r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?))
     ).optional()?;
-    let Some((scope, attempt, to, mid, automatic, resumed)) = row else {
+    let Some((scope, attempt, to, mid, automatic, resumed, tool, pin)) = row else {
         return Ok(());
     };
+    let runtime = matches!(failure, Failure::Runtime(_));
     let issue = match failure {
+        Failure::Runtime(reason) if !resumed => {
+            if !automatic || !pin.is_empty() || attempt != 1 || !tools::has_alternative(c, &tool)? {
+                return fail(c, id, reason);
+            }
+            reason
+        }
         Failure::Shared(reason) if !resumed => return fail(c, id, reason),
         Failure::Worker(reason) if automatic => reason,
         _ => return Ok(()),
     };
-    if !to.is_empty() {
+    if !runtime && !to.is_empty() {
         c.execute(
             "INSERT OR REPLACE INTO dispatch_exclusions(scope,kind,subject) VALUES(?,'session',?)",
             params![scope, to],
         )?;
     }
     if attempt == 1 {
-        if !to.is_empty() {
-            c.execute("UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",params![mid,to])?;
+        if !to.is_empty() && c.execute(
+            "UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=? AND recipient_session_id=? AND reply_to IS NULL AND read_at IS NULL",
+            params![mid,to],
+        )? != 1 {
+            return Err(denied());
         }
         c.execute(
-            "UPDATE dispatches SET target_session_id='',tool='',path_id='',native_id='',
+            "UPDATE dispatches SET target_session_id='',tool=CASE WHEN ?3 THEN tool ELSE '' END,model='',path_id='',native_id='',
              delivery='queued',resumed=0,attempted_at=NULL,updated_at=?2,reason='明确未送达，重新分配一次',
              attempt=2,issue='',terminal_id=NULL WHERE id=?1",
-            params![id, now()],
+            params![id, now(),runtime],
         )?;
         record(c, id, "dispatch_retry")
     } else {
@@ -790,10 +895,22 @@ fn retry_worker(db: &Db, id: &str, reason: &'static str) -> Result<()> {
     db.tx(|c| reject(c, id, Failure::Worker(reason), false))
 }
 
+fn reject_launch(db: &Db, id: &str, error: &crate::error::AppError, unbound: bool) -> Result<()> {
+    let reason = issue::common(error).ok_or_else(denied)?;
+    if matches!(
+        error,
+        crate::error::AppError::ToolUnavailable(_) | crate::error::AppError::ToolConfiguration(_)
+    ) {
+        db.tx(|c| reject(c, id, Failure::Runtime(reason), unbound))
+    } else {
+        blocked_launch(db, id, reason, unbound)
+    }
+}
+
 /// Called only when no prompt has been submitted or reserved.
 pub(crate) fn launch_failed(db: &Db, id: &str, e: &crate::error::AppError) -> Result<()> {
-    if let Some(reason) = issue::common(e) {
-        return blocked_launch(db, id, reason, false);
+    if issue::common(e).is_some() {
+        return reject_launch(db, id, e, false);
     }
     let reason = match e {
         crate::error::AppError::SessionOccupied(_) => "会话已被占用",
@@ -903,21 +1020,28 @@ pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bo
                 changed = true
             }
             Ok(Some(false)) => {
-                if let Ok(agent) = launch_tool(db, &o) {
-                    if models::refreshing(&app.state::<crate::commands::AppState>().db, agent) {
-                        continue;
-                    }
-                }
-                if let Ok((agent, key)) = launch_model(db, &o) {
-                    if let Some(updated) = wait_for_cooldown(db, &o, agent, &key)? {
+                let client = app.state::<crate::commands::AppState>();
+                let agent = match choose_launch(
+                    db,
+                    &o,
+                    |a| models::refreshing(&client.db, a),
+                    |a| installed(db, a),
+                )? {
+                    Launch::Ready(agent) => agent,
+                    Launch::Pending(updated) => {
                         changed |= updated;
                         continue;
                     }
-                }
+                    Launch::Failed(reason) => {
+                        blocked_launch(db, &id, reason, false)?;
+                        changed = true;
+                        continue;
+                    }
+                };
                 if launches >= 4 {
                     continue;
                 }
-                fallback(db, &o, || start(app, db, &o))?;
+                fallback(db, &o, || start(app, db, &o, agent))?;
                 launches += 1;
                 changed = true;
             }
@@ -939,13 +1063,6 @@ fn fallback(db: &Db, o: &Order, launch: impl FnOnce() -> Result<()>) -> Result<(
         other => other?,
     }
     if let Err(error) = launch() {
-        if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
-            if let Ok((agent, key)) = launch_model(db, o) {
-                if wait_for_cooldown(db, o, agent, &key)?.is_some() {
-                    return Ok(());
-                }
-            }
-        }
         let pending: bool = db
             .read()
             .query_row(
@@ -1015,7 +1132,8 @@ pub(crate) fn test_bind(db: &Db, mid: &str, to: &str) -> Result<()> {
             c.query_row("SELECT id FROM dispatches WHERE message_id=?", [mid], |r| {
                 r.get(0)
             })?;
-        Order::load(c, &id)?.bind(c, to, None, "codex:test")
+        let worker = Db::get_session_conn(c, to)?.ok_or_else(denied)?;
+        Order::load(c, &id)?.bind(c, to, None, &availability::key(worker.agent, None, None))
     })
 }
 #[cfg(test)]
@@ -1565,7 +1683,7 @@ mod tests {
         update("closure='ended'");
         assert_eq!(scan().1["x"], "unverified_stop");
         update("verified_stop='peer_confirmed'");
-        assert_eq!(scan().0, ["x"]);
+        assert_eq!(scan().0, [("x".into(), AgentTool::Codex)]);
         // An unrelated active order still takes priority over the old peer reply.
         test_bind(&db, mid(&next), "x").unwrap();
         assert_eq!(scan().1["x"], "active_order");
@@ -1674,7 +1792,62 @@ mod tests {
     }
 
     #[test]
-    fn directory_and_runtime_failures_retire_one_order_without_excluding_the_worker() {
+    fn cold_launch_skips_missing_and_limited_tools_but_waits_if_only_cooldowns_remain() {
+        use AgentTool::*;
+        let (_dir, db, _) = dispatch::tests::fixture();
+        db.set_setting("dispatch.tools", r#"["codex","pi"]"#)
+            .unwrap();
+        let item = send(&db, "i");
+        let order = Order::load(&db.read(), item["dispatch_id"].as_str().unwrap()).unwrap();
+        let choose = |missing| choose_launch(&db, &order, |_| false, |a| Ok(a != missing)).unwrap();
+        assert!(matches!(choose(Codex), Launch::Ready(Pi)));
+        assert!(matches!(choose(Dsh), Launch::Ready(Codex)));
+        availability::record(&db.write(), "codex::", availability::Fault::Network).unwrap();
+        assert!(matches!(choose(Dsh), Launch::Ready(Pi)));
+        availability::record(&db.write(), "pi::", availability::Fault::Network).unwrap();
+        assert!(matches!(choose(Dsh), Launch::Pending(true)));
+        assert!(matches!(choose(Dsh), Launch::Pending(false)));
+        assert_eq!(mails(&db, &item), 0);
+        availability::clear(&db.write(), "pi::").unwrap();
+        assert!(matches!(choose(Dsh), Launch::Ready(Pi)));
+        assert!(db
+            .read()
+            .query_row(
+                "SELECT active AND attempt=1 AND attempted_at IS NULL FROM dispatches",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn failed_tool_releases_only_an_unwritten_letter_once_and_never_excludes_its_session() {
+        use crate::error::AppError;
+        let (_dir, db, _) = dispatch::tests::fixture();
+        db.set_setting("dispatch.tools", r#"["codex","pi"]"#)
+            .unwrap();
+        let item = send(&db, "i");
+        test_bind(&db, mid(&item), "x").unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        launch_failed(&db, &d.id, &AppError::ToolUnavailable("private".into())).unwrap();
+        let order = Order::load(&db.read(), &d.id).unwrap();
+        assert_eq!(mails(&db, &item), 0);
+        assert_eq!(order.mid, mid(&item));
+        assert_eq!(order.failed_tool, Some(AgentTool::Codex));
+        assert!(order.candidates(&db.read()).unwrap().is_empty());
+        assert!(matches!(
+            choose_launch(&db, &order, |_| false, |_| Ok(true)).unwrap(),
+            Launch::Ready(AgentTool::Pi)
+        ));
+        db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('other','pi','np','p','test','/np')",[]).unwrap();
+        db.tx(|c| order.bind(c, "other", None, "pi::")).unwrap();
+        launch_failed(&db, &d.id, &AppError::ToolConfiguration("private".into())).unwrap();
+        assert!(db.read().query_row("SELECT active=0 AND delivery='failed' AND attempt=2 AND round=1 AND issue=? FROM dispatches",[issue::CONFIG],|r|r.get::<_,bool>(0)).unwrap());
+        test_bind(&db, mid(&send(&db, "j")), "x").unwrap();
+    }
+
+    #[test]
+    fn directory_and_pinned_runtime_failures_retire_one_order_without_excluding_the_worker() {
         use crate::error::AppError;
         for (error, cause) in [
             (AppError::DirectoryConfirmationRequired, "工作目录未受信任"),
@@ -1694,6 +1867,12 @@ mod tests {
         ] {
             let (_dir, db, _) = dispatch::tests::fixture();
             let order = send(&db, "i");
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET selection=json_set(selection,'$.tool','codex')",
+                    [],
+                )
+                .unwrap();
             test_bind(&db, mid(&order), "x").unwrap();
             let d = dispatch::next(&db).unwrap().unwrap();
             launch_failed(&db, &d.id, &error).unwrap();

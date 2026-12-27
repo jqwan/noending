@@ -6,7 +6,7 @@
 {"task_id":"任务ID","assignments":[{"item_id":"事项ID","project_id":"项目ID","instruction":"修复断线后阅读位置丢失，补重连回归测试。"}]}
 ```
 
-- 自动分配用关联项目 `project_id`，普通项目和智能体项目规则相同，可限 `tool`。开发后独立复核加 `independent_review:true`。
+- 自动分配用关联项目 `project_id`，执行设备按偏好选工具。仅有硬性要求时限 `tool`，不会换工具。开发后独立复核加 `independent_review:true`。
 - 指定会话改传 `session_id`，不可用时不换人。用 `task_targets` 查候选。
 - 联机派工沿用本机规则。跨设备先用 `task_projects` 核对设备和 `matching_project_ids`。自动分配须关联目标项目，指定会话按 `workspace_id` 查候选。保留完整 `peer:` 地址。
 - 事项沿用本项目的任务目录。需并行隔离时加 `isolated:true`，从已提交的任务 HEAD 分出工作树。匹配任务仓库的跨端事项在执行端隔离，须已有该提交。
