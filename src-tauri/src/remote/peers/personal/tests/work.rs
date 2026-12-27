@@ -145,6 +145,18 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(work[0]["id"], d.message_id);
     assert_eq!(work[0]["subject"], "owner · check");
     assert_eq!(work[0]["body"], "verify-build");
+    let worker_context = || {
+        task_space::read(
+            &b.db,
+            Some(&b.session),
+            "task_context",
+            &json!({"dispatch_id":d.id}),
+        )
+    };
+    assert_eq!(
+        worker_context().unwrap()["letters"][0]["body"],
+        "verify-build"
+    );
     assert_eq!(work[0]["reply_required"], true);
     assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
     assert_eq!(receive(&b, "first"), work);
@@ -226,6 +238,11 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let answers = receive(&b, "answer");
     assert_eq!(answers[0]["type"], "answer");
     assert_eq!(answers[0]["body"], "continue");
+    let resumed_letters = worker_context().unwrap();
+    assert_eq!(
+        resumed_letters["letters"][1],
+        json!({"type":"answer","body":"continue"})
+    );
     assert_eq!(answers[0]["supplement_to"], d.message_id);
     assert_eq!(
         b.db.mailbox_list(&b.session, "all", None, 10)
@@ -248,6 +265,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         "执行终端已退出"
     );
     b.report(&d.message_id, "ready", "submit").unwrap();
+    assert!(worker_context().is_err());
     assert!(b.report(&d.message_id, "duplicate", "submit").is_err());
     a.work(&b);
     let submitted = receive(&a, "submission");

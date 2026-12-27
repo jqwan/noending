@@ -232,7 +232,7 @@ fn notice_for(reason: &Reason, build: &str) -> Option<(LetterFields, &'static st
         Reason::Waiting => None,
         Reason::Working => Some((
             LetterFields::titled("工作接续"),
-            "后台已重启，核对已有结果后继续未完成的工作。",
+            "后台已重启，先核对已有结果。任务接续用 task_context 找回在途工作。",
         )),
         Reason::Upgrade { expected, previous } => {
             let (status, text) = if expected == build {
@@ -778,7 +778,7 @@ mod tests {
         assert_eq!(notice_for(&select(Waiting, None).unwrap(), "b"), None);
         let (fields, text) = notice_for(&Reason::Working, "b").unwrap();
         assert_eq!(fields.subject.as_deref(), Some("工作接续"));
-        assert_eq!(text, "后台已重启，核对已有结果后继续未完成的工作。");
+        assert!(text.contains("task_context"));
         let r = Reason::Upgrade {
             expected: "new".into(),
             previous: "old".into(),

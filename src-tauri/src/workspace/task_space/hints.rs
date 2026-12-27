@@ -71,10 +71,10 @@ pub(super) fn next(task: &Value) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "受阻时用 task_append 的 reply_to 答复求助，已答复则等对方查收。";
+        return "求助用 task_append 的 reply_to 答复。缺原信时用 task_context {dispatch_id} 核对。";
     }
     if count("review") > 0 {
-        return "用 task_review 验收，reply_id 填送验信 id。";
+        return "用 task_review 验收。缺送验信 id 时用 task_context {dispatch_id} 核对。";
     }
     if count("total") == 0 {
         return "用 item_create 添加事项。";
@@ -163,7 +163,8 @@ mod tests {
         task["counts"]["checks"] = 0.into();
         assert!(next(&task).contains("task_review"));
         task["counts"]["blocked"] = 1.into();
-        assert!(next(&task).contains("受阻"));
+        assert!(next(&task).contains("task_append"));
+        assert!(next(&task).contains("task_context"));
         task["counts"]["blocked"] = 0.into();
         task["counts"]["replies"] = 0.into();
         task["counts"]["review"] = 0.into();

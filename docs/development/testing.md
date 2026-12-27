@@ -33,6 +33,10 @@
 - 后端在 `src-tauri` 运行 `cargo fmt --all -- --check`、`cargo check --locked --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
 - 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
+## 工作接续
+
+在隔离 Home 下用 `cargo test --locked --lib -- workspace::task_space workspace::dispatch remote::peers::personal::tests::work background::recovery` 验证投递、接单、已读追加、送验与恢复。用 `cargo test --locked --test mcp_test task_item_contract` 核对实际 MCP 参数和本人范围。未读信不能由接续查询代收，旧轮次或其他会话不能取回私信。长编译接续只在确认更换终端时重新计时。前端用 `pnpm test WorkOverview NavigationRail` 检查概览跳转及空错态。
+
 ## 跨平台开发与候选包
 
 日常任务按本地验证结果交付。合并、远程验证、构建候选包和安装可分别安排。提前考虑两端的路径、进程、终端和资源差异，负责人按风险决定是否在合并前跑双平台 CI。涉及真实桌面、联机、升级或系统策略时，在相应设备补验，注明未覆盖场景。

@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 mod assignments;
+mod context;
 mod hints;
 mod mutations;
 mod projection;

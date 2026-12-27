@@ -31,7 +31,7 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 
 收信回执只记录按顺序排列的信件引用、内容校验值和分页状态。重试按原顺序读取信件，不会再次标读或接单。原信被修改或删除时会返回 `request_expired`，不会改用其他信件填补原批次。空批次只留去重和分页记录，重试不会取走新信。
 
-Hook、扩展和空闲时的自动提醒都只提示查信，不携带正文。只查信头用 `mailbox_list`，回看历史用 `mailbox_read`。
+Hook、扩展和空闲时的自动提醒都只提示查信，不携带正文。只查信头用 `mailbox_list`，普通信回看用 `mailbox_read`。中断后找回本轮已读工作信用 `task_context`。
 
 ## 启动与接入
 
@@ -86,7 +86,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 直接管理后台 | `service_status`、`service_start`、`service_stop`、`service_restart` |
 | 按需入口 | `workspace_tools`、`workspace_read`、`workspace_write` |
 | 资料库想法 | `idea_list`、`idea_get`、`idea_create`、`idea_update` |
-| 按需查阅任务 | `task_list`、`task_get` |
+| 按需查阅任务 | `task_list`、`task_get`、`task_context` |
 | 按需管理任务 | `task_create`、`task_update`、`task_transfer`、`task_close`、`task_merge`、`item_create`、`item_update`、`task_review` |
 | 事项指派与报告 | `task_projects`、`task_targets`、`task_assign`、`task_append`、`task_report`、`task_stop` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
@@ -188,6 +188,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 查询 | 参数及返回值 |
 | --- | --- |
 | `task_list` | `{scope?,project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。`mine:true` 只查本人负责的任务，`pending_changes:true` 只查有待核对变化的任务。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
+| `task_context` | `{dispatch_id?,after?}` 只读。省略轮次时返回本人在途的 `items`。传入轮次时，负责人可回看最新已读反馈 `letter`，执行方可回看已读指令和追加 `letters` 及关联工作树。返回 `next_cursor` 时传给 `after`。不接单、不标读，不开放已结束的轮次 |
 | `task_get` | `{task_id,before?,limit?}` 用活动页的 `next_cursor` 作为 `before` 查更早活动。返回任务字段、所在工作区的 `workspace_id` 及 `items,projects,activities,dispatches`，不含私信正文和信件 ID。`items[].progress` 仅有本轮最新临时进度的 `message,updated_at`。核对 `can_manage,needs_takeover` |
 | `task_projects` | `{}` 返回在线个人互联设备 `workspaces` 和项目 `items`。指定会话时取设备的 `workspace_id` 查询候选。自动派工时按设备和 `matching_project_ids` 核对项目，将完整项目 ID 加入 `project_ids` |
 | `task_targets` | `{task_id,project_id?,workspace_id?,after?,limit?}` 仅进行中任务的负责会话可查。默认本机。可传 `project_id` 筛项目（支持 `peer:LINK_ID:PROJECT_ID`），或传 `workspace_id` 查对端，两者互斥。候选只含 `session_id,tool,project_id`，项目 ID 可为空。用 `next_cursor` 续页 |

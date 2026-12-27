@@ -902,12 +902,27 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     let d = dispatch::next(db).unwrap().unwrap();
     let mid = &d.message_id;
     let s = "technical";
+    let recover = |actor: &str| {
+        read(
+            db,
+            Some(actor),
+            "task_context",
+            &json!({"dispatch_id":d.id}),
+        )
+    };
+    let index = |actor: &str| read(db, Some(actor), "task_context", &json!({})).unwrap();
     let args = json!({"task_id":t,"dispatch_id":d.id,"instruction":"追加一项"});
     let append = |who: &str, key: &str| write(db, Some(who), "task_append", &args, key);
     dispatch::claim(db, &d, false).unwrap();
     dispatch::finish(db, &d.id, "delivered", "test").unwrap();
     assert!(append("planning", &new_id()).is_err());
+    assert!(recover(s).is_err());
+    assert_eq!(index(s)["items"], json!([]));
     assert_eq!(batch(db, s, "accept").unwrap()["items"][0]["id"], *mid);
+    assert_eq!(index(s)["items"][0]["dispatch_id"], d.id);
+    assert_eq!(index("planning")["items"][0]["task_id"], *t);
+    assert!(recover("design").is_err());
+    assert!(read(db, None, "task_context", &json!({"dispatch_id":d.id})).is_err());
     assert!(append(s, &new_id()).is_err());
     assert!(db.mailbox_reply_local(s, mid, "正在检查").is_err());
     let key = new_id();
@@ -929,6 +944,16 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     db.reply_feedback(s, mid, "还缺资料", Some(Feedback::Blocked))
         .unwrap();
     let next = append("planning", &new_id()).unwrap();
+    let before = recover(s).unwrap();
+    assert_eq!(
+        before["letters"],
+        json!([{"type":"assignment","body":"检查"}])
+    );
+    assert!(before["hint"].as_str().unwrap().contains("inbox_receive"));
+    assert!(!recover("planning")
+        .unwrap()
+        .to_string()
+        .contains("还缺资料"));
     let incoming = batch(db, s, "more").unwrap();
     assert_eq!(incoming, batch(db, s, "more").unwrap());
     let letters = incoming["items"].as_array().unwrap();
@@ -941,9 +966,24 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
         assert!(letter.get("dispatch_id").is_none());
     }
     db.mailbox_send(s, Some("planning"), "普通信").unwrap();
+    let restored = recover(s).unwrap();
+    assert_eq!(restored["letters"].as_array().unwrap().len(), 3);
+    assert!(!restored.to_string().contains("普通信"));
     let review = submit().unwrap();
+    assert!(recover(s).is_err());
+    assert_eq!(index(s)["items"], json!([]));
+    assert!(recover("planning").unwrap()["letter"].is_null());
+    batch(db, "planning", "review").unwrap();
+    let lead = recover("planning").unwrap();
+    assert_eq!(
+        lead["letter"],
+        json!({"type":"submission","body":"已验证","id":review.id})
+    );
+    assert_eq!(recover("planning").unwrap(), lead);
+    assert!(recover("design").is_err());
     assert!(append("planning", &new_id()).is_err());
     approve(&review.id).unwrap();
+    assert!(recover("planning").is_err());
     assert!(append("planning", &new_id()).is_err());
     let next = run("item_create", json!({"task_id":t,"title":"下一项"})).unwrap();
     run("task_assign",json!({"task_id":t,"assignments":[{"item_id":next["item_id"],"instruction":"检查","session_id":s}]})).unwrap();

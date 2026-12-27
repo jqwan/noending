@@ -8,7 +8,7 @@ pub struct Card {
     due_at: Option<String>,
     counts: Value,
 }
-fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
+pub(super) fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
     let mut blocked = 0;
@@ -379,6 +379,13 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let c = &tx;
+    if name == "task_context" {
+        let who = session.ok_or_else(denied)?;
+        if !valid_lead(c, who)? {
+            return Err(denied());
+        }
+        return super::context::read(c, who, args);
+    }
     if name == "task_projects" {
         if let Some(who) = session {
             if !valid_lead(c, who)? {

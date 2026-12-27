@@ -469,6 +469,7 @@ mod tests {
             };
             for (name, allowed) in [
                 ("task_get", scope.tasks),
+                ("task_context", scope.can_lead),
                 ("task_create", scope.can_lead),
                 ("task_assign", scope.manages),
                 ("task_append", scope.manages),

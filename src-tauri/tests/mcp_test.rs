@@ -1910,6 +1910,16 @@ fn task_item_contract_separates_updates_from_review() {
     );
     let task = &created["task_id"];
     let internal = lead.ok("task_get", json!({"task_id":task}));
+    let resume = lead.ok("task_context", json!({}));
+    assert!(resume["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["task_id"] == *task && row["role"] == "lead"));
+    assert_eq!(
+        lead.call("task_context", json!({"session_id":"other"}))["error"]["code"],
+        "invalid_arguments"
+    );
     assert_eq!(internal["projects"].as_array().unwrap().len(), 1);
     assert_eq!(internal["projects"][0]["is_agent"], true);
     assert_eq!(internal["lead_session_id"], "manager");
@@ -1917,6 +1927,7 @@ fn task_item_contract_separates_updates_from_review() {
     let id = &item["item_id"];
     let revision = &item["revision"];
     for (name, fields) in [
+        ("task_context", "after dispatch_id"),
         ("item_update", "item_id revision status task_id title"),
         (
             "task_review",

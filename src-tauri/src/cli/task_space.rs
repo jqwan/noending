@@ -79,6 +79,7 @@ operations! {
     };
     "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
     "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
+    "task_context","中断后查本人在途工作。传 dispatch_id 回看本轮已读工作信，不接单、不标读。",false,false,TaskContext {dispatch_id:Option<String>,after:Option<u64>};
     "task_get","查任务版本、事项、最新临时进度、活动及派工轮次，私信除外。approved 为验收结论。",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
     "task_create","建任务并负责。独立开发传 development:true，多项目或复用见 planning。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,true,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,development:Option<crate::workspace::task_development::Development>
@@ -268,7 +269,7 @@ impl Scope {
                     _ => self.manages,
                 };
             }
-            if name == "task_list" || name == "task_report" {
+            if matches!(name, "task_list" | "task_report" | "task_context") {
                 return self.can_lead;
             }
             return !op.write && self.tasks;
