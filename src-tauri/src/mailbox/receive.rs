@@ -43,6 +43,11 @@ impl Batch {
         {
             let kind = letter.kind();
             item["type"] = json!(kind);
+            item["refs"] = json!(crate::storage::mailbox::projected_refs(
+                c,
+                &letter.id,
+                &letter.fields
+            )?);
             let hint=match kind {
                 "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
                 "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
@@ -215,19 +220,13 @@ struct Letter {
 impl Letter {
     // Only verified relations and host-written headers carry task authority.
     fn kind(&self) -> &'static str {
-        match self.feedback.as_deref() {
-            Some("blocked") => "help",
-            Some("review") => "submission",
-            _ if self.dispatch_id.is_some() => "assignment",
-            _ if self.fields.answer_to.is_some() => "answer",
-            _ if self.fields.supplement_to.is_some() => "supplement",
-            _ if self.fields.task_id.is_some() => "handoff",
-            _ if !self.fields.dispatch_refs.is_empty() => "dispatch_alert",
-            _ if self.fields.upgrade.is_some() => "upgrade",
-            _ if self.from == "system" => "notice",
-            _ if self.reply_to.is_some() => "reply",
-            _ => "mail",
-        }
+        crate::storage::mailbox::refs_kind(
+            &self.fields,
+            &self.from,
+            self.reply_to.is_some(),
+            self.dispatch_id.is_some(),
+            self.feedback.as_deref(),
+        )
     }
 }
 

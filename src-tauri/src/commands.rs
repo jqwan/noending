@@ -1226,12 +1226,17 @@ pub fn mailbox_send(
     body: String,
     expected_agent_id: Option<uuid::Uuid>,
     request_id: String,
+    refs: Option<Vec<crate::storage::mailbox::MailRef>>,
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
     let home = noending_home(&app).ok_or_else(|| other("NoEnding Home 未初始化"))?;
-    let (mail, fresh) =
-        state
-            .db
-            .mailbox_send_user(&home, expected_agent_id, &session, &body, &request_id)?;
+    let (mail, fresh) = state.db.mailbox_send_user_with_refs(
+        &home,
+        expected_agent_id,
+        &session,
+        &body,
+        &request_id,
+        refs.as_deref().unwrap_or_default(),
+    )?;
     if fresh {
         notify_mailbox_changed(&app);
     }

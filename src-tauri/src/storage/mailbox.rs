@@ -1,8 +1,11 @@
 //! Persistent inboxes are separate from ingested conversation history.
+mod refs;
 mod user;
 use super::{new_id, now, Db};
 use crate::error::{other, Result};
 use crate::mailbox::Feedback;
+pub(crate) use refs::{insert_task_notice, kind as refs_kind, projected_refs};
+pub use refs::{MailRef, RefType};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// Absent fields stay absent on replay, including on letters predating headers.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct LetterFields {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_notice: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<MailRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +69,16 @@ impl LetterFields {
     }
 }
 
+fn output_fields<S: serde::Serializer>(
+    fields: &LetterFields,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut value = serde_json::to_value(fields).map_err(serde::ser::Error::custom)?;
+    value["refs"] = serde_json::to_value(&fields.refs).map_err(serde::ser::Error::custom)?;
+    value.as_object_mut().unwrap().remove("task_notice");
+    value.serialize(serializer)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxSender {
     pub title: Option<String>,
@@ -70,6 +87,8 @@ pub struct MailboxSender {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailboxMessage {
+    #[serde(default, rename = "type")]
+    pub kind: String,
     pub reply_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedback: Option<String>,
@@ -82,7 +101,7 @@ pub struct MailboxMessage {
     pub sender: Option<MailboxSender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "output_fields")]
     pub fields: LetterFields,
     /// Derived from the reply relation or an acknowledged peer delivery.
     #[serde(default)]
@@ -107,8 +126,10 @@ pub struct MailboxPage<T = MailboxMessage> {
 }
 #[derive(Serialize)]
 pub(crate) struct MailboxHeader {
+    #[serde(rename = "type")]
+    kind: String,
     reply_required: bool,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "output_fields")]
     fields: LetterFields,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
@@ -163,14 +184,23 @@ struct Projection<T> {
 const MESSAGES: Projection<MailboxMessage> = Projection {
     columns: MESSAGE_COLUMNS,
     decode: |r| row_at(r, 1),
-    enrich: |_, _| Ok(()),
+    enrich: attach_refs,
 };
 
 const HEADERS: Projection<MailboxHeader> = Projection {
     columns:
         "id,sender_session_id,created_at,read_at,revision,replied,reply_required,reply_to,headers",
     decode: |r| {
+        let fields = LetterFields::read(r, 9)?;
         Ok(MailboxHeader {
+            kind: refs::kind(
+                &fields,
+                &r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(8)?.is_some(),
+                false,
+                None,
+            )
+            .into(),
             id: r.get(1)?,
             sender_session_id: r.get(2)?,
             created_at: r.get(3)?,
@@ -178,7 +208,7 @@ const HEADERS: Projection<MailboxHeader> = Projection {
             revision: r.get(5)?,
             replied: r.get(6)?,
             reply_required: r.get(7)?,
-            fields: LetterFields::read(r, 9)?,
+            fields,
             reply_to: r.get(8)?,
         })
     },
@@ -186,7 +216,16 @@ const HEADERS: Projection<MailboxHeader> = Projection {
 };
 
 fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
+    let fields = LetterFields::read(r, offset + 13)?;
     Ok(MailboxMessage {
+        kind: refs::kind(
+            &fields,
+            &r.get::<_, String>(offset + 2)?,
+            r.get::<_, Option<String>>(offset + 8)?.is_some(),
+            r.get::<_, Option<String>>(offset + 7)?.is_some(),
+            r.get::<_, Option<String>>(offset + 11)?.as_deref(),
+        )
+        .into(),
         id: r.get(offset)?,
         peer_id: r.get(offset + 9)?,
         recipient_session_id: r.get(offset + 1)?,
@@ -197,7 +236,7 @@ fn row_at(r: &Row<'_>, offset: usize) -> rusqlite::Result<MailboxMessage> {
         read_at: r.get(offset + 5)?,
         revision: r.get(offset + 6)?,
         dispatch_id: r.get(offset + 7)?,
-        fields: LetterFields::read(r, offset + 13)?,
+        fields,
         replied: r.get(offset + 10)?,
         feedback: r.get(offset + 11)?,
         reply_required: r.get(offset + 12)?,
@@ -229,17 +268,21 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
         )
         .optional()?
     {
+        let mut mail=mail;
+        attach_refs(c,std::slice::from_mut(&mut mail))?;
         return Ok(mail);
     }
     if !crate::workspace::dispatch::actionable(c, session, id)? {
         return Err(other("信箱消息不存在"));
     }
-    Ok(c.query_row(
+    let mut mail=c.query_row(
         "SELECT m.id,m.recipient_session_id,m.sender_session_id,m.body,m.created_at,m.read_at,m.revision,d.id,
                 m.reply_to,m.peer_id,0,m.feedback,m.reply_required,m.headers
          FROM mailbox_messages m JOIN dispatches d ON d.message_id=m.id
          WHERE m.recipient_session_id=?1 AND m.id=?2 AND d.active=1 AND d.attempted_at IS NOT NULL",
-        params![session,id],row)?)
+        params![session,id],row)?;
+    attach_refs(c, std::slice::from_mut(&mut mail))?;
+    Ok(mail)
 }
 fn ordinary_message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     require_id(id)?;
@@ -252,7 +295,14 @@ fn ordinary_message(c: &Connection, session: &str, id: &str) -> Result<MailboxMe
     .ok_or_else(|| other("普通信箱中没有这封信"))
 }
 
+fn attach_refs(c: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
+    for item in items {
+        item.fields.refs = projected_refs(c, &item.id, &item.fields)?;
+    }
+    Ok(())
+}
 fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
+    attach_refs(conn, items)?;
     let ids: BTreeSet<_> = items
         .iter()
         .filter(|m| m.peer_id.is_none())
@@ -490,6 +540,15 @@ impl<'a> Incoming<'a> {
         Ok(())
     }
     fn save(&self, c: &Connection, id: &str, keys: &[String]) -> Result<(String, String, bool)> {
+        self.save_with_fields(c, id, keys, None)
+    }
+    fn save_with_fields(
+        &self,
+        c: &Connection,
+        id: &str,
+        keys: &[String],
+        fields: Option<&LetterFields>,
+    ) -> Result<(String, String, bool)> {
         require_id(id)?;
         if c.is_autocommit()
             || !(1..=2).contains(&keys.len())
@@ -511,6 +570,10 @@ impl<'a> Incoming<'a> {
             self.feedback,
             self.reply_required,
         ))?;
+        let mut payload = payload;
+        if let Some(fields) = fields {
+            payload.extend(serde_json::to_vec(fields)?);
+        }
         let digest = format!("{:x}", Sha256::digest(payload));
         // One immutable receipt per delivery. Either unique key can identify
         // a conflicting retry, but an exact retry must match both.
@@ -526,7 +589,7 @@ impl<'a> Incoming<'a> {
             return Ok((mid, stamp, false));
         }
         let stamp = now();
-        self.insert(c, id, &stamp)?;
+        self.insert_with_fields(c, id, &stamp, fields)?;
         c.execute("INSERT INTO mailbox_delivery_receipts(k,sequence_key,message_id,digest,created_at,recipient_session_id) VALUES(?,?,?,?,?,?)",params![keys[0],keys.get(1),id,digest,stamp,self.session])?;
         Ok((id.into(), stamp, true))
     }
@@ -614,6 +677,16 @@ impl Db {
         body: &str,
         event: Option<&str>,
     ) -> Result<(serde_json::Value, bool)> {
+        self.mailbox_local_with_refs(current, target, body, event, &[])
+    }
+    pub(crate) fn mailbox_local_with_refs(
+        &self,
+        current: &str,
+        target: LocalTarget<'_>,
+        body: &str,
+        event: Option<&str>,
+        refs: &[MailRef],
+    ) -> Result<(serde_json::Value, bool)> {
         if body.trim().is_empty() {
             return Err(other("消息不能为空"));
         }
@@ -662,6 +735,11 @@ impl Db {
                 (to, Some(original), feedback, required)
             }
         };
+        refs::validate_refs(&tx, Some(current), refs)?;
+        let fields = (!refs.is_empty()).then(|| LetterFields {
+            refs: refs.to_vec(),
+            ..Default::default()
+        });
         let id = new_id();
         let incoming = Incoming {
             event,
@@ -670,10 +748,10 @@ impl Db {
             ..Incoming::instruction(Some(&to), Some(current), body, reply_required)
         };
         let (id, stamp, fresh) = if let Some(key) = event {
-            incoming.save(&tx, &id, &[cli_key(current, key)?])?
+            incoming.save_with_fields(&tx, &id, &[cli_key(current, key)?], fields.as_ref())?
         } else {
             let stamp = now();
-            incoming.insert(&tx, &id, &stamp)?;
+            incoming.insert_with_fields(&tx, &id, &stamp, fields.as_ref())?;
             (id, stamp, true)
         };
         if let Some(original) = reply.filter(|_| fresh) {

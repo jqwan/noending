@@ -134,6 +134,17 @@ impl Db {
         body: &str,
         request_id: &str,
     ) -> Result<(MailboxMessage, bool)> {
+        self.mailbox_send_user_with_refs(home, expected_agent_id, session, body, request_id, &[])
+    }
+    pub(crate) fn mailbox_send_user_with_refs(
+        &self,
+        home: &crate::workspace::home::NoEndingHome,
+        expected_agent_id: Option<uuid::Uuid>,
+        session: &str,
+        body: &str,
+        request_id: &str,
+        refs: &[MailRef],
+    ) -> Result<(MailboxMessage, bool)> {
         validate(body, request_id)?;
         write_user(self, |c| {
             if !active_recipient(c, session)? {
@@ -146,12 +157,22 @@ impl Db {
                     return Err(other("该联系会话已变更，请重新选择"));
                 }
             }
+            super::refs::validate_refs(c, None, refs)?;
+            let fields = (!refs.is_empty()).then(|| LetterFields {
+                refs: refs.to_vec(),
+                ..Default::default()
+            });
             let key = format!("user:{request_id}");
             let incoming = Incoming {
                 event: Some(&key),
                 ..Incoming::instruction(Some(session), Some("user"), body, false)
             };
-            let (id, stamp, fresh) = incoming.save(c, &new_id(), std::slice::from_ref(&key))?;
+            let (id, stamp, fresh) = incoming.save_with_fields(
+                c,
+                &new_id(),
+                std::slice::from_ref(&key),
+                fields.as_ref(),
+            )?;
             let saved = if !fresh
                 && !c.query_row(
                     "SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE id=?)",
@@ -160,6 +181,7 @@ impl Db {
                 )? {
                 // A replay acknowledges delivery, never restores deleted mail.
                 MailboxMessage {
+                    kind: "mail".into(),
                     id,
                     recipient_session_id: session.into(),
                     sender_session_id: "user".into(),
@@ -169,7 +191,7 @@ impl Db {
                     read_at: None,
                     revision: 1,
                     dispatch_id: None,
-                    fields: LetterFields::default(),
+                    fields: fields.unwrap_or_default(),
                     replied: false,
                     reply_to: None,
                     peer_id: None,

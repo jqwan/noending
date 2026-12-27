@@ -10,6 +10,7 @@ macro_rules! pages {
 
 pub(super) const PAGES: &[(&str, &str)] = pages![
     "index",
+    "mail",
     "tasks",
     "planning",
     "dispatch",
