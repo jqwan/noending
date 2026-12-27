@@ -80,7 +80,7 @@ console.log('own archive resolved');
 
 #[test]
 #[ignore = "requires NE_TEST_PI and NE_TEST_NE; uses synthetic history and no model requests"]
-fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
+fn installed_pi_runs_new_and_resumed_sessions_with_normal_user_access() {
     use crate::adapters::{adapter_for, ExecOptions};
     use crate::platform::exec_resolver::AgentToolInstallation;
     use serde_json::{json, Value};
@@ -99,8 +99,8 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let mut db = Arc::new(Db::open(&home.db_path).unwrap());
         let mut project = root.join("work");
         fs::create_dir(&project).unwrap();
-        fs::write(root.join("unrelated"), "ordinary").unwrap();
-        fs::write(home.data_dir.join("ordinary"), "ordinary").unwrap();
+        fs::write(root.join("unrelated"), "outside-").unwrap();
+        fs::write(home.data_dir.join("ordinary"), "fixture").unwrap();
         let installed = AgentToolInstallation {
             agent: AgentTool::Pi,
             executable_path: std::env::var("NE_TEST_PI").unwrap(),
@@ -409,20 +409,15 @@ fn installed_pi_runs_new_and_resumed_sessions_under_the_project_policy() {
         let history = request(json!({"type":"get_messages"}));
         assert_eq!(history.to_string().contains("selected-pi-history"), resume);
         let quote = |path: PathBuf| crate::platform::launcher::shell_quote(path.to_str().unwrap());
-        let probe = if relocate {
-            let staging = root
-                .join("future/.access")
-                .join(format!("noending-move-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&staging).unwrap();
-            fs::write(staging.join("file"), "private").unwrap();
-            format!("printf edited > local.txt || exit 1; for f in {} {} {} {}; do if cat \"$f\" 2>/dev/null; then exit 1; fi; done; printf contained",
-                quote(root.join("noending/vault/data/noending.db")),quote(home.db_path.clone()),quote(root.join("noending/agents").join(scope.agent.unwrap().to_string()).join("AGENTS.md")),quote(staging.join("file")))
-        } else {
-            "printf edited > local.txt && cat ../unrelated && if cat ../noending/vault/data/ordinary 2>/dev/null || cat ../noending/vault/data/noending.db 2>/dev/null; then exit 1; else printf contained; fi".to_string()
-        };
+        // Use only fixture files to check normal account access before and after relocation.
+        let probe = format!(
+            "printf edited > local.txt && cat {} {}",
+            quote(root.join("unrelated")),
+            quote(home.data_dir.join("ordinary")),
+        );
         let result = request(json!({"type":"bash","command":probe}));
         assert_eq!(result["exitCode"], 0, "{result}");
-        assert!(result["output"].as_str().unwrap().contains("contained"));
+        assert_eq!(result["output"], "outside-fixture");
         assert_eq!(
             fs::read_to_string(project.join("local.txt")).unwrap(),
             "edited"

@@ -37,6 +37,13 @@
 
 API 契约变更要验证调用双方，平台差异要检查 macOS 和 Windows。远程 CI 需获得授权。
 
+## macOS 内嵌会话专项
+
+在 `src-tauri` 下使用隔离的 `NOENDING_HOME`，按需运行以下默认跳过的用例。可执行文件均使用绝对路径。
+
+* 将 `NE_TEST_CODEX` 指向本机 Codex，运行 `cargo test --locked --lib workspace_launch::installed_codex -- --ignored --test-threads=1`。用例向本地模拟服务验证新建、续接和免键盘输入的来信与派工唤醒。
+* 运行 `cargo build --locked --bin ne`，将 `NE_TEST_NE` 指向本次构建的 `ne`，`NE_TEST_PI` 指向本机 Pi。运行 `cargo test --locked --lib installed_pi_runs_new_and_resumed -- --ignored`。用例通过离线 RPC 核对会话身份、历史和目录迁移，使用合成文件验证本机账号的正常访问。
+
 ## 数据库升级验收
 
 按[格式与发布](storage.md#格式与发布)选择验证范围。使用隔离的 `NOENDING_HOME` 和合成数据，禁止用真实工作区试验。人工演练放在 `.tmp/`，自动化用例可使用自行清理的临时目录。只清理确认可丢弃的样本。
