@@ -60,6 +60,12 @@
 
 信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive` 和 `cargo test --locked --test mcp_test`。核对普通引用不触发派工、异常通知去重、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
 
+## 内嵌模型与派工
+
+在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖额度解析、过期、候选回退与未投递重选。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。
+
+如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。常规测试使用合成数据。
+
 ## macOS 内嵌会话专项
 
 在 `src-tauri` 下使用隔离的 `NOENDING_HOME`，按需运行以下默认跳过的用例。可执行文件均使用绝对路径。

@@ -4,7 +4,7 @@ import { DetailFields, DetailList, DetailListRow, DetailLoading, DetailSection }
 import Notice from "../../components/Notice";
 import { useEffect, useState } from "react";
 import { api } from "../../api";
-import { onEvent, EVT_SYNCED, EVT_TERMINALS, EVT_TERMINAL_ACTIVITY, type Route } from "../../app/routes";
+import { onEvent, EVT_SYNCED, EVT_TERMINALS, type Route } from "../../app/routes";
 import Icon from "../../components/Icon";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
 import { AGENT_TOOL_LABELS } from "../../types";
@@ -33,19 +33,7 @@ export default function AgentToolConfiguration({
   packagesSection?: React.ReactNode;
   sourcesSection?: React.ReactNode;
 }) {
-  const [revision, setRevision] = useState(0);
-  const runtime = useAgentRuntime(agent, Boolean(entry?.terminal_cli), revision);
-  const block = runtime.settings?.dispatch_block;
-  useEffect(() => {
-    if (!entry?.terminal_cli) return;
-    const refresh = () => setRevision(n => n + 1);
-    return onEvent(EVT_TERMINAL_ACTIVITY, refresh);
-  }, [entry?.terminal_cli]);
-  useEffect(() => {
-    if (!block) return;
-    const timer = window.setInterval(() => setRevision(n => n + 1), 30_000);
-    return () => window.clearInterval(timer);
-  }, [block]);
+  const runtime = useAgentRuntime(agent, Boolean(entry?.terminal_cli));
   const options = runtime.options ?? readRuntimeCatalog(agent)?.value;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -139,9 +127,6 @@ export default function AgentToolConfiguration({
               <p className="muted small" style={{ marginTop: 0 }}>
                 展示当前 AgentTool 支持的模型与思考强度。新建会话时可在发送前直接选择。
               </p>
-              {block && <Notice tone="warning">
-                当前配置暂停自动派工 · {block}
-              </Notice>}
               <div className="agent-model-content">
                 {options && <CatalogStatus options={options} />}
                 {options && (

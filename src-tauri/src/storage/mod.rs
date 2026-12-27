@@ -43,6 +43,7 @@ const SESSION_SELECT: &str = "SELECT sessions.*,
 pub struct Db {
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
+    pub(crate) model_cache: crate::workspace::dispatch::automatic::models::Cache,
 }
 
 pub fn now() -> String {
@@ -305,6 +306,7 @@ impl Db {
         let db = Db {
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
+            model_cache: Default::default(),
         };
         // Both GUI and standalone CLI/MCP can open the workspace first. Finish
         // repairing old session links under the open lock, before either can

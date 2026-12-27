@@ -78,7 +78,7 @@ it("keeps activity distinct from eligibility and refreshes after a block clears"
   await renderDetail(detail(session("s1")));
   expect(await screen.findByText("空闲 · 有手动输入")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "刷新运行状态" }));
-  expect(await screen.findByText("空闲 · 可自动派工")).toBeTruthy();
+  expect(await screen.findByText("空闲")).toBeTruthy();
   expect(status).toHaveBeenLastCalledWith("s1");
 });
 

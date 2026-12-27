@@ -24,9 +24,10 @@ function terminalCreatedLabel(value: string) {
 }
 
 /** One titlebar navigation group for history, detail and all bound terminals. */
-export default function SessionSubpageTabs({ sessionId, entry, terminalId, terminalLive, title, agent, sourceKind, archived = false, terminalBusy = false, onTerminalBusyChange, navigate }: {
+export default function SessionSubpageTabs({ resumeRuntime, sessionId, entry, terminalId, terminalLive, title, agent, sourceKind, archived = false, terminalBusy = false, onTerminalBusyChange, navigate }: {
   sessionId: string | null;
   entry?: SessionEntry;
+  resumeRuntime?: import("../../types").AgentRuntimeOverrides;
   terminalId?: string;
   terminalLive?: boolean;
   title?: string;
@@ -89,7 +90,7 @@ export default function SessionSubpageTabs({ sessionId, entry, terminalId, termi
     setLaunching(true);
     onTerminalBusyChange?.(true);
     try { await openSessionTerminal({ id: sessionId, title, agent, archived_at: archived ? "archived" : null },
-      route => { if (mounted.current) navigate(route); }, terminalId); }
+      route => { if (mounted.current) navigate(route); }, terminalId, "continue", resumeRuntime); }
     finally {
       launchPending.current = false;
       if (mounted.current) { setLaunching(false); onTerminalBusyChange?.(false); }

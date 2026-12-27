@@ -116,6 +116,7 @@ export async function continueSessionTerminal(
   navigate: (r: Route) => void,
   terminalId?: string,
   mode: "continue" | "restart" = "continue",
+  runtime?: import("../../types").AgentRuntimeOverrides,
 ): Promise<void> {
   // Recheck identity/liveness: a sidebar snapshot must never reconnect a
   // terminal that the AgentTool has since switched to another native session.
@@ -130,7 +131,9 @@ export async function continueSessionTerminal(
   }
   const state = (await api.getSessionTerminalStates([session.id]))[session.id];
   if (!state?.available) throw new Error(state?.reason ?? "无法确认终端可用性");
-  const launched = existing ? await api.terminalReconnect(existing.terminal_id, session.id) : await api.launchEmbeddedResume(session.id);
+  const override: [import("../../types").AgentRuntimeOverrides] | [] = runtime ? [runtime] : [];
+  const launched = existing ? await api.terminalReconnect(existing.terminal_id, session.id, ...override)
+    : await api.launchEmbeddedResume(session.id, ...override);
   if (!launched.terminal_id) throw new Error("启动已完成，但找不到内嵌终端记录");
   const destination: Route = { view: "terminal", terminalId: launched.terminal_id, initialSessionId: session.id,
     initialTool: session.agent, initialTitle: session.title ?? undefined };
@@ -145,10 +148,11 @@ export async function openSessionTerminal(
   navigate: (r: Route) => void,
   terminalId?: string,
   mode: "continue" | "restart" = "continue",
+  runtime?: import("../../types").AgentRuntimeOverrides,
 ): Promise<void> {
   if (openingSessions.has(session.id)) return;
   openingSessions.add(session.id);
-  try { await continueSessionTerminal(session, navigate, terminalId, mode); }
+  try { await continueSessionTerminal(session, navigate, terminalId, mode, runtime); }
   catch (e) { showToast(`终端不可用：${String(e)}`); }
   finally { openingSessions.delete(session.id); }
 }

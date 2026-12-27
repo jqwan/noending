@@ -341,22 +341,24 @@ pub fn launch_embedded_resume(
     app: AppHandle,
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
 ) -> Result<crate::launcher::LaunchResult> {
-    launch_embedded_resume_with_origin(app, state, terminal, session_id, true)
+    launch_embedded_resume_with_origin(app, state, terminal, runtime, session_id, true)
 }
 
 pub(crate) fn launch_embedded_resume_with_origin(
     app: AppHandle,
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
     user_initiated: bool,
 ) -> Result<crate::launcher::LaunchResult> {
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
     let mut prepared = with_db(&state, |db| {
-        launcher.prepare_resume_in(db, &session_id, &workspace)
+        launcher.prepare_resume_with_runtime(db, &session_id, &workspace, runtime.as_ref())
     })?;
     if terminal.has_live(&session_id) {
         return Err(other("该会话已有运行中的内嵌终端，请先关闭再试。"));
@@ -582,6 +584,7 @@ pub(crate) fn resume_in_background(
 #[tauri::command]
 pub async fn history_send_message(
     app: AppHandle,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
     body: String,
 ) -> Result<String> {
@@ -596,10 +599,11 @@ pub async fn history_send_message(
             return Err(other("会话已有运行中的终端，请刷新后重试"));
         }
         let state = app.state::<AppState>();
-        let prepared = crate::launcher::SessionLauncher.prepare_resume_in(
+        let prepared = crate::launcher::SessionLauncher.prepare_resume_with_runtime(
             &state.db,
             &session_id,
             &launch_workspace(&app),
+            runtime.as_ref(),
         )?;
         if prepared.desktop_open.is_some()
             || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
@@ -642,7 +646,16 @@ fn resume_if_eligible(
     let state = app.state::<AppState>();
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(app);
-    let prepared = launcher.prepare_resume_in(&state.db, session, &workspace)?;
+    let runtime = if let Some(work) = work.filter(|w| w.delivery.automatic) {
+        Some(crate::workspace::dispatch::automatic::models::resume(
+            &state.db,
+            work.delivery,
+        )?)
+    } else {
+        None
+    };
+    let prepared =
+        launcher.prepare_resume_with_runtime(&state.db, session, &workspace, runtime.as_ref())?;
     resume_prepared_in_background(app, session, prompt, prepared, false, arrivals, work)
 }
 
@@ -709,6 +722,7 @@ pub fn terminal_reconnect(
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
     terminal_id: String,
+    runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
 ) -> Result<crate::launcher::LaunchResult> {
     let expected = terminal.attach(&terminal_id)?.summary;
@@ -722,7 +736,8 @@ pub fn terminal_reconnect(
     let launcher = crate::launcher::SessionLauncher;
     let workspace = launch_workspace(&app);
     let result = with_db(&state, |db| {
-        let mut prepared = launcher.prepare_resume_in(db, &session_id, &workspace)?;
+        let mut prepared =
+            launcher.prepare_resume_with_runtime(db, &session_id, &workspace, runtime.as_ref())?;
         prepared.desktop_open = None;
         #[cfg(any(target_os = "macos", windows))]
         crate::terminal::directory_confirmation::confirm_desktop(&app, db, &prepared)?;
@@ -1050,7 +1065,6 @@ pub struct AgentRuntimeSettings {
     pub version: Option<String>,
     /// 桌面端 / TUI·CLI / 两者：本机在场感知的 surface 标签。
     pub surface: &'static str,
-    pub dispatch_block: Option<&'static str>,
     pub overrides: crate::agent_runtime::AgentRuntimeOverrides,
     pub capabilities: crate::agent_runtime::AgentRuntimeCapabilities,
     pub models: Vec<crate::agent_runtime::ModelOption>,
@@ -1071,7 +1085,6 @@ fn runtime_settings(db: &Db, agent: AgentTool) -> Result<AgentRuntimeSettings> {
         executable: install.as_ref().map(|i| i.executable_path.clone()),
         version: install.as_ref().and_then(|i| i.version.clone()),
         surface: surface_of(agent),
-        dispatch_block: crate::workspace::dispatch::automatic::status::launch_block(db, agent),
         overrides: crate::agent_runtime::get_runtime_overrides(db, agent)?,
         capabilities: crate::agent_runtime::capabilities_of(agent),
         models: vec![],

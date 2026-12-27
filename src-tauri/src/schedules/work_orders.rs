@@ -133,6 +133,9 @@ fn attempt(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
         Err(e) => return Err(e),
         _ => (),
     }
+    if dispatch::automatic::models::reselect_if_needed(db, d, &app.state::<TerminalRegistry>())? {
+        return Ok(true);
+    }
     let claimed = std::cell::Cell::new(false);
     let result = deliver(app, db, d, |resume| {
         dispatch::claim(db, d, resume)?;

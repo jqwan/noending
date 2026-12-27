@@ -682,6 +682,9 @@ export default function SessionConversationView({
   };
 
   const currentAgent = session?.agent ?? initialTool;
+  const [choice, setChoice] = useState<{ id: string; value: import("../../types").AgentRuntimeOverrides }>();
+  const resumeRuntime = !terminal && choice?.id === sessionId ? choice.value : undefined;
+  useEffect(() => { setChoice(undefined); }, [sessionId, terminal?.terminal_id]);
   const cachedDetail = sessionDetailCache.get(sessionId);
   const rawTitle = session ? sessionDisplayTitle(session.title) : initialTitle;
   const displayTitle = rawTitle
@@ -708,7 +711,7 @@ export default function SessionConversationView({
     <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
-        navigation={<SessionSubpageTabs
+        navigation={<SessionSubpageTabs resumeRuntime={resumeRuntime}
               sessionId={sessionId}
               title={displayTitle}
               entry="conversation"
@@ -814,7 +817,8 @@ export default function SessionConversationView({
       </div>
       {chat && terminal && <ChatActivity terminal={terminal} since={reachesTail && !pending.length ? questionTime : null}
         open={() => navigate(terminalDestination(terminal))} />}
-      {chat && <HistoryComposer key={sessionId} session={session} onSubmitted={submitted} />}
+      {chat && <HistoryComposer key={sessionId} session={session} onSubmitted={submitted}
+        choice={resumeRuntime} onChoose={value => setChoice({ id: sessionId, value })} />}
       </DetailLayout>
     </div></DetailPanelProvider>
   );

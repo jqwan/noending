@@ -25,6 +25,7 @@ export function itemCompletion(item: TaskItem) {
 }
 
 export type DispatchState = {
+  launch_model?: string;
   target_session_id: string | null;
   accepted_at?: string | null;
   automatic?: boolean;

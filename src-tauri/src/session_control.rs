@@ -1287,6 +1287,7 @@ fn resume_target(
             app.clone(),
             app.state(),
             app.state(),
+            None,
             session.into(),
             user_initiated,
         )?),

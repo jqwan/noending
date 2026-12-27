@@ -176,7 +176,7 @@ fn supplements(c: &Connection, dispatch: &str) -> Result<Vec<Value>> {
 }
 fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Vec<Value>> {
     let private = if user {
-        ",(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop,CASE WHEN d.review_reply_id IS NOT NULL THEN d.updated_at END AS reviewed_at"
+        ",d.model AS runtime_key,(SELECT body FROM mailbox_messages m WHERE m.id=d.message_id AND m.reply_to IS NULL) AS instruction,d.message_id,d.proof,d.verified_stop,CASE WHEN d.review_reply_id IS NOT NULL THEN d.updated_at END AS reviewed_at"
     } else {
         ""
     };
@@ -194,6 +194,11 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
         params![id, only],
     )?;
     for d in &mut rounds {
+        if let Some(Value::String(key)) = d.as_object_mut().and_then(|o| o.remove("runtime_key")) {
+            if let Some(label) = dispatch::automatic::models::label(&key) {
+                d["launch_model"] = json!(label);
+            }
+        }
         let cause = dispatch::issue::cause(
             field(d, "delivery")?,
             d["issue"].as_str().unwrap_or_default(),

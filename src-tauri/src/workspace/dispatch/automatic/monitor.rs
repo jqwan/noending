@@ -21,6 +21,7 @@ pub(crate) fn observe_runtime<'a>(
         observation,
         launch,
     } = event.into();
+    let mut success = None;
     db.tx(|c| {
         let mut q = c.prepare(
             "SELECT d.id,d.model,d.issue,d.feedback FROM dispatch_state d
@@ -41,6 +42,7 @@ pub(crate) fn observe_runtime<'a>(
             if let Some((native, key)) = launch {
                 if availability::standalone(c, session, native, key)? {
                     observation.apply(c, key)?;
+                    success = Some(key.to_owned());
                 }
             }
             return Ok(());
@@ -50,6 +52,7 @@ pub(crate) fn observe_runtime<'a>(
                 continue;
             }
             observation.apply(c, &key)?;
+            success = Some(key);
             let status = match observation {
                 Observation::LimitUntil(_) | Observation::Failure(Fault::Limit) => LIMIT,
                 Observation::Failure(Fault::Auth) => AUTH,
@@ -66,7 +69,13 @@ pub(crate) fn observe_runtime<'a>(
             }
         }
         Ok(())
-    })
+    })?;
+    if matches!(observation, Observation::Success) {
+        if let Some(key) = success {
+            db.model_cache.succeeded(&key);
+        }
+    }
+    Ok(())
 }
 
 // Only a verified resume can move the observer. Never claim or resubmit work.

@@ -26,6 +26,7 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     terminalNotifications: vi.fn(),
+    getToolRuntimeSettings: async () => null,
     terminalSendMessage: vi.fn(), historySendMessage: vi.fn(), refreshSession: vi.fn(), terminalActivitySeen: vi.fn(),
     launchEmbeddedResume: vi.fn(),
     terminalList: vi.fn().mockResolvedValue([]),

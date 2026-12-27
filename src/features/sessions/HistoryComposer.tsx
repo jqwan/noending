@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { api } from "../../api";
 import { EVT_TERMINALS } from "../../app/routes";
-import type { Session } from "../../types";
+import type { Session, AgentRuntimeOverrides } from "../../types";
+import { useAgentRuntime } from "../agent-tools/useAgentRuntime";
+import RuntimePopover from "./RuntimePopover";
 import { terminalForContinue } from "./continueDesktop";
 import { TerminalMessageComposer } from "./TerminalMailbox";
 import { useMailbox } from "./useMailbox";
@@ -20,7 +22,21 @@ function LiveComposer({ id, session, onSubmitted }: { id: string; session: strin
   </>;
 }
 
-export default function HistoryComposer({ session, onSubmitted }: { session: Session; onSubmitted?: (text: string) => void }) {
+type Props = {
+  session: Session;
+  onSubmitted?: (text: string) => void;
+  choice?: AgentRuntimeOverrides;
+  onChoose: (value: AgentRuntimeOverrides) => void;
+};
+
+function ResumeModel({ session, choice, onChoose, disabled }: Props & { disabled: boolean }) {
+  const runtime = useAgentRuntime(session.agent);
+  return <RuntimePopover agent={session.agent} runtime={runtime} disabled={disabled}
+    value={choice ?? runtime.settings?.overrides ?? { model: null, provider: null, effort: null }}
+    onChange={onChoose} />;
+}
+
+export default function HistoryComposer({ session, onSubmitted, choice, onChoose }: Props) {
   const { id } = session;
   const { terminals, loading } = useSessionTerminals();
   const state = useTerminalResumeStates([id])[id];
@@ -32,13 +48,15 @@ export default function HistoryComposer({ session, onSubmitted }: { session: Ses
   const sendStopped = async (body: string) => {
     setStarting(true);
     try {
-      await api.historySendMessage(id, body);
+      if (choice) await api.historySendMessage(id, body, choice);
+      else await api.historySendMessage(id, body);
       window.dispatchEvent(new CustomEvent(EVT_TERMINALS));
     } finally { setStarting(false); }
   };
   return <>
     <div className="chat-activity small muted" role="status">
-      {starting ? "正在接续并发送…" : "发送时自动接续原会话"}
+      <ResumeModel session={session} choice={choice} onChoose={onChoose} disabled={starting || loading} />
+      <span>{starting ? "正在接续并发送…" : choice ? "仅本次续接" : "发送时自动接续原会话"}</span>
     </div>
     <TerminalMessageComposer history live={false} terminalId="" sessionId={id}
       notification={null} refresh={async () => {}} sendStopped={sendStopped}

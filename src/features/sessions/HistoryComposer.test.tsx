@@ -6,7 +6,7 @@ import type { Session } from "../../types";
 import HistoryComposer from "./HistoryComposer";
 import { useSessionTerminals } from "./useSessionTerminals";
 
-vi.mock("../../api", () => ({ api: { historySendMessage: vi.fn(), terminalSendMessage: vi.fn(), launchEmbeddedResume: vi.fn(), chatCacheImage: vi.fn() } }));
+vi.mock("../../api", () => ({ api: { getToolRuntimeSettings: async () => null, historySendMessage: vi.fn(), terminalSendMessage: vi.fn(), launchEmbeddedResume: vi.fn(), chatCacheImage: vi.fn() } }));
 vi.mock("./useSessionTerminals", () => ({ useSessionTerminals: vi.fn() }));
 vi.mock("./useTerminalResumeStates", () => ({ useTerminalResumeStates: () => ({ self: { available: true, reason: null } }) }));
 
@@ -22,7 +22,7 @@ it("sends a stopped history chat by background resume once and reports success",
   const onSubmitted = vi.fn();
   const event = vi.fn();
   window.addEventListener("noending:terminals", event);
-  render(<HistoryComposer session={session} onSubmitted={onSubmitted} />);
+  render(<HistoryComposer onChoose={vi.fn()} session={session} onSubmitted={onSubmitted} />);
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "继续刚才的话题" } });
   expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true })).toBe(true);
@@ -41,11 +41,13 @@ it("sends a stopped history chat by background resume once and reports success",
 it("keeps a stopped chat draft when resume fails", async () => {
   vi.mocked(api.historySendMessage).mockRejectedValueOnce("工作目录未信任");
   const onSubmitted = vi.fn();
-  render(<HistoryComposer session={session} onSubmitted={onSubmitted} />);
+  const choice = { model: "selected-model", provider: null, effort: null };
+  render(<HistoryComposer onChoose={vi.fn()} session={session} choice={choice} onSubmitted={onSubmitted} />);
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "稍后重试" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
   await screen.findByText("工作目录未信任");
+  expect(api.historySendMessage).toHaveBeenCalledWith("self", "稍后重试", choice);
   expect(input).toHaveProperty("value", "稍后重试");
   expect(onSubmitted).not.toHaveBeenCalled();
 });
@@ -53,7 +55,7 @@ it("keeps a stopped chat draft when resume fails", async () => {
 it("locks a pending stopped-session send against a second submission", async () => {
   let accept!: (terminalId: string) => void;
   vi.mocked(api.historySendMessage).mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
-  render(<HistoryComposer session={session} />);
+  render(<HistoryComposer onChoose={vi.fn()} session={session} />);
   const input = screen.getByRole("textbox", { name: "发送消息" });
   fireEvent.change(input, { target: { value: "只发一次" } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -66,7 +68,7 @@ it("locks a pending stopped-session send against a second submission", async () 
 
 it("pastes a draft image without launching a terminal until send", async () => {
   vi.mocked(api.chatCacheImage).mockResolvedValue("/cached/image.png");
-  render(<HistoryComposer session={session} />);
+  render(<HistoryComposer onChoose={vi.fn()} session={session} />);
   const input = screen.getByRole("textbox", { name: "发送消息" });
   const file = new File(["image"], "image.png", { type: "image/png" });
   fireEvent.paste(input, { clipboardData: { files: [file] } });

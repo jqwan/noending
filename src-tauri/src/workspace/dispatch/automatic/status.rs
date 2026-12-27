@@ -5,6 +5,8 @@ use crate::terminal::activity::DispatchActivity;
 
 #[derive(serde::Serialize, Debug)]
 pub(crate) struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_model: Option<String>,
     state: &'static str,
     available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -13,8 +15,9 @@ pub(crate) struct Status {
     retry_after_ms: Option<u64>,
 }
 
-fn reason(code: &str) -> &'static str {
+pub(super) fn reason(code: &str) -> &'static str {
     match code {
+        "model_not_allowed" => "当前模型不在自动派工列表",
         "active_order" => "已有派工",
         "unverified_stop" => "上一轮尚未确认结束",
         "temporary_worktree" => "临时工作树会话",
@@ -44,16 +47,6 @@ fn reason(code: &str) -> &'static str {
         "identity" => "会话身份未核实",
         _ => "暂时无法确认",
     }
-}
-
-pub(crate) fn launch_block(db: &Db, tool: AgentTool) -> Option<&'static str> {
-    let key = match model(db, tool) {
-        Ok(key) => key,
-        Err(_) => return Some(reason("model_unavailable")),
-    };
-    availability_reason(&db.read(), tool, &key)
-        .unwrap_or(Some("availability_unknown"))
-        .map(reason)
 }
 
 fn eligibility(
@@ -89,6 +82,10 @@ fn eligibility(
 
 pub(crate) fn session(db: &Db, registry: &TerminalRegistry, s: &crate::domain::Session) -> Status {
     let live = registry.for_session(&s.id);
+    let launch_model = live
+        .as_ref()
+        .and_then(|t| registry.launch_runtime(&t.terminal_id))
+        .and_then(|key| models::label(&key));
     let check = eligibility(db, registry, s);
     let blocked = check.as_ref().err().map(String::as_str);
     // An acknowledgement only dismisses the UI badge. Keep an active
@@ -144,6 +141,7 @@ pub(crate) fn session(db: &Db, registry: &TerminalRegistry, s: &crate::domain::S
     )
     .then_some(30_000);
     Status {
+        launch_model,
         state,
         available: blocked.is_none(),
         reason: message,
@@ -167,9 +165,7 @@ mod tests {
         assert_eq!(status.state, "stopped");
         assert!(!status.available);
         assert_eq!(status.reason, Some(issue::NETWORK));
-        assert_eq!(launch_block(&db, worker.agent), status.reason);
         availability::clear(&db.write(), &key).unwrap();
-        assert!(launch_block(&db, worker.agent).is_none());
         assert_eq!(
             session(&db, &registry, &worker).reason,
             Some("无法安全续接")

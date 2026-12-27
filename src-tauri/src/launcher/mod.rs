@@ -230,12 +230,21 @@ impl SessionLauncher {
         session_id: &str,
         workspace: &LaunchWorkspace,
     ) -> Result<PreparedLaunch> {
+        self.prepare_resume_with_runtime(db, session_id, workspace, None)
+    }
+
+    pub(crate) fn prepare_resume_with_runtime(
+        &self,
+        db: &Db,
+        session_id: &str,
+        workspace: &LaunchWorkspace,
+        runtime_override: Option<&AgentRuntimeOverrides>,
+    ) -> Result<PreparedLaunch> {
         let session = db
             .get_session(session_id)?
             .ok_or_else(|| other("Session 不存在"))?;
         availability::validate_resume_session(&session)?;
-
-        self.prepare_resume_from_current(db, session_id, workspace)
+        self.prepare_resume_current(db, session_id, workspace, runtime_override)
     }
 
     /// The current-state half of Resume preparation, reading the Session row AS
@@ -247,6 +256,16 @@ impl SessionLauncher {
         db: &Db,
         session_id: &str,
         workspace: &LaunchWorkspace,
+    ) -> Result<PreparedLaunch> {
+        self.prepare_resume_current(db, session_id, workspace, None)
+    }
+
+    fn prepare_resume_current(
+        &self,
+        db: &Db,
+        session_id: &str,
+        workspace: &LaunchWorkspace,
+        runtime_override: Option<&AgentRuntimeOverrides>,
     ) -> Result<PreparedLaunch> {
         let session = db
             .get_session(session_id)?
@@ -272,15 +291,16 @@ impl SessionLauncher {
             crate::adapters::ResumeRoute::Desktop(open) => Some(open),
             crate::adapters::ResumeRoute::Refused(reason) => return Err(other(reason)),
         };
-        let runtime = crate::agent_runtime::runtime_overrides_for_launch(db, session.agent)
+        let runtime = resolve_launch_runtime(db, session.agent, runtime_override)
             .map_err(|e| crate::error::AppError::ToolConfiguration(e.to_string()))?;
-        let fingerprint = compute_state_fingerprint_in(
+        let (fingerprint, _) = compute_state_fingerprint_with_runtime(
             db,
             "resume",
             Some(session_id),
             session.agent,
             workspace,
             &resolution,
+            runtime_override,
         )?;
 
         Ok(PreparedLaunch {
@@ -291,7 +311,7 @@ impl SessionLauncher {
             cwd: resolution.cwd.clone(),
             cwd_resolution: resolution,
             runtime,
-            runtime_override: None,
+            runtime_override: runtime_override.map(AgentRuntimeOverrides::normalized),
             desktop_open,
             // The embedded flag is a command-layer freeze (it needs the
             // terminal registry for the double-open refusal); a launcher-level

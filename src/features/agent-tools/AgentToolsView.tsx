@@ -16,6 +16,7 @@ import { onEvent, EVT_SYNCED, type Route } from "../../app/routes";
 import { agentToolsCache, clearAgentToolsCache, toolStatusResource } from "./agentToolsCache";
 
 import AgentToolConfiguration from "./AgentToolConfiguration";
+import ModelAvailabilityOverview from "./ModelAvailability";
 import DesktopAuthorizationStatus from "./DesktopAuthorizationStatus";
 import AgentToolPackagesSection from "../packages/AgentToolPackagesSection";
 import AgentToolIcon from "../../components/AgentToolIcon";
@@ -149,6 +150,7 @@ export default function AgentToolsView({
   const [surface, setSurface] = useViewPreference<SurfaceMode>("agent-tools.surface", "tui", preferenceValues("tui", "desktop"));
   const [sessionCounts, setSessionCounts] = useState<Record<string, number>>(() => agentToolsCache.sessionCounts ?? {});
   const [latestActivities, setLatestActivities] = useState<Partial<Record<AgentTool, string>>>(() => agentToolsCache.latestActivities ?? {});
+  const [modelAvailabilityOpen, setModelAvailabilityOpen] = useState(false);
   const board = useBoard("agent-tools", [byRecent, byName, { value: "sessions", label: "会话数", desc: true }], surface);
   const { sort, query: searchQuery, viewMode, match, reverse } = board;
   const scrollRef = useViewScroll("agent-tools.scroll." + surface, toolStatus !== null);
@@ -529,6 +531,17 @@ export default function AgentToolsView({
     );
   }
 
+  if (modelAvailabilityOpen) {
+    return <div className="main board-page agents-page detail-page">
+      <PageHeader title="模型可用性" icon={<Icon name="chart" />} actions={<button type="button"
+        className="btn ghost icon-button" aria-label="返回运行工具" title="返回运行工具"
+        onClick={() => setModelAvailabilityOpen(false)}><Icon name="arrowLeft" /></button>} />
+      <div className="board-scroll">
+        <div className="agents-content"><ModelAvailabilityOverview /></div>
+      </div>
+    </div>;
+  }
+
   return (
     <div className="main board-page agents-page">
       <PageHeader
@@ -554,6 +567,8 @@ export default function AgentToolsView({
               </button>
             </div>}
         actions={<>
+            <button type="button" className="btn ghost small" aria-label="打开模型可用性"
+              onClick={() => setModelAvailabilityOpen(true)}>模型可用性</button>
             <button
               className="btn ghost icon-button"
               disabled={running || sources.length === 0}

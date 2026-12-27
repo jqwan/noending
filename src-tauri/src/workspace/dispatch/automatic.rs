@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
 pub(crate) mod availability;
+pub(crate) mod models;
 mod monitor;
 pub(crate) mod status;
 pub(crate) use monitor::{follow_recovery, observe_runtime, Monitor};
@@ -317,13 +318,7 @@ fn blocked(c: &Connection, kind: &str, subject: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE kind=? AND subject=? AND scope='' AND expires>unixepoch())",params![kind,subject],|r|r.get(0))?)
 }
 pub(crate) fn model(db: &Db, tool: AgentTool) -> Result<String> {
-    let opts = crate::agent_runtime::runtime_overrides_for_launch(db, tool)
-        .map_err(|e| crate::error::AppError::ToolConfiguration(e.to_string()))?;
-    Ok(availability::key(
-        tool,
-        opts.provider.as_deref(),
-        opts.model.as_deref(),
-    ))
+    Ok(models::key(tool, &models::preferred(db, tool)?))
 }
 
 // Reuse, resume, cold launch and the final transactional bind all consult the
@@ -331,6 +326,9 @@ pub(crate) fn model(db: &Db, tool: AgentTool) -> Result<String> {
 fn availability_reason(c: &Connection, tool: AgentTool, key: &str) -> Result<Option<&'static str>> {
     if key.split(':').next() != Some(tool.as_str()) {
         return Ok(Some("runtime_identity_changed"));
+    }
+    if !models::permits(c, tool, key)? {
+        return Ok(Some("model_not_allowed"));
     }
     if !crate::packages::official::enabled_conn(c, tool)? {
         return Ok(Some("plugin_disabled"));
@@ -424,9 +422,7 @@ fn check_worker(
     } else {
         model(db, s.agent).map_err(|_| "model_unavailable")?
     };
-    if let Some(reason) =
-        availability_reason(&db.read(), s.agent, &key).map_err(|_| "availability_unknown")?
-    {
+    if let Some(reason) = models::reason(db, s.agent, &key).map_err(|_| "availability_unknown")? {
         return Err(reason);
     }
     // A closed session would use today's launch settings. Avoid inspecting
@@ -465,7 +461,7 @@ fn log_skips(monitor: &mut Monitor, dir: &std::path::Path, order: &Order, skippe
     }
 }
 
-fn select(app: &AppHandle, db: &Db, order: &Order, monitor: &mut Monitor) -> Result<bool> {
+fn select(app: &AppHandle, db: &Db, order: &Order, monitor: &mut Monitor) -> Result<Option<bool>> {
     let mut skipped = Skipped::new();
     let result = select_worker(app, db, order, &mut skipped);
     if let Some(home) = crate::commands::noending_home(app) {
@@ -474,7 +470,12 @@ fn select(app: &AppHandle, db: &Db, order: &Order, monitor: &mut Monitor) -> Res
     result
 }
 
-fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped) -> Result<bool> {
+fn select_worker(
+    app: &AppHandle,
+    db: &Db,
+    order: &Order,
+    skipped: &mut Skipped,
+) -> Result<Option<bool>> {
     let registry = app.state::<TerminalRegistry>();
     let candidates = {
         let c = db.read();
@@ -500,6 +501,9 @@ fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped)
                 continue;
             }
         };
+        if models::refreshing(&app.state::<crate::commands::AppState>().db, s.agent) {
+            return Ok(None);
+        }
         if let Err(error) = db.tx(|c| order.bind(c, &id, None, &key)) {
             if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
                 skipped.insert(id, "runtime_unavailable".into());
@@ -508,9 +512,9 @@ fn select_worker(app: &AppHandle, db: &Db, order: &Order, skipped: &mut Skipped)
             skipped.insert(id, "binding_failed".into());
             return Err(error);
         }
-        return Ok(true);
+        return Ok(Some(true));
     }
-    Ok(false)
+    Ok(Some(false))
 }
 
 // Resolve the registered physical directory before reserving the launch. Do not
@@ -605,7 +609,7 @@ fn reserve_launch(
     ))
 }
 
-fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
+fn launch_tool(db: &Db, o: &Order) -> Result<AgentTool> {
     let agent = if o.selection.tool.is_empty() {
         crate::commands::default_tool_of(db)?
     } else {
@@ -613,6 +617,11 @@ fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
     }
     .filter(|a| matches!(a.as_str(), "codex" | "claude_code" | "pi" | "antigravity"))
     .ok_or_else(|| crate::error::AppError::ToolUnavailable("无可用工具".into()))?;
+    Ok(agent)
+}
+
+fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
+    let agent = launch_tool(db, o)?;
     Ok((agent, model(db, agent)?))
 }
 
@@ -620,7 +629,9 @@ fn launch_model(db: &Db, o: &Order) -> Result<(AgentTool, String)> {
 // case performs no writes or task records, and never consumes a launch slot.
 fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<Option<bool>> {
     db.tx(|c| {
-        let reason = match availability_reason(c, agent, key)? {
+        let reason = match availability_reason(c, agent, key)?
+            .or_else(|| models::quota_block(db, agent, key))
+        {
             Some("model_blocked") => issue::LIMIT,
             Some("provider_auth_blocked") => issue::AUTH,
             Some("network_cooldown") => issue::NETWORK,
@@ -646,7 +657,9 @@ fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<
 }
 
 fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
-    let (agent, key) = launch_model(db, o)?;
+    let agent = launch_tool(db, o)?;
+    let runtime = models::preferred(db, agent)?;
+    let key = models::key(agent, &runtime);
     let tool = agent.as_str();
     let installed = db
         .get_installation(agent)?
@@ -664,7 +677,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
             [tool],
         )?;
     }
-    require_available(&db.read(), agent, &key)?;
+    models::validate(db, agent, &key)?;
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
     let path = reserve_launch(db, &home, o, tool, &key)?;
     let result = crate::commands::launch_embedded_new_with_origin(
@@ -674,7 +687,7 @@ fn start(app: &AppHandle, db: &Db, o: &Order) -> Result<()> {
         tool.into(),
         Some(path.canonical_path),
         Some(prompt()),
-        None,
+        Some(runtime),
         false,
     );
     match result {
@@ -883,12 +896,18 @@ pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bo
         }
         let _permit = crate::background::begin_terminal(Some(app))?;
         match select(app, db, &o, monitor) {
-            Ok(true) => changed = true,
+            Ok(None) => continue,
+            Ok(Some(true)) => changed = true,
             Err(_) => {
                 unsubmitted(db, &id)?;
                 changed = true
             }
-            Ok(false) => {
+            Ok(Some(false)) => {
+                if let Ok(agent) = launch_tool(db, &o) {
+                    if models::refreshing(&app.state::<crate::commands::AppState>().db, agent) {
+                        continue;
+                    }
+                }
                 if let Ok((agent, key)) = launch_model(db, &o) {
                     if let Some(updated) = wait_for_cooldown(db, &o, agent, &key)? {
                         changed |= updated;

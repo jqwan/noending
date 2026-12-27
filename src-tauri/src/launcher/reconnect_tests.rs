@@ -97,7 +97,13 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
     let workspace = LaunchWorkspace::default();
     let registry = crate::terminal::TerminalRegistry::new(None);
     let expected = reconnect_fixture(&registry, &db, &sid);
-    let prepared = launcher.prepare_resume_in(&db, &sid, &workspace).unwrap();
+    let choice = crate::agent_runtime::AgentRuntimeOverrides {
+        model: Some("one-time-model".into()),
+        ..Default::default()
+    };
+    let prepared = launcher
+        .prepare_resume_with_runtime(&db, &sid, &workspace, Some(&choice))
+        .unwrap();
     let result = launcher
         .launch_prepared_with_in(
             &db,
@@ -108,12 +114,24 @@ fn reconnect_replaces_the_old_terminal_after_a_successful_spawn() {
                 user_initiated: true,
                 registry: &registry,
                 reconnect: Some(&expected),
-                spawn: &controlled_reconnect_spawn,
+                spawn: &|cmd, target| {
+                    assert!(cmd.args.iter().any(|arg| arg == "one-time-model"));
+                    controlled_reconnect_spawn(cmd, target)
+                },
             }),
         )
         .unwrap();
     let new_id = result.terminal_id.as_deref().unwrap();
     assert_ne!(new_id, expected.terminal_id);
+    assert_eq!(
+        registry.launch_runtime(new_id).as_deref(),
+        Some("codex::one-time-model")
+    );
+    assert!(launcher
+        .prepare_resume_in(&db, &sid, &workspace)
+        .unwrap()
+        .runtime
+        .is_default());
     assert!(registry.attach(&expected.terminal_id).is_err());
     let current = registry.for_session(&sid).unwrap();
     assert_eq!(current.terminal_id, new_id);

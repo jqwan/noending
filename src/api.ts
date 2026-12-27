@@ -164,6 +164,10 @@ export const api = {
       replacement: { view: "sessions", scope: "archived" } });
     return result;
   },
+  getModelAvailability: (agent: AgentTool, refresh = false) =>
+    invoke<import("./types").ModelAvailability>("get_model_availability", { agent, refresh }),
+  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[]) =>
+    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models }),
   getSessionDispatchStatus: (sessionId: string) => invoke<import("./types").SessionDispatchStatus>("get_session_dispatch_status", { sessionId }),
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),
@@ -234,8 +238,8 @@ export const api = {
   terminalList: () =>
     invoke<import("./types").TerminalSummary[]>("terminal_list"),
   /** 重启此终端当前绑定会话的 AgentTool，返回新终端；失败保留旧终端以便重试。 */
-  terminalReconnect: (terminalId: string, sessionId: string) =>
-    invoke<import("./types").LaunchResult>("terminal_reconnect", { terminalId, sessionId }),
+  terminalReconnect: (terminalId: string, sessionId: string, runtime?: AgentRuntimeOverrides) =>
+    invoke<import("./types").LaunchResult>("terminal_reconnect", { terminalId, sessionId, runtime }),
   /** 侧边栏「运行中」的显式关闭：杀进程并移除记录。 */
   terminalClose: (terminalId: string) =>
     invoke<import("./types").TerminalSummary>("terminal_close", { terminalId }),
@@ -243,8 +247,8 @@ export const api = {
   // 内嵌终端：终端子页的直启入口——prepare + embedded launch 一步完成（不走
   // 继续会话弹窗），之后通过 attach 协议接管。输出走
   // terminal-output://{id} / terminal-exit://{id} 事件。
-  launchEmbeddedResume: (sessionId: string) =>
-    invoke<LaunchResult>("launch_embedded_resume", { sessionId }),
+  launchEmbeddedResume: (sessionId: string, runtime?: AgentRuntimeOverrides) =>
+    invoke<LaunchResult>("launch_embedded_resume", { sessionId, runtime }),
   terminalAttach: (terminalId: string, consumerId?: string) =>
     invoke<import("./types").TerminalSnapshot>("terminal_attach", { terminalId, consumerId }),
   terminalActivitySeen: (terminalId: string, revision: number) =>
@@ -268,7 +272,7 @@ export const api = {
     invoke<import("./types").MailboxMessage>("mailbox_send", { session, body, requestId, ...(refs?.length ? { refs } : {}) }),
   mailboxEdit: (terminalId: string, identityRevision: number, messageId: string, revision: number, body: string | null) => invoke<import("./types").MailboxMessage | null>("mailbox_edit", { terminalId, identityRevision, messageId, revision, body }),
   terminalSendMessage: (terminalId: string, identityRevision: number, body: string, delivery: import("./types").TerminalMessageDelivery) => invoke<void>("terminal_send_message", { terminalId, identityRevision, body, delivery }),
-  historySendMessage: (sessionId: string, body: string) => invoke<string>("history_send_message", { sessionId, body }),
+  historySendMessage: (sessionId: string, body: string, runtime?: AgentRuntimeOverrides) => invoke<string>("history_send_message", { sessionId, body, runtime }),
   mailboxRemind: (terminalId: string) => invoke<void>("mailbox_remind", { terminalId }),
   chatCacheImage: (sessionId: string, image: { mime: string; data_base64: string }) =>
     invoke<string>("chat_cache_image", { sessionId, image }),

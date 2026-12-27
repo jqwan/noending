@@ -1,7 +1,7 @@
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import { clearRuntimeCatalog } from "./useAgentRuntime";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFixture, toolStatus } from "./runtimeFixtures";
 import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
@@ -27,6 +27,8 @@ vi.mock("../../api", () => ({
     listPackages: vi.fn(async () => ({ packages: [], warnings: [] })),
     getSessionTerminalStates: vi.fn(async (ids: string[]) => Object.fromEntries(ids.map(id => [id, { available: true, reason: null }]))),
     getToolStatus: vi.fn(),
+    getModelAvailability: vi.fn(),
+    setDispatchModels: vi.fn(),
     desktopLaunchStatus: vi.fn(),
     getToolRuntimeSettings: vi.fn(),
     refreshToolRuntimeOptions: vi.fn(),
@@ -331,13 +333,23 @@ describe("AgentToolsView", () => {
     expect(api.reconcileAll).not.toHaveBeenCalled();
   });
 
-  it("clears a dispatch warning on recovery without discovering models", async () => {
-    vi.mocked(api.getToolRuntimeSettings).mockResolvedValueOnce({ ...runtimeFixture(), dispatch_block: "模型限流" });
-    render(<AgentToolsView navigate={vi.fn()} initialTool="codex" />);
-    await screen.findByText(/当前配置暂停自动派工 · 模型限流/);
-    act(() => { window.dispatchEvent(new Event("noending:terminal-activity")); });
-    await waitFor(() => expect(screen.queryByText(/当前配置暂停自动派工/)).toBeNull());
-    expect(api.refreshToolRuntimeOptions).not.toHaveBeenCalled();
+  it("opens one all-tool availability overview from the board top bar", async () => {
+    vi.mocked(api.getModelAvailability).mockImplementation(async agent => ({
+      agent, models: [], choices: [{ model: null, provider: null, state: "unknown", reason: "尚未核对" }],
+      quotas: [], checked_at: null, note: null,
+    }));
+    render(<AgentToolsView navigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "打开模型可用性" }));
+    expect(await screen.findByRole("heading", { name: "模型可用性" })).toBeTruthy();
+    await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledTimes(4));
+    expect(new Set(vi.mocked(api.getModelAvailability).mock.calls.map(([agent, refresh]) => `${agent}:${refresh}`)))
+      .toEqual(new Set(["codex:false", "claude_code:false", "antigravity:false", "pi:false"]));
+    expect(screen.getByText("Codex")).toBeTruthy();
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText("Antigravity")).toBeTruthy();
+    expect(screen.getByText("Pi")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "刷新额度与Pi模型可用性" }));
+    await waitFor(() => expect(api.getModelAvailability).toHaveBeenCalledWith("pi", true));
   });
 
   it("restores the catalog after restart, replaces successful results and keeps them on failure", async () => {

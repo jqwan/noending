@@ -15,6 +15,7 @@
 
 pub mod capabilities;
 pub mod discovery;
+pub(crate) mod quota;
 pub mod store;
 
 use rmcp::schemars;
