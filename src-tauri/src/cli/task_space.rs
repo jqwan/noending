@@ -109,7 +109,7 @@ operations! {
     "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本地隔离可加 merge:true 和双方提交号。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>,merge:Option<bool>,head:Option<String>,target_head:Option<String>
     };
-    "task_merge","负责人获准后合并本机已完成任务。用 task_get 核实共享任务和双方提交，不推送。",true,true,TaskMerge {
+    "task_merge","负责人获准后合并本机已完成任务。核对共享任务和双方提交。自动定位或临时检出目标，不推送。",true,true,TaskMerge {
         task_id:String, version:i64, project_id:Option<String>,head:String,target_head:String
     };
     "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {

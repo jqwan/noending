@@ -14,7 +14,7 @@ use std::{
 };
 
 mod branches;
-pub(crate) use branches::{branch_tip, compare, dirty, merge};
+pub(crate) use branches::{branch_tip, compare, dirty, merge, MergeResult};
 
 // One wake-up flag for local merges. External merges are found by the
 // periodic pass even when the default branch is updated outside NoEnding.
@@ -414,7 +414,7 @@ fn add(repo: &Path, path: &Path, branch: &str, base: &str, existing: bool) -> Re
     }
     let expected = if existing {
         let tip = git.tip(&repo, branch)?;
-        if branch_users(&git, &repo, branch)? != 0 {
+        if branch_checkout(&git, &repo, branch)?.is_some() {
             return Err(other("该分支已在其他工作树中检出"));
         }
         check_base(&git, &repo, base, &tip)?;
@@ -815,13 +815,28 @@ fn merged(git: &Git, path: &Path, work: &Checkout, target: &str) -> Result<(Stri
     landing(git, path, &work.branch, target, &work.head, &commits)?.ok_or_else(|| other(PENDING))
 }
 
-fn branch_users(git: &Git, repo: &Path, branch: &str) -> Result<usize> {
+// Use the machine-readable NUL format. A path with spaces or a newline
+// must not be interpreted as another record. A stale/ambiguous checkout is
+// still a claim on the branch and must never cause a second checkout.
+fn branch_checkout(git: &Git, repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
     let list = git.bytes(repo, &["worktree", "list", "--porcelain", "-z"], FOREIGN)?;
     let needle = format!("branch refs/heads/{branch}");
-    Ok(list
-        .split(|&b| b == 0)
-        .filter(|line| line.eq_ignore_ascii_case(needle.as_bytes()))
-        .count())
+    let mut path = None;
+    let mut found = None;
+    for field in list.split(|b| *b == 0) {
+        if field.is_empty() {
+            path = None;
+        } else if let Some(value) = field.strip_prefix(b"worktree ") {
+            path = Some(value);
+        } else if field.eq_ignore_ascii_case(needle.as_bytes()) {
+            if field != needle.as_bytes() || found.is_some() {
+                return Err(other("目标分支存在多个检出或名称冲突，请核对工作树"));
+            }
+            let name = std::str::from_utf8(path.ok_or_else(|| other(FOREIGN))?).map_err(other)?;
+            found = Some(normalize_external_path(Path::new(name)));
+        }
+    }
+    Ok(found)
 }
 
 fn check_ref_lock(common: &Path, branch: &str) -> Result<()> {
@@ -874,7 +889,7 @@ pub(crate) fn cleanup(
     clean(&git, &path, &work.head)?;
     idle(&work.admin)?;
     idle(&path)?;
-    if branch_users(&git, &repo, branch)? != 1
+    if branch_checkout(&git, &repo, branch)?.as_ref() != Some(&path)
         || checked(&git, &source, &path, branch, base)?.head != work.head
         || git.tip(&repo, &landing)? != tip
         || (landing != target && default_branch(&git, &repo).as_deref() != Some(landing.as_str()))
@@ -894,7 +909,7 @@ pub(crate) fn cleanup(
     // Compare both refs in one transaction. Never delete a branch that moved
     // while Git was removing the checkout or followed a symbolic ref.
     let reason = "目录已移除，分支发生变化或仍被占用，临时分支已保留";
-    if branch_users(&git, &repo, branch)? != 0 {
+    if branch_checkout(&git, &repo, branch)?.is_some() {
         return Err(other(reason));
     }
     use std::io::{Seek, Write};

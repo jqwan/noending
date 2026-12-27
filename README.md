@@ -33,7 +33,7 @@ NoEnding 在本机索引各个运行工具的会话记录。你可以搜索原�
 
 ## 快速开始
 
-工程基于 Tauri 2、React、TypeScript、Rust 和 SQLite。准备 Node.js 20、pnpm 9、Rust stable，以及对应平台的 Tauri 2 构建工具。
+工程基于 Tauri 2、React、TypeScript、Rust 和 SQLite。准备 Node.js 22、pnpm 10、Rust stable，以及对应平台的 Tauri 2 构建工具。
 
 ```bash
 git clone https://github.com/jqwan/noending.git
@@ -48,7 +48,9 @@ pnpm tauri dev
 
 `Ctrl+C` 结束前端服务和源码监听，桌面后台仍可从菜单栏或托盘完全退出。给 `pnpm tauri dev` 加参数会直接使用 Tauri CLI，此时沿用它的重编译和退出行为。
 
-生成安装包：
+[跨平台开发与候选包](docs/development/testing.md#跨平台开发与候选包)说明如何在任务分支上验证 macOS 和 Windows、下载匹配提交的测试包。无需让个人 Windows 设备保持在线。
+
+本地生成安装包可运行以下命令。
 
 ```bash
 pnpm tauri build

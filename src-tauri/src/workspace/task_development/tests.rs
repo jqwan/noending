@@ -88,8 +88,16 @@ fn reopen_share_merge_reclaim_and_restart() {
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(merge("s", &request).is_err());
     std::fs::remove_file(path.join("scratch")).unwrap();
-    merge("s", &request).unwrap();
-    assert!(repo.join("result").exists());
+    // The registered project has since switched away from the task target.
+    git_at(&repo, &["switch", "-c", "personal"]);
+    std::fs::write(repo.join("draft"), "keep").unwrap();
+    let result = merge("s", &request).unwrap();
+    assert_eq!(result["merged_commit"], dev["head"]);
+    assert!(result.get("cleanup_warning").is_none());
+    assert_eq!(git::branch_tip(&repo, "main").unwrap(), dev["head"]);
+    assert_eq!(git::inspect(&repo).unwrap().1, "personal");
+    assert!(!repo.join("result").exists());
+    assert_eq!(std::fs::read(repo.join("draft")).unwrap(), b"keep");
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(path.exists());

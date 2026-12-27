@@ -488,10 +488,19 @@ pub(super) fn merge_task(c: &Connection, task: &str, a: &Value) -> Result<Value>
     for id in b.tasks(c)? {
         task_flow::touch(c, &id)?;
     }
-    Ok(json!({"project_id":project,"branch":b.branch,"target":b.target,"merged_commit":result}))
+    let mut response = serde_json::to_value(result)?;
+    response["project_id"] = json!(project);
+    response["branch"] = json!(b.branch);
+    response["target"] = json!(b.target);
+    Ok(response)
 }
 
-pub(super) fn merge_item(c: &Connection, task: &str, dispatch: &str, a: &Value) -> Result<String> {
+pub(super) fn merge_item(
+    c: &Connection,
+    task: &str,
+    dispatch: &str,
+    a: &Value,
+) -> Result<git::MergeResult> {
     let (project,repo_id,root,branch,base,target):(String,String,String,String,String,String)=c.query_row(
         "SELECT i.project_id,i.repo_id,i.root_id,i.branch,i.base_commit,i.target FROM item_worktrees i
         JOIN dispatches d ON d.message_id=i.message_id AND d.item_id=i.item_id

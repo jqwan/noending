@@ -2,8 +2,21 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'noending/task-**']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Build desktop candidates after validation
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   backend-and-frontend:
@@ -13,53 +26,60 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: src-tauri
+    env:
+      NOENDING_HOME: ${{ github.workspace }}/.tmp/ci-home
+      # A task push can request candidates before this workflow reaches main.
+      PACKAGES: ${{ inputs.packages == true || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build]')) }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
-          version: 9
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+          version: '10.33.2'
+      - uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      # Windows-only cfg branches are never compiled on a macOS dev machine;
-      # both targets must build continuously.
-      - name: cargo check
-        run: cargo check --all-targets
+      - run: pnpm install --frozen-lockfile
+      - run: cargo fmt --all -- --check
+        working-directory: src-tauri
+      - run: cargo check --locked --all-targets
+        working-directory: src-tauri
+      - run: cargo test --locked --all-targets --no-fail-fast
+        working-directory: src-tauri
+        env:
+          RUST_TEST_THREADS: 3
 
-      - name: cargo test
-        # Retain the failure and still report integration suites on both OSes.
-        run: cargo test --all-targets --no-fail-fast
+      # Still surface frontend failures if a backend test failed.
+      - run: pnpm test
+        if: ${{ !cancelled() }}
+      - run: pnpm build
+        if: ${{ !cancelled() && (env.PACKAGES != 'true' || failure()) }}
 
-      # Report frontend results even when a Rust check fails.
-      - name: frontend install
-        if: always()
-        working-directory: .
-        run: pnpm install --frozen-lockfile
-
-      - name: frontend build
-        if: always()
-        working-directory: .
-        run: pnpm build
-
-      - name: frontend test
-        if: always()
-        working-directory: .
-        run: pnpm test
+      # Tauri's beforeBuildCommand already includes the desktop and mobile builds.
+      - name: Build macOS app
+        if: env.PACKAGES == 'true' && runner.os == 'macOS'
+        run: pnpm tauri build --bundles app -- --locked
+      - name: Build Windows binaries
+        if: env.PACKAGES == 'true' && runner.os == 'Windows'
+        run: pnpm tauri build --no-bundle -- --locked
+      - name: Verify and archive candidate
+        id: candidate
+        if: env.PACKAGES == 'true'
+        run: python3 scripts/package-ci.py
+      - uses: actions/upload-artifact@v7
+        if: env.PACKAGES == 'true'
+        with:
+          path: ${{ steps.candidate.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

@@ -223,9 +223,11 @@ pub(super) fn review(
         reviewed["assignment"] = next;
     }
     if a["merge"] == true {
-        reviewed["merged_commit"] = json!(super::super::task_development::merge_item(
-            c, task, &dispatch, a
-        )?);
+        let result = super::super::task_development::merge_item(c, task, &dispatch, a)?;
+        reviewed["merged_commit"] = json!(result.merged_commit);
+        if let Some(warning) = result.cleanup_warning {
+            reviewed["cleanup_warning"] = json!(warning);
+        }
     }
     Ok(reviewed)
 }
