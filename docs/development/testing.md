@@ -119,6 +119,8 @@ cargo test --locked --lib background::upgrade::database::tests
 
 在 `src-tauri` 使用隔离的 `NOENDING_HOME`，按[验证要求](#验证要求)执行。模拟终端需同时提供输入就绪和工具空闲事件，保留状态未知时禁止自动输入的检查。验证多个 MCP 客户端共享临时进度时，应确保客户端连接同一宿主。遇到失败先核对首个系统调用或断言，不能按错误码统一跳过。
 
+Windows 的 Codex 收信回归用 `rustc` 在临时目录生成参数记录程序，验证 npm 入口解析、脚本路径及消息原文。它不覆盖真实 Node 或 Codex 的启动，涉及运行工具本身时另做实机验证。
+
 ## Windows 连接器升级回归
 
 在 Windows 交互式登录环境中构建正式版后，在 `src-tauri` 下运行以下 PowerShell 命令。使用自定义 Cargo 输出目录时，将第一行换成当前构建的 release 目录。

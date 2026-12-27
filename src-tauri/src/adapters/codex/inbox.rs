@@ -552,7 +552,7 @@ exit /b 0
         const CHILD: &str = "NE_TEST_CODEX_MAIL_FIXTURE";
         let Some(folder) = std::env::var_os(CHILD) else {
             let temp = tempfile::tempdir().unwrap();
-            // Use a physical, non-verbatim CODEX_HOME for the Windows Node process.
+            // Use a physical, non-verbatim CODEX_HOME for Windows launchers.
             let root = paths::normalize_external_path(&temp.path().canonicalize().unwrap());
             let case = "adapters::codex::inbox::tests::verified_writer_queues_only_wakes_for_automation_and_preserves_direct_input";
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -703,15 +703,26 @@ exit /b 0
             assert_eq!(reserved.get(), 0);
             let js = root.join(r"node_modules\@openai\codex\bin\codex.js");
             fs::create_dir_all(js.parent().unwrap()).unwrap();
+            fs::write(&js, "").unwrap();
+            // Exercise the real npm shim resolver and Windows argument passing.
+            // Record argv at the local node.exe boundary without depending on
+            // a system Node installation or probing it before delivery.
+            let recorder = root.join("recorder.rs");
             fs::write(
-                &js,
-                r#"if (process.argv[2] === '--help') {
-  console.log('queue message');
-} else {
-  require('fs').writeFileSync('arguments', JSON.stringify(process.argv.slice(2)));
+                &recorder,
+                r#"fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    std::fs::write("arguments", args.join("\0")).unwrap();
 }"#,
             )
             .unwrap();
+            let build = std::process::Command::new("rustc")
+                .arg(&recorder)
+                .arg("-o")
+                .arg(root.join("node.exe"))
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{build:?}");
             fs::write(
                 root.join("codex.cmd"),
                 r#"@echo off
@@ -719,27 +730,21 @@ if "%~1"=="--help" (echo queue message&exit /b 0)
 "%_prog%" "%dp0%\node_modules\@openai\codex\bin\codex.js" %*"#,
             )
             .unwrap();
-            // Check the actual Node entry independently of the batch shim.
-            // Cold runtime startup on a hosted runner must not consume the
-            // queue submission deadline. Never retry a submitted message.
-            let (node, script) = exec_resolver::npm_entry(&root.join("codex.cmd")).unwrap();
-            let probe = exec_runner::run(
-                &node,
-                &[script.to_str().unwrap(), "--help"],
-                Some(&tool),
-                30,
-            )
-            .unwrap();
-            assert!(
-                probe.success && probe.stdout.trim() == "queue message",
-                "npm fixture failed to start via {node:?}: {probe:?}"
-            );
-            assert!(!log.exists());
             assert_eq!(schedule(text), Some(true));
             assert_eq!(reserved.get(), 1);
             assert_eq!(
-                serde_json::from_slice::<Vec<String>>(&fs::read(&log).unwrap()).unwrap(),
-                ["queue", "--thread", &id, "--message", text]
+                fs::read_to_string(&log)
+                    .unwrap()
+                    .split('\0')
+                    .collect::<Vec<_>>(),
+                [
+                    js.to_str().unwrap(),
+                    "queue",
+                    "--thread",
+                    &id,
+                    "--message",
+                    text
+                ]
             );
         }
         assert!(registry.for_session(&s).is_none());
