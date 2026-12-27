@@ -459,7 +459,7 @@ pub fn terminal_list(
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
 ) -> Result<Vec<crate::terminal::TerminalSummary>> {
-    let mut summaries = terminal.list();
+    let mut summaries = terminal.desktop_list();
     if summaries.iter().any(|t| t.session_id.is_some()) {
         with_db(&state, |db| {
             for t in &mut summaries {
@@ -1282,6 +1282,28 @@ pub fn terminal_set_managed(
         confirmed_draft_revision,
     )
 }
+#[tauri::command]
+pub async fn terminal_interrupt_turn(
+    app: AppHandle,
+    session_id: String,
+    terminal_id: String,
+    identity_revision: u64,
+    activity_revision: u64,
+) -> Result<()> {
+    run_on_blocking_worker(move || {
+        let state = app.state::<AppState>();
+        app.state::<crate::terminal::TerminalRegistry>()
+            .interrupt_turn(
+                &state.db,
+                &session_id,
+                &terminal_id,
+                identity_revision,
+                activity_revision,
+            )
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn terminal_send_message(
     app: AppHandle,

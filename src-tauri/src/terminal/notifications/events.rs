@@ -20,7 +20,7 @@ use std::{
 };
 use tauri::Manager;
 
-pub(super) enum Route {
+pub(in crate::terminal) enum Route {
     Keyboard,
     Wait,
     Codex(Box<Turn>),
@@ -43,7 +43,7 @@ fn pi_channel(r: &TerminalRecord, native: &str) -> Option<TcpStream> {
         binding.pi_inbox(native)
     }
 }
-pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
+pub(in crate::terminal) fn bound_worker(r: &TerminalRecord) -> bool {
     if r.summary.agent == AgentTool::Pi {
         return r
             .root_native_session_id
@@ -77,7 +77,7 @@ pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn authorized(record: &Mutex<TerminalRecord>) -> bool {
+pub(in crate::terminal) fn authorized(record: &Mutex<TerminalRecord>) -> bool {
     // Authorization reads the database. Release the terminal lock first.
     let binding = record
         .lock()
@@ -175,6 +175,18 @@ impl Route {
         if !uses_events(kind, summary.agent) {
             return Ok(Self::Keyboard);
         }
+        Self::native(db, record, summary, session, None)
+    }
+
+    /// The pinned endpoint and rollout admission rules apply equally to
+    /// interrupts. An interrupt never consumes or appends a queued input.
+    pub(in crate::terminal) fn native(
+        db: &Db,
+        record: &Mutex<TerminalRecord>,
+        summary: &TerminalSummary,
+        session: &str,
+        interrupt: Option<&str>,
+    ) -> Result<Self> {
         #[cfg(windows)]
         let (binding, id, worker) = {
             let r = record.lock().unwrap();
@@ -186,7 +198,10 @@ impl Route {
             let Some(b) = r.windows_binding.as_ref().and_then(|w| w.upgrade()) else {
                 return Ok(Self::Wait);
             };
-            if !b.matches(&r) || r.notification.queued_inputs != 0 || r.session_access.is_empty() {
+            if !b.matches(&r)
+                || (interrupt.is_none() && r.notification.queued_inputs != 0)
+                || r.session_access.is_empty()
+            {
                 return Ok(Self::Wait);
             }
             let Some(id) = r.root_native_session_id.clone() else {
@@ -212,7 +227,9 @@ impl Route {
             {
                 return Ok(Self::Keyboard);
             }
-            if r.notification.queued_inputs != 0 || r.session_access.is_empty() {
+            if (interrupt.is_none() && r.notification.queued_inputs != 0)
+                || r.session_access.is_empty()
+            {
                 return Ok(Self::Wait);
             }
             let Some(id) = r.root_native_session_id.clone() else {
@@ -250,7 +267,7 @@ impl Route {
         };
         let thread = uuid::Uuid::parse_str(&id).map_err(other)?;
         Ok(
-            match Turn::prepare(
+            match Turn::prepare_for(
                 #[cfg(target_os = "macos")]
                 &socket,
                 #[cfg(windows)]
@@ -258,6 +275,7 @@ impl Route {
                 &root,
                 thread,
                 &source,
+                interrupt,
             ) {
                 Destination::Ready(turn) => Self::Codex(turn),
                 _ => Self::Wait,

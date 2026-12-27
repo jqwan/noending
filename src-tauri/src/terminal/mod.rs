@@ -10,6 +10,8 @@
 //! Closing a WebView detaches output. Full service shutdown ends embedded agents.
 
 pub(crate) mod activity;
+mod chat;
+pub(crate) mod chat_queue;
 #[cfg(any(windows, test))]
 mod codex_startup;
 #[cfg(windows)]
@@ -399,6 +401,14 @@ impl TerminalRegistry {
     /// Every retained terminal, newest first. Exited terminals stay visible
     /// until the user removes or reconnects them.
     pub fn list(&self) -> Vec<TerminalSummary> {
+        self.summaries(false)
+    }
+
+    pub(crate) fn desktop_list(&self) -> Vec<TerminalSummary> {
+        self.summaries(true)
+    }
+
+    fn summaries(&self, desktop: bool) -> Vec<TerminalSummary> {
         let Ok(records) = self.records.lock() else {
             return Vec::new();
         };
@@ -406,7 +416,11 @@ impl TerminalRegistry {
             .values()
             .filter_map(|record| {
                 let record = record.lock().ok()?;
-                Some(record.summary.clone())
+                Some(if desktop {
+                    record.chat_summary()
+                } else {
+                    record.summary.clone()
+                })
             })
             .collect();
         summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -1235,7 +1249,7 @@ impl TerminalRegistry {
         #[cfg(not(windows))]
         let _ = consumer;
         Ok(TerminalSnapshot {
-            summary: record.summary.clone(),
+            summary: record.chat_summary(),
             scrollback: base64::engine::general_purpose::STANDARD.encode(record.scrollback.bytes()),
             output_offset: record.scrollback.output_offset,
             cols: record.cols,
@@ -2065,6 +2079,9 @@ fn spawn_prepared(
 
     if let (Some(bridge), Some(app)) = (bridge, target.registry.app.clone()) {
         let terminal_id = summary.terminal_id.clone();
+        if summary.agent == AgentTool::Pi {
+            bridge.activate_chat(app.clone(), terminal_id.clone());
+        }
         bridge.activate_with_mail(std::sync::Arc::new(move |event, hint| {
             let registry = app.state::<TerminalRegistry>();
             let state = app.state::<crate::commands::AppState>();

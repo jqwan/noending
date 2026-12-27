@@ -123,6 +123,7 @@ pub fn run() {
             // PTY reader/wait threads can emit to the webview without ever
             // touching app state from a thread.
             app.manage(terminal::TerminalRegistry::new(Some(app.handle().clone())));
+            app.manage(terminal::chat_queue::ChatQueue::default());
 
             {
                 let state = app.state::<commands::AppState>();
@@ -374,6 +375,8 @@ pub fn run() {
             commands::mailbox_edit,
             commands::mailbox_remind,
             commands::terminal_send_message,
+            commands::terminal_interrupt_turn,
+            terminal::chat_queue::chat_queue,
             commands::history_send_message,
             commands::terminal_notifications,
             commands::terminal_set_managed,

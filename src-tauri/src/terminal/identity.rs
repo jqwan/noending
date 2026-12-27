@@ -25,8 +25,8 @@ use crate::error::{other, Result};
 use crate::workspace::dispatch::automatic::availability::{Fault, Observation};
 
 const HELPER_FLAG: &str = "--noending-identity-hook";
-// The bridge carries only identity/activity metadata. Native hook input also
-// contains entire assistant replies or tool results and needs a separate bound.
+// Lifecycle events carry only identity/activity metadata. Pi can also send
+// bounded, transient visible assistant text on a separate callback.
 const MAX_EVENT_BYTES: u64 = 128 * 1024;
 const MAX_HOOK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PENDING_EVENTS: usize = 128;
@@ -96,12 +96,15 @@ pub struct NativeInput {
 
 pub type IdentityCallback = Arc<dyn Fn(NativeIdentityEvent) + Send + Sync>;
 type HookCallback = Arc<dyn Fn(NativeIdentityEvent, &mut bool) + Send + Sync>;
+type ChatCallback = Arc<dyn Fn(&str, super::chat::PiFrame) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {
     token: String,
     terminal_id: String,
     event: NativeIdentityEvent,
+    #[serde(default, skip_serializing)]
+    chat: Option<super::chat::PiFrame>,
     #[serde(default)]
     active_record: Option<PathBuf>,
 }
@@ -112,6 +115,7 @@ struct BridgeState {
     pi_inbox: Option<(String, TcpStream)>,
     pending: VecDeque<PendingEvent>,
     callback: Option<HookCallback>,
+    chat: Option<ChatCallback>,
 }
 
 struct PendingEvent {
@@ -168,6 +172,20 @@ impl IdentityBridge {
         self.activate_with_mail(Arc::new(move |event, _| callback(event)));
     }
 
+    pub(super) fn activate_chat(&self, app: tauri::AppHandle, terminal: String) {
+        use tauri::Manager;
+        self.set_chat_callback(Arc::new(move |native, frame| {
+            app.state::<super::TerminalRegistry>()
+                .pi_chat(&terminal, native, frame);
+        }));
+    }
+
+    pub(super) fn set_chat_callback(&self, callback: ChatCallback) {
+        if let Ok(mut state) = self.state.lock() {
+            state.chat = Some(callback);
+        }
+    }
+
     pub(super) fn activate_with_mail(&self, callback: HookCallback) {
         if let Ok(mut state) = self.state.lock() {
             state.callback = Some(callback);
@@ -181,6 +199,7 @@ impl Drop for IdentityBridge {
             state.stopped = true;
             state.pending.clear();
             state.callback = None;
+            state.chat = None;
         }
         // A callback can remove its own terminal. Never join its thread here.
         let _ = std::fs::remove_dir_all(&self.resource_dir);
@@ -619,6 +638,16 @@ pub(super) fn submit_pi_event(stream: TcpStream, native: &str) -> std::io::Resul
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn interrupt_pi_turn(stream: TcpStream, native: &str, turn: &str) -> Result<()> {
+    let packet = serde_json::json!({"session":native,"interrupt":turn});
+    match submit_pi_packet(stream, packet) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(other("Pi 当前轮次或提示已变化，请查看原终端")),
+        Err(_) => Err(other("未能确认 Pi 的中止结果，请查看原终端")),
+    }
+}
+
 // Only a matching explicit refusal proves that Pi did not trigger a turn.
 // Lost, partial or mismatched acknowledgements must never cause a resend.
 #[cfg(any(target_os = "macos", windows))]
@@ -657,6 +686,7 @@ fn pi_extension(
     });
     Ok(format!(
         r#"import net from "node:net";
+import {{randomUUID}} from "node:crypto";
 const connection = {settings};
 export default function(pi) {{
   let turn = 0;
@@ -694,7 +724,14 @@ export default function(pi) {{
       && messages.length >= previous.index
       && messages[previous.index - 1]?.timestamp === previous.anchor;
     const source = matches ? "mailbox_context_continue" : "mailbox_context";
-    if (!await report(source, ctx)) {{ notice = undefined; return filtered; }}
+    const notify = await report(source, ctx);
+    // The first user input may be the first persisted line. Re-publish a
+    // single snapshot after its binding hook, without blocking the request.
+    if (inbox && running && !running.contextSent) {{
+      running.contextSent = true;
+      chat(ctx, {{kind:"start", runtime:usage(ctx)}});
+    }}
+    if (!notify) {{ notice = undefined; return filtered; }}
     if (!matches) notice = {{ session, turn, index: messages.length,
       anchor: messages.at(-1)?.timestamp, item: {{role: "system", customType: "noending-mail",
         content: {hint}, display: false, timestamp: Date.now()}} }};
@@ -710,11 +747,15 @@ export default function(pi) {{
     listen(ctx);
     return report(event.reason, ctx, ready ? {{state:"idle"}} : null);
   }});
-  pi.on("agent_start", (_event, ctx) => {{
+  pi.on("agent_start", async (_event, ctx) => {{
     failed = false;
     responseStatus = runtime = undefined;
     notice = undefined;
-    return report("agent_start", ctx, {{state: "working", turn_id: String(++turn), starts_turn: true}});
+    ++turn;
+    turnId = randomUUID();
+    running = {{signal:ctx.signal, session:ctx.sessionManager.getSessionId(), sequence:0, last:0}};
+    await report("agent_start", ctx, {{state: "working", turn_id: turnId, starts_turn: true}});
+    if (inbox) chat(ctx, {{kind:"start", runtime:usage(ctx)}});
   }});
   pi.on("message_start", (event, ctx) => {{
     if (event.message.role !== "user") return;
@@ -722,15 +763,20 @@ export default function(pi) {{
       id: event.message.timestamp == null ? `input:${{turn}}` : String(event.message.timestamp)
     }});
   }});
-  pi.on("ui_prompt_start", (_event, ctx) => report("ui_prompt_start", ctx,
-    {{state: "waiting", turn_id: String(turn)}}));
-  pi.on("ui_prompt_end", (_event, ctx) => report("ui_prompt_end", ctx,
-    {{state: "working", turn_id: String(turn)}}));
+  pi.on("ui_prompt_start", (_event, ctx) => {{
+    ++prompts;
+    return report("ui_prompt_start", ctx, {{state: "waiting", turn_id: turnId}});
+  }});
+  pi.on("ui_prompt_end", (_event, ctx) => {{
+    if (prompts && --prompts) return;
+    return report("ui_prompt_end", ctx, {{state: "working", turn_id: turnId}});
+  }});
   // A provider response may be an intermediate retry. Only the last
   // attempt of a failed, fully settled run can signal a cooldown.
   pi.on("before_provider_request", () => {{ responseStatus = undefined; }});
   pi.on("after_provider_response", event => {{ responseStatus = event.status; }});
   pi.on("agent_end", (event, ctx) => {{
+    running = undefined;
     active = undefined;
     notice = undefined;
     const last = event.messages.filter(m => m.role === "assistant").at(-1);
@@ -742,11 +788,12 @@ export default function(pi) {{
     return report("agent_end", ctx);
   }});
   pi.on("agent_settled", (event, ctx) => {{
+    running = undefined;
     const outcome = event.aborted === false ? runtime : null;
     runtime = undefined;
     return report("agent_settled", ctx, {{state: event.aborted ? "interrupted"
       : failed ? "failed" : "completed",
-      turn_id: String(turn)}}, null, outcome);
+      turn_id: turnId}}, null, outcome);
   }});
 }}
 "#
@@ -772,6 +819,18 @@ fn receive_events(
                         && envelope.terminal_id == terminal_id
                         && valid_native_id(&envelope.event.native_id)
                     {
+                        // A preview may only describe a turn whose identity
+                        // was already verified. It must never bind a terminal,
+                        // unblock an input, carry a mail hint or queue on startup.
+                        if envelope.event.source.as_deref() == Some("pi_chat") {
+                            if agent == AgentTool::Pi {
+                                let callback = state.lock().ok().and_then(|s| s.chat.clone());
+                                if let (Some(callback), Some(frame)) = (callback, envelope.chat) {
+                                    callback(&envelope.event.native_id, frame);
+                                }
+                            }
+                            continue;
+                        }
                         if let Ok(mut state) = state.lock() {
                             if agent == AgentTool::Pi
                                 && envelope.event.source.as_deref() == Some("pi_inbox")
@@ -1098,6 +1157,7 @@ fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<Option<serde_j
             token: args[1].clone(),
             terminal_id: args[2].clone(),
             event,
+            chat: None,
             active_record,
         },
     )?;
@@ -1213,6 +1273,7 @@ mod tests {
         server.set_nonblocking(true).unwrap();
         let payload = serde_json::to_vec(&Envelope {
             token: "token".into(),
+            chat: None,
             terminal_id: "terminal".into(),
             event: NativeIdentityEvent {
                 runtime: None,
@@ -2272,6 +2333,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
                 &mut stream,
                 &Envelope {
                     token: "token".into(),
+                    chat: None,
                     terminal_id: "terminal".into(),
                     event: NativeIdentityEvent {
                         runtime: None,

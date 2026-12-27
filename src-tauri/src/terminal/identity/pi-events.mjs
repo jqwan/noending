@@ -2,6 +2,70 @@
 // authenticated wake marker becomes a system event, never a user message.
 let inbox;
 let active;
+let running;
+let turnId = "0";
+let prompts = 0;
+// One native agent run, including its tool calls, owns this signal. Comparing
+// the signal and the random run ID also guards extension reload and retries.
+function canInterrupt(ctx) {
+  try {
+    return !!running && !running.interrupted && !prompts && !!running.signal
+      && running.signal === ctx.signal && ctx.signal.aborted === false
+      && typeof ctx.abort === "function" && ctx.isIdle() === false
+      // Pi's native abort returns queued prompts to the editor. Leave a
+      // nonempty native queue with its owner in the original terminal.
+      && ctx.hasPendingMessages() === false
+      && running.session === ctx.sessionManager.getSessionId();
+  } catch { return false; }
+}
+function usage(ctx) {
+  let context;
+  try { context = ctx.getContextUsage?.(); } catch {}
+  return {model:ctx.model?.id, provider:ctx.model?.provider, effort:ctx.thinkingLevel,
+    context_tokens:context?.tokens, context_window:context?.contextWindow};
+}
+// Transient desktop previews are never history, notifications or prompt input.
+// Keep the model callback independent of the local listener's availability.
+function chat(ctx, update) {
+  if (!running || !inbox || inbox.destroyed || prompts
+      || running.session !== ctx.sessionManager.getSessionId()) return;
+  const packet = JSON.stringify({
+    token: connection.token, terminal_id: connection.terminal_id,
+    event:{native_id:running.session,source:"pi_chat"},
+    chat:{turn:turnId, sequence:++running.sequence, abortable:canInterrupt(ctx), ...update}
+  });
+  if (Buffer.byteLength(packet) > 126 * 1024) return;
+  const socket = net.createConnection({host: connection.host, port: connection.port});
+  socket.unref();
+  socket.setTimeout(400, () => socket.destroy());
+  socket.on("error", () => socket.destroy());
+  socket.on("connect", () => socket.end(packet+"\n"));
+}
+function preview(event, ctx, final) {
+  if (!running || event.message?.role !== "assistant" || !Array.isArray(event.message.content)) return;
+  if (!final && (event.assistantMessageEvent?.type !== "text_delta" || Date.now() - running.last < 120)) return;
+  running.last = Date.now();
+  const text = event.message.content.filter(p => p.type === "text" && typeof p.text === "string")
+    .map(p => p.text).join("\n");
+  if (!text && !running.previewed) return;
+  const fits = text.length <= 32768 && Buffer.byteLength(text) <= 32768;
+  if (!fits && !running.previewed) return;
+  running.previewed = fits && !!text;
+  chat(ctx, {kind:"preview", text:fits ? text : ""});
+}
+pi.on("message_update", (event, ctx) => preview(event, ctx, false));
+pi.on("message_end", (event, ctx) => preview(event, ctx, true));
+pi.on("tool_execution_start", (event, ctx) => {
+  chat(ctx, {kind:"tool", name:event.toolName, phase:"start"});
+});
+pi.on("tool_execution_end", (event, ctx) => {
+  chat(ctx, {kind:"tool", name:event.toolName, phase:event.isError ? "failed" : "end"});
+});
+pi.on("turn_end", (_event, ctx) => {
+  chat(ctx, {kind:"committed", runtime:usage(ctx)});
+  if (running) { running.last = 0; running.previewed = false; }
+});
+pi.on("session_compact", (_event, ctx) => chat(ctx, {kind:"compacted", runtime:usage(ctx)}));
 function wakeContext(messages, session) {
   if (!messages.some(m => m.customType === "noending-wake")) return messages;
   return messages.flatMap(m => {
@@ -23,6 +87,8 @@ function readyForEvent(ctx) {
 function listen(ctx) {
   inbox?.destroy();
   active = undefined;
+  running = undefined;
+  prompts = 0;
   if (ctx.mode !== "tui" || !ctx.hasUI || typeof pi.sendMessage !== "function") return;
   const native_id = ctx.sessionManager.getSessionId();
   if (!native_id) return;
@@ -47,6 +113,18 @@ function listen(ctx) {
         socket.destroy();
         return;
       }
+      if (Object.hasOwn(packet, "interrupt")) {
+        if (Object.keys(packet).length !== 3 || socket !== inbox || session !== native_id
+            || packet.interrupt !== turnId || !canInterrupt(ctx)) {
+          socket.write(id+"no\n");
+          return;
+        }
+        // No await between validating the actual active signal and abort().
+        running.interrupted = true;
+        ctx.abort();
+        socket.write(id+"ok\n");
+        return;
+      }
       if (text !== wake || Object.keys(packet).length !== 3 || socket !== inbox || session !== native_id
           || ctx.sessionManager.getSessionId() !== session || active || !readyForEvent(ctx)) {
         socket.write(id+"no\n");
@@ -61,4 +139,4 @@ function listen(ctx) {
     }
   });
 }
-pi.on("session_shutdown", () => { inbox?.destroy(); active=undefined; });
+pi.on("session_shutdown", () => { inbox?.destroy(); active=running=undefined; });

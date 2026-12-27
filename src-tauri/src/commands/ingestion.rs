@@ -551,10 +551,12 @@ pub fn refresh_session(
 ) -> Result<serde_json::Value> {
     if chat == Some(true) {
         let state = app.state::<AppState>();
-        let queued = state
-            .db
-            .get_session(&session_id)?
-            .is_some_and(|row| refresh_chat(&app, &row));
+        let queued = state.db.get_session(&session_id)?.is_some_and(|row| {
+            #[cfg(any(target_os = "macos", windows))]
+            app.state::<crate::terminal::TerminalRegistry>()
+                .watch_chat(&app, &row);
+            refresh_chat(&app, &row)
+        });
         return Ok(serde_json::json!({ "queued": queued }));
     }
     enqueue(&app, IngestScope::RefreshSession(session_id));
