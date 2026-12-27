@@ -7,13 +7,13 @@ import { removedTargets } from "../../app/removedTargets";
 import { notifyDataChanged } from "../../app/routes";
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
-import type { Idea, WorkstreamCardData } from "../../types";
+import type { Idea, OverviewTask, WorkstreamCardData } from "../../types";
 import WorkOverview from "./WorkOverview";
 
-vi.mock("../../api", () => ({ api: { listWorkstreamCards: vi.fn(), listIdeas: vi.fn() } }));
+vi.mock("../../api", () => ({ api: { listOverviewTasks: vi.fn(), recentIdeas: vi.fn() } }));
 
 const date = "2026-12-20T10:00:00Z";
-const task = (title: string, fields: Partial<WorkstreamCardData> = {}): WorkstreamCardData => ({
+const task = (title: string, fields: Partial<WorkstreamCardData & OverviewTask> = {}): WorkstreamCardData & OverviewTask => ({
   id: title, title, description: "任务描述原文", status: "active", visibility: "normal", projects: [],
   created_at: date, updated_at: date, last_activity_at: date, ...fields,
 });
@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 it("separates decisions from routine in-flight work and opens the right objects without rendering private content", async () => {
-  vi.mocked(api.listWorkstreamCards).mockResolvedValue([
+  vi.mocked(api.listOverviewTasks).mockResolvedValue([
     task("等待执行", { pending_count: 2, counts }),
     task("编译中断", { counts: { ...counts, issues: 1 }, incident: { item_id: "build", cause: "执行终端已退出" } }),
     task("核对交付", { counts: { ...counts, blocked: 1, checks: 1 },
@@ -42,7 +42,7 @@ it("separates decisions from routine in-flight work and opens the right objects 
     task("撤销待核实", { status: "cancelled", counts: { ...counts, checks: 1 } }),
     task("已取消", { status: "cancelled" }), task("已归档", { visibility: "archived" }),
   ]);
-  vi.mocked(api.listIdeas).mockResolvedValue([idea]);
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:[idea],next_cursor:null});
   const navigate = vi.fn();
   await prepareNavigation({ view: "overview" });
   render(<WorkOverview navigate={navigate} />);
@@ -71,14 +71,15 @@ it("separates decisions from routine in-flight work and opens the right objects 
 
 it("limits recent entries after sorting and excludes removed objects on refresh", async () => {
   const rows = Array.from({ length: 7 }, (_, i) => ({ ...idea, id: String(i), title: "笔记" + i, updated_at: `2026-12-2${i}T12:00:00Z` }));
-  vi.mocked(api.listIdeas).mockResolvedValue(rows);
-  vi.mocked(api.listWorkstreamCards).mockResolvedValue([task("运行中")]);
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:rows.slice(2),next_cursor:5});
+  vi.mocked(api.listOverviewTasks).mockResolvedValue([task("运行中")]);
   const navigate = vi.fn();
   render(<WorkOverview navigate={navigate} />);
   const list = within(await screen.findByRole("region", { name: "想法列表" }));
   expect(list.getAllByRole("button").map(row => row.textContent?.slice(0, 3))).toEqual(["笔记6", "笔记5", "笔记4", "笔记3", "笔记2"]);
   fireEvent.click(screen.getByRole("button", { name: /全部想法/ }));
   expect(navigate).toHaveBeenCalledWith({ view: "templates", tab: "ideas" });
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:rows.slice(1,6),next_cursor:5});
   removedTargets.ideas.add("6");
   removedTargets.workstreams.add("运行中");
   await act(async () => notifyDataChanged([]));
@@ -88,8 +89,8 @@ it("limits recent entries after sorting and excludes removed objects on refresh"
 });
 
 it("keeps ideas available on task failure, retries independently and preserves a good snapshot on refresh error", async () => {
-  vi.mocked(api.listWorkstreamCards).mockRejectedValueOnce(new Error("内部路径")).mockResolvedValue([]);
-  vi.mocked(api.listIdeas).mockResolvedValue([idea]);
+  vi.mocked(api.listOverviewTasks).mockRejectedValueOnce(new Error("内部路径")).mockResolvedValue([]);
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:[idea],next_cursor:null});
   render(<WorkOverview navigate={vi.fn()} />);
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).not.toContain("内部路径");
@@ -97,28 +98,28 @@ it("keeps ideas available on task failure, retries independently and preserves a
   expect(screen.queryByText("暂无进行中的任务")).toBeNull();
   fireEvent.click(within(alert).getByRole("button", { name: "重试读取" }));
   expect(await screen.findByText("暂无进行中的任务")).toBeTruthy();
-  vi.mocked(api.listIdeas).mockRejectedValueOnce(new Error("暂不可用"));
-  vi.mocked(api.listWorkstreamCards).mockResolvedValue([task("更新任务")]);
+  vi.mocked(api.recentIdeas).mockRejectedValueOnce(new Error("暂不可用"));
+  vi.mocked(api.listOverviewTasks).mockResolvedValue([task("更新任务")]);
   fireEvent.click(screen.getByRole("button", { name: "刷新工作概览" }));
   expect(await screen.findByText("更新任务")).toBeTruthy();
   expect(screen.getByRole("alert").textContent).toContain("想法刷新失败");
   expect(screen.getByText("提议")).toBeTruthy();
-  vi.mocked(api.listIdeas).mockResolvedValue([]);
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:[],next_cursor:null});
   fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
   expect(await screen.findByText("暂无想法")).toBeTruthy();
 });
 
 it("does not lose a delivery that arrives during the initial overview read", async () => {
   const old = deferred<WorkstreamCardData[]>();
-  vi.mocked(api.listWorkstreamCards).mockReturnValueOnce(old.promise).mockResolvedValue([
+  vi.mocked(api.listOverviewTasks).mockReturnValueOnce(old.promise).mockResolvedValue([
     task("刚送验", { counts: { ...counts, review: 1 } }),
   ]);
-  vi.mocked(api.listIdeas).mockResolvedValue([]);
+  vi.mocked(api.recentIdeas).mockResolvedValue({items:[],next_cursor:null});
   render(<WorkOverview navigate={vi.fn()} />);
   await screen.findByText("暂无想法");
   act(() => { notifyDataChanged([]); notifyDataChanged([]); });
   await act(async () => old.resolve([task("过时进度")]));
   expect(await screen.findByText("刚送验")).toBeTruthy();
   expect(screen.queryByText("过时进度")).toBeNull();
-  expect(api.listWorkstreamCards).toHaveBeenCalledTimes(2);
+  expect(api.listOverviewTasks).toHaveBeenCalledTimes(2);
 });

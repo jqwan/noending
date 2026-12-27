@@ -263,6 +263,53 @@ fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
     }
 }
 #[test]
+fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
+    let (_dir, db, args) = dispatch::tests::fixture();
+    db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+        .unwrap();
+    let d = dispatch::next(&db).unwrap().unwrap();
+    dispatch::claim(&db, &d, false).unwrap();
+    dispatch::finish(&db, &d.id, "delivered", "test").unwrap();
+    write(
+        &db,
+        Some("s"),
+        "task_update",
+        &json!({"task_id":"t","version":1,"status":"cancelled"}),
+        &new_id(),
+    )
+    .unwrap();
+    db.tx(|c|{
+        for n in 1..=7 {
+            c.execute(
+                "INSERT INTO workstreams(id,title,description,conclusion,status,created_at,updated_at)
+                 VALUES (?1,?1,'hidden','hidden','completed',?2,?2)",
+                 params![format!("old{n}"), format!("2026-12-0{n}T08:00:00Z")])?;
+        }
+        Ok(())
+    }).unwrap();
+    let list =
+        || read(&db, None, "task_list", &json!({"scope":"overview"})).unwrap()["items"].clone();
+    let rows = list();
+    assert_eq!(rows.as_array().unwrap().len(), 6);
+    assert!(!rows.to_string().contains("hidden"));
+    assert!(!rows.to_string().contains("old2"));
+    assert!(rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["id"] == "t" && x["counts"]["checks"] == 1));
+    write(
+        &db,
+        Some("s"),
+        "task_stop",
+        &json!({"task_id":"t","dispatch_id":d.id,"verified_stop":"已核实停止"}),
+        &new_id(),
+    )
+    .unwrap();
+    assert_eq!(list().as_array().unwrap().len(), 5);
+}
+
+#[test]
 fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
     let f = Space::new();
     let (lead, peer, task, a) = start(&f);
@@ -331,13 +378,14 @@ fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
             [&task],
         )
         .unwrap();
-    let desk = read(&f.db, None, "task_list", &json!({"scope":"all"})).unwrap();
+    let desk = read(&f.db, None, "task_list", &json!({"scope":"overview"})).unwrap();
     let row = desk["items"]
         .as_array()
         .unwrap()
         .iter()
         .find(|v| v["id"] == task)
         .unwrap();
+    assert!(row.get("description").is_none() && row.get("conclusion").is_none());
     assert_eq!(row["closed_at"], closed);
     assert_ne!(row["closed_at"], row["updated_at"]);
     assert!(t["items"][0].get("conclusion").is_none());

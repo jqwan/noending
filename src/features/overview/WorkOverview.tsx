@@ -9,22 +9,22 @@ import { useResourceRead } from "../../hooks/useResourceRead";
 import { useViewScroll } from "../../hooks/useViewState";
 import PageHeader from "../../layout/PageHeader";
 import { attention, progressTotal } from "../../taskLabels";
-import type { WorkstreamCardData } from "../../types";
-import { ideasResource } from "../ideas/resources";
+import type { OverviewTask } from "../../types";
+import { recentIdeas } from "../ideas/resources";
 import { projectLabel } from "../workstreams/taskPeers";
 import TaskProgress from "../workstreams/TaskProgress";
 import "../workstreams/workstreams.css";
-import { taskCards } from "../workstreams/resources";
+import { overviewTasks } from "../workstreams/resources";
 import "./overview.css";
 
 const recentLimit = 5;
-type TaskEntry = { task: WorkstreamCardData; flags: string[] };
+type TaskEntry = { task: OverviewTask; flags: string[] };
 
 function recentFirst(a: { updated_at: string }, b: { updated_at: string }) {
   return Date.parse(b.updated_at) - Date.parse(a.updated_at);
 }
 
-function groupTasks(tasks: WorkstreamCardData[]) {
+function groupTasks(tasks: OverviewTask[]) {
   const pending: TaskEntry[] = [];
   const active: TaskEntry[] = [];
   const completed: TaskEntry[] = [];
@@ -67,8 +67,8 @@ function metadata(project: string | null, date: string, flags?: string[], closed
 }
 
 export default function WorkOverview({ navigate }: { navigate: (route: Route) => void }) {
-  const tasks = useResourceRead(taskCards, "overview");
-  const ideas = useResourceRead(ideasResource, "catalog");
+  const tasks = useResourceRead(overviewTasks, "overview");
+  const ideas = useResourceRead(recentIdeas, "overview");
   const refresh = () => { tasks.retry(); ideas.retry(); };
   useRefreshSignal(refresh);
   const scroll = useViewScroll("overview.scroll", !!(tasks.value || tasks.error) && !!(ideas.value || ideas.error));
@@ -86,10 +86,10 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
       </>}
       onOpen={open} />;
   };
-  const notes = ideas.value?.filter(idea => !removedTargets.ideas.has(idea.id)).sort(recentFirst);
-  const allIdeas = notes && notes.length > recentLimit && (
+  const notes = ideas.value?.items.filter(idea => !removedTargets.ideas.has(idea.id)).sort(recentFirst);
+  const allIdeas = ideas.value?.next_cursor != null && (
     <button className="btn small ghost" onClick={() => navigate({ view: "templates", tab: "ideas" })}>
-      全部想法（{notes.length}）
+      全部想法
     </button>
   );
   return <div className="main board-page work-overview">

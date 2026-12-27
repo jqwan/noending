@@ -289,7 +289,7 @@ mod tests {
                 &db,
                 None,
                 "task_list",
-                &serde_json::json!({"scope":"all"}),
+                &serde_json::json!({"scope":"overview"}),
             )
             .unwrap()
         };

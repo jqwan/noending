@@ -1,6 +1,6 @@
 import { scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
-import { ideasResource } from "../features/ideas/resources";
+import { ideasResource, recentIdeas } from "../features/ideas/resources";
 import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
@@ -12,7 +12,7 @@ import type { Route } from "./routes";
 import { isRemovedRoute, removedTargets } from "./removedTargets";
 import { preloadAgentToolsCache, toolSessions, desktopAuthorization } from "../features/agent-tools/agentToolsCache";
 import { agentBoardProfilesResource, projectCardsCache } from "../features/projects/projectCardsCache";
-import { taskCards } from "../features/workstreams/resources";
+import { overviewTasks, taskCards } from "../features/workstreams/resources";
 import { sessionsCache } from "../features/sessions/sessionsCache";
 import { skillDetailCache, skillProjectsCache, setSkillProjectsCache } from "../features/skills/skillDetailCache";
 import { packageDetailCache } from "../features/packages/packageDetailCache";
@@ -140,8 +140,8 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     if (sectionExpanded("agent", "sessions")) add(toolSessions.ensure(route.agent));
   }
   if (route.view === "overview") {
-    add(taskCards.ensure("overview"));
-    add(ideasResource.ensure("catalog"));
+    add(overviewTasks.ensure("overview"));
+    add(recentIdeas.ensure("overview"));
   }
   if (route.view === "session" && route.entry !== "conversation") {
     add(mailboxes.all.ensure(route.sessionId));

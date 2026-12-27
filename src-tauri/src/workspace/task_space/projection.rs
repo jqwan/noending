@@ -348,6 +348,53 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
     Ok(())
 }
 
+// Select the small desktop landing page before resolving projects and
+// dispatch state. Closed tasks must not displace outstanding stop checks.
+fn desktop_overview(c: &Connection) -> Result<Value> {
+    let mut stmt = c.prepare(
+        "WITH recent AS (
+          SELECT w.id, (SELECT created_at FROM task_events e
+             WHERE e.task_id=w.id AND e.kind='task_close' ORDER BY e.id DESC LIMIT 1) AS closed_at
+          FROM workstreams w WHERE w.status='completed' AND w.visibility='normal'
+          ORDER BY COALESCE(closed_at,w.updated_at) DESC,w.id LIMIT 5
+        )
+        SELECT id,closed_at FROM recent UNION ALL
+        SELECT w.id,NULL FROM workstreams w WHERE w.visibility='normal' AND w.status!='completed'
+          AND (w.status='active' OR EXISTS(
+            SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
+            (d.delivery='uncertain' OR (d.delivery='delivered' AND d.active=0))))",
+    )?;
+    let mut selected = stmt.query([])?;
+    let mut items = Vec::new();
+    while let Some(row) = selected.next()? {
+        let id: String = row.get(0)?;
+        let (mut t, issues) = snapshot(c, &id)?;
+        t.as_object_mut().ok_or_else(invalid)?.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "id" | "title"
+                    | "status"
+                    | "visibility"
+                    | "updated_at"
+                    | "projects"
+                    | "lead_session_id"
+                    | "pending_count"
+                    | "counts"
+                    | "needs_takeover"
+            )
+        });
+        if let Some(at) = row.get::<_, Option<String>>(1)? {
+            t["closed_at"] = at.into();
+        }
+        if issues.len() == 1 && t["counts"]["checks"] == 0 {
+            if let Some((item_id, cause)) = issues.first_key_value() {
+                t["incident"] = json!({"item_id":item_id,"cause":cause});
+            }
+        }
+        items.push(t);
+    }
+    Ok(json!({"items":items}))
+}
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let default_project = if let Some(who) = session {
         if !valid_lead(c, who)? {
@@ -400,24 +447,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             cursor = Some(offset + limit);
             break;
         }
-        let (mut t, issues) = snapshot(c, &id)?;
-        // The overview can open one identified incident without loading every
-        // correspondence thread. Multiple issues go to the normal task view.
-        if session.is_none() && args["scope"] == "all" {
-            if issues.len() == 1 && t["counts"]["checks"] == 0 {
-                if let Some((item_id, cause)) = issues.first_key_value() {
-                    t["incident"] = json!({"item_id":item_id,"cause":cause});
-                }
-            }
-            if t["status"] == "completed" {
-                let closed:Option<String>=c.query_row(
-                    "SELECT created_at FROM task_events WHERE task_id=? AND kind='task_close' ORDER BY id DESC LIMIT 1",
-                    [&id], |r|r.get(0)).optional()?;
-                if let Some(at) = closed {
-                    t["closed_at"] = at.into();
-                }
-            }
-        }
+        let mut t = overview(c, &id)?;
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,
@@ -448,6 +478,9 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         );
     }
     if name == "task_list" {
+        if session.is_none() && args["scope"] == "overview" {
+            return desktop_overview(c);
+        }
         let mut page = list(c, session, args)?;
         // The desktop board reads the paged task_list projection. Keep discovery
         // calls lightweight and release the reader before examining Git.

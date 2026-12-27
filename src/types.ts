@@ -311,9 +311,14 @@ export interface Workstream {
   updated_at: string;
 }
 
-export interface WorkstreamCardData extends Workstream {
+export type OverviewTask = Pick<WorkstreamCardData,
+  "id" | "title" | "status" | "visibility" | "updated_at" | "projects" | "lead_session_id" |
+  "pending_count" | "counts" | "needs_takeover"> & {
   incident?: { item_id: string; cause: string };
   closed_at?: string;
+};
+
+export interface WorkstreamCardData extends Workstream {
   counts?: import("./taskLabels").TaskCounts;
   projects: WorkstreamProject[];
   last_activity_at: string | null;
