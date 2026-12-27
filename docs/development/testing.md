@@ -37,7 +37,7 @@
 
 ## 工作接续
 
-在隔离 Home 下用 `cargo test --locked --lib -- workspace::task_space workspace::dispatch remote::peers::personal::tests::work background::recovery` 验证投递、接单、已读追加、送验与恢复。用 `cargo test --locked --test mcp_test task_item_contract` 核对实际 MCP 参数和本人范围。未读信不能由接续查询代收，旧轮次或其他会话不能取回私信。长编译接续只在确认更换终端时重新计时。前端用 `pnpm test WorkOverview NavigationRail` 检查概览跳转及空错态。
+在隔离 Home 下用 `cargo test --locked --lib -- workspace::task_space workspace::dispatch remote::peers::personal::tests::work background::recovery` 验证投递、接单、已读追加、送验与恢复。用 `cargo test --locked --test mcp_test task_item_contract` 核对实际 MCP 参数和本人范围。未读信不能由接续查询代收，旧轮次或其他会话不能取回私信。长编译接续只在确认更换终端时重新计时。前端用 `pnpm test WorkOverview NavigationRail readResource` 检查概览跳转、空错态与连续刷新。变更快于读取时仍要能看到进展，变更停下后应追到最后一条，清除的对象不能被迟到的响应恢复。
 
 ## 跨平台开发与候选包
 

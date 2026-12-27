@@ -73,3 +73,36 @@ it("coalesces changes during a read and skips an outdated snapshot or failure", 
   expect(await result).toBe("current");
   expect(resource.get("tasks")).toBe("current");
 });
+
+it("shows progress during sustained changes and catches up without reopening a cleared key", async () => {
+  const first = deferred<string>(), second = deferred<string>(), third = deferred<string>();
+  const reads = [first, second, third];
+  const resource = createReadResource(() => reads.shift()!.promise);
+  const request = resource.revalidate("board");
+  await Promise.resolve();
+  resource.revalidate("board", true);
+  first.resolve("outdated"); await Promise.resolve();
+  expect(resource.get("board")).toBeUndefined();
+  resource.revalidate("board", true);
+  second.resolve("progress"); await Promise.resolve();
+  expect(resource.get("board")).toBe("progress");
+  expect(reads).toHaveLength(0);
+  resource.clear("board");
+  third.resolve("removed"); await request;
+  expect(resource.get("board")).toBeUndefined();
+});
+
+it("surfaces persistent failures even while changes keep arriving", async () => {
+  const first = deferred<string>(), second = deferred<string>();
+  const reads = [first, second];
+  const resource = createReadResource(() => reads.shift()!.promise);
+  resource.set("board", "saved");
+  const result = resource.revalidate("board");
+  await Promise.resolve();
+  resource.revalidate("board", true);
+  first.reject(new Error("stale")); await Promise.resolve();
+  resource.revalidate("board", true);
+  second.reject(new Error("offline"));
+  await expect(result).rejects.toThrow("offline");
+  expect(resource.get("board")).toBe("saved");
+});

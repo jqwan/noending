@@ -24,22 +24,29 @@ export function createReadResource<T>(read: (key: string) => Promise<T>) {
   };
   resources.add(clear);
   const refresh = (key: string): Promise<T> => {
-    // A change arriving during a read needs one more snapshot. Never publish
-    // an obsolete response or resurrect a cleared key while waiting for it.
+    // Skip the first superseded snapshot. If events keep arriving faster
+    // than reads, show successive snapshots while still draining the changes.
     const load = async (): Promise<T> => {
-      changed.delete(request);
-      let value: T;
-      try { value = await read(key); }
-      catch (error) {
-        if (pending.get(key) === request && changed.has(request)) return load();
-        throw error;
+      let followUp = false;
+      let failed = false;
+      for (;;) {
+        changed.delete(request);
+        let value: T;
+        try { value = await read(key); }
+        catch (error) {
+          if (failed || pending.get(key) !== request || !changed.has(request)) throw error;
+          failed = true;
+          continue;
+        }
+        if (pending.get(key) !== request) return value;
+        failed = false;
+        if (followUp || !changed.has(request)) {
+          values.set(key, value);
+          notify(key);
+        }
+        if (!changed.has(request) || pending.get(key) !== request) return value;
+        followUp = true;
       }
-      if (pending.get(key) === request) {
-        if (changed.has(request)) return load();
-        values.set(key, value);
-        notify(key);
-      }
-      return value;
     };
     const request: Promise<T> = Promise.resolve().then(load).finally(() => {
       if (pending.get(key) === request) pending.delete(key);
