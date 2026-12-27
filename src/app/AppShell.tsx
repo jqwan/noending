@@ -8,6 +8,7 @@ import { api } from "../api";
 import Sidebar from "../layout/Sidebar";
 import NavigationRail, { isSessionRoute } from "../layout/NavigationRail";
 import WindowsWindowControls from "../layout/WindowsWindowControls";
+import { ConversationDesk, ConversationPages } from "./ConversationDesk";
 import Router from "./Router";
 import { rememberSessionPage } from "../features/sessions/sessionNavigation";
 import CommandPalette from "../components/CommandPalette";
@@ -369,6 +370,7 @@ function LocalShell({ picker, connection }: {
       </header>
       {isWindows && <WindowsWindowControls />}
       <NavigationRail workspacePicker={picker} route={route} navigate={navigate} />
+      <ConversationDesk route={route} navigate={navigate}>
       <Sidebar
         route={route}
         navigate={navigate}
@@ -379,15 +381,19 @@ function LocalShell({ picker, connection }: {
       <div className="app-content">
         {/* 兜底只包内容区：页面（含它自己的弹窗）渲染抛错时侧栏与标题栏还在，
             用户能直接切走；resetKey 让路由一换就复位。 */}
-        <div className="session-content" hidden={!sessionSection}>
+        <ConversationPages hidden={!sessionSection} render={(other, open) =>
+          <ErrorBoundary resetKey={JSON.stringify(other)}>
+            <Router route={other} navigate={open} goBack={goBack} actionSeq={actionSeq} />
+          </ErrorBoundary>}>
           {(sessionSection || sessionRoute.view !== "linked") && <ErrorBoundary resetKey={JSON.stringify(withoutAction(sessionRoute))}>
             <Router route={sessionRoute} navigate={navigateSession} goBack={goBack} actionSeq={actionSeq} />
           </ErrorBoundary>}
-        </div>
+        </ConversationPages>
         {!sessionSection && <ErrorBoundary resetKey={JSON.stringify(withoutAction(route))}>
           <Router route={route} navigate={navigate} goBack={goBack} actionSeq={actionSeq} />
         </ErrorBoundary>}
       </div>
+      </ConversationDesk>
       {paletteOpen && (
         <CommandPalette onClose={() => setPaletteOpen(false)} navigate={navigate} />
       )}

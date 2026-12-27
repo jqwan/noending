@@ -88,14 +88,16 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
   const [snapshot, setSnapshot] = useState<{ key: string; result?: SearchResults; failed?: boolean }>({ key: "" });
   const [selected, setSelected] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  const [pages, setPages] = useState<number[]>([]);
+  const before = pages[pages.length - 1];
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const key = JSON.stringify([sessionId, linkedSession?.origin, mode, query, attempt]);
+  const key = JSON.stringify([sessionId, linkedSession?.origin, mode, query, attempt, before]);
   const result = snapshot.key === key ? snapshot.result : undefined;
   const failed = snapshot.key === key && snapshot.failed;
   const waitingForQuery = mode !== "objects" && query === "";
-  const remote = useLinkedSearch(!isLink && mode === "history" && !session ? query : "", attempt, linkedSession);
+  const remote = useLinkedSearch(!isLink && mode === "history" && !session ? query : "", attempt, linkedSession, before);
   const busy = !isLink && !waitingForQuery && ((!result && !failed && !linkedSession) || remote.pending > 0);
   const showLoading = useLoadingDelay(busy, 300);
   const linked = useLinkedItems();
@@ -118,7 +120,18 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
   const modes: SearchMode[] = linkedSession ? ["history"] : sessionId ? ["history", "mailbox"] : ["objects", "history"];
   const title = sessionId ? "搜索当前会话" : "全局搜索";
   const terms = new Set([query, ...(query.match(/[\p{L}\p{N}]+/gu) ?? [])].map(normalizeMatch));
-  const changeQuery = (value: string) => { setQ(value); setSelected(0); };
+  const changeQuery = (value: string) => { setQ(value); setSelected(0); setPages([]); };
+  const last = items[items.length - 1];
+  const scoped = !!sessionId && mode === "history" && !isLink;
+  const next = scoped && last && !("kind" in last) && (result?.has_more || morePeers)
+    && last.ordinal && last.ordinal > 0 && (!before || last.ordinal < before) ? last.ordinal : null;
+  const turnPage = (forward: boolean) => {
+    if (forward ? !next : !pages.length) return;
+    setPages(forward ? [...pages, next!] : pages.slice(0, -1));
+    setSelected(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+    inputRef.current?.focus();
+  };
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -130,7 +143,7 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
     setSelected(0);
     const timer = setTimeout(() => {
       const request = mode === "mailbox" && sessionId ? api.searchSessionMailbox(sessionId, query)
-        : mode === "history" ? api.searchHistoryMessages(query, sessionId)
+        : mode === "history" ? before ? api.searchHistoryMessages(query, sessionId, before) : api.searchHistoryMessages(query, sessionId)
         : api.lookupNavigation(query);
       request.then(result => {
         if (active) setSnapshot({ key, result });
@@ -139,7 +152,7 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
       });
     }, query ? 180 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, query, mode, sessionId, isLink, waitingForQuery, linkedSession]);
+  }, [key, query, mode, sessionId, isLink, waitingForQuery, linkedSession, before]);
 
   const go = (item: PaletteItem | undefined) => {
     if (link) {
@@ -161,12 +174,13 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
       const hits = items.flatMap(hit => {
         if ("kind" in hit || hit.session_id !== item.session_id) return [];
         if ("peer" in hit) return hit.peer.origin === peer?.origin ? [{ id: hit.id, ordinal: hit.ordinal }] : [];
-        return peer ? [] : [{ id: hit.id }];
+        return peer ? [] : [{ id: hit.id, ...(hit.ordinal ? { ordinal: hit.ordinal } : {}) }];
       });
       const position = hits.find(hit => hit.id === item.id);
       if (!position) return;
       navigate(messageDestination({ sessionId: item.session_id, remote: peer }, position,
-        { query, hits, more: peer ? remote.more : !!result?.has_more }, sessionDisplayTitle(item.title)));
+        { query, hits, more: peer ? remote.more : !!result?.has_more,
+          ...(scoped && (next || before) ? { pages } : {}) }, sessionDisplayTitle(item.title)));
     }
     onClose();
   };
@@ -191,7 +205,9 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
           onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            if (e.key === "ArrowDown") { e.preventDefault(); setSelected(s => Math.max(0, Math.min(s + 1, items.length - 1))); }
+            if (scoped && (e.key === "PageDown" || e.key === "PageUp")) {
+              e.preventDefault(); turnPage(e.key === "PageDown");
+            } else if (e.key === "ArrowDown") { e.preventDefault(); setSelected(s => Math.max(0, Math.min(s + 1, items.length - 1))); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setSelected(s => Math.max(s - 1, 0)); }
             else if (submitsOnEnter(e)) { e.preventDefault(); go(items[selected]); }
           }}
@@ -203,7 +219,7 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
         <div className="settings-seg" role="group" aria-label="搜索范围">
           {modes.map(value => (
             <button key={value} type="button" className={mode === value ? "on" : ""} aria-pressed={mode === value}
-              onClick={() => { setMode(value); setSelected(0); inputRef.current?.focus(); }}>
+              onClick={() => { setMode(value); setSelected(0); setPages([]); inputRef.current?.focus(); }}>
               <Icon name={MODES[value].icon} />{MODES[value].label}
             </button>
           ))}
@@ -256,9 +272,15 @@ export default function CommandPalette({ onClose, navigate, session, linkedSessi
           title={query ? `没有找到匹配的${MODES[mode].label}` : "暂无可查找的对象"}
           hint={query ? "试试更短的关键词。" : undefined} /></div>}
       </div>
-      {items.length > 0 && <div className="palette-footer">
+      {(items.length > 0 || before) && <div className="palette-footer">
         <span className="palette-shortcuts"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>Enter</kbd> 打开</span>
-        {(result?.has_more || morePeers) && <span>{mode === "objects" ? "结果较多，请补充名称或目录，也可以输入完整 ID。" : `仅显示前 ${items.length} 条，可补充关键词。`}</span>}
+        {scoped && (next || before) ? <span className="palette-pages">
+          <button type="button" className="btn small icon-button ghost" aria-label="上一页匹配" title="上一页（Page Up）"
+            disabled={!pages.length} onClick={() => turnPage(false)}><Icon name="chevronLeft" /></button>
+          第 {pages.length + 1} 页
+          <button type="button" className="btn small icon-button ghost" aria-label="下一页匹配" title="下一页（Page Down）"
+            disabled={!next} onClick={() => turnPage(true)}><Icon name="chevronRight" /></button>
+        </span> : (result?.has_more || morePeers) && <span>{mode === "objects" ? "结果较多，请补充名称或目录，也可以输入完整 ID。" : `仅显示前 ${items.length} 条，可补充关键词。`}</span>}
       </div>}
     </Modal>
   );

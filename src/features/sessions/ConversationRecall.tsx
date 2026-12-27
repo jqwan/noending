@@ -5,6 +5,8 @@ import Icon from "../../components/Icon";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import { showToast } from "../../components/Toast";
 import { readViewPreference, useViewState, writeViewPreference } from "../../hooks/useViewState";
+import { api } from "../../api";
+import type { MobileApi } from "../../mobile/contracts";
 import type { Route } from "../../app/routes";
 import { messageDestination, messageLink, type MessageAnchor, type MessageMatches, type MessageScope } from "./messageNavigation";
 import { useExcerpts, type Excerpt } from "./ConversationSelection";
@@ -17,7 +19,7 @@ type Props = {
   children: ReactNode;
   sessionId: string;
   generation?: number | null;
-  remote?: { origin?: string; grant?: string; online: boolean };
+  remote?: { origin?: string; grant?: string; online: boolean; search?: MobileApi["searchHistory"]; onError?: (error: unknown) => void };
   anchor?: MessageAnchor;
   navigate?: (route: Route) => void;
 };
@@ -63,14 +65,53 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
   const search = !dismissed && anchor?.grant === peer?.grant ? anchor?.search : undefined;
   const index = search?.hits.findIndex(hit => hit.id === anchor?.id) ?? -1;
   const available = !!scope && !!navigate && (!remote || remote.online);
+  const [moving, setMoving] = useState(false);
+  const request = useRef(0);
+  useLayoutEffect(() => {
+    setMoving(false);
+    return () => { ++request.current; };
+  }, [identity, anchor?.requestId, generation, available, remote?.search]);
   function close() {
+    ++request.current;
     setClosed(anchor?.requestId);
     focusReader();
   }
-  function step(delta: number) {
-    if (!search || !available || search.hits.length < 2) return;
-    const hit = search.hits[(index + delta + search.hits.length) % search.hits.length];
-    navigate(messageDestination(scope, hit, search));
+  const canStep = (delta: number) => {
+    if (!search || !available || moving || index < 0) return false;
+    if (!search.pages) return search.hits.length > 1;
+    return delta > 0 ? index + 1 < search.hits.length || search.more : index > 0 || !!search.pages.length;
+  };
+  async function step(delta: number) {
+    if (!search || !available || !canStep(delta)) return;
+    const next = index + delta;
+    if (!search.pages || (next >= 0 && next < search.hits.length)) {
+      const hit = search.hits[(next + search.hits.length) % search.hits.length];
+      navigate(messageDestination(scope, hit, search));
+      return;
+    }
+    const edge = search.hits[search.hits.length - 1].ordinal;
+    if (!edge) return;
+    const pages = delta > 0 ? [...search.pages, edge] : search.pages.slice(0, -1);
+    const before = pages[pages.length - 1];
+    const current = ++request.current;
+    setMoving(true);
+    try {
+      const result = remote ? await remote.search?.(search.query, sessionId, before)
+        : await api.searchHistoryMessages(search.query, sessionId, before);
+      if (request.current !== current) return;
+      const hits = result?.items.flatMap(row => row.session_id === sessionId && row.id &&
+        Number.isSafeInteger(row.ordinal) && row.ordinal && row.ordinal > 0 && (!before || row.ordinal < before)
+        ? [{ id: row.id, ordinal: row.ordinal }] : []);
+      if (!hits?.length) { showToast("匹配结果已变化，请重新搜索"); return; }
+      const hit = delta > 0 ? hits[0] : hits[hits.length - 1];
+      navigate(messageDestination(scope, hit, { ...search, pages, hits, more: !!result?.has_more }));
+    } catch (e) {
+      if (request.current !== current) return;
+      remote?.onError?.(e);
+      showToast("无法加载更多匹配，请检查连接后重试");
+    } finally {
+      if (request.current === current) setMoving(false);
+    }
   }
   function keys(event: KeyboardEvent) {
     if (!search || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
@@ -88,13 +129,13 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
     {search && index >= 0 && <div className="recall-bar recall-results" role="group" aria-label="会话搜索结果" onKeyDown={keys}>
       <Icon name="search" />
       <span className="truncate" title={search.query}>{search.query}</span>
-      <span role="status" title={search.more ? "结果较多，可补充关键词缩小范围" : undefined}>
-        {index + 1} / {search.hits.length}{search.more ? "+" : ""}
+      <span role="status" title={search.more ? search.pages ? "继续向下查找可翻页" : "结果较多，可补充关键词缩小范围" : undefined}>
+        {!!search.pages?.length && `第 ${search.pages.length + 1} 页 · `}{index + 1} / {search.hits.length}{search.more ? "+" : ""}
       </span>
       {([-1, 1] as const).map(delta => {
         const label = delta === -1 ? "上一个匹配" : "下一个匹配";
         return <button key={delta} type="button" className="btn small ghost icon-button" aria-label={label}
-          title={label + (delta === -1 ? " (Shift+F3)" : " (F3)")} disabled={!available || search.hits.length < 2}
+          title={label + (delta === -1 ? " (Shift+F3)" : " (F3)")} disabled={!canStep(delta)}
           onClick={() => step(delta)}><Icon name={delta === -1 ? "arrowUp" : "arrowDown"} /></button>;
       })}
       <button type="button" className="btn small ghost icon-button" title="关闭搜索结果" aria-label="关闭搜索结果"

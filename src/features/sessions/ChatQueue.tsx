@@ -14,7 +14,7 @@ type Entry = {
   id: string; revision: number; session_id: string; terminal_id: string; identity_revision: number;
   phase: "queued" | "held" | "sending" | "uncertain"; body: string; error?: string | null;
 };
-type Edit = "hold" | "resume" | "cancel" | "steer" | { replace: string };
+type Edit = "hold" | { resume: number } | "cancel" | "steer" | { replace: string };
 type Request = { action: "list" }
   | { action: "enqueue"; terminal_id: string; identity_revision: number; body: string }
   | { action: "change"; id: string; revision: number; edit: Edit };
@@ -25,6 +25,18 @@ type Channel = {
   update: (request: Request) => Promise<Entry[]>;
 };
 const Queue = createContext<Channel | null>(null);
+
+function preview(body: string) {
+  // Quotes are serialized first. Show the new instruction in the one-line
+  // preview while keeping the full wire text in the editor and clipboard.
+  if (!body.startsWith("> ")) return body;
+  const lines = body.split(/\r?\n/);
+  return lines.find(line => line.trim() && !line.startsWith("> ")) ?? body;
+}
+
+export function usePendingChatInput() {
+  return !!useContext(Queue)?.pending;
+}
 
 export function useChatQueue(sessionId: string | null, terminalId: string, notification: TerminalNotifications | null) {
   const channel = useContext(Queue);
@@ -113,9 +125,9 @@ export default function ChatQueue({ sessionId, terminal, onSubmitted, children }
             row.phase === "sending" ? "正发送" : row.phase === "uncertain" ? "待核对" : "排队中"}</span>
           <button type="button" className="btn small ghost queue-body" title={row.body}
             onClick={() => editable && row.phase === "queued" ? void change(row, "hold") : setEditing(row)}
-            disabled={busy || row.phase === "sending"}><span className="truncate">{row.body}</span></button>
+            disabled={busy || row.phase === "sending"}><span className="truncate">{preview(row.body)}</span></button>
           {editable && row.phase === "held" && <button type="button" className="btn small ghost icon-button"
-            aria-label="继续排队" title="继续排队" onClick={() => void change(row, "resume")}><Icon name="play" /></button>}
+            aria-label="继续排队" title="继续排队" onClick={() => void change(row, { resume: terminal.activity?.revision ?? 0 })}><Icon name="play" /></button>}
           {editable && <button type="button" className="btn small ghost icon-button" aria-label="编辑待发消息" title="编辑待发消息"
             onClick={() => row.phase === "held" ? setEditing(row) : void change(row, "hold")}><Icon name="edit" /></button>}
           {editable && terminal.activity?.state === "working" && <button type="button" className="btn small ghost icon-button"

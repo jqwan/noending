@@ -231,3 +231,16 @@ it("prefers this session's isolated item to its task directory, ignoring unassig
   await sync();
   await screen.findByRole("button", {name:"工作目录：/main"});
 });
+
+it("opens the requested chat worktree directly, without a write, and counts only actual changed lines", async () => {
+  active = "one";
+  render(<ProjectFilesPane {...props} request={{ rootId: "main", changes: true }} />);
+  await screen.findByRole("button", { name: "查看未暂存差异 " + file });
+  expect(calls).toHaveBeenCalledWith("git_status", { projectId: "p", rootId: "main" });
+  calls.mockResolvedValueOnce({ binary: false, truncated: false,
+    text: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+++part of the file\n" });
+  click("查看未暂存差异 " + file);
+  await screen.findByLabelText("新增 2 行，删除 1 行");
+  expect(calls).toHaveBeenCalledWith("git_diff", { projectId: "p", rootId: "main", path: file, staged: false });
+  expect(actions()).toEqual([]);
+});

@@ -4,7 +4,9 @@ import PopupMenu from "../../components/PopupMenu";
 import { showToast } from "../../components/Toast";
 import "./chatActivity.css";
 import { api } from "../../api";
-import type { TerminalRuntime, TerminalSummary } from "../../types";
+import { usePendingChatInput } from "./ChatQueue";
+import ChatModel from "./ChatModel";
+import type { TerminalNotifications, TerminalRuntime, TerminalSummary } from "../../types";
 import TerminalActivityIndicator from "./TerminalActivityIndicator";
 import { terminalActivityLabel } from "./terminalActivity";
 
@@ -12,20 +14,19 @@ type State = NonNullable<TerminalSummary["activity"]>["state"];
 
 // Hooks announce lifecycle changes, but an agent may append several replies
 // without changing state. Only the visible, running conversation needs a tick.
-export function useChatSync(sessionId: string, state?: State, agent?: TerminalSummary['agent'], revision?: number) {
+export function useChatSync(sessionId: string, state?: State, revision?: number) {
   useEffect(() => {
     if (!state || !["working", "completed", "failed", "interrupted", "waiting"].includes(state)) return;
-    const native = agent === "codex" || agent === "claude_code" || agent === "pi";
     let timer: number | undefined;
     let stopped = false;
     const schedule = (delay: number) => {
       window.clearTimeout(timer);
       if (stopped || document.hidden) return;
       timer = window.setTimeout(async () => {
-        let ok = true;
-        try { await api.refreshSession(sessionId, true); }
-        catch (error) { ok = false; console.error(error); }
-        if (state === "working") schedule(native && ok ? 8500 : 2200);
+        let watching = false;
+        try { watching = !!(await api.refreshSession(sessionId, true))?.watching; }
+        catch (error) { console.error(error); }
+        if (state === "working") schedule(watching ? 8500 : 2200);
       }, delay);
     };
     // Give the native history writer time to flush after its final hook.
@@ -37,7 +38,7 @@ export function useChatSync(sessionId: string, state?: State, agent?: TerminalSu
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", changed);
     };
-  }, [sessionId, state, agent, revision]);
+  }, [sessionId, state, revision]);
 }
 
 function Elapsed({ since }: { since: string | null }) {
@@ -55,7 +56,7 @@ function Elapsed({ since }: { since: string | null }) {
   return <span className="chat-elapsed" aria-hidden="true">{elapsed}</span>;
 }
 
-function RuntimeInfo({ value, agent }: { value: TerminalRuntime; agent: TerminalSummary["agent"] }) {
+function RuntimeInfo({ value, agent, change }: { value: TerminalRuntime; agent: TerminalSummary["agent"]; change?: () => void }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const { model, context_tokens: used, context_window: capacity, effort, provider, compacted } = value;
@@ -85,6 +86,10 @@ function RuntimeInfo({ value, agent }: { value: TerminalRuntime; agent: Terminal
           !!capacity && <><dt>上下文窗口</dt><dd>{data(capacity)} tokens</dd></>}
         {compacted && <><dt>本轮压缩</dt><dd>已压缩上下文</dd></>}
       </dl>
+      {change && <button type="button" className="btn small ghost chat-change" onClick={() => {
+        setOpen(false);
+        change();
+      }}>切换模型与推理设置 <Icon name="chevronRight" /></button>}
     </PopupMenu>}
   </>;
 }
@@ -109,7 +114,8 @@ function StopTurn({ terminal, sessionId, revision }: { terminal: TerminalSummary
   </button>;
 }
 
-export function ChatActivity({ terminal, since, open, waiting }: {
+export function ChatActivity({ terminal, since, open, waiting, notification }: {
+  notification?: TerminalNotifications | null;
   waiting?: boolean;
   terminal: TerminalSummary;
   since: string | null;
@@ -120,13 +126,25 @@ export function ChatActivity({ terminal, since, open, waiting }: {
   const idle = state === "idle" || state === "completed";
   const progress = state === "working" ? activity?.progress : undefined;
   const runtime = activity?.runtime;
-  if (!terminal.live || (idle && !runtime)) return null;
+  const pending = usePendingChatInput();
+  const [changing, setChanging] = useState(false);
+  const guard = idle && activity && !pending && terminal.session_id && notification?.managed &&
+    terminal.terminal_id === notification.terminal_id && terminal.session_id === notification.session_id &&
+    terminal.identity_revision === notification.identity_revision && !notification.writing &&
+    !notification.waiting && notification.draft_revision == null && !notification.error &&
+    ["codex", "pi", "claude_code", "antigravity"].includes(terminal.agent)
+    ? { identity_revision: terminal.identity_revision, activity_revision: activity.revision, input_revision: notification.input_revision }
+    : undefined;
+  if (!terminal.live || (idle && !runtime && !guard && !changing)) return null;
   const label = state === "working" ? progress?.label || "正在处理" : state === "waiting" ? "等待确认"
     : !state || state === "unknown" ? "终端已连接，状态未知" : terminalActivityLabel(terminal);
   const current = since && Date.parse(since) >= Date.parse(terminal.created_at) ? since : null;
   const stop = state === "working" && activity?.can_interrupt && terminal.session_id;
   return <div className="chat-activity chat-native small muted" data-busy={!idle || undefined}>
-    {runtime && <RuntimeInfo value={runtime} agent={terminal.agent} />}
+    {runtime ? <RuntimeInfo value={runtime} agent={terminal.agent} change={guard ? () => setChanging(true) : undefined} />
+      : guard && <button type="button" className="btn ghost small chat-model-switch" onClick={() => setChanging(true)}
+        title="切换模型与推理设置"><Icon name="spark" />切换模型</button>}
+    {changing && <ChatModel terminal={terminal} guard={guard} close={() => setChanging(false)} />}
     {!idle && <>
       <span aria-hidden="true"><TerminalActivityIndicator terminal={terminal} /></span>
       <span role="status" className="chat-stage truncate" title={[label, progress?.detail].filter(Boolean).join(" · ")}>

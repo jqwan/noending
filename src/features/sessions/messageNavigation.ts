@@ -3,7 +3,7 @@ import { readViewPreference, writeViewPreference } from "../../hooks/useViewStat
 import type { LinkedSource } from "../workspaces/linked";
 
 export type MessagePosition = { id: string; ordinal?: number };
-export type MessageMatches = { query: string; hits: MessagePosition[]; more: boolean };
+export type MessageMatches = { query: string; hits: MessagePosition[]; more: boolean; pages?: number[] };
 export type MessageAnchor = MessagePosition & { requestId: number; grant?: string; search?: MessageMatches };
 export type MessageScope = { sessionId: string; remote?: { origin: string; grant: string } };
 

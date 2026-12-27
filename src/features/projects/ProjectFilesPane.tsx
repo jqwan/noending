@@ -193,7 +193,7 @@ const ROOT_PATH: string[] = [];
 
 export type ProjectFileOpenRequest =
   | { sequence: number; text: string; cwd?: string | null; rootId?: never }
-  | { rootId: string; sequence?: never; text?: never; cwd?: never };
+  | { rootId: string; changes?: boolean; sequence?: never; text?: never; cwd?: never };
 
 interface ProjectFilesPaneProps {
   visible?: boolean;
@@ -217,7 +217,7 @@ function sameLocation(a: FileLocation, b: FileLocation) {
 
 /** Use displayed workspace paths only to seed the tree; every request still uses
  * the registered root ID and the host validates the path. */
-function directoryForCwd(roots: WorkspacePath[], cwd: string | null | undefined): FileAddress | undefined {
+export function directoryForCwd(roots: WorkspacePath[], cwd: string | null | undefined): FileAddress | undefined {
   if (!cwd) return undefined;
   let preferred: FileAddress | undefined;
   for (const root of roots) {
@@ -253,7 +253,8 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
   const cwdRoot = useMemo(() => directoryForCwd(roots, cwd), [roots, cwd]);
   const choice = useFileRoot(projectId, scopeKey, visible && !reads, cwdRoot?.rootId ?? initialRoot?.id);
   const selectedDirectory = roots.find(item => item.id === choice.selected);
-  const requestedRoot = !reads && scopeKey.startsWith("project:") ? request?.rootId : undefined;
+  const requestedRoot = !reads && (scopeKey.startsWith("project:") ||
+    (scopeKey.startsWith("session:") && request?.rootId && request.changes && choice.resolved)) ? request?.rootId : undefined;
   const [opened, setOpened] = useState<ProjectFileOpenRequest>();
   const opening = !!requestedRoot && opened !== request;
   const waitingForRoot = !selectedDirectory && !!choice.selected &&
@@ -471,7 +472,7 @@ function ScopedProjectFilesPane({ visible = true, reads, project, scopeKey, cwd,
   useLayoutEffect(() => {
     if (!opening || !requestedRoot || !request) return;
     setOpened(request);
-    setChanges(false);
+    setChanges(!!(request.rootId && request.changes));
     setPathOpen(false);
     changeRoot(requestedRoot, true);
     nextFocus.current = "tree";

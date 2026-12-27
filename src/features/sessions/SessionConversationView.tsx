@@ -17,7 +17,9 @@ import PageHeader from "../../layout/PageHeader";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { useRefreshSignal } from "../../components/common";
 import SessionDetailPanel from "./SessionDetailPanel";
-import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
+import { SessionWorkPanel, useSessionTaskWork, sessionWorkRoute } from "./SessionTaskWorkPanel";
+import { SplitButton, useConversationPane } from "../../app/conversationPanes";
+import ChatWork from "./ChatWork";
 import { api } from "../../api";
 import "./sessions.css";
 import { showToast } from "../../components/Toast";
@@ -168,11 +170,13 @@ export default function SessionConversationView({
   );
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
   const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
-  const [location, setLocation] = useState<{ sequence: number; text: string; projectId: string; cwd: string | null }>();
+  const work = useSessionTaskWork(sessionId);
+  const pane = useConversationPane();
+  const [location, setLocation] = useState<{ projectId: string; cwd: string | null; request: import("../projects/ProjectFilesPane").ProjectFileOpenRequest }>();
   const projectId = fileContext?.project.project.id;
   const cwd = fileContext?.cwd ?? null;
   const showFile = useCallback((text: string) => {
-    if (projectId) setLocation({ text, projectId, cwd, sequence: nextSessionFileRequest() });
+    if (projectId) setLocation({ projectId, cwd, request: { text, cwd, sequence: nextSessionFileRequest() } });
   }, [projectId, cwd]);
   const detailRequest = useRef(0);
   const appliedDetailRequest = useRef(0);
@@ -241,8 +245,8 @@ export default function SessionConversationView({
     }
     return null;
   }, [messages]);
-  useChatSync(sessionId, activity, terminal?.agent, terminal?.activity?.revision);
-  useTerminalActivitySeen(pendingJump === null && activity === "completed" && atLatest && reachesTail && tail?.role === "assistant" ? terminal : undefined);
+  useChatSync(sessionId, pane.visible ? activity : undefined, terminal?.activity?.revision);
+  useTerminalActivitySeen(pane.active && pendingJump === null && activity === "completed" && atLatest && reachesTail && tail?.role === "assistant" ? terminal : undefined);
 
   const followRef = useRef(true);
   useConversationResize(scrollRef, followRef, loaded && !failed);
@@ -788,7 +792,7 @@ export default function SessionConversationView({
         <PageHeader
           title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
           navigation={<SessionSubpageTabs sessionId={sessionId} title={displayTitle} agent={currentAgent ?? undefined} entry="conversation" navigate={navigate} />}
-          actions={<SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} />}
+          actions={<><SplitButton /><SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} /></>}
         />
         <div className="empty">
           读不到这个会话的消息。
@@ -799,8 +803,8 @@ export default function SessionConversationView({
   }
 
   return (
-    <DetailPanelProvider kind="session" fileContext={fileContext}
-      fileRequest={location && location.projectId === projectId && location.cwd === cwd ? location : null}><div className="main fill detail-page">
+    <DetailPanelProvider kind="session" forceDrawer={pane.split} fileContext={fileContext}
+      fileRequest={location && location.projectId === projectId && location.cwd === cwd ? location.request : null}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
         navigation={<SessionSubpageTabs resumeRuntime={resumeRuntime}
@@ -815,6 +819,7 @@ export default function SessionConversationView({
         actions={(
           <>
             <MailboxWriteButton key={`mail:${sessionId}`} sessionId={sessionId} disabled={!cachedDetail || !!cachedDetail.session.archived_at} />
+            <SplitButton />
             <SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
               <SessionHeaderActions key={`actions:${sessionId}`}
@@ -834,7 +839,7 @@ export default function SessionConversationView({
       <DetailLayout mainClassName="detail-main-conversation" panel={detail?.session.id === sessionId
         ? <>
           <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
-          <SessionTaskWorkPanel key={`work:${sessionId}`} sessionId={sessionId} navigate={navigate} />
+          <SessionWorkPanel data={work} navigate={navigate} />
         </>
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
       <ChatDraftProvider enabled={chat}>
@@ -877,7 +882,7 @@ export default function SessionConversationView({
                   />
                 )}
                 <SessionMessage msg={messageData(m, session?.agent ?? null)} ordinal={m.ordinal} previousTs={visible[index - 1]?.ts} highlighted={m.id === messageAnchor?.id}
-                  chat={chat} animate={chat && session?.agent !== "pi" && animateAfter !== undefined && m.ordinal > animateAfter} onReveal={followReveal} />
+                  chat={chat} animate={chat && session?.agent !== "pi" && animateAfter !== undefined && m.ordinal > animateAfter} />
               </Fragment>
             ))
           )}
@@ -887,7 +892,7 @@ export default function SessionConversationView({
             </div>
           ))}
           {chat && terminal?.agent === "pi" && <ChatPreview sessionId={sessionId} terminal={terminal} tail={tail}
-            show={loaded && (!messages.length || reachesTail)} onGrowth={followReveal} />}
+            show={pane.visible && loaded && (!messages.length || reachesTail)} onGrowth={followReveal} />}
           {messages.length > 0 && !reachesTail && (
             <div className="conversation-more">
               <button type="button" className="btn small ghost" disabled={working} onClick={() => void loadNewer()}>
@@ -910,6 +915,10 @@ export default function SessionConversationView({
         {!atLatest && <JumpToLatest fresh={newMessages} onClick={jumpToLatest} />}
       </ConversationRecall>
       </MessageFileOpen.Provider>
+      {chat && <ChatWork rows={work.rows} open={(task, item) => navigate(sessionWorkRoute(task, item))}
+        terminal={terminal ?? undefined}
+        local={projectId && fileContext ? { ...fileContext, show: rootId =>
+          setLocation({ projectId, cwd, request: { rootId, changes: true } }) } : undefined} />}
       {chat && <ChatQueue key={sessionId} sessionId={sessionId} terminal={terminal ?? undefined} onSubmitted={submitted}>
         <HistoryComposer session={session} onSubmitted={submitted}
         activity={terminal ? { terminal, since: reachesTail && !pending.length ? questionTime : null,

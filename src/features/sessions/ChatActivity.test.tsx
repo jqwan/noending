@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
-import type { TerminalSummary } from "../../types";
+import type { TerminalSummary, TerminalNotifications } from "../../types";
 import { ChatActivity, useChatSync } from "./ChatActivity";
 import ChatPreview from "./ChatPreview";
 
@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, callback:
   if (name === "terminal-chat-preview") events.add(callback);
   return () => events.delete(callback);
 } }));
-vi.mock("../../api", () => ({ api: { terminalInterruptTurn: vi.fn(), refreshSession: vi.fn() } }));
+vi.mock("../../api", () => ({ api: { terminalInterruptTurn: vi.fn(), refreshSession: vi.fn(), terminalReconnect: vi.fn(), getToolRuntimeSettings: vi.fn(), refreshToolRuntimeOptions: vi.fn() } }));
 const binding = { session_id: "a", terminal_id: "pty", identity_revision: 5 };
 const terminal: TerminalSummary = {
   ...binding, agent: "pi", live: true, created_at: "2026-01-01", session_title: null, cwd: "/", exit_code: null,
@@ -83,22 +83,70 @@ it("does not invent context data, stop or confirmation actions when only livenes
 it("renews the listener for active conversations, backs off while hidden and does a final flush after stop", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.mocked(api.refreshSession).mockResolvedValueOnce({ queued: false, watching: false })
+    .mockResolvedValue({ queued: false, watching: true });
   function View({ working }: { working: boolean }) {
-    useChatSync("a", working ? "working" : "completed", "codex", working ? 1 : 2);
+    useChatSync("a", working ? "working" : "completed", working ? 1 : 2);
     return null;
   }
   const ui = render(<View working />);
   await vi.advanceTimersByTimeAsync(1);
   expect(api.refreshSession).toHaveBeenCalledWith("a", true);
-  await vi.advanceTimersByTimeAsync(8500);
+  await vi.advanceTimersByTimeAsync(2200);
   expect(api.refreshSession).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(8490);
+  expect(api.refreshSession).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(api.refreshSession).toHaveBeenCalledTimes(3);
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event("visibilitychange"));
   await vi.advanceTimersByTimeAsync(15000);
-  expect(api.refreshSession).toHaveBeenCalledTimes(2);
+  expect(api.refreshSession).toHaveBeenCalledTimes(3);
   hidden.mockReturnValue(false);
   ui.rerender(<View working={false} />);
   await vi.advanceTimersByTimeAsync(10000);
-  expect(api.refreshSession).toHaveBeenCalledTimes(3);
+  expect(api.refreshSession).toHaveBeenCalledTimes(4);
   hidden.mockRestore();
+});
+
+it("switches only an explicitly confirmed, unchanged idle binding with one-off settings", async () => {
+  const idle: TerminalSummary = { ...terminal, activity: { state: "idle", revision: 9, unread: false } };
+  const notification: TerminalNotifications = { ...binding, managed: true, input_revision: 11, revision: 13,
+    draft_revision: null, waiting: false, writing: false, error: null };
+  const discovery = { model_source: "dynamic" as const, effort_levels: [], warnings: [],
+    capabilities: { model: "discoverable" as const, provider: "discoverable" as const, effort: "unsupported" as const },
+    models: [{ id: "model-A", display_name: "会话模型 A", provider: "mock", supported_efforts: [] }] };
+  vi.mocked(api.getToolRuntimeSettings).mockResolvedValue({ ...discovery, agent: "pi", detected: true,
+    overrides: { model: null, provider: null, effort: null }, version: "1", executable: "/mock" });
+  vi.mocked(api.refreshToolRuntimeOptions).mockResolvedValue(discovery);
+  vi.mocked(api.terminalReconnect).mockRejectedValueOnce(new Error("终端已有待发消息"));
+  const fixture = (changed = false) => <ChatActivity terminal={idle} since={null} open={() => {}}
+    notification={changed ? { ...notification, draft_revision: 12 } : notification} />;
+  const ui = render(fixture());
+  const choose = async () => {
+    fireEvent.click(screen.getByText("切换模型"));
+    const entry = screen.getByRole("button", { name: "模型与推理设置" });
+    await waitFor(() => expect(entry).toHaveProperty("disabled", false));
+    fireEvent.click(entry);
+    fireEvent.click(await screen.findByText("模型"));
+    fireEvent.click(await screen.findByText("会话模型 A"));
+    fireEvent.mouseDown(screen.getByRole("heading", { name: "切换模型与推理设置" }));
+    return screen.getByText("重启并应用");
+  };
+  await choose();
+  fireEvent.click(screen.getByText("取消"));
+  expect(api.terminalReconnect).not.toHaveBeenCalled();
+  const restart = await choose();
+  ui.rerender(fixture(true));
+  expect(restart).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByText("取消"));
+  expect(api.terminalReconnect).not.toHaveBeenCalled();
+  ui.rerender(fixture());
+  const apply = await choose();
+  fireEvent.click(apply);
+  fireEvent.click(apply);
+  await screen.findByText(/终端已有待发消息/);
+  expect(api.terminalReconnect).toHaveBeenCalledOnce();
+  expect(api.terminalReconnect).toHaveBeenCalledWith("pty", "a", { model: "model-A", provider: "mock", effort: null },
+    { identity_revision: 5, activity_revision: 9, input_revision: 11 });
 });

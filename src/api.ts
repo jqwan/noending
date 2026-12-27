@@ -206,7 +206,7 @@ export const api = {
   reingestSource: (sourceId: string) => invoke<{ queued: boolean }>("reingest_source", { sourceId }),
   /** 单会话定向增量同步：重新读取该会话的成员文件并同步。 */
   refreshSession: (sessionId: string, chat = false) =>
-    invoke<{ queued: boolean }>("refresh_session", { sessionId, chat }),
+    invoke<{ queued: boolean; watching?: boolean }>("refresh_session", { sessionId, chat }),
   /** 前台回落：只在距上次成功超过 freshness 阈值时才排队。 */
   appForeground: () => invoke<{ queued: boolean }>("app_foreground"),
   /** 最近一次后台摄入任务的结果（高级维护页展示）。 */
@@ -240,8 +240,9 @@ export const api = {
   terminalList: () =>
     invoke<import("./types").TerminalSummary[]>("terminal_list"),
   /** 重启此终端当前绑定会话的 AgentTool，返回新终端；失败保留旧终端以便重试。 */
-  terminalReconnect: (terminalId: string, sessionId: string, runtime?: AgentRuntimeOverrides) =>
-    invoke<import("./types").LaunchResult>("terminal_reconnect", { terminalId, sessionId, runtime }),
+  terminalReconnect: (terminalId: string, sessionId: string, runtime?: AgentRuntimeOverrides,
+    idle?: { identity_revision: number; activity_revision: number; input_revision: number }) =>
+    invoke<import("./types").LaunchResult>("terminal_reconnect", { terminalId, sessionId, runtime, ...(idle && { idle }) }),
   /** 侧边栏「运行中」的显式关闭：杀进程并移除记录。 */
   terminalClose: (terminalId: string) =>
     invoke<import("./types").TerminalSummary>("terminal_close", { terminalId }),
@@ -302,8 +303,8 @@ export const api = {
     invoke<void>("remove_ingest_source", { sourceId }),
 
   lookupNavigation: (query: string) => invoke<import("./types").NavigationResults>("lookup_navigation", { query }),
-  searchHistoryMessages: (query: string, sessionId?: string) =>
-    invoke<import("./types").MessageSearchResults>("search_history_messages", { query, sessionId }),
+  searchHistoryMessages: (query: string, sessionId?: string, beforeOrdinal?: number) =>
+    invoke<import("./types").MessageSearchResults>("search_history_messages", { query, sessionId, ...(beforeOrdinal && { beforeOrdinal }) }),
   searchSessionMailbox: (sessionId: string, query: string) =>
     invoke<import("./types").MessageSearchResults>("search_session_mailbox", { sessionId, query }),
   matchObjects: (kind: import("./types").NavigationItem["kind"], query: string, candidateIds: readonly string[]) => invoke<string[]>("match_objects", { kind, query, candidateIds }),

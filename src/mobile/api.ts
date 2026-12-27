@@ -62,7 +62,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     workspaceKey: device ? (workspaceKey ?? "local") + "." + device : workspaceKey,
     forDevice: id => createMobileApi(send, workspaceKey, id),
     directoryVersion: () => request("/directory-version"),
-    searchHistory: (q, session_id) => request("/history-search" + query({ q, session_id })),
+    searchHistory: (q, session_id, before_ordinal) => request("/history-search" + query({ q, session_id, before_ordinal })),
     hosts: () => request("/hosts"),
     status: signal => send("/status", undefined, device, signal),
     discover: () => request("/discover"),

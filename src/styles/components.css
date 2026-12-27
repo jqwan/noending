@@ -1117,3 +1117,8 @@ button.btn.ghost.terminal-delivery-toggle.on { background: var(--accent-wash); c
 :is(.project-files-line, .message-code) [data-syntax="string"] { color: color-mix(in srgb, var(--success) 85%, var(--text-primary)); }
 :is(.project-files-line, .message-code) [data-syntax="number"] { color: color-mix(in srgb, var(--warning) 85%, var(--text-primary)); }
 :is(.project-files-line, .message-code) [data-syntax="comment"] { color: color-mix(in srgb, var(--text-secondary) 60%, var(--text-muted)); }
+.palette-pages { display: inline-flex; flex: none; align-items: center; gap: var(--space-icon); font-variant-numeric: tabular-nums; }
+@media (max-width: 440px) {
+  .palette-footer:has(.palette-pages) .palette-shortcuts { display: none; }
+  .palette-footer:has(.palette-pages) { justify-content: center; }
+}

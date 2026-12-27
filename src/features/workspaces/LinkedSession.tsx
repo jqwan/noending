@@ -25,6 +25,8 @@ import { SessionPageButtons } from "../sessions/SessionSubpageTabs";
 import { agentDisplayLabel, sessionDisplayTitle } from "../sessions/sessionDisplay";
 import type { Destination } from "./clients";
 import { DeviceMark, type LinkedSource } from "./linked";
+import { SplitButton, useConversationPane } from "../../app/conversationPanes";
+import ChatWork from "../sessions/ChatWork";
 import { ChatDraftProvider } from "../sessions/ChatDraft";
 import LinkedConversation from "./LinkedConversation";
 import { LinkedComposer, LinkedMailbox } from "./LinkedMailbox";
@@ -55,18 +57,6 @@ function Properties({ session, source, open, api, online, onError }: {
   </>;
 }
 
-function LinkedSessionTasks({ id, api, online, epoch, onError, open }: {
-  id: string; api: MobileApi; online: boolean; epoch: number;
-  onError: (e: unknown) => void; open: (next: Destination) => void;
-}) {
-  const [revision, setRevision] = useState(0);
-  const { data, error } = useRead(() => api.sessionTaskWork(id), epoch + revision, onError);
-  if (!online || !data?.length && !error) return null;
-  if (error) return <Notice>{error} <button type="button" className="btn small" onClick={() => setRevision(n => n + 1)}>重试</button></Notice>;
-  return data ? <SessionTaskWorkList rows={data}
-    open={task => open({ kind: "task", id: task.task_id, title: task.title })} /> : null;
-}
-
 function OperationStatus({ intents, online }: { intents: ReturnType<typeof useIntent>; online: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const { phase, record, notice } = intents;
@@ -90,9 +80,12 @@ function OperationStatus({ intents, online }: { intents: ReturnType<typeof useIn
 function SessionContent({ source, id, target, navigate, access }: Props & { access: Connection }) {
   const { bound: api, epoch, online, reconnect, onError, connection, status } = access;
   const { origin, memory } = source;
+  const pane = useConversationPane();
   const [revision, setRevision] = useState(0);
+  const [taskRetry, setTaskRetry] = useState(0);
+  const work = useRead(() => api.sessionTaskWork(id), epoch + revision + taskRetry, onError);
   const update = () => { setRevision(n => n + 1); source.refresh?.(); };
-  const intents = useIntent(api, epoch, online, onError, update);
+  const intents = useIntent(api, epoch, online, onError, update, id);
   const { data, error } = useRead(async () => {
     const current = await api.session(id);
     if (current.id !== id) throw new Error("远程会话身份不匹配");
@@ -163,7 +156,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const activity = sending ? session?.live ? "正在发送…" : "正在接续并发送…"
     : !session?.live ? "发送时自动接续原会话"
     : waiting ? "需要在会话所在电脑确认" : terminalActivityLabel(session);
-  return <DetailPanelProvider kind="session" temporaryDrawer>
+  return <DetailPanelProvider kind="session" temporaryDrawer forceDrawer={pane.split}>
     <div className="main fill detail-page">
       <PageHeader title={title} icon={agent ? <AgentToolIcon agent={agent} size={18} /> : <Icon name="chat" />}
         navigation={<div className="session-navigation">
@@ -171,6 +164,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         </div>}
         actions={<>
           <DeviceMark {...source} />
+          {!detail && <SplitButton />}
           <SessionSearchButton shortcut={!detail} sessionId={id} origin={origin} navigate={navigate} />
           <PageActionMenu>
             <PopupMenuItem role="menuitem" onClick={() => select("mailbox")}><Icon name="inbox" />信箱</PopupMenuItem>
@@ -181,8 +175,10 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         mainClassName={detail ? "" : "detail-main-conversation"}
         panel={session ? <>
           <Properties session={session} source={source} open={open} api={api} online={online && !!data && !error && memory.grant === status?.device_id} onError={onError} />
-          <LinkedSessionTasks id={id} api={api}
-            online={online} epoch={epoch + revision} onError={onError} open={open} />
+          {online && (work.error ? <Notice>{work.error}
+            <button type="button" className="btn small" onClick={() => setTaskRetry(n => n + 1)}>重试</button></Notice>
+            : work.data && <SessionTaskWorkList rows={work.data}
+              open={task => open({ kind: "task", id: task.task_id, title: task.title })} />)}
         </> : null}>
         {connection === "offline" && <Notice tone="warning" role="status"><span>暂时无法连接电脑</span>
           <button className="btn small ghost" onClick={reconnect}>重新连接</button></Notice>}
@@ -194,6 +190,8 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
             settled={online && (!session?.live || ["completed", "idle"].includes(session.activity?.state ?? ""))}
             onHistory={(messages, rewritten) => setEchoes(current => rewritten ? [] :
               current.length ? reconcileEchoes(current, messages) : current)} />}
+        {!detail && chat && !disabled && !work.error && <ChatWork rows={work.data}
+          open={task => open({ kind: "task", id: task.task_id, title: task.title })} />}
         {!detail && chat && session && <LinkedComposer source={source} id={id} intents={intents} disabled={disabled || !!waiting}
           activity={online && !error && <div className="chat-activity small muted">
             {session.live && <span aria-hidden="true"><TerminalActivityIndicator terminal={session} /></span>}
@@ -217,7 +215,7 @@ export default function LinkedSession(props: Props) {
     ? source.api.forDevice?.(memory.grant) : undefined;
   if (cached) return <DetailPanelProvider kind="session" enabled={false}>
     <div className="main fill detail-page">
-      <PageHeader title={sessionDisplayTitle(props.target.title)} icon={<Icon name="chat" />} actions={<DeviceMark {...source} />} />
+      <PageHeader title={sessionDisplayTitle(props.target.title)} icon={<Icon name="chat" />} actions={<><DeviceMark {...source} /><SplitButton /></>} />
       <DetailLayout panel={null} mainClassName="detail-main-conversation">
         <Notice tone="warning"><span>暂时无法连接电脑</span><button className="btn small" onClick={reconnect}>重新连接</button></Notice>
         <LinkedConversation key={id} id={id} origin={source.origin} navigate={props.navigate} memory={memory} api={cached} epoch={0} online={false} onError={access.onError} />
@@ -225,7 +223,7 @@ export default function LinkedSession(props: Props) {
     </div>
   </DetailPanelProvider>;
   return <div className="main fill detail-page">
-    <PageHeader title="会话" icon={<Icon name="chat" />} actions={<DeviceMark {...source} />} />
+    <PageHeader title="会话" icon={<Icon name="chat" />} actions={<><DeviceMark {...source} /><SplitButton /></>} />
     {status && !status.authorized ? <AccessView inline api={source.api} status={status} reconnect={reconnect} online={online} />
       : connection === "offline" ? <Notice tone="warning"><span>暂时无法连接电脑</span>
         <button className="btn small" onClick={reconnect}>重新连接</button></Notice> : <DetailLoading>正在连接工作区…</DetailLoading>}

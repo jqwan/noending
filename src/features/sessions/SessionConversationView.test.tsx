@@ -208,7 +208,7 @@ it("resumes and sends once, then reconciles the echo and reuses the verified ter
   expect(screen.getByRole("textbox", { name: "发送消息" })).toBe(input);
 });
 
-it("streams only fresh replies and keeps the current turn expanded until completion", async () => {
+it("presents new transcript rows in full and keeps the current turn expanded until completion", async () => {
   const term = { terminal_id: "chat", session_id: "me", identity_revision: 1, live: true, agent: "codex" as const,
     cwd: null, created_at: "2026-10-25", exit_code: null, session_title: "当前会话",
     activity: { state: "working" as const, revision: 1, unread: false } };
@@ -227,16 +227,16 @@ it("streams only fresh replies and keeps the current turn expanded until complet
   const next = message(3, "assistant", text, { turn: { boundary_ordinal: 1, boundary_ts: null, count: 1 } });
   vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [user, next], tail_ordinal: 3, total: 3 }));
   act(() => notifyDataChanged([]));
-  const skip = await screen.findByRole("button", { name: "立即显示完整消息" });
+  const incoming = await screen.findByText(text, { selector: ".body" });
   expect(screen.getByText("进度一")).toBeTruthy();
   expect(screen.queryByText("1 条中间回复")).toBeNull();
-  fireEvent.click(skip);
-  expect(skip.textContent).toBe(text);
+  expect(incoming.getAttribute("aria-live")).toBe("polite");
+  expect(incoming.closest("article")?.querySelector('[aria-label="复制消息"]')).toBeTruthy();
   vi.mocked(api.terminalList).mockResolvedValue([{ ...term, activity: { state: "completed", revision: 2, unread: false } }]);
   act(() => { window.dispatchEvent(new CustomEvent(EVT_TERMINAL_ACTIVITY)); });
   await screen.findByText("1 条中间回复");
   expect(screen.queryByText("进度一")).toBeNull();
-  expect(container.querySelector('[data-seq="3"] .body')).toBe(skip);
+  expect(container.querySelector('[data-seq="3"] .body')).toBe(incoming);
 });
 
 it.each(["codex", "claude_code", "pi", "antigravity"] as const)(

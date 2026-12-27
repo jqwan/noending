@@ -17,13 +17,13 @@ vi.mock("../../api", () => ({ api: {
   getWorkspaceSettings: vi.fn(), chatCacheImage: vi.fn(), historySendMessage: vi.fn(),
 } }));
 
-function Quote() {
+function Quote({ text = "第一行\r\n第二行" }: { text?: string }) {
   const draft = useChatDraft();
-  return <button onClick={() => insertMessage(draft!, "第一行\r\n第二行", true)}>添加引用</button>;
+  return <button onClick={() => insertMessage(draft!, text, true)}>添加引用</button>;
 }
-function composer(id = "a", agent: AgentTool = "codex") {
+function composer(id = "a", agent: AgentTool = "codex", quote?: string) {
   return <ChatDraftProvider enabled>
-    <Quote />
+    <Quote text={quote} />
     <TerminalMessageComposer sessionId={id} terminalId="" live={false} history
       notification={null} refresh={async () => {}}
       commands={{ agent, id, project_id: "project", workspace_path_id: "workspace" }}
@@ -102,6 +102,19 @@ it("按工作区和会话恢复引用、正文与目录，按完整正文限长�
   await ready();
   expect(editor().value).toBe("");
   expect(screen.queryByRole("group", { name: "随消息发送的内容" })).toBeNull();
+});
+
+it("引用标签显示可读文字，展开和发送仍保留完整链接与格式", async () => {
+  const original = "核对 [文件.ts:18](src/path(1)/文件.ts:18) 的 **修复** 和 `restore()`";
+  render(composer("a", "codex", original));
+  fireEvent.click(button("添加引用"));
+  expect(button("查看引用 1").textContent).toBe("核对 文件.ts:18 的 修复 和 restore()");
+  fireEvent.click(button("查看引用 1"));
+  expect(screen.getByRole("dialog", { name: "引用内容" }).textContent).toContain(original);
+  fireEvent.click(button("关闭弹窗"));
+  change("继续");
+  fireEvent.click(button("发送"));
+  await waitFor(() => expect(api.historySendMessage).toHaveBeenCalledWith("a", "> " + original + "\n\n继续"));
 });
 
 it("粘贴图片保留选中的草稿文字，只用当次图片预览，关闭和移除时释放临时链接", async () => {

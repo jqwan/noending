@@ -1,6 +1,5 @@
 import "./sessions.css";
 import "./messageReveal.css";
-import { useMessageReveal } from "./messageReveal";
 import Icon from "../../components/Icon";
 import DialogActions from "../../components/DialogActions";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -54,7 +53,7 @@ export function messageData(m: SessionMessage, agent: AgentTool | null): Session
 const TRUNCATE_AT = 240;
 
 /** 两种气泡：用户右、运行工具 左。 */
-export default function SessionMessage({ msg, ordinal, highlighted, previousTs, animate = false, onReveal, chat = false }: {
+export default function SessionMessage({ msg, ordinal, highlighted, previousTs, animate = false, chat = false }: {
   msg: SessionMessageData;
   /** 历史消息显示当前对话位置；sequence 仍用于滚动锚点。 */
   ordinal?: number;
@@ -62,8 +61,6 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   previousTs?: string | null;
   /** 由父层仅为本次新增的助手回复开启；历史不播放。 */
   animate?: boolean;
-  /** 正文逐步展示并提交布局后，父层可按跟随状态滚动到底。 */
-  onReveal?: () => void;
   /** 聊天展示完整正文，历史仍沿用原有摘要与全文弹窗。 */
   chat?: boolean;
 }) {
@@ -78,7 +75,6 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   const text = msg.content.trim();
   const readable = text !== "";
   const animated = animate && msg.role === "assistant";
-  const { visible, revealing, finish } = useMessageReveal(text, `${msg.role}:${msg.sequence}`, animated, onReveal);
   const full = chat || animated || !!highlighted;
 
   const user = msg.role === "user";
@@ -123,7 +119,7 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   const stamp = `#${ordinal ?? msg.sequence}${timestamp ? "  " + timestamp : ""}`;
   const [date, time] = timestamp.split(" ");
   const day = date && time && date !== formatDateTime(previousTs).split(" ")[0] ? date : null;
-  const shortened = !full && !md && visible.length > TRUNCATE_AT;
+  const shortened = !full && !md && text.length > TRUNCATE_AT;
   const clock = <span className="when" title={stamp}>
     <span className="sr-only">{stamp}</span>
     {time && <time aria-hidden="true" dateTime={msg.ts ?? undefined}>{time}</time>}
@@ -142,46 +138,30 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
         <div
           ref={bodyRef}
           className={`body${md ? " md-body message-prose" : ""}${clamped ? " is-clamped" : ""}`}
-          role={revealing ? "button" : undefined}
-          tabIndex={revealing ? 0 : undefined}
-          aria-label={revealing ? "立即显示完整消息" : undefined}
-          aria-busy={revealing || undefined}
-          title={revealing ? "立即显示完整消息" : undefined}
-          onClick={revealing ? () => { if (!window.getSelection()?.toString()) finish(); } : undefined}
-          onKeyDown={revealing ? (e) => {
-            if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              finish();
-            }
-          } : undefined}
+          aria-live={animated ? "polite" : undefined}
         >
           {!readable
             ? <span className="muted">（该消息没有可读文本）</span>
             : md
-              ? <MessageMarkdown text={visible} compact={!full || revealing} pattern={pattern} />
-              : markedText(shortened ? visible.slice(0, TRUNCATE_AT) + "…" : visible, pattern)}
-          {revealing && <span className="message-reveal-cursor" aria-hidden="true" />}
+              ? <MessageMarkdown text={text} compact={!full} pattern={pattern} />
+              : markedText(shortened ? text.slice(0, TRUNCATE_AT) + "…" : text, pattern)}
         </div>
         {readable && <div className="message-actions">
-          {!revealing && <>
-            {shortened || clamped
-              ? <button type="button" className="btn ghost small message-more" onClick={() => setOpen(true)}>查看全文</button>
-              : null}
-            <MessageCopy text={text} label="复制消息" />
-            {editor && <button type="button" className="btn ghost icon-button small" title={user ? "重新编辑" : "引用到输入框"}
-              aria-label={user ? "重新编辑" : "引用到输入框"} onClick={() => insertMessage(editor, text, !user)}>
-              <Icon name={user ? "edit" : "quote"} />
-            </button>}
-            {tools && msg.id && ordinal != null
-              ? <RecallActions user={user} time={timestamp} onFull={shortened || clamped ? undefined : () => setOpen(true)}
-                entry={{ id: msg.id, ordinal, who: msg.who, text }} />
-              : !shortened && !clamped && <button type="button" className="btn ghost icon-button small"
-                title="查看完整消息" aria-label="查看完整消息" onClick={() => setOpen(true)}><Icon name="maximize" /></button>}
-          </>}
+          {shortened || clamped
+            ? <button type="button" className="btn ghost small message-more" onClick={() => setOpen(true)}>查看全文</button>
+            : null}
+          <MessageCopy text={text} label="复制消息" />
+          {editor && <button type="button" className="btn ghost icon-button small" title={user ? "重新编辑" : "引用到输入框"}
+            aria-label={user ? "重新编辑" : "引用到输入框"} onClick={() => insertMessage(editor, text, !user)}>
+            <Icon name={user ? "edit" : "quote"} />
+          </button>}
+          {tools && msg.id && ordinal != null
+            ? <RecallActions user={user} time={timestamp} onFull={shortened || clamped ? undefined : () => setOpen(true)}
+              entry={{ id: msg.id, ordinal, who: msg.who, text }} />
+            : !shortened && !clamped && <button type="button" className="btn ghost icon-button small"
+              title="查看完整消息" aria-label="查看完整消息" onClick={() => setOpen(true)}><Icon name="maximize" /></button>}
           {user && clock}
         </div>}
-        {animated && <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{revealing ? "" : text}</span>}
       </article>
       {open && (
         <MessageModal who={msg.who} stamp={stamp} text={text} previewable={md} pattern={pattern} onClose={() => setOpen(false)} />

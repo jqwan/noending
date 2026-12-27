@@ -191,7 +191,7 @@ export default function LinkedConversation({
     return rows;
   }, [page, chat, anchor, newer, settled]);
   const renderMessage = (m: ConversationMessage, previousTs?: string | null, animate = false) => <SessionMessage key={m.id}
-    ordinal={m.ordinal} previousTs={previousTs} highlighted={anchor?.id === m.id} chat={chat} animate={animate} onReveal={followReveal}
+    ordinal={m.ordinal} previousTs={previousTs} highlighted={anchor?.id === m.id} chat={chat} animate={animate}
     msg={{ id: m.id, agent, sequence: m.ordinal, ts: m.ts, content: m.content, turnFinal: true,
       role: m.role === "user" ? "user" : "assistant",
       who: m.role === "user" ? "用户" : agent ? agentDisplayLabel(agent) : "智能体",
@@ -202,7 +202,7 @@ export default function LinkedConversation({
     {online && error && <Notice>{error} <button className="btn small" onClick={() => void read("refresh")}>重试</button></Notice>}
     {missing && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
     <ConversationRecall sessionId={id} generation={page?.generation} anchor={anchor} navigate={navigate}
-      remote={{ origin, grant: memory.grant ?? undefined, online }}>
+      remote={{ origin, grant: memory.grant ?? undefined, online, search: api.searchHistory, onError }}>
       <div ref={scroll} className="conversation-scroll" tabIndex={0} aria-label={chat ? "会话聊天" : "会话历史"} onScroll={() => {
         record();
         window.clearTimeout(timer.current);

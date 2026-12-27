@@ -334,6 +334,7 @@ export interface NavigationResults {
 }
 
 export interface MessageSearchHit {
+  ordinal?: number;
   id: string;
   session_id: string;
   title: string | null;
@@ -590,7 +591,14 @@ export interface TerminalRuntime {
   compacted?: boolean;
 }
 
+export interface TerminalCheck {
+  name: string;
+  success: boolean;
+  code?: number;
+}
+
 interface TerminalActivity {
+  checks?: TerminalCheck[];
   can_interrupt?: boolean;
   progress?: { kind: string; label: string; detail?: string };
   runtime?: TerminalRuntime;

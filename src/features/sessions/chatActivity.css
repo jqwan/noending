@@ -38,3 +38,6 @@
 .event.chat-preview .body { overflow-wrap: anywhere; }
 .event.chat-preview .body > :last-child { margin-bottom: 0; }
 .event.chat-preview .message-reveal-cursor { margin-right: 2px; }
+.chat-metric-popup .chat-change.btn { width: 100%; justify-content: space-between; gap: var(--space-lg); }
+.chat-model-choice { margin-block: var(--space-lg); }
+.chat-native .chat-model-switch { gap: var(--space-icon); }

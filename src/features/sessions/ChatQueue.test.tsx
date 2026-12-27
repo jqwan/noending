@@ -96,3 +96,15 @@ it("sends directly when idle unless an earlier message is still pending, and ign
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
   expect(api.terminalSendMessage).toHaveBeenCalledOnce();
 });
+
+it("previews the instruction after a quote and passes the observed activity revision for an explicit resume", async () => {
+  const row = { ...entry, phase: "held", body: "> 首段长引用\n> 第二段\n\n只复核结果" };
+  vi.mocked(invoke).mockResolvedValueOnce([row]);
+  open({ ...terminal, activity: { state: "interrupted", revision: 19, unread: false } });
+  const preview = await screen.findByText("只复核结果");
+  expect(preview.closest("button")?.getAttribute("title")).toBe(row.body);
+  click("继续排队");
+  await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("chat_queue", { sessionId: "a",
+    request: { action: "change", id: "q", revision: 5, edit: { resume: 19 } } }));
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});

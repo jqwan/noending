@@ -81,7 +81,7 @@ interface Result {
   error?: string;
 }
 
-export function useFileGit(projectId: string, root: string, visible: boolean) {
+export function useFileGit(projectId: string, root: string, visible: boolean, refreshKey?: number) {
   const [result, setResult] = useState<Result>();
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -103,7 +103,7 @@ export function useFileGit(projectId: string, root: string, visible: boolean) {
     }).finally(() => { if (current) setLoading(false); });
     window.addEventListener("focus", refresh);
     return () => { current = false; window.removeEventListener("focus", refresh); };
-  }, [projectId, root, visible, version]);
+  }, [projectId, root, visible, version, refreshKey]);
   const data = result?.root === root ? result : null;
   const status = data?.status;
   const marks = useMemo(() => markers(status?.changes ?? []), [status]);

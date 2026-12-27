@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
+import { useConversationPane } from "../../app/conversationPanes";
 import type { Route } from "../../app/routes";
 import CommandPalette from "../../components/CommandPalette";
 import Icon from "../../components/Icon";
@@ -14,11 +15,12 @@ import { remoteOrigin } from "./mailboxOrigin";
 type Props = { sessionId: string; navigate: (route: Route) => void };
 
 export default function SessionSearchButton({ sessionId, navigate, origin, shortcut }: Props & { origin?: string; shortcut?: boolean }) {
+  const { active } = useConversationPane();
   const button = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mailId, setMailId] = useState<string | null>(null);
   useEffect(() => {
-    if (!shortcut || searchOpen || mailId) return;
+    if (!active || !shortcut || searchOpen || mailId) return;
     const find = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey ||
         !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
@@ -29,7 +31,7 @@ export default function SessionSearchButton({ sessionId, navigate, origin, short
     };
     window.addEventListener("keydown", find);
     return () => window.removeEventListener("keydown", find);
-  }, [shortcut, searchOpen, mailId]);
+  }, [active, shortcut, searchOpen, mailId]);
   // Stay inside the session surface when AppShell hides it to preserve the terminal.
   const portal = button.current?.closest(".session-content") ?? document.body;
   return <>

@@ -78,125 +78,35 @@ it("looksLikeMarkdown 认代码块 / 标题 / 列表，不认普通句子", () =
   expect(looksLikeMarkdown("就是一段普通的话，没有别的。")).toBe(false);
 });
 
-it.each([true, false])("新助手回复逐步显示、通知布局且中间/最终同速（final=%s）", turnFinal => {
+it.each([true, false])("同步到达的中间和最终回复首帧就能完整阅读和复制（final=%s）", turnFinal => {
   vi.useFakeTimers();
-  const onReveal = vi.fn();
-  const text = "快速显示这是一条新的助手回复，结束标记。";
-  const { container } = render(<SessionMessage msg={{ ...msg(text), turnFinal }} animate chat onReveal={onReveal} />);
-  const body = screen.getByRole("button", { name: "立即显示完整消息" });
-  expect(body.textContent).toBe("");
-  act(() => vi.advanceTimersByTime(16));
-  expect(body.textContent).toBe("快速显示");
-  expect(onReveal).toHaveBeenCalled();
-  const first = onReveal.mock.calls.length;
-  act(() => vi.advanceTimersByTime(16));
-  expect(body.textContent).toBe("快速显示这是一条");
-  expect(onReveal.mock.calls.length).toBeGreaterThan(first);
-  act(() => vi.advanceTimersByTime(2400));
-  expect(body.textContent).toBe(text);
-  expect(body.getAttribute("aria-busy")).toBeNull();
-  expect(container.querySelector(".message-reveal-cursor")).toBeNull();
-  expect(screen.getByRole("status").textContent).toBe(text);
-});
-
-it.each(["click", "Enter", " "])("%s 可立即完成动画且不会打开弹窗或被后续计时倒退", action => {
-  vi.useFakeTimers();
-  render(<SessionMessage msg={msg(LONG)} animate chat />);
-  const body = screen.getByRole("button", { name: "立即显示完整消息" });
-  act(() => vi.advanceTimersByTime(16));
-  if (action === "click") fireEvent.click(body);
-  else fireEvent.keyDown(body, { key: action });
-  expect(body.textContent).toBe(LONG);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  act(() => vi.advanceTimersByTime(64));
-  expect(body.textContent).toBe(LONG);
-  fireEvent.click(body);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "查看完整消息" }));
-  expect(within(screen.getByRole("dialog")).getByText(LONG)).toBeTruthy();
-});
-
-it("历史与用户消息不播放，聊天长正文不再截断", () => {
-  vi.useFakeTimers();
-  const onReveal = vi.fn();
-  const { rerender } = render(<SessionMessage msg={msg(LONG)} chat onReveal={onReveal} />);
-  expect(screen.getByText(LONG, { selector: ".body" })).toBeTruthy();
-  expect(screen.queryByRole("status")).toBeNull();
-  rerender(<SessionMessage msg={msg(LONG, "user")} animate chat onReveal={onReveal} />);
-  expect(screen.getByText(LONG, { selector: ".body" })).toBeTruthy();
-  expect(screen.getByText(LONG, { selector: ".body" }).getAttribute("aria-busy")).toBeNull();
-  expect(onReveal).not.toHaveBeenCalled();
-});
-
-it("追加正文从已显示位置继续，替换消息取消旧动画，卸载清理计时", () => {
-  vi.useFakeTimers();
-  const onReveal = vi.fn();
-  const { rerender, unmount } = render(<SessionMessage msg={msg("abcdefgh")} animate onReveal={onReveal} />);
-  act(() => vi.advanceTimersByTime(16));
-  expect(screen.getByRole("button").textContent).toBe("abcd");
-  rerender(<SessionMessage msg={msg("abcdefghijklmnop")} animate onReveal={onReveal} />);
-  expect(screen.getByRole("button").textContent).toBe("abcd");
-  act(() => vi.advanceTimersByTime(16));
-  expect(screen.getByRole("button").textContent).toBe("abcdefgh");
-  rerender(<SessionMessage msg={{ ...msg("替换后的消息正文"), sequence: 8 }} animate onReveal={onReveal} />);
-  expect(screen.getByRole("button").textContent).toBe("");
-  act(() => vi.advanceTimersByTime(16));
-  expect(screen.getByRole("button").textContent).toBe("替换后的");
-  unmount();
-  const calls = onReveal.mock.calls.length;
-  act(() => vi.advanceTimersByTime(2400));
-  expect(onReveal.mock.calls).toHaveLength(calls);
+  const text = "长文。".repeat(2000) + "结束标记";
+  const { rerender } = render(<SessionMessage msg={{ ...msg(text), turnFinal }} chat animate />);
+  const body = screen.getByText(text, { selector: ".body" });
+  expect(body.getAttribute("aria-live")).toBe("polite");
+  expect(screen.getByRole("button", { name: "复制消息" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "立即显示完整消息" })).toBeNull();
+  rerender(<SessionMessage msg={msg("新回复")} animate chat />);
+  act(() => vi.advanceTimersByTime(2500));
+  expect(body.textContent).toBe("新回复");
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("代码和表格按完整块出现，emoji不被拆断", () => {
-  vi.useFakeTimers();
+it("历史与用户消息不作为新到达的回复播报", () => {
+  const { rerender } = render(<SessionMessage msg={msg(LONG)} chat />);
+  expect(screen.getByText(LONG, { selector: ".body" }).getAttribute("aria-live")).toBeNull();
+  rerender(<SessionMessage msg={msg(LONG, "user")} animate chat />);
+  expect(screen.getByText(LONG, { selector: ".body" }).getAttribute("aria-live")).toBeNull();
+});
+
+it("代码、表格和 emoji 一次呈现，回复到达后即可操作代码块", () => {
   const content = "开头👩‍💻\n\n```ts\nconst answer = 42;\nconsole.log(answer);\n```\n\n| 名称 | 数值 |\n| --- | --- |\n| 完整表格 | 42 |\n\n结束";
   const { container } = render(<SessionMessage msg={msg(content)} animate chat />);
-  const body = screen.getByRole("button");
-  act(() => vi.advanceTimersByTime(16));
-  expect(body.textContent).toBe("开头👩‍💻");
-  expect(container.querySelector("pre")).toBeNull();
-  expect(within(body).queryByRole("table")).toBeNull();
-  act(() => vi.advanceTimersByTime(16));
   expect(container.querySelector("pre")?.textContent).toBe("const answer = 42;\nconsole.log(answer);\n");
-  expect(within(body).getByRole("table").textContent).toContain("完整表格42");
-  act(() => vi.advanceTimersByTime(16));
-  expect(body.textContent).toContain("结束");
-});
-
-it("长文加速在有限时间内完整显示而不是在240字截断", () => {
-  vi.useFakeTimers();
-  const content = "长文。".repeat(2000) + "结束标记";
-  render(<SessionMessage msg={msg(content)} animate chat />);
-  const body = screen.getByRole("button");
-  act(() => vi.advanceTimersByTime(16));
-  expect(body.textContent?.length).toBeGreaterThan(4);
-  expect(body.textContent?.length).toBeLessThan(content.length);
-  act(() => vi.advanceTimersByTime(2400));
-  expect(body.textContent).toBe(content);
-  expect(screen.queryByRole("button", { name: "立即显示完整消息" })).toBeNull();
-});
-
-it("减少动态效果立即显示全文，偏好在播放中改变也停止计时", () => {
-  vi.useFakeTimers();
-  let reduced = true;
-  let change: () => void = () => {};
-  vi.stubGlobal("matchMedia", () => ({
-    get matches() { return reduced; },
-    addEventListener: (_event: string, cb: () => void) => { change = cb; },
-    removeEventListener: vi.fn(),
-  }));
-  const { rerender } = render(<SessionMessage msg={msg(LONG)} animate chat />);
-  expect(screen.getByText(LONG, { selector: ".body" })).toBeTruthy();
-  expect(vi.getTimerCount()).toBe(0);
-  act(() => { reduced = false; change(); });
-  rerender(<SessionMessage msg={{ ...msg(LONG), sequence: 8 }} animate chat />);
-  act(() => vi.advanceTimersByTime(16));
-  expect(screen.getByRole("button").textContent).not.toBe(LONG);
-  act(() => { reduced = true; change(); });
-  expect(screen.getByText(LONG, { selector: ".body" })).toBeTruthy();
-  expect(vi.getTimerCount()).toBe(0);
+  expect(screen.getByRole("table").textContent).toContain("完整表格42");
+  expect(screen.getByText("开头👩‍💻")).toBeTruthy();
+  expect(screen.getByText("结束")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "复制代码" })).toBeTruthy();
 });
 
 it("整条复制保留 Markdown，复制代码仅取原代码，换行与着色不改内容", async () => {

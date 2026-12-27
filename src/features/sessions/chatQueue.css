@@ -14,3 +14,7 @@
 textarea.queue-editor { display: block; width: 100%; resize: vertical; max-height: 54vh; line-height: var(--line-height-body); }
 @container (width < 345px) { .chat-queue .queue-phase { display: none; } }
 .detail-main-conversation:has(.terminal-message-bar[data-expanded]) .chat-queue ol { max-height: 1.8rem; }
+@media (max-height: 390px) {
+  .chat-queue ol { max-height: 1.8rem; }
+  .chat-queue { padding-block-start: 0; }
+}

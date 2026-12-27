@@ -8,13 +8,13 @@ type Results = { key: string; items: LinkedHit[]; pending: number; more: boolean
 
 // Keep an unrelated directory refresh from restarting an in-flight search.
 // A changed grant removes the previous hits synchronously, even on a slow link.
-export function useLinkedSearch(query: string, attempt: number, session?: { origin: string; id: string }) {
+export function useLinkedSearch(query: string, attempt: number, session?: { origin: string; id: string }, before?: number) {
   const links = useLinked();
   const sources = links.filter(s => (!session || session.origin === s.origin)
     && s.grant && s.state === "online" && s.access?.history_search);
   const current = useRef(sources);
   current.current = sources;
-  const key = JSON.stringify([query, attempt, session?.id, sources.map(s => [s.origin, s.grant])]);
+  const key = JSON.stringify([query, attempt, session?.id, before, sources.map(s => [s.origin, s.grant])]);
   const [state, setState] = useState<Results>();
   const id = session?.id;
   useEffect(() => {
@@ -28,8 +28,9 @@ export function useLinkedSearch(query: string, attempt: number, session?: { orig
         try {
           const api = source.api.forDevice?.(grant!);
           if (!api?.searchHistory) throw Error();
-          const result = await api.searchHistory(query, id);
+          const result = await api.searchHistory(query, id, before);
           const hits = result.items.filter(hit => (!id || hit.session_id === id) && typeof hit.snippet === "string"
+            && (!before || hit.ordinal < before)
             && typeof hit.id === "string" && typeof hit.session_id === "string" && Number.isSafeInteger(hit.ordinal))
             .map(({ id, ordinal, timestamp, session_id, snippet, title }) =>
               ({ id, ordinal, timestamp, session_id, snippet, title, peer: { name, origin } }));
@@ -43,7 +44,7 @@ export function useLinkedSearch(query: string, attempt: number, session?: { orig
       })();
     }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [key, query, id]);
+  }, [key, query, id, before]);
   if (state?.key === key) return state;
   return { items: [], pending: query ? sources.length : 0, more: false, failed: !!query && !!session && !sources.length };
 }

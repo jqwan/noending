@@ -186,3 +186,50 @@ it("筛选提问可搜索摘要和编号，中文输入法确认时不提前跳�
   fireEvent.click(trigger);
   expect(screen.getAllByRole("menuitem")).toHaveLength(3);
 });
+
+it("会话内搜索可翻过第 20 条，末页单条也能退回上一批，继续按原文定位", async () => {
+  const hit = (n: number) => ({ session_id: "same", id: "m" + n, ordinal: n, title: "本会话",
+    timestamp: null, snippet: "确认部署 " + n });
+  vi.mocked(api.searchHistoryMessages).mockImplementation(async (_, id, before) => {
+    expect(id).toBe("same");
+    return before === 2 ? { items: [hit(1)], has_more: false } :
+      { items: Array.from({ length: 20 }, (_, i) => hit(21 - i)), has_more: true };
+  });
+  const search = render(<CommandPalette navigate={navigate} onClose={() => {}} session={{ id: "same", openMail: vi.fn() }} />);
+  const input = screen.getByRole("combobox");
+  fireEvent.change(input, { target: { value: "部署" } });
+  fireEvent.click(await screen.findByLabelText("下一页匹配"));
+  await screen.findByText("第 2 页");
+  expect(await screen.findAllByRole("option")).toHaveLength(1);
+  fireEvent.keyDown(input, { key: "PageUp" });
+  await screen.findByText("第 1 页");
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(20);
+  fireEvent.click(options[19]);
+  search.unmount();
+  const position = () => navigate.mock.calls[navigate.mock.calls.length - 1][0].messageAnchor;
+  expect(position().ordinal).toBe(2);
+  const ui = render(reader(2, { anchor: position() }));
+  await act(async () => fireEvent.click(button("下一个匹配")));
+  expect(position()).toMatchObject({ ordinal: 1, search: { pages: [2], more: false } });
+  ui.rerender(reader(1, { anchor: position() }));
+  expect(button("下一个匹配")).toHaveProperty("disabled", true);
+  await act(async () => fireEvent.click(button("上一个匹配")));
+  expect(position()).toMatchObject({ ordinal: 2, search: { pages: [], more: true } });
+});
+
+it("切换远端授权后丢弃迟到的下一页，不查询同 ID 的本机会话", async () => {
+  const anchor = { requestId: 10, id: "m3", ordinal: 3, grant: "old",
+    search: { query: "部署", pages: [], hits: [{ id: "m3", ordinal: 3 }], more: true } };
+  const row = { session_id: "same", title: "", timestamp: null, snippet: "部署", ordinal: 2, id: "m2" };
+  let resolve!: (r: { items: typeof row[]; has_more: boolean }) => void;
+  const search = vi.fn(() => new Promise<{ items: typeof row[]; has_more: boolean }>(end => { resolve = end; }));
+  const remote = { origin: "https://example.test", grant: "old", online: true, search };
+  const ui = render(reader(3, { anchor, remote }));
+  fireEvent.click(button("下一个匹配"));
+  expect(search).toHaveBeenCalledWith("部署", "same", 3);
+  ui.rerender(reader(3, { anchor, remote: { ...remote, grant: "new" } }));
+  await act(async () => resolve({ items: [row], has_more: false }));
+  expect(navigate).not.toHaveBeenCalled();
+  expect(api.searchHistoryMessages).not.toHaveBeenCalled();
+});

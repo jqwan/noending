@@ -108,6 +108,17 @@ function DraftImage({ file, alt }: { file: File; alt: string }) {
   return url ? <img src={url} alt={alt} draggable={false} onError={() => setUrl("")} /> : <Icon name="file" />;
 }
 
+// Keep links readable in a one-line chip. The dialog and the message use the original.
+function quoteLabel(quote: string) {
+  const label = quote.slice(0, 512)
+    .replace(/^\s*(?:#{1,6}[ \t]+|(?:```|~~~)[^\n]*\n)/, "")
+    .replace(/!?\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*|`([^`\n]+)`/g, "$1$2")
+    .trim();
+  const chars = Array.from(label || quote.slice(0, 160));
+  return chars.length > 120 || quote.length > 512 ? chars.slice(0, 120).join("") + "…" : chars.join("");
+}
+
 export function DraftParts({ draft, change, disabled }: {
   draft: MessageDraft; change: (value: MessageDraft) => void; disabled: boolean;
 }) {
@@ -130,8 +141,8 @@ export function DraftParts({ draft, change, disabled }: {
     <div ref={parts} className="chat-draft-parts" role="group" aria-label="随消息发送的内容">
       {quotes.map((quote, index) => <div className="chat-draft-part is-quote" key={index}>
         <button className="btn ghost small" type="button" aria-label={"查看引用 " + (index + 1)}
-          title={quote} onClick={() => setPreview(quote)}>
-          <Icon name="quote" /><span className="truncate">{quote}</span>
+          title="查看引用原文" onClick={() => setPreview(quote)}>
+          <Icon name="quote" /><span className="truncate">{quoteLabel(quote)}</span>
         </button>
         <button type="button" className="btn ghost icon-button small" aria-label={"移除引用 " + (index + 1)}
           title="移除引用" disabled={disabled} onClick={() => change({ ...draft, quotes: quotes.filter((_, i) => i !== index) })}>

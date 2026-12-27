@@ -512,3 +512,6 @@
 .git-diff-line[data-kind="hunk"] { color: var(--accent); background: var(--accent-wash); }
 .git-diff-line[data-kind="added"] { background: var(--success-wash); color: var(--success); }
 .git-diff-line[data-kind="removed"] { background: var(--danger-wash); color: var(--danger); }
+.git-line-totals { display: inline-flex; gap: var(--space-xs); font-variant-numeric: tabular-nums; }
+.git-line-totals span:first-child { color: var(--success); }
+.git-line-totals span:last-child { color: var(--danger); }

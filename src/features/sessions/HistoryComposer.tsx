@@ -21,7 +21,7 @@ function LiveComposer({ id, session, onSubmitted, activity }: {
       <button className="btn small" onClick={() => void refresh()}>重试</button>
     </p>}
     <TerminalMessageComposer history live terminalId={id} sessionId={session.id} commands={session}
-      context={activity && <ChatActivity {...activity} waiting={bound && notification.waiting} />}
+      context={activity && <ChatActivity {...activity} waiting={bound && notification.waiting} notification={bound && !error ? notification : null} />}
       notification={bound && !error ? notification : null} refresh={refresh} onSubmitted={onSubmitted} />
   </>;
 }
