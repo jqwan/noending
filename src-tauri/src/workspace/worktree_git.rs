@@ -665,7 +665,9 @@ fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
             let entry = entry?;
             let p = entry.path();
             if !expected.remove(p.strip_prefix(path).map_err(other)?) {
-                return Err(other(DIRTY));
+                // Git status omits empty directories. They are extra files on
+                // disk, not a change to any tracked path.
+                return Err(other(RESIDUAL));
             }
             #[cfg(windows)]
             check_handle(&p)?;
@@ -1043,6 +1045,13 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
         }
+        let scratch = f.tree.join(".tmp");
+        fs::create_dir(&scratch).unwrap();
+        assert_eq!(
+            cleanup_status(&f.cleanup().unwrap_err().to_string()),
+            "residual"
+        );
+        fs::remove_dir(scratch).unwrap();
         let admin = Git::locate().unwrap().checkout(&f.tree).unwrap().admin;
         for name in ["index.lock", "MERGE_HEAD", "locked", "private-note"] {
             let file = admin.join(name);
