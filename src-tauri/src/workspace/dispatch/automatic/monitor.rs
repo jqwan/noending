@@ -85,6 +85,7 @@ pub(crate) fn follow_recovery(
     previous: Option<&str>,
     terminal: &str,
     runtime: Option<&str>,
+    original_orders: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     // A restart can use different overrides. Never attribute its failure to
     // the old model if the replacement launch has no trustworthy identity.
@@ -99,7 +100,7 @@ pub(crate) fn follow_recovery(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, mid) in orders {
-        if !submitted(c, &mid)? {
+        if original_orders.is_none_or(|ids| ids.contains(&id)) && !submitted(c, &mid)? {
             // A replacement has no activity signal yet. Start its stale
             // timer once, preserving acceptance and alert history.
             c.execute(
@@ -450,7 +451,7 @@ mod tests {
             &new_id(),
         )
         .unwrap();
-        db.tx(|tx| follow_recovery(tx, "x", Some("old"), "resumed", Some("codex:p:m")))
+        db.tx(|tx| follow_recovery(tx, "x", Some("old"), "resumed", Some("codex:p:m"), None))
             .unwrap();
         db.write()
             .execute(
@@ -571,10 +572,17 @@ mod tests {
                 "do not alert before the replacement PTY exists"
             );
             let runtime = previous.map(|_| "codex:provider:new");
-            db.tx(|tx| follow_recovery(tx, "x", previous, "new", runtime))
+            db.tx(|tx| follow_recovery(tx, "x", previous, "new", runtime, None))
                 .unwrap();
             db.tx(|tx| {
-                follow_recovery(tx, "x", Some("old"), "stale", Some("codex:provider:stale"))
+                follow_recovery(
+                    tx,
+                    "x",
+                    Some("old"),
+                    "stale",
+                    Some("codex:provider:stale"),
+                    None,
+                )
             })
             .unwrap();
             assert_eq!(
@@ -603,7 +611,7 @@ mod tests {
             db.write()
                 .execute("UPDATE dispatches SET last_progress=accepted_at", [])
                 .unwrap();
-            db.tx(|tx| follow_recovery(tx, "x", None, "new", runtime))
+            db.tx(|tx| follow_recovery(tx, "x", None, "new", runtime, None))
                 .unwrap();
             assert!(check(&[resumed], &[]), "a replay must not postpone a stall");
             assert!(dispatch::next(&db).unwrap().is_none());
