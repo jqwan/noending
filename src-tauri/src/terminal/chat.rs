@@ -509,7 +509,6 @@ mod tests {
         use crate::terminal::identity::{interrupt_pi_turn, prepare};
         use std::{
             io::Write,
-            process::{Command, Stdio},
             sync::{mpsc, Arc},
             time::Duration,
         };
@@ -574,15 +573,13 @@ process.stdin.on("data",async input=>{
  await run("message_start",{message:{role:"user",timestamp:1}});
 });
 "#;
-        let mut child = Command::new("node")
-            .args(["--input-type=module", "--eval", script])
-            .arg(&prepared.command.args[1])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child =
+            crate::terminal::tests::start_pi_fixture(script, &prepared.command.args[1], &rx);
         let mut input = child.stdin.take().unwrap();
         let wait = |source: &str| loop {
-            let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let event = rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|e| panic!("waiting for Pi {source}: {e}"));
             if event.source.as_deref() == Some(source) {
                 break event;
             }

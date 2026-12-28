@@ -1559,8 +1559,9 @@ process.stdin.on('end', () => console.log(JSON.stringify({args:process.argv.slic
         std::fs::write(directory.join("codex.cjs"), r#"
 const args=process.argv.slice(2);
 const hook=args.find(arg=>arg.startsWith('hooks.SessionStart=')).match(/command='([^']+)'/)[1];
-const result=require('node:child_process').spawnSync(hook,{shell:true,input:process.env.NOENDING_TEST_HOOK_INPUT,encoding:'utf8',timeout:5000,windowsHide:true});
-console.log(JSON.stringify({args,status:result.status,output:result.stdout,error:result.stderr}));
+// Allow time for cold cmd, PowerShell and Node startup in this shim test.
+const result=require('node:child_process').spawnSync(hook,{shell:true,input:process.env.NOENDING_TEST_HOOK_INPUT,encoding:'utf8',timeout:30000,windowsHide:true});
+console.log(JSON.stringify({args,status:result.status,output:result.stdout,error:result.stderr,code:result.error?.code,signal:result.signal}));
 "#).unwrap();
         for name in ["helper", "codex"] {
             std::fs::write(
@@ -1814,17 +1815,12 @@ process.stdin.on("data",async bytes=>{
   else await run("ui_prompt_end");
 });
 "#;
-        use std::process::{Command, Stdio};
-        let mut child = Command::new("node")
-            .args(["--input-type=module", "--eval", script])
-            .arg(&prepared.command.args[1])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child =
+            crate::terminal::tests::start_pi_fixture(script, &prepared.command.args[1], &rx);
         let wait = |source: &str| loop {
             if rx
                 .recv_timeout(Duration::from_secs(3))
-                .unwrap()
+                .unwrap_or_else(|e| panic!("waiting for Pi {source}: {e}"))
                 .source
                 .as_deref()
                 == Some(source)
@@ -1834,7 +1830,6 @@ process.stdin.on("data",async bytes=>{
         };
         let inbox = || prepared.bridge.pi_inbox("target").unwrap();
         let wake = || submit_pi_event(inbox(), "target").unwrap();
-        wait("startup");
         assert!(prepared.bridge.pi_inbox("another").is_none());
         assert!(!wake());
         let mut input = child.stdin.take().unwrap();

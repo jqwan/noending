@@ -2197,8 +2197,35 @@ mod tests {
 
     // Cold PowerShell + Node startup under concurrent Windows CI load can
     // exceed ten seconds. Keep the shorter deadlines for input and exit.
-    #[cfg(windows)]
-    const CONPTY_STARTUP: Duration = Duration::from_secs(30);
+    #[cfg(any(target_os = "macos", windows))]
+    const PROCESS_STARTUP: Duration = Duration::from_secs(30);
+
+    // The bridge owns the temporary extension. Keep it alive until Node has
+    // actually loaded the module, then use the normal per-event deadlines.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn start_pi_fixture(
+        script: &str,
+        extension: &str,
+        events: &std::sync::mpsc::Receiver<identity::NativeIdentityEvent>,
+    ) -> std::process::Child {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("node")
+            .args(["--input-type=module", "--eval", script, extension])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("Node is required to run the Pi extension");
+        match events
+            .recv_timeout(PROCESS_STARTUP)
+            .map(|event| event.source)
+        {
+            Ok(Some(source)) if source == "startup" => child,
+            result => {
+                let _ = child.kill();
+                let status = child.wait();
+                panic!("Pi fixture did not report startup: {result:?}, child: {status:?}");
+            }
+        }
+    }
 
     #[cfg(windows)]
     struct ConptyCleanup<'a>(&'a TerminalRegistry);
@@ -2269,7 +2296,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(25));
             }
         };
-        let output = wait_for("MOUSE-READY", CONPTY_STARTUP);
+        let output = wait_for("MOUSE-READY", PROCESS_STARTUP);
         assert!(
             output.contains("\x1b[?1000h"),
             "ConPTY dropped mouse tracking: {output:?}"
@@ -2304,7 +2331,7 @@ mod tests {
         };
         let launched = spawn_embedded(&cmd, &target(&registry, "windows-probe")).unwrap();
         let id = launched.terminal_id;
-        let output = until_for("ConPTY child ready", CONPTY_STARTUP, || {
+        let output = until_for("ConPTY child ready", PROCESS_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(snapshot.scrollback)
@@ -2382,7 +2409,7 @@ mod tests {
             .unwrap()
             .terminal_id;
         let mut answered = false;
-        until_for("unviewed child ready", CONPTY_STARTUP, || {
+        until_for("unviewed child ready", PROCESS_STARTUP, || {
             let snapshot = registry.attach(&id).unwrap();
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(snapshot.scrollback)
@@ -4243,7 +4270,7 @@ mod tests {
                 cwd: None,
             };
             let id = spawn_embedded(&cmd, &target).unwrap().terminal_id;
-            until_for("managed child ready", CONPTY_STARTUP, || {
+            until_for("managed child ready", PROCESS_STARTUP, || {
                 let snapshot = registry.attach(&id).unwrap();
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(snapshot.scrollback)
