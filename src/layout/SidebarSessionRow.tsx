@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { beginPaneDrag } from "../app/paneDrag";
 import { ConversationPair, conversationId, type ChatRoute } from "../app/conversationPanes";
 import type { Route } from "../app/routes";
 import { DeviceMark } from "../features/workspaces/linked";
@@ -42,7 +43,7 @@ export default function SidebarSessionRow({
   const s = session;
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const active = s.linked
+  const routeActive = s.linked
     ? route.view === "linked" && route.origin === s.linked.origin && route.target.kind === "session" && route.target.id === s.linked.id
     : (route.view === "session" && route.sessionId === s.sessionId) ||
       (route.view === "terminal" && s.terminals.some((t) => t.terminal_id === route.terminalId));
@@ -75,13 +76,13 @@ export default function SidebarSessionRow({
   const openTerminal = async () => {
     if (pending.current) return;
     if (!s.sessionId) {
-      if (selected) navigate(terminalDestination(selected));
+      if (selected) openSubpage(terminalDestination(selected));
       return;
     }
     pending.current = true;
     setBusy(true);
     try {
-      await openSessionTerminal({ ...s, id: s.sessionId, title }, navigate);
+      await openSessionTerminal({ ...s, id: s.sessionId, title }, openSubpage);
     } finally {
       pending.current = false;
       setBusy(false);
@@ -93,28 +94,30 @@ export default function SidebarSessionRow({
   const pair = React.useContext(ConversationPair);
   const candidate: ChatRoute | null = s.linked
     ? { view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: "conversation" } }
-    : s.sessionId ? { view: "session", sessionId: s.sessionId, initialTitle: title, initialTool: s.agent, entry: "conversation" } : null;
-  const beside = candidate && pair && conversationId(candidate) !== pair.primary ? () => pair.beside(candidate) : null;
-  const companion = !!(pair?.other && candidate && conversationId(candidate) === pair.other);
+    : s.sessionId ? { view: "session", sessionId: s.sessionId, initialTitle: title, initialTool: s.agent, entry: "conversation" }
+    : selected ? terminalDestination(selected) : null;
+  const beside = candidate && pair ? () => pair.beside(candidate) : null;
+  const id = candidate && conversationId(candidate);
+  const active = pair && pair.ids.length > 1 ? id === pair.current : routeActive;
+  const alsoOpen = !active && !!id && pair?.ids.includes(id);
+  const openSubpage = pair?.select ?? navigate;
   const onSelectSession = (alternate: boolean) => {
-    if (beside && (alternate || companion)) { beside(); return; }
-    if (s.linked) {
-      navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: chat ? "conversation" : undefined } });
-      return;
-    }
-    navigate(
-      s.sessionId
+    if (beside && alternate) { beside(); return; }
+    const target: Route = s.linked
+      ? { view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: chat ? "conversation" : undefined } }
+      : s.sessionId
         ? sessionDestination(s.sessionId, s.terminals, { title, agent: s.agent, chat })
-        : terminalDestination(s.terminals[0]),
-    );
+        : terminalDestination(s.terminals[0]);
+    if (pair) pair.select(target, true);
+    else navigate(target);
   };
 
   const rowButton = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState(false);
   const openPage = (entry: "conversation" | "detail") => {
     setMenu(false);
-    if (s.linked) navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry } });
-    else if (s.sessionId) navigate({ view: "session", sessionId: s.sessionId,
+    if (s.linked) openSubpage({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry } });
+    else if (s.sessionId) openSubpage({ view: "session", sessionId: s.sessionId,
       initialTitle: title, initialTool: s.agent, entry: entry === "conversation" ? entry : undefined });
   };
 
@@ -153,7 +156,7 @@ export default function SidebarSessionRow({
   return (
     <div
       className={`nav-item sidebar-recent-item ${active ? "active" : ""}`}
-      data-companion={companion || undefined}
+      data-companion={alsoOpen || undefined}
       onContextMenu={event => {
         if (!s.linked && !s.sessionId) return;
         event.preventDefault();
@@ -170,6 +173,9 @@ export default function SidebarSessionRow({
       <button
         ref={rowButton}
         className="sidebar-session-link"
+        onPointerDown={event => {
+          if (candidate && pair) beginPaneDrag(event, null, (key, before) => pair.beside(candidate, { key, before }));
+        }}
         aria-current={active ? "page" : undefined}
         aria-haspopup={s.linked || s.sessionId ? "menu" : undefined}
         onKeyDown={event => {
@@ -273,8 +279,8 @@ export default function SidebarSessionRow({
       </span>
       {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}>
         <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />{chat ? "聊天" : "历史消息"}</PopupMenuItem>
-        {beside && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); beside(); }}>
-          <Icon name="splitView" />{companion ? "前往并排会话" : "并排查看"}<span className="small muted">{/Mac/.test(navigator.userAgent) ? "⌥" : "Alt"} + 点击</span>
+        {beside && !active && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); beside(); }}>
+          <Icon name="splitView" />{alsoOpen ? "前往分屏" : "在新分屏中打开"}<span className="small muted">{/Mac/.test(navigator.userAgent) ? "⌥" : "Alt"} + 点击</span>
         </PopupMenuItem>}
         <PopupMenuItem role="menuitem" onClick={() => openPage("detail")}><Icon name="info" />会话详情</PopupMenuItem>
         {onTogglePin && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); onTogglePin(); }}>

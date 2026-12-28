@@ -1,5 +1,6 @@
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import TerminalActivityIndicator from "./TerminalActivityIndicator";
+import { useConversationPane } from "../../app/conversationPanes";
 import { useTerminalActivitySeen } from "./useTerminalActivitySeen";
 import { useEffect, useRef, useState } from "react";
 import Icon from "../../components/Icon";
@@ -45,7 +46,8 @@ export default function SessionSubpageTabs({ resumeRuntime, sessionId, entry, te
   const found = terminalId ? peers.find(t => t.terminal_id === terminalId)
     : sessionId ? terminalForContinue(sessionId, peers) : undefined;
   const selected = found && terminalId && terminalLive !== undefined ? { ...found, live: terminalLive } : found;
-  useTerminalActivitySeen(terminalId && terminalLive !== undefined ? selected : undefined);
+  const pane = useConversationPane();
+  useTerminalActivitySeen(pane.active && terminalId && terminalLive !== undefined ? selected : undefined);
   const live = terminalId ? terminalLive ?? selected?.live : selected?.live;
   const [open, setOpen] = useState(false);
   const [launching, setLaunching] = useState(false);

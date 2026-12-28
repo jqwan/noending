@@ -2,8 +2,10 @@ import { createContext, useContext } from "react";
 import Icon from "../components/Icon";
 import type { Route } from "./routes";
 
-export type ChatRoute = Extract<Route, { view: "session" | "linked" }>;
+export type ChatRoute = Extract<Route, { view: "session" | "linked" | "terminal" }>;
 export function conversationId(route: Route) {
+  if (route.view === "terminal") return route.initialSessionId
+    ? JSON.stringify([null, route.initialSessionId]) : JSON.stringify(["terminal", route.terminalId]);
   if (route.view === "session") return JSON.stringify([null, route.sessionId]);
   if (route.view === "linked" && route.target.kind === "session" && route.target.id)
     return JSON.stringify([route.origin, route.target.id]);
@@ -11,30 +13,36 @@ export function conversationId(route: Route) {
 }
 
 export function isConversation(route: Route): route is ChatRoute {
-  return route.view === "session" ? route.entry === "conversation" :
-    route.view === "linked" && route.target.kind === "session" && !!route.target.id &&
-      (!route.target.entry || route.target.entry === "conversation");
+  return conversationId(route) !== null;
 }
 
-export type Pair = {
-  primary: string;
-  other: string | null;
+export type SplitTarget = { key: number; before: boolean };
+export type PaneActions = {
+  ids: string[];
   choose: () => void;
-  beside: (route: ChatRoute) => void;
-  close: () => void;
+  beside: (route: ChatRoute, target?: SplitTarget) => void;
+  current: string;
+  select: (route: Route, focusExisting?: boolean) => void;
+  close: (key: number) => void;
+  zoom: (key: number) => void;
 };
-export const ConversationPair = createContext<Pair | null>(null);
-export const ConversationPane = createContext({ active: true, visible: true, right: false, split: false, tabs: false });
+export const ConversationPair = createContext<PaneActions | null>(null);
+export const ConversationPane = createContext({ key: 0, active: true, visible: true, main: true, split: false, zoomed: false });
 export const useConversationPane = () => useContext(ConversationPane);
 
 export function SplitButton() {
-  const pair = useContext(ConversationPair);
-  const { right, tabs } = useConversationPane();
-  if (!pair || right && tabs) return null;
-  const label = right ? "退出并排查看" : pair.other ? "更换并排会话" : "并排查看会话";
-  return <button type="button" className="btn ghost icon-button chat-split-button"
-    title={right ? label : label + (/Mac/.test(navigator.userAgent) ? " (⌘\\)" : " (Ctrl+\\)")}
-    aria-label={label} onClick={right ? pair.close : pair.choose}>
-    <Icon name={right ? "close" : "splitView"} />
-  </button>;
+  const desk = useContext(ConversationPair);
+  const pane = useConversationPane();
+  if (!desk) return null;
+  return <>
+    {pane.zoomed && <button type="button" className="btn ghost icon-button" title="恢复分屏" aria-label="恢复分屏"
+      onClick={() => desk.zoom(pane.key)}><Icon name="minimize" /></button>}
+    <button type="button" className="btn ghost icon-button chat-split-button"
+      title={"添加分屏" + (/Mac/.test(navigator.userAgent) ? " (⌘\\)" : " (Ctrl+\\)")}
+      aria-label="添加分屏" onClick={desk.choose}><Icon name="splitView" /></button>
+    {pane.split && <button type="button" className="btn ghost icon-button chat-split-close"
+      title="关闭分屏，保留运行中的终端" aria-label="关闭分屏" onClick={() => desk.close(pane.key)}>
+      <Icon name="close" />
+    </button>}
+  </>;
 }

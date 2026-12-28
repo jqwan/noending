@@ -465,3 +465,23 @@ it("托管终端仍在光标处插入图片路径，聊天的附件与指令控�
   expect(screen.queryByRole("listbox")).toBeNull();
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
 });
+
+it("托管终端按需以浮层展示输入提示，并保留需处理的终端草稿告警", () => {
+  const { rerender } = render(<TerminalMessageComposer live terminalId="t" sessionId="self"
+    notification={{ ...notification, managed: true }} refresh={vi.fn()} />);
+  expect(screen.queryByRole("dialog", { name: "输入提示" })).toBeNull();
+  expect(screen.queryByText(/Shift\+Enter 换行/)).toBeNull();
+  const trigger = screen.getByRole("button", { name: "输入提示" });
+  expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "输入提示" });
+  expect(within(dialog).getByText("Enter 发送，Shift+Enter 换行。")).toBeTruthy();
+  expect(within(dialog).getByText("可粘贴图片或文件路径。")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "输入提示" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  rerender(<TerminalMessageComposer live history terminalId="t" sessionId="self"
+    notification={{ ...notification, managed: true, draft_revision: 3 }} refresh={vi.fn()} />);
+  expect(screen.getByRole("alert").textContent).toContain("未提交的输入");
+});

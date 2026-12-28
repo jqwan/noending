@@ -154,9 +154,9 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
   const sending = request?.target === id && intents.phase === "sending";
   const waiting = session?.live && session.activity?.state === "waiting";
   const activity = sending ? session?.live ? "正在发送…" : "正在接续并发送…"
-    : !session?.live ? "发送时自动接续原会话"
+    : !session?.live || !session.activity || ["idle", "completed"].includes(session.activity.state) ? null
     : waiting ? "需要在会话所在电脑确认" : terminalActivityLabel(session);
-  return <DetailPanelProvider kind="session" temporaryDrawer forceDrawer={pane.split}>
+  return <DetailPanelProvider kind={detail ? "session" : "terminal"} temporaryDrawer forceDrawer={pane.split}>
     <div className="main fill detail-page">
       <PageHeader title={title} icon={agent ? <AgentToolIcon agent={agent} size={18} /> : <Icon name="chat" />}
         navigation={<div className="session-navigation">
@@ -164,7 +164,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         </div>}
         actions={<>
           <DeviceMark {...source} />
-          {!detail && <SplitButton />}
+          <SplitButton />
           <SessionSearchButton shortcut={!detail} sessionId={id} origin={origin} navigate={navigate} />
           <PageActionMenu>
             <PopupMenuItem role="menuitem" onClick={() => select("mailbox")}><Icon name="inbox" />信箱</PopupMenuItem>
@@ -174,7 +174,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
       <DetailLayout
         mainClassName={detail ? "" : "detail-main-conversation"}
         panel={session ? <>
-          <Properties session={session} source={source} open={open} api={api} online={online && !!data && !error && memory.grant === status?.device_id} onError={onError} />
+          {detail ? <Properties session={session} source={source} open={open} api={api} online={online && !!data && !error && memory.grant === status?.device_id} onError={onError} /> : mailbox}
           {online && (work.error ? <Notice>{work.error}
             <button type="button" className="btn small" onClick={() => setTaskRetry(n => n + 1)}>重试</button></Notice>
             : work.data && <SessionTaskWorkList rows={work.data}
@@ -193,7 +193,7 @@ function SessionContent({ source, id, target, navigate, access }: Props & { acce
         {!detail && chat && !disabled && !work.error && <ChatWork rows={work.data}
           open={task => open({ kind: "task", id: task.task_id, title: task.title })} />}
         {!detail && chat && session && <LinkedComposer source={source} id={id} intents={intents} disabled={disabled || !!waiting}
-          activity={online && !error && <div className="chat-activity small muted">
+          activity={online && !error && activity && <div className="chat-activity small muted">
             {session.live && <span aria-hidden="true"><TerminalActivityIndicator terminal={session} /></span>}
             <span role="status">{activity}</span>
           </div>} />}

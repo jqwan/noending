@@ -44,28 +44,30 @@ function editable(message: MailboxMessage) {
     && !message.sender_session_id?.startsWith("peer:") && !noEndingSender(message);
 }
 
-export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate, readOnly }: TerminalProps & {
+export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate, readOnly }: Omit<TerminalProps, "terminalId"> & {
+  terminalId?: string;
   error: string;
   readOnly?: boolean;
   navigate: (route: Route) => void;
 }) {
-  const confirmedSession = notification?.session_id === session ? session : null;
+  // A stopped chat can still compose mail. Editing requires a matching live terminal.
+  const confirmedSession = !terminalId || notification?.session_id === session ? session : null;
   const { page, error: listError, refresh: refreshMessages, more, filter, setFilter } = useMailboxMessages(session);
   const { busy, error, run } = useTerminalAction(refresh, refreshMessages);
   const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   useEffect(() => {
-    if (readOnly || !confirmedSession || notification?.managed) { setEditing(null); setDeleting(null); }
+    if (readOnly || !terminalId || !notification || !confirmedSession || notification.managed) { setEditing(null); setDeleting(null); }
     if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision && editable(m))) setEditing(null);
     if (page && deleting && !page.items.some(m => m.id === deleting && editable(m))) setDeleting(null);
-  }, [readOnly, confirmedSession, notification?.managed, page, editing, deleting]);
+  }, [readOnly, terminalId, confirmedSession, notification, page, editing, deleting]);
   const edit = (m: MailboxMessage, body: string | null) => run(async () => {
-    if (!notification) return;
+    if (!terminalId || !notification || notification.session_id !== session || notification.managed || notification.writing) return;
     await api.mailboxEdit(terminalId, notification.identity_revision, m.id, m.revision, body);
     setEditing(null); setDeleting(null);
   });
   const managed = notification?.managed ?? false;
-  const mutable = !!confirmedSession && !readOnly && !managed && !notification?.writing;
+  const mutable = !!terminalId && !!notification && !!confirmedSession && !readOnly && !managed && !notification?.writing;
   return <WorkspaceMailProvider session={confirmedSession} latest={page?.items[0]?.id}>
     <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" actions={confirmedSession && <><WorkspaceReceipts /><MailboxWriteButton key={confirmedSession} sessionId={confirmedSession} disabled={readOnly} onSent={() => void refreshMessages()} /></>} title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} status={<>
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}

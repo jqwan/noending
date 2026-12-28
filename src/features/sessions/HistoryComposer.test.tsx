@@ -81,3 +81,23 @@ it("pastes a draft image without launching a terminal until send", async () => {
   await waitFor(() => expect(screen.queryByRole("button", { name: "预览图片 image.png" })).toBeNull());
   expect(api.historySendMessage).toHaveBeenCalledWith("self", "/cached/image.png");
 });
+
+it("omits the idle auto-resume explanation and only shows transient or one-time status", async () => {
+  const { rerender } = render(<HistoryComposer onChoose={vi.fn()} session={session} />);
+  expect(screen.queryByText("发送时自动接续原会话")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+
+  const choice = { model: "selected-model", provider: null, effort: null };
+  rerender(<HistoryComposer onChoose={vi.fn()} session={session} choice={choice} />);
+  expect(screen.getByRole("status").textContent).toBe("仅本次续接");
+
+  let accept!: (terminalId: string) => void;
+  vi.mocked(api.historySendMessage).mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  const input = screen.getByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "发送中状态" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("正在接续并发送…");
+  expect(status.getAttribute("aria-busy")).toBe("true");
+  await act(async () => accept("started-terminal"));
+});

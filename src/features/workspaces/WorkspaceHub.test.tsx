@@ -13,6 +13,9 @@ import WorkspaceHub from "./WorkspaceHub";
 
 const alpha = "https://alpha.lab.ts.net";
 const beta = "https://beta.lab.ts.net";
+// A web address inside the message is now its own clickable node.
+const historyText = (origin: string) => (_: string, el: Element | null) =>
+  el?.textContent === "历史 " + origin && !Array.from(el.children).some(child => child.textContent === el.textContent);
 const storage = "noending.workspaces.v1";
 function source(origin: string) {
   const session = { id: "same", title: "同名会话", agent: "codex", live: true, can_resume: true };
@@ -82,13 +85,13 @@ it("opens saved peers inline even after a legacy switch and isolates drafts, gra
   fireEvent.change(draft, { target: { value: "保留" } });
   expect(screen.queryByRole("button", { name: /切换工作区/ })).toBeNull();
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只发甲" } });
   fireEvent.click(screen.getByLabelText("来自 beta"));
-  await screen.findByText("历史 " + beta);
+  await screen.findByText(historyText(beta));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
   fireEvent.click(screen.getByRole("button", { name: /同名会话.*alpha/ }));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只发甲");
   fireEvent.click(button("发送"));
   await screen.findByText(/回执丢失/);
@@ -103,7 +106,7 @@ it("opens saved peers inline even after a legacy switch and isolates drafts, gra
   fireEvent.click(button(/^移除 alpha/));
   fireEvent.click(button("确认移除"));
   await screen.findByText("此工作区已移除");
-  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(screen.queryByText(historyText(alpha))).toBeNull();
   expect(JSON.parse(localStorage.getItem(storage)!)).toEqual([beta]);
 });
 
@@ -121,17 +124,17 @@ it("reads past the first hundred sessions and deduplicates rows moved between pa
 it("isolates drafts, lost receipts and pending sends even for identical object IDs", async () => {
   const { a, b } = setup(alpha);
   fireEvent.click(await screen.findByText("同名会话"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只发甲" } });
   fireEvent.click(button("发送"));
   await screen.findByText(/回执丢失/);
   await switchTo(/^beta /);
   fireEvent.click(await screen.findByText("同名会话"));
-  await screen.findByText("历史 " + beta);
+  await screen.findByText(historyText(beta));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "只留乙" } });
   await switchTo(/^alpha /);
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只发甲");
   expect(a.call.mock.calls.filter(([p]) => p.endsWith("/terminal-message"))).toEqual([
     ["/sessions/same/terminal-message", expect.objectContaining({ body: "只发甲", delivery: "queue" }), "device1"],
@@ -140,7 +143,7 @@ it("isolates drafts, lost receipts and pending sends even for identical object I
   expect(b.call.mock.calls.some(([p]) => p.startsWith("/requests/") || p.endsWith("/terminal-message"))).toBe(false);
   expect(JSON.stringify(localStorage)).not.toContain("只发甲");
   await switchTo(/^beta /);
-  await screen.findByText("历史 " + beta);
+  await screen.findByText(historyText(beta));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "只留乙");
 });
 
@@ -161,10 +164,10 @@ it("keeps a delayed response and authorization failure out of the new workspace"
   fireEvent.click(screen.getByText("同名会话"));
   await switchTo(/^beta /);
   fireEvent.click(await screen.findByText("同名会话"));
-  await screen.findByText("历史 " + beta);
+  await screen.findByText(historyText(beta));
   await act(async () => reject(new MobileError("旧请求", 401)));
   expect(screen.queryByText("旧请求")).toBeNull();
-  expect(screen.getByText("历史 " + beta)).toBeTruthy();
+  expect(screen.getByText(historyText(beta))).toBeTruthy();
 });
 
 it("uses a device generation without bearer credentials, cookies, redirects or fallback to the original host", async () => {
@@ -236,12 +239,12 @@ it("drops late directory replies on revocation without hiding the other computer
 it("reconnects in place without sending drafts, then clears them if the grant changes", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "未发送" } });
   fireEvent.click(button("引用到输入框"));
   act(() => window.dispatchEvent(new Event("offline")));
   await screen.findByText("暂时无法连接电脑");
-  expect(within(screen.getByLabelText("会话聊天")).getByText("历史 " + alpha)).toBeTruthy();
+  expect(within(screen.getByLabelText("会话聊天")).getByText(historyText(alpha))).toBeTruthy();
   expect(button("发送")).toHaveProperty("disabled", true);
   act(() => window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(screen.queryByText("暂时无法连接电脑")).toBeNull());
@@ -289,24 +292,24 @@ it("sorts peer and local cards together without merging identical IDs or changin
 it("does not load a desktop directory or open its contents without a bound device", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   a.call.mockClear();
   a.status.device_id = "";
   act(() => window.dispatchEvent(new Event("online")));
   await screen.findByText(/目标工作区没有返回设备身份/);
   expect(screen.queryByRole("button", { name: /同名会话/ })).toBeNull();
-  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(screen.queryByText(historyText(alpha))).toBeNull();
   expect(a.call.mock.calls.every(([path]) => path === "/status")).toBe(true);
 });
 
 it("uses desktop conversation controls without submitting IME confirmation, repeats or line breaks", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.click(button("更多消息操作"));
   fireEvent.click(screen.getByRole("menuitem", { name: "查看完整消息" }));
   const dialog = screen.getByRole("dialog");
-  expect(within(dialog).getByText("历史 " + alpha)).toBeTruthy();
+  expect(within(dialog).getByText(historyText(alpha))).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
   expect(screen.getByRole("group", { name: "会话子页" })).toBeTruthy();
   const input = screen.getByLabelText("消息内容");
@@ -322,7 +325,7 @@ it("uses desktop conversation controls without submitting IME confirmation, repe
   fireEvent.change(input, { target: { value: "保留草稿" } });
   fireEvent.click(button("收起详情栏"));
   fireEvent.click(button("展开详情栏"));
-  expect(within(screen.getByRole("complementary")).getByText("Codex")).toBeTruthy();
+  expect(within(screen.getByRole("complementary")).getByRole("region", { name: "对话信箱" })).toBeTruthy();
   expect(input).toHaveProperty("value", "保留草稿");
   expect(JSON.stringify(localStorage)).not.toContain("保留草稿");
   const writes = () => a.call.mock.calls.filter(([path]) => path.endsWith("terminal-message"));
@@ -337,21 +340,25 @@ it("uses desktop conversation controls without submitting IME confirmation, repe
 it("removes the directory and session panel when detail verification detects revoked access first", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
-  expect(screen.getByRole("region", { name: "会话信息" })).toBeTruthy();
+  await screen.findByText(historyText(alpha));
+  expect(screen.getByRole("region", { name: "对话信箱" })).toBeTruthy();
+  fireEvent.click(button("会话详情"));
+  expect(await screen.findByRole("region", { name: "会话信息" })).toBeTruthy();
+  expect(within(screen.getByRole("complementary")).getByText("Codex")).toBeTruthy();
   a.status.authorized = false;
   fireEvent.click(button("更多操作"));
   fireEvent.click(await screen.findByRole("menuitem", { name: "重新检测" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: /同名会话/ })).toBeNull());
   expect(screen.queryByRole("region", { name: "会话信息" })).toBeNull();
-  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(screen.queryByRole("region", { name: "对话信箱" })).toBeNull();
+  expect(screen.queryByText(historyText(alpha))).toBeNull();
 });
 
 it("sends to a resumable peer once and keeps the mailbox separate without remote terminal control", async () => {
   const { a, b } = setup("local", true);
   a.session.live = false;
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "接续后发送" } });
   expect(button("聊天").getAttribute("aria-pressed")).toBe("true");
   expect(screen.queryByRole("button", { name: "接续会话" })).toBeNull();
@@ -374,7 +381,7 @@ it("sends to a resumable peer once and keeps the mailbox separate without remote
   expect(screen.getByRole("button", { name: "写信" })).toBeTruthy();
   expect(b.call.mock.calls.every(([,body]) => !body)).toBe(true);
   fireEvent.click(button("聊天"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
 });
 
 it("ignores legacy control grants and keeps draft and delivery mode across history and details", async () => {
@@ -382,7 +389,7 @@ it("ignores legacy control grants and keeps draft and delivery mode across histo
   Object.assign(a.status, { allow_terminal_control: true });
   act(() => window.dispatchEvent(new Event("online")));
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "从历史继续" } });
   fireEvent.click(button("发送模式：排队发送"));
   expect(screen.queryByRole("button", { name: /终端/ })).toBeNull();
@@ -401,7 +408,7 @@ it("opens search hits at the verified message without walking the entire remote 
   a.status.history_search = true;
   act(() => window.dispatchEvent(new Event("online")));
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.click(button("搜索当前会话"));
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "早期" } });
   fireEvent.click(await screen.findByRole("option", { name: /早期记录/ }));
@@ -409,13 +416,13 @@ it("opens search hits at the verified message without walking the entire remote 
   expect(hit.closest('[aria-current="location"]')).toBeTruthy();
   expect(a.call).toHaveBeenCalledWith(expect.stringMatching(/^\/history-search\?.*session_id=same/), undefined, "device1");
   fireEvent.click(button("跳到最新"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
 });
 
 it.each([401, 403])("clears the grant on explicit %i even when the next status check is offline", async code => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "旧授权草稿" } });
   const original = a.call.getMockImplementation()!;
   let revoked = false;
@@ -431,12 +438,12 @@ it.each([401, 403])("clears the grant on explicit %i even when the next status c
   act(() => window.dispatchEvent(new Event("online")));
   await screen.findByText("暂时无法连接电脑");
   expect(revoked).toBe(true);
-  expect(screen.queryByText("历史 " + alpha)).toBeNull();
+  expect(screen.queryByText(historyText(alpha))).toBeNull();
   expect(screen.queryByLabelText("消息内容")).toBeNull();
   expect(screen.queryByRole("button", { name: /同名会话/ })).toBeNull();
   a.call.mockImplementation(original);
   act(() => window.dispatchEvent(new Event("online")));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "");
 });
 
@@ -490,7 +497,7 @@ it("sends user mail to the selected linked workspace without terminal input", as
   a.session.live = false;
   a.session.can_resume = false;
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  await screen.findByText("历史 " + alpha);
+  await screen.findByText(historyText(alpha));
   fireEvent.click(button("会话详情"));
   fireEvent.click(await screen.findByRole("button", { name: "写信" }));
   fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "外部会话的用户来信" } });

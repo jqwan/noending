@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useConversationPane } from "../app/conversationPanes";
 import { DetailPanelToggle, DetailWorkspaceHost, useDetailPanel } from "../components/DetailLayout";
 
 type HeaderProps = {
@@ -63,12 +64,14 @@ export default function PageHeader(props: HeaderProps) {
 }
 
 function HeaderBar({ title, count, icon, navigation, actions, panel }: HeaderProps & { panel: ReturnType<typeof useDetailPanel> }) {
+  const { split, zoomed } = useConversationPane();
+  const gesture = zoomed ? "双击恢复分屏" : "双击放大，拖动交换位置";
   return (
     <div className={`page-head${panel ? " page-head-detail" : ""}`} data-tauri-drag-region="deep">
       <h1
         className="page-title"
         data-tauri-drag-region="false"
-        title={title || undefined}
+        title={split ? [title, gesture].filter(Boolean).join(" · ") : title || undefined}
       >
         {icon && <span className="page-title-icon" aria-hidden="true">{icon}</span>}
         <span className="page-title-text">{title}</span>

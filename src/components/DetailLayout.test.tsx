@@ -7,8 +7,8 @@ import CustomSelect from "./CustomSelect";
 
 beforeEach(() => { viewState.clear(); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); viewState.clear(); localStorage.clear(); });
-function Page({ kind = "session" }: { kind?: string }) {
-  return <DetailPanelProvider kind={kind}><PageHeader title="详情" navigation={<button>任务详情</button>} actions={<button>编辑</button>} />
+function Page({ kind = "session", forceDrawer = false }: { kind?: string; forceDrawer?: boolean }) {
+  return <DetailPanelProvider kind={kind} forceDrawer={forceDrawer}><PageHeader title="详情" navigation={<button>任务详情</button>} actions={<button>编辑</button>} />
     <DetailLayout panel={<><input aria-label="右栏草稿" /><CustomSelect ariaLabel="选择" value="one" onChange={() => {}}
       options={[{ value: "one", label: "一" }, { value: "two", label: "二" }]} /></>}>
       <input aria-label="正文草稿" />
@@ -168,8 +168,44 @@ it("uses the same clamped width for the hosted header, resizer and body and pres
   resize(640);
   expect(screen.queryByRole("separator")).toBeNull();
   expect(side.contains(screen.getByRole("button", { name: "协作" }))).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "文件" }));
+  fireEvent.pointerDown(screen.getByText("终端"));
+  expect(side.hidden).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  expect(screen.getByRole("button", { name: "文件" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "协作" }));
+  fireEvent.pointerDown(screen.getByText("终端"));
   resize(1600);
   assertWidth(1000);
   expect(side.contains(screen.getByRole("button", { name: "协作" }))).toBe(false);
   expect(screen.getByRole("textbox", { name: "协作草稿" })).toBe(draft);
+});
+
+it("dismisses only a floating drawer on outside interaction, preserving inputs, portal menus and the docked preference", () => {
+  const page = render(<Page forceDrawer />);
+  const toggle = screen.getByRole("button", { name: "展开详情栏" });
+  fireEvent.click(toggle);
+  const side = screen.getByLabelText("右栏草稿");
+  fireEvent.pointerDown(side);
+  fireEvent.change(side, { target: { value: "草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "选择：一" }));
+  const option = screen.getByRole("option", { name: "二" });
+  fireEvent.pointerDown(option);
+  fireEvent.click(option);
+  expect(screen.getByRole("complementary")).toBeTruthy();
+  fireEvent.pointerDown(toggle);
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("complementary")).toBeNull();
+  fireEvent.click(toggle);
+  const main = screen.getByLabelText("正文草稿");
+  fireEvent.pointerDown(main);
+  main.focus();
+  expect(document.activeElement).toBe(main);
+  expect(screen.queryByRole("complementary")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByLabelText("右栏草稿")).toHaveProperty("value", "草稿");
+  fireEvent.pointerDown(document.body);
+  page.rerender(<Page />);
+  fireEvent.pointerDown(main);
+  expect(screen.getByRole("complementary")).toBeTruthy();
 });

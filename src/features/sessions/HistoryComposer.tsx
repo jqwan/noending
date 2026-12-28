@@ -11,10 +11,13 @@ import { useMailbox } from "./useMailbox";
 import { useSessionTerminals } from "./useSessionTerminals";
 import { useTerminalResumeStates } from "./useTerminalResumeStates";
 
-function LiveComposer({ id, session, onSubmitted, activity }: {
+function LiveComposer({ id, session, onSubmitted, activity, mailbox }: {
+  mailbox?: ReturnType<typeof useMailbox>;
   id: string; session: Session; onSubmitted?: (text: string) => void; activity?: ComponentProps<typeof ChatActivity>;
 }) {
-  const { notification, refresh, error } = useMailbox(id);
+  const shared = mailbox?.terminalId === id ? mailbox : undefined;
+  const local = useMailbox(shared ? undefined : id);
+  const { notification, refresh, error } = shared ?? local;
   const bound = notification?.terminal_id === id && notification.session_id === session.id;
   return <>
     {error && <p className="small warning" role="alert">{error}
@@ -27,6 +30,7 @@ function LiveComposer({ id, session, onSubmitted, activity }: {
 }
 
 type Props = {
+  mailbox?: ReturnType<typeof useMailbox>;
   session: Session;
   activity?: ComponentProps<typeof ChatActivity>;
   onSubmitted?: (text: string) => void;
@@ -41,14 +45,14 @@ function ResumeModel({ session, choice, onChoose, disabled }: Props & { disabled
     onChange={onChoose} />;
 }
 
-export default function HistoryComposer({ session, onSubmitted, choice, onChoose, activity }: Props) {
+export default function HistoryComposer({ mailbox, session, onSubmitted, choice, onChoose, activity }: Props) {
   const { id } = session;
   const { terminals, loading } = useSessionTerminals();
   const state = useTerminalResumeStates([id])[id];
   const [starting, setStarting] = useState(false);
   const selected = terminalForContinue(id, terminals.filter(t => t.session_id === id));
   if (session.archived_at) return null;
-  if (selected?.live) return <LiveComposer activity={activity} key={selected.terminal_id} id={selected.terminal_id} session={session} onSubmitted={onSubmitted} />;
+  if (selected?.live) return <LiveComposer mailbox={mailbox} activity={activity} key={selected.terminal_id} id={selected.terminal_id} session={session} onSubmitted={onSubmitted} />;
   if (!state?.available) return null;
   const sendStopped = async (body: string) => {
     setStarting(true);
@@ -60,9 +64,9 @@ export default function HistoryComposer({ session, onSubmitted, choice, onChoose
   };
   const model = <div className="chat-activity chat-resume small muted">
     <ResumeModel session={session} choice={choice} onChoose={onChoose} disabled={starting || loading} />
-    <span role="status" aria-busy={starting || undefined} className="truncate">
-      {starting ? "正在接续并发送…" : choice ? "仅本次续接" : "发送时自动接续原会话"}
-    </span>
+    {(starting || choice) && <span role="status" aria-busy={starting || undefined} className="truncate">
+      {starting ? "正在接续并发送…" : "仅本次续接"}
+    </span>}
   </div>;
   return <TerminalMessageComposer context={model} history live={false} terminalId="" sessionId={id} commands={session}
     notification={null} refresh={async () => {}} sendStopped={sendStopped}

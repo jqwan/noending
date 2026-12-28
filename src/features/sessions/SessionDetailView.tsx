@@ -2,6 +2,7 @@ import { useSessionTerminals } from "./useSessionTerminals";
 import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import SessionSchedules from "../schedules/SessionSchedules";
 import { capsOf } from "./sessionFormats";
+import { SplitButton, useConversationPane } from "../../app/conversationPanes";
 import SessionDetailPanel from "./SessionDetailPanel";
 import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
@@ -41,6 +42,7 @@ export default function SessionDetailView({
 }) {
   const [detail, setDetail] = useState<SessionDetail | null>(() => sessionDetailCache.get(sessionId) ?? null);
   const { terminals } = useSessionTerminals();
+  const pane = useConversationPane();
   const fileContext = useSessionFiles(sessionId, sessionFilesProjectId(detail), detail?.session.cwd);
   const [failed, setFailed] = useState(false);
   const showSkeleton = useLoadingDelay(!detail && !failed);
@@ -83,7 +85,7 @@ export default function SessionDetailView({
   if (!detail) {
     return (
       <div className="main session-detail" role="status">
-        <PageHeader title={fallbackDisplayTitle} icon={fallbackAgent ? <AgentToolIcon agent={fallbackAgent} size={18} /> : <Icon name="chat" />} navigation={<SessionSubpageTabs sessionId={sessionId} title={fallbackDisplayTitle} agent={fallbackAgent} navigate={navigate} />}>
+        <PageHeader title={fallbackDisplayTitle} actions={<SplitButton />} icon={fallbackAgent ? <AgentToolIcon agent={fallbackAgent} size={18} /> : <Icon name="chat" />} navigation={<SessionSubpageTabs sessionId={sessionId} title={fallbackDisplayTitle} agent={fallbackAgent} navigate={navigate} />}>
           {failed && (
             <>
               <p className="muted small">
@@ -129,7 +131,7 @@ export default function SessionDetailView({
   const workspacePath = detail.workspace_path;
 
   return (
-    <DetailPanelProvider kind="session" fileContext={fileContext}><div className="main session-detail detail-page">
+    <DetailPanelProvider kind="session" forceDrawer={pane.split} fileContext={fileContext}><div className="main session-detail detail-page">
       <PageHeader
         title={title} icon={<AgentToolIcon agent={session.agent} size={18} />}
         navigation={<SessionSubpageTabs
@@ -143,6 +145,7 @@ export default function SessionDetailView({
             />}
         actions={(
           <>
+            <SplitButton />
             <SessionSearchButton key={sessionId} sessionId={sessionId} navigate={navigate} />
             <SessionHeaderActions key={`actions:${sessionId}`}
               sessionId={sessionId} projectId={sessionFilesProjectId(detail)} navigate={navigate}

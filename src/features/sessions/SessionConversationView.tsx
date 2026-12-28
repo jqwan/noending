@@ -1,4 +1,5 @@
-import MailboxWriteButton from "./MailboxCompose";
+import SessionCollaboration from "./SessionCollaboration";
+import { useMailbox } from "./useMailbox";
 import { MessageFileOpen } from "./MessageMarkdown";
 import { nextSessionFileRequest, sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { removedTargets } from "../../app/removedTargets";
@@ -16,8 +17,7 @@ import AgentToolIcon from "../../components/AgentToolIcon";
 import PageHeader from "../../layout/PageHeader";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
 import { useRefreshSignal } from "../../components/common";
-import SessionDetailPanel from "./SessionDetailPanel";
-import { SessionWorkPanel, useSessionTaskWork, sessionWorkRoute } from "./SessionTaskWorkPanel";
+import { useSessionTaskWork, sessionWorkRoute } from "./SessionTaskWorkPanel";
 import { SplitButton, useConversationPane } from "../../app/conversationPanes";
 import ChatWork from "./ChatWork";
 import { api } from "../../api";
@@ -229,6 +229,7 @@ export default function SessionConversationView({
   const { terminals } = useSessionTerminals();
   const resume = useTerminalResumeStates([sessionId])[sessionId];
   const terminal = terminalForContinue(sessionId, terminals.filter(t => t.session_id === sessionId && t.live));
+  const mailbox = useMailbox(terminal?.terminal_id);
   const chat = session?.id === sessionId && !session.archived_at &&
     (!!terminal || !!resume?.available && capsOf(session.agent, session.source_kind).terminal);
   const activity = chat && terminal ? terminal.activity?.state ?? "unknown" : undefined;
@@ -803,7 +804,7 @@ export default function SessionConversationView({
   }
 
   return (
-    <DetailPanelProvider kind="session" forceDrawer={pane.split} fileContext={fileContext}
+    <DetailPanelProvider kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
       fileRequest={location && location.projectId === projectId && location.cwd === cwd ? location.request : null}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}
@@ -818,7 +819,6 @@ export default function SessionConversationView({
             />}
         actions={(
           <>
-            <MailboxWriteButton key={`mail:${sessionId}`} sessionId={sessionId} disabled={!cachedDetail || !!cachedDetail.session.archived_at} />
             <SplitButton />
             <SessionSearchButton shortcut key={sessionId} sessionId={sessionId} navigate={navigate} />
             {currentAgent && (
@@ -837,10 +837,10 @@ export default function SessionConversationView({
       />
 
       <DetailLayout mainClassName="detail-main-conversation" panel={detail?.session.id === sessionId
-        ? <>
-          <SessionDetailPanel key={sessionId} detail={detail} navigate={navigate} />
-          <SessionWorkPanel data={work} navigate={navigate} />
-        </>
+        ? <SessionCollaboration sessionId={sessionId} terminalId={terminal?.terminal_id}
+            notification={mailbox.notification?.session_id === sessionId ? mailbox.notification : null}
+            refresh={mailbox.refresh} error={mailbox.error} navigate={navigate} work={work}
+            readOnly={!!detail.session.archived_at} schedules={capsOf(detail.session.agent, detail.session.source_kind).terminal} />
         : <p className="detail-empty" role="status">正在读取会话信息…</p>}>
       <ChatDraftProvider enabled={chat}>
       {missingAnchor && <p className="conversation-missing small muted" role="status">这条历史消息已移除或变更，已显示最新消息。</p>}
@@ -920,7 +920,7 @@ export default function SessionConversationView({
         local={projectId && fileContext ? { ...fileContext, show: rootId =>
           setLocation({ projectId, cwd, request: { rootId, changes: true } }) } : undefined} />}
       {chat && <ChatQueue key={sessionId} sessionId={sessionId} terminal={terminal ?? undefined} onSubmitted={submitted}>
-        <HistoryComposer session={session} onSubmitted={submitted}
+        <HistoryComposer mailbox={mailbox} session={session} onSubmitted={submitted}
         activity={terminal ? { terminal, since: reachesTail && !pending.length ? questionTime : null,
           open: () => navigate(terminalDestination(terminal)) } : undefined}
         choice={resumeRuntime} onChoose={value => setChoice({ id: sessionId, value })} />

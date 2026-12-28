@@ -36,7 +36,7 @@ vi.mock("../../api", () => ({
     getSessionDetail: vi.fn(),
     listProjects: async () => [], getProjectFileRoots: vi.fn(), locateProjectFile: vi.fn(), listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(), getProjectFileRevision: vi.fn(),
-    mailboxList: vi.fn(),
+    listSessionSchedules: async () => [], mailboxList: vi.fn(),
     getSessionMessages: vi.fn(),
     getSessionMessageContext: vi.fn(),
     searchHistoryMessages: vi.fn(),
@@ -159,12 +159,15 @@ it("shows the current assigned items beside chat", async () => {
     task_id: "task-chat", title: "聊天派工", status: "active", role: "worker",
     items: [{ id: "chat-item", title: "处理聊天任务", status: "active", blocked: false,
       activity_status: "待接单", dispatch_id: "chat-dispatch" }],
+  }, {
+    task_id: "task-lead", title: "负责人工作", status: "active", role: "lead", items: [],
   }] as never);
   vi.mocked(api.getSessionMessages).mockResolvedValue(page());
   vi.mocked(api.getSessionUserMessageMarks).mockResolvedValue([]);
   await renderConversation();
   expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
   expect(screen.getByText("聊天派工")).toBeTruthy();
+  expect(within(screen.getByRole("complementary")).getByText("负责人工作")).toBeTruthy();
   expect(invoke).toHaveBeenCalledWith("session_task_work", { sessionId: "me" });
 });
 
@@ -333,7 +336,13 @@ it("shares sidebar visibility and width with the session detail page while retai
   expect(screen.queryByRole("complementary", { name: "详情栏" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
   expect(screen.getByRole("separator", { name: "详情栏宽度" }).getAttribute("aria-valuenow")).toBe("1000");
-  expect(screen.getByRole("region", { name: "会话信息" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "会话信息" })).toBeNull();
+  const panel = screen.getByRole("complementary", { name: "详情栏" });
+  expect(within(panel).getByRole("region", { name: "信箱" })).toBeTruthy();
+  expect(within(panel).getByRole("region", { name: "指令" })).toBeTruthy();
+  expect(within(panel).getByRole("button", { name: "写信" })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "写信" })).toHaveLength(1);
+  expect(api.terminalNotifications).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.getByText("正在阅读的历史消息")).toBeTruthy();
 });

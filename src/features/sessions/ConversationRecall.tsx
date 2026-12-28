@@ -8,7 +8,9 @@ import { readViewPreference, useViewState, writeViewPreference } from "../../hoo
 import { api } from "../../api";
 import type { MobileApi } from "../../mobile/contracts";
 import type { Route } from "../../app/routes";
-import { messageDestination, messageLink, type MessageAnchor, type MessageMatches, type MessageScope } from "./messageNavigation";
+import { messageDestination, messageLink, resolveScopedMessageLink, type MessageAnchor, type MessageMatches, type MessageScope } from "./messageNavigation";
+import { MessageReferenceOpen, type MessageReferenceHandler, type MessageReferenceTarget } from "./MessageMarkdown";
+import { useLinked } from "../workspaces/linked";
 import { useExcerpts, type Excerpt } from "./ConversationSelection";
 import "./conversationRecall.css";
 
@@ -19,7 +21,7 @@ type Props = {
   children: ReactNode;
   sessionId: string;
   generation?: number | null;
-  remote?: { origin?: string; grant?: string; online: boolean; search?: MobileApi["searchHistory"]; onError?: (error: unknown) => void };
+  remote?: { origin?: string; grant?: string; online: boolean; history?: MobileApi["history"]; search?: MobileApi["searchHistory"]; onError?: (error: unknown) => void };
   anchor?: MessageAnchor;
   navigate?: (route: Route) => void;
 };
@@ -43,6 +45,7 @@ function validBookmarks(value: unknown): value is Bookmark[] {
 export default function ConversationRecall({ sessionId, generation, remote, anchor, navigate, children }: Props) {
   const peer = remote?.origin && remote.grant ? { origin: remote.origin, grant: remote.grant } : undefined;
   const scope = remote && !peer ? undefined : { sessionId, remote: peer };
+  const sources = useLinked();
   const identity = scope && JSON.stringify([peer?.origin, peer?.grant, sessionId]);
   const key = remote ? "linked.bookmarks." + identity : `session.${sessionId}.bookmarks`;
   const initial = useMemo(() => readViewPreference<Bookmark[]>(key, [], validBookmarks), [key]);
@@ -67,10 +70,90 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
   const available = !!scope && !!navigate && (!remote || remote.online);
   const [moving, setMoving] = useState(false);
   const request = useRef(0);
+  const refRequest = useRef(0);
+  const refTimer = useRef<number>();
+  const refTarget = useRef<{ element: HTMLElement; addedTabIndex: boolean } | null>(null);
+  const latestRef = useRef({ scope, available, sources, generation, navigate, remote });
+  latestRef.current = { scope, available, sources, generation, navigate, remote };
+  const clearRefTarget = () => {
+    window.clearTimeout(refTimer.current);
+    const current = refTarget.current;
+    if (!current) return;
+    current.element.classList.remove("is-ref-target");
+    if (current.addedTabIndex) current.element.removeAttribute("tabindex");
+    refTarget.current = null;
+  };
   useLayoutEffect(() => {
     setMoving(false);
-    return () => { ++request.current; };
+    return () => { ++request.current; ++refRequest.current; clearRefTarget(); };
   }, [identity, anchor?.requestId, generation, available, remote?.search]);
+  const referenceHandler = useMemo<MessageReferenceHandler | null>(() => {
+    if (!scope || generation == null) return null;
+    const highlightTarget = (element: HTMLElement) => {
+      clearRefTarget();
+      const addedTabIndex = !element.hasAttribute("tabindex");
+      if (addedTabIndex) element.setAttribute("tabindex", "-1");
+      element.classList.add("is-ref-target");
+      refTarget.current = { element, addedTabIndex };
+      element.scrollIntoView?.({ block: "center" });
+      element.focus?.({ preventScroll: true });
+      refTimer.current = window.setTimeout(clearRefTarget, 2400);
+    };
+    const open = (target: MessageReferenceTarget) => {
+      const token = ++refRequest.current;
+      const current = latestRef.current;
+      if (!current.scope || current.generation == null) return;
+      if (target.kind === "link") {
+        if (!current.available || !current.navigate) {
+          showToast("当前会话离线，无法打开消息链接");
+          return;
+        }
+        const resolved = resolveScopedMessageLink(target.url, current.sources, current.scope);
+        if (!resolved) {
+          showToast("无法打开此消息链接");
+          return;
+        }
+        current.navigate(messageDestination(resolved.scope, resolved.position, undefined, resolved.title));
+        return;
+      }
+      const element = body.current?.querySelector<HTMLElement>(`[data-ordinal="${target.ordinal}"]`);
+      if (element) { highlightTarget(element); return; }
+      if (!current.available || !current.navigate) {
+        showToast("该消息尚未加载，请在重新连接后重试");
+        return;
+      }
+      const expectedScope = current.scope;
+      const expectedGeneration = current.generation;
+      const read = expectedScope.remote
+        ? current.remote?.history?.(expectedScope.sessionId, { before_ordinal: target.ordinal })
+        : api.getSessionMessages(expectedScope.sessionId, {
+            beforeOrdinal: target.ordinal, limit: 1, includeIntermediates: true,
+          });
+      if (!read) return showToast("当前设备暂不支持定位此消息");
+      void read.then(page => {
+        if (refRequest.current !== token) return;
+        if (page.generation !== expectedGeneration) {
+          showToast("会话已更新，请重试");
+          return;
+        }
+        const hit = page.messages.find(m => m.ordinal === target.ordinal);
+        if (!hit) {
+          showToast(`未找到第 ${target.ordinal} 条消息`);
+          return;
+        }
+        latestRef.current.navigate?.(messageDestination(expectedScope, { id: hit.id, ordinal: hit.ordinal }));
+      }).catch(error => {
+        if (refRequest.current !== token) return;
+        current.remote?.onError?.(error);
+        showToast("无法定位该消息，请稍后重试");
+      });
+    };
+    return {
+      canOpenLink: url => !!latestRef.current.scope && latestRef.current.available
+        && !!resolveScopedMessageLink(url, latestRef.current.sources, latestRef.current.scope),
+      open,
+    };
+  }, [identity, generation, available, sources]);
   function close() {
     ++request.current;
     setClosed(anchor?.requestId);
@@ -126,6 +209,7 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
   return <Context.Provider value={scope && generation != null ? {
     scope, bookmarks, previews, bookmark, excerpts, search, dismissed,
   } : null}>
+    <MessageReferenceOpen.Provider value={referenceHandler}>
     {search && index >= 0 && <div className="recall-bar recall-results" role="group" aria-label="会话搜索结果" onKeyDown={keys}>
       <Icon name="search" />
       <span className="truncate" title={search.query}>{search.query}</span>
@@ -147,6 +231,7 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
         remove={bookmark} jump={available ? ({ id, ordinal }) => navigate(messageDestination(scope, { id, ordinal })) : undefined} />}
     </div>
     {excerpts.entries.length > 0 && <ExcerptBar entries={excerpts.entries} clear={() => { excerpts.clear(); focusReader(); }} />}
+    </MessageReferenceOpen.Provider>
   </Context.Provider>;
 }
 

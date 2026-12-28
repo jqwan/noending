@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { connectTerminalLayout } from "./terminalLayout";
+import { canFocusTerminal, connectTerminalLayout } from "./terminalLayout";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
@@ -45,4 +45,18 @@ it("resizes once, keeps hidden dimensions, restores terminal focus, and serializ
   layout.dispose();
   textarea.blur(); window.dispatchEvent(new Event("focus"));
   expect(document.activeElement).not.toBe(textarea);
+});
+
+it("keeps focus in the active pane when the second terminal finishes attaching", () => {
+  const desk = document.createElement("div");
+  desk.className = "chat-pages";
+  desk.dataset.paired = "true";
+  desk.innerHTML = '<div class="session-content" data-current><textarea></textarea></div><div class="session-content"><div></div></div>';
+  document.body.append(desk);
+  const terminal = desk.lastElementChild!.firstElementChild as HTMLElement;
+  expect(canFocusTerminal(terminal)).toBe(false);
+  terminal.parentElement!.dataset.current = "true";
+  expect(canFocusTerminal(terminal)).toBe(true);
+  terminal.parentElement!.hidden = true;
+  expect(canFocusTerminal(terminal)).toBe(false);
 });

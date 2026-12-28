@@ -1,6 +1,11 @@
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
 
+export function canFocusTerminal(container: HTMLElement) {
+  return !container.closest("[hidden], .chat-pages[data-paired] > .session-content:not([data-current])")
+    && !document.querySelector('[role="dialog"]');
+}
+
 /** Mounted-view work only. Output/parser and renderer stay with the cache. */
 export function connectTerminalLayout(term: Pick<Terminal, "cols" | "rows" | "element" | "textarea" | "focus">, fit: Pick<FitAddon, "fit">, container: HTMLElement,
   resize: (cols: number, rows: number) => Promise<unknown>, initial: { cols: number; rows: number },
@@ -34,7 +39,7 @@ export function connectTerminalLayout(term: Pick<Terminal, "cols" | "rows" | "el
     fit.fit();
     desired = `${term.cols}/${term.rows}`;
     void flushSize();
-    if (!visible && restoreFocus && !document.querySelector('[role="dialog"]')) term.focus();
+    if (!visible && restoreFocus && canFocusTerminal(container)) term.focus();
     visible = true;
   };
   const schedule = () => { if (!frame && !disposed) frame = requestAnimationFrame(layout); };
@@ -42,7 +47,7 @@ export function connectTerminalLayout(term: Pick<Terminal, "cols" | "rows" | "el
   const focus = () => {
     schedule();
     if (restoreFocus && container.clientWidth > 0 && container.clientHeight > 0 &&
-        !document.querySelector('[role="dialog"]')) term.focus();
+        canFocusTerminal(container)) term.focus();
   };
   const observer = new ResizeObserver(schedule);
   observer.observe(container);

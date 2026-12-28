@@ -1,5 +1,6 @@
 import type { ITerminalOptions, Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
+import { canFocusTerminal } from "./terminalLayout";
 import { WebglAddon } from "@xterm/addon-webgl";
 
 // VS Code 1.141.1 terminalConfiguration / TerminalFontMetrics defaults.
@@ -81,7 +82,7 @@ export function attachTerminalLayout(
         // and visibility/focus recovery need an explicit same-size repaint.
         if (repaint && cols === term.cols && rows === term.rows) term.refresh(0, term.rows - 1);
         repaint = false;
-        if (first) { first = false; term.focus(); }
+        if (first) { first = false; if (canFocusTerminal(container)) term.focus(); }
       } catch {
         // A detached/unmeasurable view will be fitted on its next attachment.
       }

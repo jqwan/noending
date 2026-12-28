@@ -27,6 +27,11 @@
 .recall-results > .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); flex: none; color: var(--text-muted); }
 .recall-results .truncate { margin-inline-end: auto; min-width: 0; color: var(--text-primary); }
 .event.message-target .body.md-body { max-height: none; overflow: visible; }
+.event.is-ref-target > .body {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: var(--radius-sm);
+  transition: box-shadow 0.25s ease;
+}
 .event .body mark, .modal :is(.message-prose, .msg-full) mark {
   background: color-mix(in srgb, var(--warning) 23%, var(--warning-wash));
   color: var(--text-primary);

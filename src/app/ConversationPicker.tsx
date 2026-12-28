@@ -11,7 +11,7 @@ import { conversationId, type ChatRoute } from "./conversationPanes";
 
 type Choice = { route: ChatRoute; title: string; agent: AgentTool; hint?: string; origin?: string };
 export default function ConversationPicker({ exclude, recent, close, select, split }: {
-  exclude: string; recent: string[]; close: () => void; select: (route: ChatRoute) => void; split: boolean;
+  exclude: string[]; recent: string[]; close: () => void; select: (route: ChatRoute) => void; split: boolean;
 }) {
   const { value, loading, failed } = sidebarSessions.useValue(true);
   const peers = useLinked();
@@ -24,8 +24,8 @@ export default function ConversationPicker({ exclude, recent, close, select, spl
     const priority = new Map(recent.map((key, i) => [key, i]));
     function add(row: Choice) {
       const id = conversationId(row.route);
-      if (!id || id === exclude) return;
-      const session = row.route.view === "session" ? row.route.sessionId : row.route.target.id;
+      if (!id || exclude.includes(id)) return;
+      const session = row.route.view === "session" ? row.route.sessionId : row.route.view === "terminal" ? row.route.initialSessionId : row.route.target.id;
       if (!normalized || [session, row.title, row.hint, agentDisplayLabel(row.agent)].some(value =>
         value?.toLocaleLowerCase().includes(normalized))) all.push(row);
     }
@@ -52,7 +52,7 @@ export default function ConversationPicker({ exclude, recent, close, select, spl
   useEffect(() => {
     list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [active, query]);
-  return <Modal title={split ? "选择并排会话" : "切换会话"} onClose={close} variant="search">
+  return <Modal title={split ? "添加分屏" : "切换会话"} onClose={close} variant="search">
     <div className="chat-picker-field">
       <Icon name="search" />
       <input autoFocus aria-label="查找会话" role="combobox" aria-expanded="true" aria-controls="chat-pick-list"

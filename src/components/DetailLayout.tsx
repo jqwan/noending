@@ -61,7 +61,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   // 同组子页共用右栏及其卡片偏好，主区卡片仍使用各自页面类型。
   const group = kind === "terminal" ? "session" : kind;
   const [splitOpen, setSplitOpen] = useViewPreference(...detailPanelPreference(group));
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>();
   const [detailWidth, setDetailWidth] = useViewPreference(`details.${group}.panelWidth`, 360, validWidth);
   const files = fileContext;
   const scope = files?.scopeKey ?? group;
@@ -74,8 +74,9 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   // 标题、正文和拖动手柄使用同一个可见宽度。临时缩小窗口不覆盖用户偏好。
   const drawer = forceDrawer || available > 0 && available <= drawerBreakpoint;
   // A narrow overlay must not obscure the conversation or change the split-pane preference.
-  const [open, setOpen] = (forceDrawer || temporaryDrawer) && drawer ? [drawerOpen, setDrawerOpen] : [splitOpen, setSplitOpen];
-  useLayoutEffect(() => { if (!drawer) setDrawerOpen(false); }, [drawer]);
+  const open = drawer ? drawerOpen ?? (forceDrawer || temporaryDrawer ? false : splitOpen) : splitOpen;
+  const setOpen = drawer ? setDrawerOpen : setSplitOpen;
+  useLayoutEffect(() => { if (!drawer) setDrawerOpen(undefined); }, [drawer]);
   const limit = group === "session" || group === "project" ? 1000 : 480;
   const maxWidth = available && !drawer ? Math.min(limit, available - mainMinimum) : limit;
   const width = Math.min(detailWidth, maxWidth);
@@ -86,6 +87,27 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const button = useRef<HTMLButtonElement>(null);
   const element = useRef<HTMLElement>(null);
   const inPanel = (target: Element | null) => element.current?.contains(target) || heading?.contains(target);
+  useLayoutEffect(() => {
+    if (!enabled || !drawer || !open) return;
+    const dismiss = (event: Event) => {
+      const target = event.target;
+      const panel = element.current;
+      if (!panel || panel.closest("[hidden]") || !(target instanceof Element)) return;
+      if (panel.contains(target) || button.current?.contains(target) ||
+          target.closest(".popup-menu, .modal-backdrop, [role=dialog]")) return;
+      // Dismiss the entire overlay, even in the file reader. Leave the user's
+      // click and focus with its destination and keep the selected file.
+      focusOnOpen.current = false;
+      setFocusScope(null);
+      setDrawerOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("click", dismiss, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("click", dismiss, true);
+    };
+  }, [enabled, drawer, open]);
   const focusFilePane = () => {
     const pane = element.current;
     const preview = pane?.querySelector<HTMLElement>('.project-files:not([hidden])[data-reading="true"] .project-files-preview');

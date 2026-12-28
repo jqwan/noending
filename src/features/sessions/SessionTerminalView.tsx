@@ -1,5 +1,6 @@
 import { PopupMenuItem } from "../../components/PopupMenu";
 import { DetailLayout, DetailPanelProvider } from "../../components/DetailLayout";
+import { SplitButton, useConversationPane } from "../../app/conversationPanes";
 import { invalidateTargets } from "../../app/removedTargets";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
@@ -8,10 +9,9 @@ import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 import "./sessions.css";
 import PageHeader from "../../layout/PageHeader";
-import SessionSchedules from "../schedules/SessionSchedules";
+import SessionCollaboration from "./SessionCollaboration";
 import SessionSubpageTabs from "./SessionSubpageTabs";
-import TerminalMailbox, { TerminalMessageComposer } from "./TerminalMailbox";
-import SessionTaskWorkPanel from "./SessionTaskWorkPanel";
+import { TerminalMessageComposer } from "./TerminalMailbox";
 import { useMailbox, isTerminalReply } from "./useMailbox";
 import { DesktopContinueButton, SessionActionMenu } from "./SessionHeaderActions";
 import SessionSearchButton from "./SessionSearchButton";
@@ -31,7 +31,7 @@ import { liveTerminals, disposeTerminal, applyNotificationInputOwnership } from 
 import { observeTerminalTheme } from "./terminalTheme";
 import { connectTerminalInput, isTerminalWheel } from "./terminalInput";
 import { connectWindowsClipboard, isWindowsTerminal } from "./terminalWindows";
-import { connectTerminalLayout } from "./terminalLayout";
+import { canFocusTerminal, connectTerminalLayout } from "./terminalLayout";
 import { connectTerminalViewport } from "./terminalViewport";
 import { createTerminalOutput } from "./terminalOutput";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -84,6 +84,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   initialSessionId?: string;
   navigate: (r: Route) => void;
 }) {
+  const pane = useConversationPane();
   const cachedTerminal = liveTerminals.get(terminalId);
   const [state, setState] = useState<TerminalState>(() => cachedTerminal
     ? { kind: "ready", snapshot: cachedTerminal.snapshot, exited: cachedTerminal.exited, stream: null }
@@ -93,7 +94,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   const inputOwnership = useRef<{ terminalId: string; managed: boolean } | null>(null);
   const focusMessageInput = useCallback(() => {
     const input = messageInputRef.current;
-    if (input && !input.closest("[hidden]")) input.focus();
+    if (input && canFocusTerminal(input)) input.focus();
   }, []);
   // 路由种子只填首帧；任何权威快照/事件（包括 null）都会替换它。
   const [identity, setIdentity] = useState<BoundIdentity>({
@@ -392,7 +393,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           live.term.blur();
           focusMessageInput();
         } else if (previous?.terminalId === terminalId && previous.managed && !live.exited) {
-          live.term.focus();
+          if (containerRef.current && canFocusTerminal(containerRef.current)) live.term.focus();
         }
       });
     }
@@ -442,7 +443,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" fileContext={fileContext}
+    <DetailPanelProvider kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
       connectingSessionId={state.kind === "loading" ? initialSessionId : undefined}
       fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
       hint={snapshot?.live && !exited && mailboxNotification?.managed
@@ -456,6 +457,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
               terminalBusy={operation !== null} onTerminalBusyChange={setTerminalBusy} navigate={navigate} />}
         actions={
           <>
+            <SplitButton />
             {boundSessionId && <SessionSearchButton key={boundSessionId} sessionId={boundSessionId} navigate={navigate} />}
             {mailboxNotification && (boundSessionId || mailboxNotification.managed) && (
               <TerminalManagementControl key={`${terminalId}:${mailboxNotification.identity_revision}`}
@@ -519,15 +521,11 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
               {snapshot.exit_code !== null && <>（退出码 {snapshot.exit_code}）</>}。
             </div>
           )}
-          <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={<>
-              <TerminalMailbox key={`mailbox:${mailboxSessionId ?? terminalId}`} terminalId={terminalId} sessionId={mailboxSessionId} notification={mailboxNotification} error={mailboxError}
-                refresh={refreshMailbox} navigate={navigate} readOnly={meta?.archived} />
-              {identity.revision >= 0 && boundSessionId && !meta?.archived && (
-                <SessionSchedules key={boundSessionId} sessionId={boundSessionId} />
-              )}
-              {boundSessionId && <SessionTaskWorkPanel key={`work:${boundSessionId}`} sessionId={boundSessionId}
-                navigate={navigate} includeLead />}
-            </>}>
+          <DetailLayout mainClassName="detail-main-terminal" label="终端详情栏" panel={
+            <SessionCollaboration terminalId={terminalId} sessionId={mailboxSessionId} boundSessionId={boundSessionId}
+              notification={mailboxNotification} error={mailboxError} refresh={refreshMailbox}
+              navigate={navigate} readOnly={meta?.archived} schedules={identity.revision >= 0} />
+          }>
             <div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} />
             <TerminalMessageComposer key={mailboxSessionId ?? terminalId} terminalId={terminalId} sessionId={mailboxSessionId}
               notification={mailboxNotification} refresh={refreshMailbox} inputRef={messageInputRef} live={!exited && snapshot.live} />

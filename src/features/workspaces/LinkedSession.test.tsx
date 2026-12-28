@@ -39,13 +39,16 @@ it("shows the linked session's active assigned task and item", async () => {
   const a = peer("desk");
   a.taskWork.push({ task_id: "t1", title: "远程验收", status: "active", role: "worker",
     items: [{ id: "i1", title: "检查日志", status: "active", blocked: false, activity_status: "已接单", dispatch_id: "d1" }] });
-  setup(a);
+  const select = setup(a);
   await screen.findByText("历史 desk");
-  expect(await screen.findByText("工作中 · 已有派工")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "对话信箱" })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "会话信息" })).toBeNull();
   expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "远程验收" }));
   expect(screen.getByRole("button", { name: "打开事项 检查日志" })).toBeTruthy();
   expect(a.call.mock.calls.some(([path]) => path === "/sessions/s/task-work")).toBe(true);
+  select(a, "detail");
+  expect(await screen.findByText("工作中 · 已有派工")).toBeTruthy();
 });
 
 function setup(a: ReturnType<typeof peer>, ...others: ReturnType<typeof peer>[]) {

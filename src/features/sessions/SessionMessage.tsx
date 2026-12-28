@@ -2,9 +2,9 @@ import "./sessions.css";
 import "./messageReveal.css";
 import Icon from "../../components/Icon";
 import DialogActions from "../../components/DialogActions";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import AgentToolIcon from "../../components/AgentToolIcon";
-import { MessageCopy, MessageFileOpen, MessageMarkdown } from "./MessageMarkdown";
+import { InlineMessageText, MessageCopy, MessageFileOpen, MessageMarkdown, MessageReferenceOpen, type MessageReferenceHandler } from "./MessageMarkdown";
 import { RecallActions, useMessageMatch } from "./ConversationRecall";
 import { markedText, messagePattern } from "./messageMatches";
 import { insertMessage, useChatDraft } from "./ChatDraft";
@@ -128,7 +128,7 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
   return (
     <>
       <article className={`event ${cls}${chat ? " message-chat" : ""}${animated ? " message-reveal" : ""}${active ? " is-search-hit" : ""}${highlighted ? " message-target" : ""}`}
-        aria-label={`${msg.who} · ${stamp}`} data-seq={msg.sequence}
+        aria-label={`${msg.who} · ${stamp}`} data-seq={msg.sequence} data-ordinal={ordinal}
         tabIndex={active ? -1 : undefined} aria-current={active ? "location" : undefined}>
         {day && <div className="message-day">{day}</div>}
         {!user && <div className="head">
@@ -144,7 +144,9 @@ export default function SessionMessage({ msg, ordinal, highlighted, previousTs, 
             ? <span className="muted">（该消息没有可读文本）</span>
             : md
               ? <MessageMarkdown text={text} compact={!full} pattern={pattern} />
-              : markedText(shortened ? text.slice(0, TRUNCATE_AT) + "…" : text, pattern)}
+              : shortened
+                ? <><InlineMessageText text={text.slice(0, TRUNCATE_AT)} pattern={pattern} truncated />…</>
+                : <InlineMessageText text={text} pattern={pattern} />}
         </div>
         {readable && <div className="message-actions">
           {shortened || clamped
@@ -180,6 +182,11 @@ function MessageModal({ who, stamp, text, previewable, onClose, pattern }: {
   onClose: () => void;
 }) {
   const [preview, setPreview] = useState(previewable);
+  const refs = useContext(MessageReferenceOpen);
+  const modalRefs = useMemo<MessageReferenceHandler | null>(() => refs ? {
+    canOpenLink: refs.canOpenLink,
+    open: target => { onClose(); refs.open(target); },
+  } : null, [refs, onClose]);
 
   const copyAll = async () => {
     const ok = await copyToClipboard(text);
@@ -194,13 +201,15 @@ function MessageModal({ who, stamp, text, previewable, onClose, pattern }: {
           <button className={preview ? "on" : ""} aria-pressed={preview} onClick={() => setPreview(true)}>预览</button>
         </div>
       )}
-      {preview ? (
-        <div className="md-body message-prose">
-          <MessageFileOpen.Provider value={null}><MessageMarkdown text={text} pattern={pattern} /></MessageFileOpen.Provider>
-        </div>
-      ) : (
-        <div className="msg-full">{markedText(text, pattern)}</div>
-      )}
+      <MessageReferenceOpen.Provider value={modalRefs}>
+        {preview ? (
+          <div className="md-body message-prose">
+            <MessageFileOpen.Provider value={null}><MessageMarkdown text={text} pattern={pattern} /></MessageFileOpen.Provider>
+          </div>
+        ) : (
+          <div className="msg-full">{previewable ? markedText(text, pattern) : <InlineMessageText text={text} pattern={pattern} />}</div>
+        )}
+      </MessageReferenceOpen.Provider>
       <DialogActions>
         <button className="btn" onClick={copyAll}>复制全文</button>
         <button className="btn" onClick={onClose}>关闭</button>

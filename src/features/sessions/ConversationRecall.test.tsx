@@ -4,20 +4,26 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import CommandPalette from "../../components/CommandPalette";
 import { viewState } from "../../hooks/useViewState";
+import * as linked from "../workspaces/linked";
+import type { LinkedSource } from "../workspaces/linked";
 import ConversationNav from "./ConversationNav";
 import ConversationRecall from "./ConversationRecall";
 import { ConversationSelection } from "./ConversationSelection";
 import { MessageFileOpen } from "./MessageMarkdown";
 import SessionMessage from "./SessionMessage";
-import type { MessageAnchor } from "./messageNavigation";
+import { messageLink, type MessageAnchor } from "./messageNavigation";
 
-vi.mock("../../api", () => ({ api: { lookupNavigation: vi.fn(async () => ({ items: [], has_more: false })),
-  searchHistoryMessages: vi.fn() } }));
+vi.mock("../../api", () => ({ api: {
+  lookupNavigation: vi.fn(async () => ({ items: [], has_more: false })),
+  searchHistoryMessages: vi.fn(),
+  getSessionMessages: vi.fn(),
+  openRemoteUrl: vi.fn(async () => {}),
+} }));
 vi.mock("../../components/Toast", () => ({ showToast: vi.fn() }));
 const writeText = vi.fn(async (_text: string) => {});
 const navigate = vi.fn(), file = vi.fn();
 beforeEach(() => vi.stubGlobal("navigator", { clipboard: { writeText } }));
-afterEach(() => { cleanup(); viewState.clear(); localStorage.clear(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); viewState.clear(); localStorage.clear(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 const button = (name: string) => screen.getByRole("button", { name });
 function more(name: string) {
@@ -232,4 +238,149 @@ it("切换远端授权后丢弃迟到的下一页，不查询同 ID 的本机会
   await act(async () => resolve({ items: [row], has_more: false }));
   expect(navigate).not.toHaveBeenCalled();
   expect(api.searchHistoryMessages).not.toHaveBeenCalled();
+});
+
+it("回复里的明确消息引用可同页滚动或跨页定位，避免普通 #数字 误跳", async () => {
+  const scrollIntoView = vi.fn();
+  const content = [
+    "相关：第 3 条消息、消息 #3、msg #3、[定位](#msg-3)、[回看](noending://message/local/other/m5/5)",
+    "不应跳转：#3、PR #42、issue #123、bug #7、步骤 #1、[编号](#12)、消息 #3a、消息 #3.5、err_msg #3",
+    "跨页：第 1 条消息",
+    "代码里不跳：`第 1 条消息` `noending://message/local/same/m1/1`",
+  ].join("\n\n");
+  vi.mocked(api.getSessionMessages).mockResolvedValue({
+    generation: 1, messages: [{ id: "m1", ordinal: 1, sequence: 1, ts: null, role: "user", content: "开头", turn_final: true, session_id: "same" }],
+    next_before_ordinal: null, tail_ordinal: 7, remaining: 0,
+  } as Awaited<ReturnType<typeof api.getSessionMessages>>);
+
+  render(<ConversationRecall sessionId="same" generation={1} navigate={navigate}>
+    <div className="conversation-scroll" tabIndex={0}>
+      <SessionMessage ordinal={3} msg={{ id: "m3", sequence: 3, ts: null, role: "user", who: "用户", content: "目标消息", turnFinal: true }} />
+      <SessionMessage ordinal={7} chat msg={{ id: "m7", sequence: 7, ts: null, role: "assistant", who: "Codex", content, turnFinal: true }} />
+    </div>
+  </ConversationRecall>);
+
+  const target = screen.getByRole("article", { name: /#3/ });
+  target.scrollIntoView = scrollIntoView;
+
+  // 普通 #数字 / PR / issue / 非法边界 / 代码内文本都不能成为按钮。
+  for (const label of ["#3", "PR #42", "issue #123", "bug #7", "步骤 #1", "编号", "消息 #3a", "消息 #3.5", "err_msg #3", "noending://message/local/same/m1/1"]) {
+    expect(screen.queryByRole("button", { name: label })).toBeNull();
+  }
+
+  // 已加载的同会话引用直接滚动高亮，不调用后端也不重载导航。
+  const sameBtn = screen.getByRole("button", { name: "第 3 条消息" });
+  expect(sameBtn.classList.contains("message-link-message")).toBe(true);
+  fireEvent.click(sameBtn);
+  expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+  expect(target.classList.contains("is-ref-target")).toBe(true);
+  expect(document.activeElement).toBe(target);
+  expect(api.getSessionMessages).not.toHaveBeenCalled();
+
+  // 其他明确格式也命中同一条消息。
+  for (const name of ["消息 #3", "msg #3", "定位"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(target.classList.contains("is-ref-target")).toBe(true);
+  }
+
+  // 原生 local 消息链接交给 navigate 定位。
+  fireEvent.click(screen.getByRole("button", { name: "回看" }));
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+    view: "session", sessionId: "other", messageAnchor: expect.objectContaining({ id: "m5", ordinal: 5 }),
+  }));
+
+  // 未加载的同会话引用通过 beforeOrdinal === ordinal（包含边界）取真实 ID 后导航。
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "第 1 条消息" })));
+  expect(api.getSessionMessages).toHaveBeenCalledWith("same", { beforeOrdinal: 1, limit: 1, includeIntermediates: true });
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+    view: "session", sessionId: "same", messageAnchor: expect.objectContaining({ id: "m1", ordinal: 1 }),
+  }));
+});
+
+it("消息链接严格按授权隔离，远端未加载引用绝不查询本机 API", async () => {
+  const peerA = {
+    origin: "https://a.lab.ts.net", name: "设备 A", state: "online", grant: "g-a",
+    api: {} as LinkedSource["api"], memory: { grant: "g-a", readings: new Map() } as LinkedSource["memory"],
+    sessions: [{ id: "r2", title: "远端会话" }], projects: [], agents: [], tasks: [],
+  } as unknown as LinkedSource;
+  const peerB = {
+    ...peerA, origin: "https://b.lab.ts.net", name: "设备 B", grant: "g-b",
+    memory: { grant: "g-b", readings: new Map() },
+  } as unknown as LinkedSource;
+
+  const sources = vi.spyOn(linked, "useLinked").mockReturnValue([peerA, peerB]);
+  const history = vi.fn().mockResolvedValue({ generation: 1, messages: [{ id: "first", ordinal: 1 }] });
+  const sameGrantLink = messageLink({ sessionId: "r2", remote: { origin: peerA.origin, grant: "g-a" } }, { id: "rm2", ordinal: 2 });
+  const otherPeerLink = messageLink({ sessionId: "r2", remote: { origin: peerB.origin, grant: "g-b" } }, { id: "rm9", ordinal: 9 });
+  const localLink = "noending://message/local/same/m3/3";
+
+  // 本机会话拒绝远端 alias 链接。
+  const localView = render(
+    <ConversationRecall sessionId="same" generation={1} navigate={navigate}>
+      <SessionMessage ordinal={4} chat msg={{
+        id: "m4", sequence: 4, ts: null, role: "assistant", who: "Codex", turnFinal: true,
+        content: `[远端](${sameGrantLink}) [本机](${localLink})`,
+      }} />
+    </ConversationRecall>,
+  );
+  expect(screen.queryByRole("button", { name: "远端" })).toBeNull();
+  expect(screen.getByText("远端").classList.contains("is-disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "本机" }));
+  expect(navigate).toHaveBeenCalledTimes(1);
+  localView.unmount();
+  navigate.mockClear();
+
+  // 远端会话仅允许同 origin + 同 grant + 在线的链接；拒绝 local 和其他设备 alias。
+  const remoteView = render(
+    <ConversationRecall sessionId="r1" generation={1} navigate={navigate}
+      remote={{ origin: peerA.origin, grant: "g-a", online: true, history }}>
+      <SessionMessage ordinal={5} chat msg={{
+        id: "rm5", sequence: 5, ts: null, role: "assistant", who: "Codex", turnFinal: true,
+        content: `[同设备](${sameGrantLink}) [他设备](${otherPeerLink}) [本机](${localLink}) 第 1 条消息`,
+      }} />
+    </ConversationRecall>,
+  );
+  expect(screen.queryByRole("button", { name: "他设备" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "本机" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "同设备" }));
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({
+    view: "linked", origin: peerA.origin,
+    target: expect.objectContaining({ id: "r2", title: "远端会话", messageAnchor: expect.objectContaining({ id: "rm2", ordinal: 2, grant: "g-a" }) }),
+  }));
+
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "第 1 条消息" })));
+  expect(api.getSessionMessages).not.toHaveBeenCalled();
+  expect(history).toHaveBeenCalledWith("r1", { before_ordinal: 1 });
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+    origin: peerA.origin, target: expect.objectContaining({ id: "r1",
+    messageAnchor: expect.objectContaining({ id: "first", ordinal: 1, grant: "g-a" }) }),
+  }));
+
+  // 授权撤销 / 变更后不可点击跳转。
+  sources.mockReturnValue([{ ...peerA, grant: "g-new" }, peerB]);
+  remoteView.rerender(
+    <ConversationRecall sessionId="r1" generation={1} navigate={navigate}
+      remote={{ origin: peerA.origin, grant: "g-a", online: true, history }}>
+      <SessionMessage ordinal={5} chat msg={{
+        id: "rm5", sequence: 5, ts: null, role: "assistant", who: "Codex", turnFinal: true,
+        content: `[同设备](${sameGrantLink})`,
+      }} />
+    </ConversationRecall>,
+  );
+  expect(screen.queryByRole("button", { name: "同设备" })).toBeNull();
+});
+
+it("跨页定位慢于下一次点击时不跳回旧位置", async () => {
+  let finish!: (result: Awaited<ReturnType<typeof api.getSessionMessages>>) => void;
+  vi.mocked(api.getSessionMessages).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<ConversationRecall sessionId="same" generation={1} navigate={navigate}>
+    <SessionMessage ordinal={2} chat msg={{ id:"m2", sequence:2, role:"assistant", ts:null,
+      who:"Codex", content:"请核对第 1 条消息和第 2 条消息。", turnFinal:true }} />
+  </ConversationRecall>);
+  fireEvent.click(button("第 1 条消息"));
+  fireEvent.click(button("第 2 条消息"));
+  await act(async () => finish({
+    generation: 1, messages: [{ id: "m1", ordinal: 1 }],
+  } as Awaited<ReturnType<typeof api.getSessionMessages>>));
+  expect(navigate).not.toHaveBeenCalled();
 });

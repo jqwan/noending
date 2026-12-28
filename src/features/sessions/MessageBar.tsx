@@ -172,7 +172,7 @@ export default function MessageBar(props: Props) {
           commands.search(e.target.value, e.target.selectionStart);
         }}
         onBlur={commands.close} onMouseDown={commands.close}
-        placeholder={props.commands ? "发送消息，输入 / 选择指令" : "发送消息…"}
+        placeholder="发送消息…"
         aria-description={commands.controls ? "上下选择，Enter 或 Tab 插入，Esc 取消" : "Enter 发送，Shift+Enter 换行"}
         onKeyDown={e => {
           commands.keyDown(e);
