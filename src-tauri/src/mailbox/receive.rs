@@ -58,7 +58,7 @@ impl Batch {
             }
             let hint=match kind {
                 "task_notice" if !letter.fields.dispatch_refs.is_empty() => "按 dispatch_refs 核对当前轮次。已读送验用 task_get {dispatch_id} 回看。",
-                "task_notice" => "用 task_get 核对关联任务的 development 和保留原因。",
+                "task_notice" => "用 task_get 核对关联任务、负责人和当前状态，再按通知跟进。",
                 "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
                 "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
                 "submission" => "核对本轮成果后用 task_review，reply_id 填送验信 id。",

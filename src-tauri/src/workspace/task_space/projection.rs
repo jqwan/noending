@@ -431,7 +431,8 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
   w.change_seq > w.reviewed_through
 )
- ORDER BY w.updated_at DESC,w.id")?;
+ ORDER BY CASE WHEN ?1='completed' THEN (SELECT created_at FROM task_events
+  WHERE task_id=w.id AND kind='task_close' ORDER BY id DESC LIMIT 1) END DESC,w.updated_at DESC,w.id")?;
     let ids = stmt.query_map(
         params![
             args["status"].as_str(),
@@ -466,6 +467,12 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     }
     Ok(json!({"items":items,"next_cursor":cursor}))
 }
+pub(super) fn follow_ups(c: &Connection, id: &str, lead: Option<&str>) -> Result<Vec<Value>> {
+    rows(c, "SELECT id,json_extract(definition,'$.name') AS name,next_at
+        FROM session_schedules WHERE session_id=?1 AND next_at IS NOT NULL AND json_valid(definition)
+        AND json_extract(definition,'$.task_id')=?2 ORDER BY next_at,id",params![lead,id])
+}
+
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
@@ -609,6 +616,14 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 None => true,
                 Some(s) => can_manage_task_conn(c, s, id)?,
             });
+            if t["can_manage"] == true {
+                // Only the desktop or the actual lead may see its own timers.
+                // Never project the prompt into task lists or shared history.
+                let plans = follow_ups(c, id, t["lead_session_id"].as_str())?;
+                if !plans.is_empty() {
+                    t["follow_ups"] = Value::Array(plans);
+                }
+            }
             let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100);
             let mut activities=rows(c,"SELECT id,actor,kind,lead_session_id,created_at FROM task_events WHERE task_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",params![id,args["before"].as_i64(),limit+1])?;
             if activities.len() > limit as usize {

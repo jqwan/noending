@@ -34,6 +34,7 @@ export function ScheduleTiming({ schedule }: { schedule: SessionSchedule }) {
   }
   const status = finished ? "已结束" : next_at === null ? "已暂停" : `下次 ${new Date(next_at * 1000).toLocaleString()}`;
   return <>
+    {definition.task_id && <span title={definition.task_id}>任务跟进 · </span>}
     {frequencyLabel(definition.frequency)}{definition.frequency && <> · {status}</>}
     {!waiting && last_at && <><br />上次 {new Date(last_at * 1000).toLocaleString()} · {last_result}</>}
   </>;
@@ -182,7 +183,8 @@ export function ScheduleForm(props: ScheduleFormProps) {
     (!("time" in frequency) || !!frequency.time) &&
     (kind !== "weekly" || weekdays.length > 0);
   const valid = (!scheduled || validTiming) && !!name.trim() && !!description.trim();
-  const definition = { name: name.trim(), description, frequency: scheduled ? frequency : null };
+  const template = { name: name.trim(), description, frequency: scheduled ? frequency : null };
+  const definition = initial?.task_id ? { ...template, task_id: initial.task_id } : template;
   return (
     <form
       onSubmit={(e) => {
@@ -222,10 +224,11 @@ export function ScheduleForm(props: ScheduleFormProps) {
             onChange={(e) => setDescription(e.target.value)}
           />
         </div>
+        {initial?.task_id ? <span className="small muted" title={initial.task_id}>任务跟进 · {initial.task_id.slice(0, 8)} · 到期发送至负责会话</span> :
         <label className="schedule-timing-toggle">
           <input type="checkbox" checked={scheduled} disabled={busy} onChange={event => setScheduled(event.target.checked)} />
           定时触发
-        </label>
+        </label>}
         {scheduled && <fieldset className="dialog-form-group inset-card compact ui-form" aria-label="定时触发">
           <div className="dialog-form-columns">
             <div className="dialog-field">
@@ -326,7 +329,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
       </div>
       <DialogActions>
         {onSaveAsTemplate && <button type="button" className="btn dialog-actions-leading"
-          disabled={busy || !valid} onClick={() => onSaveAsTemplate(definition)}>另存为模板</button>}
+          disabled={busy || !valid} onClick={() => onSaveAsTemplate(template)}>另存为模板</button>}
         <button type="button" className="btn" disabled={busy} onClick={onCancel}>
           取消
         </button>

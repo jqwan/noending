@@ -18,6 +18,7 @@ export function TaskOverview({ task, items, openLead, onHistory, children }: {
   children?: ReactNode;
 }) {
   const lead = task.lead_session_id;
+  const conclusion = task.status === "completed" ? "交付结论" : "上次交付结论";
   return <>
     <DetailSection sectionId="flow" label="当前进展" title={<><Icon name="pulse" />当前进展</>}
       actions={onHistory && <button type="button" className="btn ghost icon-button small"
@@ -36,12 +37,12 @@ export function TaskOverview({ task, items, openLead, onHistory, children }: {
         {children}
       </div>
     </DetailSection>
-    {task.conclusion && <DetailSection sectionId="conclusion" label="交付结论"
-      title={<><Icon name="check" />交付结论</>}>
+    {task.conclusion && <DetailSection sectionId="conclusion" label={conclusion}
+      title={<><Icon name="check" />{conclusion}</>}>
       <DetailContent label="交付结论内容"><p className="detail-description">{task.conclusion}</p></DetailContent>
     </DetailSection>}
     {task.description?.trim() && <DetailSection sectionId="requirements" label="任务描述"
-      title={<><Icon name="file" />需求与验收标准</>} defaultExpanded={!task.conclusion}>
+      title={<><Icon name="file" />需求与验收标准</>} defaultExpanded={task.status !== "completed"}>
       <DetailContent label="任务描述内容" className="task-requirements">
         <p className="detail-description">{task.description}</p>
       </DetailContent>

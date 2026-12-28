@@ -8,28 +8,44 @@ pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
     if args["scope"] == "assigned"
         || args["after"].as_u64().unwrap_or(0) != 0
         || args["pending_changes"] == true
-        || !args["status"].is_null()
         || args["visibility"] == "archived"
         || !args["dispatch_id"].is_null()
     {
         return None;
     }
+    if args["status"] == "active" {
+        return Some("修改原成果可用 task_list 查 mine=true、status=completed。");
+    }
+    if !args["status"].is_null() {
+        return None;
+    }
     if args["mine"] == true {
         return Some("查重请去掉 mine。");
     }
-    Some("协作目标明确时用 task_create 建任务和事项，再用 task_assign 分工。")
+    Some("修改已有成果先查本人近期交付。独立目标用 task_create 建任务，再用 task_assign 分工。")
 }
 
 pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> Result<String> {
-    let task = overview(c, id)?;
-    if name == "task_close"
-        && c.query_row(
+    if name == "task_close" {
+        let mut hint = String::from("已交付。修改原成果用 task_update 重开。");
+        if c.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE task_id=?)",
             [id],
             |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Ok("任务已交付。获准合并后用 task_get 核对 development 和双方提交号。".into());
+        )? {
+            hint.push_str("获准合并后查 task_get.development。");
+        }
+        if projection::follow_ups(c, id, Some(lead))?.is_empty() {
+            hint.push_str("需延后验证且无通知时，用 schedule_create 关联 task_id 单次跟进。");
+        }
+        return Ok(hint);
+    }
+    let task = overview(c, id)?;
+    if name == "task_update" && task["conclusion"].is_string() && c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id=?1 AND id=?2 AND kind='task_start')",
+        params![id,task["activity_cursor"].as_i64()], |r| r.get::<_,bool>(0),
+    )? {
+        return Ok(REOPENED.into());
     }
     let hint = next(&task);
     if name == "task_create" {
@@ -44,6 +60,9 @@ pub(super) fn after_write(c: &Connection, id: &str, lead: &str, name: &str) -> R
     }
     Ok(hint.into())
 }
+
+const REOPENED: &str =
+    "修改原事项用 item_update 传 revision、status=active，补充需求用 item_create。";
 
 pub(super) fn next(task: &Value) -> &'static str {
     let count = |key: &str| task["counts"][key].as_u64().unwrap_or_default();
@@ -63,10 +82,10 @@ pub(super) fn next(task: &Value) -> &'static str {
     }
     match task["status"].as_str() {
         Some("completed") if has("pending_merge") => {
-            return "获准合并后用 task_merge，传 version、project_id 和本次 head、target_head。"
+            return "需修改先用 task_update 重开。获准合并用 task_merge，传 version、project_id 和本次 head、target_head。"
         }
         Some("paused") => return "任务已暂停，继续时用 task_update 恢复。",
-        Some("completed") => return "任务已交付。",
+        Some("completed") => return "已交付。修改同一成果用 task_update 传 version、status=active 重开。",
         Some("cancelled") => return "任务已取消。",
         Some("active") => {}
         _ => return "确认任务范围后用 task_update 启动。",
@@ -92,6 +111,12 @@ pub(super) fn next(task: &Value) -> &'static str {
     }
     if count("active") > 0 {
         return "自办完成用 item_update 传 revision 和 status=completed。";
+    }
+    if task["conclusion"].is_string()
+        && task["activities"][0]["kind"] == "task_start"
+        && task["activities"][0]["id"] == task["activity_cursor"]
+    {
+        return REOPENED;
     }
     if count("completed") > 0 {
         return "整体验收后用 task_close 交付。";
@@ -157,6 +182,7 @@ mod tests {
         );
         assert_eq!(get(Some("x"))["status"], "completed");
         assert!(!closed["hint"].as_str().unwrap().contains("task_close"));
+        assert!(closed["hint"].as_str().unwrap().contains("schedule_create"));
         assert_eq!(create(), created);
     }
 

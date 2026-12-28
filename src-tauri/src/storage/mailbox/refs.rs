@@ -141,7 +141,7 @@ pub(crate) fn insert_task_notice(
     body: &str,
     task: &str,
     item: Option<&str>,
-) -> Result<()> {
+) -> Result<bool> {
     require_session(c, session)?;
     let mut refs = vec![MailRef {
         kind: RefType::Task,
@@ -168,8 +168,8 @@ pub(crate) fn insert_task_notice(
         refs,
         ..Default::default()
     };
-    insert_notice_with_fields(c, session, event, body, Some(&fields))?;
-    Ok(())
+    let (_, fresh) = insert_notice_with_fields(c, session, event, body, Some(&fields))?;
+    Ok(fresh)
 }
 
 #[cfg(test)]

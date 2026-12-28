@@ -3,7 +3,7 @@ use crate::{
     commands::{noending_home, resume_in_background, AppState},
     error::{other, Result},
     storage::{
-        mailbox::{active_recipient, insert_notice},
+        mailbox::{active_recipient, insert_notice, insert_task_notice},
         Db,
     },
     terminal::TerminalRegistry,
@@ -104,7 +104,8 @@ fn reserve_manual(db: &Db, session: &str, id: &str, now: i64) -> Result<PromptDe
             "SELECT definition FROM session_schedules WHERE id=? AND session_id=?",
             params![id, session], |row| row.get(0),
         ).optional()?.ok_or_else(|| other("会话指令不存在"))?;
-        let definition = serde_json::from_str(&raw)?;
+        let definition:PromptDefinition = serde_json::from_str(&raw)?;
+        definition.check_task(tx,session)?;
         tx.execute(
             "UPDATE session_schedules SET last_at=?,last_result='已开始投递，结果待确认' WHERE id=?",
             params![now,id],
@@ -128,7 +129,14 @@ pub(super) fn trigger_prompt(app: &AppHandle, session: &str, id: &str) -> Result
     let now = Utc::now().timestamp();
     let _permit = crate::background::begin_terminal(Some(app))?;
     let definition = reserve_manual(db, session, id, now)?;
-    let result = match send_manual(app, db, session, &definition.description) {
+    let prompt = match &definition.task_id {
+        Some(task) => format!(
+            "任务跟进（task_id={task}），先用 task_get 核对当前状态。\n{}",
+            definition.description
+        ),
+        None => definition.description,
+    };
+    let result = match send_manual(app, db, session, &prompt) {
         Ok(()) => "已投递".into(),
         Err(error) => format!("投递失败：{error}"),
     };
@@ -185,12 +193,19 @@ pub(crate) fn deliver_due(c: &Connection, session: &str, now: i64) -> Result<usi
             )?;
             continue;
         };
-        let (_, fresh) = insert_notice(
-            c,
-            session,
-            &format!("schedule:{id}:{due_at}"),
-            &definition.description,
-        )?;
+        let event = format!("schedule:{id}:{due_at}");
+        let fresh = if let Some(task) = &definition.task_id {
+            if !super::can_follow(c, session, task)? {
+                c.execute(
+                    "UPDATE session_schedules SET next_at=NULL WHERE id=?",
+                    [&id],
+                )?;
+                continue;
+            }
+            insert_task_notice(c, session, &event, &definition.description, task, None)?
+        } else {
+            insert_notice(c, session, &event, &definition.description)?.1
+        };
         super::require_row(c.execute(
             "UPDATE session_schedules SET next_at=?1,finished=?1 IS NULL,last_at=?2,last_result='已投递到信箱'
              WHERE id=?3 AND session_id=?4 AND next_at=?5",
@@ -281,6 +296,7 @@ mod tests {
             "s",
             None,
             &PromptDefinition {
+                task_id: None,
                 name: "检查".into(),
                 description: "正文".into(),
                 frequency: Some(frequency),
@@ -536,6 +552,7 @@ mod tests {
         assert!(crate::schedules::templates(&db).unwrap().is_empty());
         let template = "scheduled-check";
         let mut draft = PromptDefinition {
+            task_id: None,
             name: "检查来信".into(),
             description: "自定义正文".into(),
             frequency: Some(Frequency::Interval { minutes: 30 }),
@@ -635,6 +652,7 @@ mod tests {
         let db = Db::open(&dir.path().join("db.sqlite")).unwrap();
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path) VALUES ('s','codex','root','test','source')", []).unwrap();
         let mut draft = PromptDefinition {
+            task_id: None,
             name: "核对".into(),
             description: "核对进度".into(),
             frequency: None,

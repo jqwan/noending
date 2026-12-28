@@ -408,6 +408,12 @@ pub(super) fn apply(
             return Err(invalid());
         }
     };
+    if matches!(
+        event,
+        "task_archive" | "task_cancel" | "task_pause" | "task_transfer"
+    ) {
+        crate::schedules::pause_follow_ups(c, id)?;
+    }
     task_flow::record(c, id, s, event)?;
     if name == "task_transfer" {
         out["handoff_sent"] = true.into();

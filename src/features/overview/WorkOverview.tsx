@@ -124,8 +124,8 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
           </>}
         </div>
         <div className="overview-column">
-          {(groups || !tasks.error) && <Group id="completed" label="近期完成" icon="check"
-            rows={groups?.completed.map(taskRow)} empty="暂无已完成的任务" />}
+          {(groups || !tasks.error) && <Group id="completed" label="近期交付" icon="check"
+            rows={groups?.completed.map(taskRow)} empty="暂无已交付的任务" />}
           {ideas.error && <ReadFailure message={notes ? "想法刷新失败，仍显示上次结果。" : "无法读取想法。"} retry={ideas.retry} />}
           {(notes || !ideas.error) && <Group id="ideas" label="想法" icon="bulb" empty="暂无想法"
             actions={<BoardLink label="全部想法" onOpen={openIdeas} />}

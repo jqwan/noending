@@ -406,3 +406,33 @@ it("expands a short multiline reply only when clipped, and resets for the next r
   panel.getByText("回信");
   expect(screen.queryByRole("button", { name: /展开完整回信|收起回信/ })).toBeNull();
 });
+
+it("reopens the same delivery and schedules a one-off follow-up for its lead without reopening on read", async () => {
+  const delivered: Overview = { ...task, lead_session_id: "owner", status: "completed", conclusion: "已交付首版",
+    items: [{ ...item, status: "completed" }], follow_ups: [{ id:"pending", name:"复查已有安排", next_at:2000000000 }] };
+  vi.spyOn(api, "saveSessionSchedule").mockResolvedValue(undefined);
+  vi.spyOn(api, "listSessionSchedules").mockResolvedValue([{
+    id:"pending", definition:{name:"复查已有安排",description:"复查首版",task_id:"task",frequency:{kind:"once",at:2000000000}},
+    next_at:2000000000,last_at:null,last_result:null,finished:false,
+  }]);
+  const view = render(<TaskFlow task={delivered} navigate={vi.fn()} />);
+  fireEvent.click(screen.getByText("复查已有安排"));
+  const editing = within(await screen.findByRole("dialog", {name:"编辑指令"}));
+  expect(editing.getByLabelText("提示词")).toHaveProperty("value","复查首版");
+  fireEvent.click(editing.getByRole("button",{name:"取消"}));
+  fireEvent.click(screen.getByRole("button", {name:"安排跟进"}));
+  const dialog = within(screen.getByRole("dialog", {name:"安排任务跟进"}));
+  fireEvent.change(dialog.getByLabelText("提示词"), {target:{value:"检查反馈"}});
+  fireEvent.click(dialog.getByRole("button", {name:"安排跟进"}));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.saveSessionSchedule).toHaveBeenCalledWith("owner", null, expect.objectContaining({
+    task_id:"task", description:"检查反馈", frequency:{kind:"once",at:expect.any(Number)},
+  }));
+  expect(api.taskWrite).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name:"重新打开任务" }));
+  await waitFor(() => expect(api.taskWrite).toHaveBeenCalledWith("task_update",
+    {task_id:"task",version:2,status:"active"}, expect.any(String)));
+  view.rerender(<TaskFlow task={{...delivered,status:"active"}} navigate={vi.fn()} />);
+  screen.getByText("上次交付结论");
+  screen.getByRole("button", {name:"新建事项"});
+});
