@@ -1,6 +1,7 @@
 import { createElement, Suspense, type ComponentType } from "react";
 
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
+import { ConversationSelection } from "../features/sessions/ConversationSelection";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
 import WorkOverview from "../features/overview/WorkOverview";
 import type { Route } from "./routes";
@@ -138,15 +139,17 @@ function renderRoute(
       );
     case "session":
       return route.entry === "conversation" ? (
-        <SessionConversationView
-          key={route.messageAnchor ? `${route.sessionId}:${route.messageAnchor.requestId}` : route.sessionId}
-          sessionId={route.sessionId}
-          messageAnchor={route.messageAnchor}
-          initialTitle={route.initialTitle ?? sessionDetailCache.get(route.sessionId)?.session.title ?? undefined}
-          initialTool={route.initialTool ?? sessionDetailCache.get(route.sessionId)?.session.agent}
-          initialTotal={route.initialTotal}
-          navigate={navigate}
-        />
+        <ConversationSelection key={route.sessionId}>
+          <SessionConversationView
+            key={route.messageAnchor ? route.messageAnchor.requestId : "latest"}
+            sessionId={route.sessionId}
+            messageAnchor={route.messageAnchor}
+            initialTitle={route.initialTitle ?? sessionDetailCache.get(route.sessionId)?.session.title ?? undefined}
+            initialTool={route.initialTool ?? sessionDetailCache.get(route.sessionId)?.session.agent}
+            initialTotal={route.initialTotal}
+            navigate={navigate}
+          />
+        </ConversationSelection>
       ) : (
         <SessionDetailView
           key={route.sessionId}

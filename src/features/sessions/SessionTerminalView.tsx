@@ -39,7 +39,7 @@ import { connectTerminalKeyboard, isMacTerminal } from "./terminalKeyboard";
 import { terminalOptions, createTerminalRenderer, attachTerminalLayout } from "./terminalPresentation";
 import { connectTerminalLinks } from "./terminalLinks";
 import { connectTerminalFileLinks } from "./terminalFileLinks";
-import { sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
+import { nextSessionFileRequest, sessionFilesProjectId, useSessionFiles } from "./useSessionFiles";
 import { subscribeTerminalStream, type TerminalStream } from "./terminalStream";
 import { sessionDetailCache } from "./sessionDetailCache";
 
@@ -62,8 +62,6 @@ type TerminalState =
 
 /** 注册表的身份广播：绑定、切换与 pending 清空都走同一个版本化通道。 */
 const EVENT_BOUND = "terminal-bound";
-// Readers retain the last handled gesture across terminal view remounts.
-let nextFileRequest = 0;
 
 type BoundIdentity = {
   cwd: string | null;
@@ -416,7 +414,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     const revision = identity.revision;
     return connectTerminalFileLinks(term, isMacTerminal(), text => {
       if (identityRef.current.revision !== revision) return;
-      setFileRequest({ sequence: ++nextFileRequest, text, cwd: identityRef.current.cwd,
+      setFileRequest({ sequence: nextSessionFileRequest(), text, cwd: identityRef.current.cwd,
         revision, projectId: fileContext.project.project.id });
     });
   }, [terminalId, snapshot, fileContext, identity.revision]);

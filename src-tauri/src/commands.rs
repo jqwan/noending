@@ -459,7 +459,7 @@ pub fn terminal_list(
     state: State<AppState>,
     terminal: State<'_, crate::terminal::TerminalRegistry>,
 ) -> Result<Vec<crate::terminal::TerminalSummary>> {
-    let mut summaries = terminal.list();
+    let mut summaries = terminal.desktop_list();
     if summaries.iter().any(|t| t.session_id.is_some()) {
         with_db(&state, |db| {
             for t in &mut summaries {
@@ -579,8 +579,8 @@ pub(crate) fn resume_in_background(
     resume_if_eligible(app, session, prompt, None, None)?.ok_or_else(|| other("未获得会话终端"))
 }
 
-/// History chat's stopped-session send: the launch carries the message once.
-/// A live terminal must use terminal_send_message with its identity revision.
+/// History chat and linked chat share a single cold-send operation.
+/// Opening the terminal alone is not a message receipt.
 #[tauri::command]
 pub async fn history_send_message(
     app: AppHandle,
@@ -588,34 +588,61 @@ pub async fn history_send_message(
     session_id: String,
     body: String,
 ) -> Result<String> {
-    run_on_blocking_worker(move || {
-        if body.trim().is_empty() || body.len() > 16 * 1024 {
-            return Err(other("消息不能为空且不得超过 16 KiB"));
-        }
-        if app
-            .state::<crate::terminal::TerminalRegistry>()
-            .has_live(&session_id)
-        {
-            return Err(other("会话已有运行中的终端，请刷新后重试"));
-        }
-        let state = app.state::<AppState>();
-        let prepared = crate::launcher::SessionLauncher.prepare_resume_with_runtime(
-            &state.db,
-            &session_id,
-            &launch_workspace(&app),
-            runtime.as_ref(),
-        )?;
-        if prepared.desktop_open.is_some()
-            || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
-        {
-            return Err(other("此会话不支持在内嵌终端继续"));
-        }
-        #[cfg(any(target_os = "macos", windows))]
-        crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
-        resume_prepared_in_background(&app, &session_id, Some(&body), prepared, true, None, None)?
-            .ok_or_else(|| other("未获得会话终端"))
-    })
-    .await?
+    run_on_blocking_worker(move || resume_chat(&app, &session_id, &body, runtime.as_ref(), true))
+        .await?
+}
+
+pub(crate) fn resume_chat(
+    app: &AppHandle,
+    session_id: &str,
+    body: &str,
+    runtime: Option<&crate::agent_runtime::AgentRuntimeOverrides>,
+    local: bool,
+) -> Result<String> {
+    if body.trim().is_empty()
+        || body.len() > 16 * 1024
+        || body
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(other("消息需非空且不超过 16 KiB，不可包含终端控制字符"));
+    }
+    let _permit = crate::background::begin_terminal(Some(app))?;
+    let terminal = app.state::<crate::terminal::TerminalRegistry>();
+    if terminal.has_live(session_id) {
+        return Err(other("会话已有运行中的终端，请刷新后重试"));
+    }
+    let state = app.state::<AppState>();
+    let prepared = crate::launcher::SessionLauncher.prepare_resume_with_runtime(
+        &state.db,
+        session_id,
+        &launch_workspace(app),
+        runtime,
+    )?;
+    if prepared.desktop_open.is_some()
+        || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
+    {
+        return Err(other("此会话不支持在内嵌终端继续"));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if local {
+        crate::terminal::directory_confirmation::confirm_desktop(app, &state.db, &prepared)?;
+    }
+    let codex = prepared.agent == AgentTool::Codex;
+    let id = resume_prepared_in_background(
+        app,
+        session_id,
+        (!codex).then_some(body),
+        prepared,
+        local,
+        None,
+        None,
+    )?
+    .ok_or_else(|| other("未获得会话终端"))?;
+    if codex {
+        terminal.submit_codex_chat(&state.db, &id, session_id, body)?;
+    }
+    Ok(id)
 }
 
 pub(crate) fn resume_work(
@@ -724,6 +751,7 @@ pub fn terminal_reconnect(
     terminal_id: String,
     runtime: Option<crate::agent_runtime::AgentRuntimeOverrides>,
     session_id: String,
+    idle: Option<crate::terminal::IdleReconnect>,
 ) -> Result<crate::launcher::LaunchResult> {
     let expected = terminal.attach(&terminal_id)?.summary;
     let bound_session_id = expected
@@ -744,7 +772,10 @@ pub fn terminal_reconnect(
         let embedded = crate::launcher::EmbeddedSpawn {
             user_initiated: true,
             registry: &terminal,
-            reconnect: Some(&expected),
+            reconnect: Some(crate::launcher::Reconnect {
+                expected: &expected,
+                idle,
+            }),
             spawn: &crate::terminal::spawn_embedded,
         };
         launcher.launch_prepared_in(db, &prepared, &workspace, Some(&embedded))
@@ -974,10 +1005,17 @@ pub async fn search_history_messages(
     state: State<'_, AppState>,
     query: String,
     session_id: Option<String>,
+    before_ordinal: Option<i64>,
 ) -> Result<crate::search::messages::MessageSearchResults> {
     let db = state.db.clone();
     run_on_blocking_worker(move || {
-        crate::search::messages::history(&db, &query, session_id.as_deref())
+        crate::search::messages::history_page(
+            &db,
+            &query,
+            session_id.as_deref(),
+            before_ordinal,
+            false,
+        )
     })
     .await?
 }
@@ -1282,6 +1320,28 @@ pub fn terminal_set_managed(
         confirmed_draft_revision,
     )
 }
+#[tauri::command]
+pub async fn terminal_interrupt_turn(
+    app: AppHandle,
+    session_id: String,
+    terminal_id: String,
+    identity_revision: u64,
+    activity_revision: u64,
+) -> Result<()> {
+    run_on_blocking_worker(move || {
+        let state = app.state::<AppState>();
+        app.state::<crate::terminal::TerminalRegistry>()
+            .interrupt_turn(
+                &state.db,
+                &session_id,
+                &terminal_id,
+                identity_revision,
+                activity_revision,
+            )
+    })
+    .await?
+}
+
 #[tauri::command]
 pub async fn terminal_send_message(
     app: AppHandle,

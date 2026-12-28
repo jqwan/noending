@@ -1,0 +1,69 @@
+/* The directory's search stays above the currently focused question. */
+.question-filter {
+  position: sticky;
+  inset-block-start: calc(-1 * var(--space-xs));
+  z-index: 1;
+  padding: var(--space-xs);
+  background: var(--bg-surface);
+}
+.question-filter .board-search { display: flex; align-items: center; gap: var(--space-sm); }
+.question-filter input.ws-search { flex: 1; width: 0; min-width: 0; }
+.question-filter [role="status"] { font-variant-numeric: tabular-nums; }
+.question-menu .popup-menu-item { scroll-margin-top: calc(var(--control-height) + var(--space-md)); }
+.question-no-match { padding: var(--space-sm) var(--space-md); }
+
+.recall-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-icon);
+  padding: var(--space-xs) var(--chat-gutter, var(--space-lg));
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  user-select: none;
+}
+.recall-bar [role="status"] { font-variant-numeric: tabular-nums; flex: none; }
+.recall-results { border-bottom: 1px solid var(--border-subtle); }
+.recall-results > .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); flex: none; color: var(--text-muted); }
+.recall-results .truncate { margin-inline-end: auto; min-width: 0; color: var(--text-primary); }
+.event.message-target .body.md-body { max-height: none; overflow: visible; }
+.event .body mark, .modal :is(.message-prose, .msg-full) mark {
+  background: color-mix(in srgb, var(--warning) 23%, var(--warning-wash));
+  color: var(--text-primary);
+  border-radius: var(--radius-xs);
+}
+
+.event .message-actions { max-width: 100%; flex-wrap: wrap; }
+.event.is-agent .message-select { order: -1; }
+.event .message-actions .btn.icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  color: var(--accent);
+  background-color: var(--accent-wash);
+  opacity: 1;
+}
+.excerpt-active .event .message-actions .btn.icon-button.message-select { opacity: 1; }
+.event:not(.is-search-hit):has(.message-select[aria-pressed="true"]) > .body {
+  box-shadow: 0 0 0 2px var(--accent-wash);
+  border-radius: var(--radius-sm);
+}
+button.btn.recall-bookmarks {
+  position: absolute;
+  inset-block-end: var(--space-md);
+  inset-inline-end: var(--space-md);
+  color: var(--accent);
+  background: var(--bg-app);
+}
+.conversation-scroll:has(~ .recall-bookmarks) {
+  padding-inline-end: max(var(--space-4xl) + var(--space-sm), (100% - var(--document-max-width)) / 2);
+}
+.bookmark-menu { width: 280px; }
+.bookmark-row { display: flex; align-items: center; gap: var(--space-xs); }
+.excerpt-bar { flex-wrap: wrap; border-top: 1px solid var(--border-subtle); }
+.excerpt-bar [role="status"] { margin-inline-end: auto; color: var(--accent); font-weight: var(--weight-medium); }
+textarea.excerpt-source {
+  display: block;
+  width: 100%;
+  height: min(54vh, 32rem);
+  resize: none;
+  font-family: var(--mono);
+  line-height: 1.65;
+}

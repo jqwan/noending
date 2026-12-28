@@ -1,0 +1,53 @@
+.chat-pages {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+}
+.chat-pages[hidden] { display: none; }
+.chat-pages[data-tabs] { flex-direction: column; }
+.chat-pages[data-paired] > .session-content { position: relative; }
+.chat-pages[data-paired] > .session-content[data-current] .page-head {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.chat-pages[data-paired] > .session-content:not([data-current]) .page-title { color: var(--text-secondary); }
+.sidebar-recent-item[data-companion] { background: var(--accent-wash); }
+.chat-divider { position: relative; width: 8px; flex: none; }
+.chat-divider .panel-resizer { inset-block: 0; left: calc(50% - var(--panel-resizer-hit-width) / 2); z-index: 2; }
+.chat-tabs {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-icon);
+}
+.chat-tabs .btn {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  padding-inline: var(--space-sm);
+  color: var(--text-secondary);
+}
+.chat-tabs .btn.icon-button { flex: none; padding: 0; }
+.chat-tabs .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); }
+.chat-picker-field, .chat-picker-list button {
+  display: flex; gap: var(--space-md); align-items: center;
+  padding: var(--space-sm) var(--space-lg); width: 100%; min-width: 0;
+}
+.chat-picker-field { color: var(--text-muted); border-bottom: 1px solid var(--border-subtle); }
+.chat-picker-field input { flex: 1; min-width: 0; border: none; font: inherit; background: transparent; color: var(--text-primary); }
+.chat-picker-field input:focus { box-shadow: none; outline: 0; }
+.chat-picker-list { max-height: min(55vh, 470px); overflow-y: auto; padding: var(--space-sm); }
+.chat-picker-list p { padding: var(--space-lg); text-align: center; }
+.chat-picker-list button {
+  color: var(--text-primary); font: inherit;
+  background: transparent; border: 0; border-radius: var(--radius-md);
+  text-align: start; cursor: pointer;
+}
+.chat-picker-list button[aria-selected="true"] { background: var(--accent-wash); color: var(--accent); }
+.chat-picker-list button:hover { background: var(--bg-panel); }
+.chat-picker-name { min-width: 0; display: grid; gap: var(--space-2xs); flex: 1; }
+.chat-picker-name .muted { direction: rtl; text-align: left; }

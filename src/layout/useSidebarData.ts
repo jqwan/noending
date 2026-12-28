@@ -66,7 +66,7 @@ export interface UseSidebarDataResult {
   toggleAllGroups: () => void;
 }
 
-const sidebarSessions = createLiveReadResource(() => api.listSessions(undefined, undefined, "all"), [
+export const sidebarSessions = createLiveReadResource(() => api.listSessions(undefined, undefined, "all"), [
   { name: EVT_TERMINALS },
   { name: EVT_SYNCED, affects: event => affectsSidebar(event, "sessions") },
 ]);

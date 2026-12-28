@@ -12,6 +12,7 @@ export interface RuntimePopoverProps {
   onChange: (value: AgentRuntimeOverrides) => void;
   disabled?: boolean;
   direction?: "up" | "down";
+  floating?: boolean;
 }
 
 export default function RuntimePopover({
@@ -20,14 +21,16 @@ export default function RuntimePopover({
   onChange,
   disabled = false,
   direction = "up",
+  floating = false,
 }: RuntimePopoverProps) {
   const [open, setOpen] = useState(false);
   const [subpage, setSubpage] = useState<"main" | "model" | "effort">("main");
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   // Close popover on outside click or Escape
   useEffect(() => {
-    if (!open) return;
+    if (!open || floating) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -46,7 +49,7 @@ export default function RuntimePopover({
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open]);
+  }, [open, floating]);
 
   // When agent switches or catalog loads, discover options if needed
   useEffect(() => {
@@ -76,7 +79,7 @@ export default function RuntimePopover({
   return (
     <div className="new-session-runtime-control" ref={popoverRef}>
       {/* 触发按钮：位于发送按钮左侧 */}
-      <button
+      <button ref={buttonRef}
         type="button"
         className={`new-session-runtime-pill-btn${open ? " open" : ""}`}
         disabled={disabled}
@@ -98,8 +101,8 @@ export default function RuntimePopover({
 
       {/* 浮动卡片弹出层 */}
       {open && (
-        <PopupMenu onDismiss={() => { setOpen(false); setSubpage("main"); }}
-          className={`new-session-runtime-popover${direction === "down" ? " popover-down" : ""}`}
+        <PopupMenu anchorRef={floating ? buttonRef : undefined} onDismiss={() => { setOpen(false); setSubpage("main"); }}
+          className={floating ? "chat-runtime-popover" : `new-session-runtime-popover${direction === "down" ? " popover-down" : ""}`}
           role="dialog"
           aria-label="模型与推理设置"
         >

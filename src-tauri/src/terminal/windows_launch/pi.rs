@@ -134,6 +134,11 @@ impl Admission {
         );
         let cwd = binding.cwd.clone();
         let terminal_id = terminal_id.to_owned();
+        if let Some(app) = &app {
+            prepared
+                .bridge
+                .activate_chat(app.clone(), terminal_id.clone());
+        }
         let state = Arc::new(Mutex::new(State::Pending));
         let observed = state.clone();
         prepared

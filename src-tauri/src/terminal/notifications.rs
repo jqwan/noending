@@ -1,7 +1,7 @@
 //! Best-effort mailbox reminders and explicit terminal message submission.
 mod delivery;
 #[cfg(any(target_os = "macos", windows))]
-mod events;
+pub(super) mod events;
 use super::{activity::ActivityState, messaging, TerminalRegistry};
 use crate::{
     error::{other, Result},
@@ -63,6 +63,9 @@ impl NotificationState {
         false
     }
 
+    pub(super) fn pending_handoff(&self) -> bool {
+        self.writing || self.queued_inputs != 0 || self.agy_paste_prefix.is_some()
+    }
     fn delivery_queue_clear(&self) -> bool {
         !self.manual_check && self.pending.is_empty() && self.queued_inputs == 0
     }
@@ -117,6 +120,8 @@ pub struct NotificationSnapshot {
 pub(super) enum ReminderKind<'a> {
     Automatic,
     Manual,
+    // A real, retained user message to the original, untouched worker.
+    CodexChat(&'a str, &'a str),
     // Only for an unattended resume, before any other input on that PTY.
     AgyStartup(
         &'a str,
@@ -126,6 +131,8 @@ pub(super) enum ReminderKind<'a> {
     ),
     Work(u64, &'a crate::workspace::dispatch::Delivery),
     Direct(u64, &'a str, messaging::MessageDelivery),
+    // Only still-managed, original bindings can drain deferred chat messages.
+    Pending(&'a super::chat_queue::Entry, messaging::MessageDelivery),
 }
 impl ReminderKind<'_> {
     fn user_initiated(self) -> bool {
@@ -135,7 +142,7 @@ impl ReminderKind<'_> {
     fn delivery(self) -> messaging::MessageDelivery {
         match self {
             Self::Manual => messaging::MessageDelivery::Steer,
-            Self::Direct(_, _, delivery) => delivery,
+            Self::Direct(_, _, delivery) | Self::Pending(_, delivery) => delivery,
             _ => messaging::MessageDelivery::Queue,
         }
     }
@@ -150,6 +157,11 @@ impl ReminderKind<'_> {
     fn eligible(self, state: ActivityState) -> bool {
         use crate::terminal::activity::DispatchActivity::*;
         let activity = state.dispatch_activity();
+        if let Self::Pending(item, mode) = self {
+            return activity == Ready
+                || (item.resume_revision.is_some() && matches!(activity, Interrupted | Failed))
+                || (mode == messaging::MessageDelivery::Steer && activity == Working);
+        }
         if let Self::Work(_, d) = self {
             // A prompt-free resume may have no user hook. Only the pinned
             // native worker can establish readiness in this state.
@@ -162,6 +174,15 @@ impl ReminderKind<'_> {
 
     fn matches_work(self, r: &super::TerminalRecord) -> bool {
         let (revision, d) = match self {
+            Self::CodexChat(session, _) => {
+                return untouched_resume(r, session, crate::domain::AgentTool::Codex)
+            }
+            Self::Pending(item, _) => {
+                let a = &r.summary.activity;
+                return item.matches(&r.summary)
+                    && (!matches!(a.state, ActivityState::Failed | ActivityState::Interrupted)
+                        || item.resume_revision == Some(a.revision));
+            }
             Self::Work(revision, d) => (revision, d),
             Self::AgyStartup(_, _, _, Some(d)) => (0, d),
             _ => return true,
@@ -186,6 +207,12 @@ impl ReminderKind<'_> {
     }
 
     fn input_available(self, state: &NotificationState) -> bool {
+        if let Self::Pending(_, mode) = self {
+            return state.managed
+                && !state.manual_input
+                && state.agy_paste_prefix.is_none()
+                && (mode == messaging::MessageDelivery::Steer || state.queued_inputs == 0);
+        }
         !state.manual_input && (self.user_initiated() || state.managed)
     }
 }
@@ -294,8 +321,16 @@ fn automatic_ready_for_work(
 }
 
 fn untouched_agy(r: &super::TerminalRecord, session: &str) -> bool {
+    untouched_resume(r, session, crate::domain::AgentTool::Antigravity)
+}
+
+fn untouched_resume(
+    r: &super::TerminalRecord,
+    session: &str,
+    agent: crate::domain::AgentTool,
+) -> bool {
     r.summary.live
-        && r.summary.agent == crate::domain::AgentTool::Antigravity
+        && r.summary.agent == agent
         && r.summary.session_id.as_deref() == Some(session)
         && r.summary.identity_revision == 0
         && r.summary.activity.revision == 0
@@ -303,6 +338,7 @@ fn untouched_agy(r: &super::TerminalRecord, session: &str) -> bool {
         && !r.session_access.is_empty()
         && r.notification.managed
         && !r.notification.manual_input
+        && r.notification.queued_inputs == 0
         && r.notification.input_revision == 0
         && !r.notification.writing
 }
@@ -591,6 +627,9 @@ impl TerminalRegistry {
             loop {
                 registry.notification_dirty.store(false, Ordering::Release);
                 let state = app.state::<crate::commands::AppState>();
+                if let Some(queue) = app.try_state::<super::chat_queue::ChatQueue>() {
+                    queue.drain(&registry, &state.db);
+                }
                 if let Err(e) = registry.check_mailboxes(&state.db) {
                     eprintln!("[mailbox] {e}");
                     registry.retry_event_mail(ReminderKind::Automatic);
@@ -801,6 +840,46 @@ impl TerminalRegistry {
         result
     }
 
+    /// Never put a chat prompt in the Codex resume argv. Some CLI sessions
+    /// load successfully but silently discard that positional argument.
+    /// Poll only readiness. A missing turn/start acknowledgement is final.
+    pub(crate) fn submit_codex_chat(
+        &self,
+        db: &Db,
+        id: &str,
+        session: &str,
+        body: &str,
+    ) -> Result<()> {
+        use std::time::{Duration, Instant};
+        let record = self
+            .records
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| other("终端已关闭"))?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if !untouched_resume(
+                &record.lock().unwrap(),
+                session,
+                crate::domain::AgentTool::Codex,
+            ) {
+                return Err(other("原会话或输入已变化，未发送这条消息"));
+            }
+            if self
+                .write_reminder(db, id, ReminderKind::CodexChat(session, body))?
+                .is_some()
+            {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(other("Codex 尚未就绪，消息未发送。请检查终端后重试"));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+
     pub(crate) fn submit_agy_startup(
         &self,
         db: &Db,
@@ -987,6 +1066,16 @@ impl TerminalRegistry {
         }
     }
 
+    pub(super) fn deliver_pending(
+        &self,
+        db: &Db,
+        item: &super::chat_queue::Entry,
+        delivery: messaging::MessageDelivery,
+    ) -> Result<bool> {
+        self.write_reminder(db, &item.terminal_id, ReminderKind::Pending(item, delivery))
+            .map(|s| s.is_some())
+    }
+
     fn write_reminder(
         &self,
         db: &Db,
@@ -1044,9 +1133,10 @@ impl TerminalRegistry {
                         return Err(crate::error::AppError::TerminalAwaitingIdentity);
                     }
                 } else if mailbox
+                    || matches!(kind, ReminderKind::CodexChat(..))
                     || matches!(kind, ReminderKind::Work(_, d) if d.resumed && d.resume_without_prompt() && d.tool=="codex")
                 {
-                    // A resumed Codex may have no user hook yet. Only a native reminder
+                    // A resumed Codex may have no user hook yet. Only a native turn
                     // can use its pinned resume proof. Route::prepare also
                     // requires the private worker, loaded thread and exact rollout.
                     // This never enables manual input or session RPC.
@@ -1116,7 +1206,13 @@ impl TerminalRegistry {
                 .get_session(session)?
                 .is_some_and(|row| !row.is_archived() && row.agent == summary.agent))
         };
-        if (mailbox || matches!(kind, ReminderKind::AgyStartup(..))) && !session_valid()? {
+        if (mailbox
+            || matches!(
+                kind,
+                ReminderKind::AgyStartup(..) | ReminderKind::Pending(..)
+            ))
+            && !session_valid()?
+        {
             return Err(other("收件会话不可用"));
         }
         let unread = if mailbox {
@@ -1140,6 +1236,15 @@ impl TerminalRegistry {
         }
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
+        #[cfg(any(target_os = "macos", windows))]
+        if matches!(kind, ReminderKind::CodexChat(..)) && !matches!(route, events::Route::Codex(_))
+        {
+            return Ok(None);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        if matches!(kind, ReminderKind::CodexChat(..)) {
+            return Err(other("当前平台不支持 Codex 会话接续"));
+        }
         // Unknown is not an idle signal. Only a verified native channel may
         // deliver an automatic reminder before the first lifecycle callback.
         #[cfg(any(target_os = "macos", windows))]
@@ -1233,9 +1338,10 @@ impl TerminalRegistry {
         let mut work_confirmation = None;
         let result = (|| -> std::io::Result<()> {
             let prompt = match kind {
-                ReminderKind::AgyStartup(_, prompt, ..) | ReminderKind::Direct(_, prompt, _) => {
-                    prompt
-                }
+                ReminderKind::CodexChat(_, prompt)
+                | ReminderKind::AgyStartup(_, prompt, ..)
+                | ReminderKind::Direct(_, prompt, _) => prompt,
+                ReminderKind::Pending(item, _) => item.body.as_str(),
                 ReminderKind::Work(_, d) => d.instruction.as_str(),
                 ReminderKind::Automatic => INCOMING_MAIL_REMINDER,
                 ReminderKind::Manual => MANUAL_MAIL_REMINDER,
@@ -1394,7 +1500,12 @@ impl TerminalRegistry {
             })
             .map_err(|e| {
                 let message = format!("消息写入失败，请检查终端后再操作：{e}");
-                if matches!(kind, ReminderKind::Direct(..)) {
+                if matches!(
+                    kind,
+                    ReminderKind::Direct(..)
+                        | ReminderKind::Pending(..)
+                        | ReminderKind::CodexChat(..)
+                ) {
                     crate::error::AppError::Io(std::io::Error::other(message))
                 } else {
                     other(message)
@@ -1740,9 +1851,45 @@ mod dispatch_startup_tests {
 }
 
 #[cfg(test)]
-mod agy_startup_tests {
+mod startup_tests {
     use super::*;
     use crate::domain::AgentTool;
+
+    #[test]
+    fn codex_chat_requires_an_untouched_matching_worker_and_never_falls_back_to_input() {
+        let (registry, db, id, session, bytes) =
+            super::super::tests::mailbox_terminal(AgentTool::Codex);
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let first = ReminderKind::CodexChat(&session, "only once");
+        {
+            let mut r = record.lock().unwrap();
+            r.notification = NotificationState {
+                managed: true,
+                ..Default::default()
+            };
+            r.summary.activity = Default::default();
+            r.summary.identity_revision = 0;
+            assert!(first.matches_work(&r));
+            assert!(!ReminderKind::CodexChat("wrong", "only once").matches_work(&r));
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(registry.write_reminder(&db, &id, first).unwrap().is_none());
+        {
+            let mut r = record.lock().unwrap();
+            r.notification.managed = false;
+            assert!(!first.matches_work(&r));
+            r.notification.managed = true;
+            r.notification.queued_inputs = 1;
+            assert!(!first.matches_work(&r));
+            r.notification.queued_inputs = 0;
+            r.summary.identity_revision += 1;
+            assert!(!first.matches_work(&r));
+        }
+        assert!(registry
+            .submit_codex_chat(&db, &id, &session, "only once")
+            .is_err());
+        assert!(bytes.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn first_pty_message_requires_the_original_untouched_resume_and_is_single_use() {

@@ -3,6 +3,7 @@ import type { TerminalMessageDelivery } from "../types";
 import { MobileError, type IntentRecord, type MobileApi } from "./contracts";
 
 const intentKey = (scope?: string) => "noending.mobile.pending.v1" + (scope ? "." + scope : "");
+const chatPrefix = (scope?: string) => "noending.chat.pending." + JSON.stringify([scope ?? ""]) + ".";
 function load(key: string): IntentRecord | null {
   try {
     const x = JSON.parse(localStorage.getItem(key) ?? "null");
@@ -19,12 +20,29 @@ function load(key: string): IntentRecord | null {
 function store(key: string, record: IntentRecord | null) {
   try { if (record) localStorage.setItem(key, JSON.stringify(record)); else localStorage.removeItem(key); } catch { /* storage may be disabled */ }
 }
-export function clearIntent(scope?: string) { store(intentKey(scope), null); }
+export function clearIntent(scope?: string) {
+  store(intentKey(scope), null);
+  try {
+    const prefix = chatPrefix(scope);
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(prefix)) localStorage.removeItem(key);
+    }
+  } catch { /* storage disabled */ }
+}
 const successNotice = (action: IntentRecord["action"]) => action === "send" ? "信件已送达会话信箱。" : action === "message" ? "已提交到终端；请查看会话运行情况。" : "原会话接续请求已确认。";
 type Phase = "checking" | "unknown" | "running" | "missing" | "interrupted" | "sending";
-export function useIntent(api: MobileApi, epoch: number, online: boolean, onError: (e: unknown) => void, onSuccess: () => void) {
-  const key = intentKey(api.workspaceKey);
-  const [record, setRecord] = useState<IntentRecord | null>(() => load(key));
+export function useIntent(api: MobileApi, epoch: number, online: boolean, onError: (e: unknown) => void, onSuccess: () => void, chatId?: string) {
+  // Two desktop panes can post to the same grant simultaneously. Persist only
+  // the receipt handle. Recover an older single pending handle in its own chat.
+  const original = intentKey(api.workspaceKey);
+  const key = chatId ? chatPrefix(api.workspaceKey) + chatId : original;
+  const [record, setRecord] = useState<IntentRecord | null>(() => {
+    const saved = load(key);
+    if (!chatId || saved) return saved;
+    const prior = load(original);
+    return prior?.target === chatId ? prior : null;
+  });
   const latest = useRef(record);
   const [phase, setPhase] = useState<Phase>("checking");
   const [notice, setNotice] = useState("");
@@ -37,8 +55,9 @@ export function useIntent(api: MobileApi, epoch: number, online: boolean, onErro
   const success = useRef(onSuccess); success.current = onSuccess;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const clear = useCallback(() => {
+    if (chatId && latest.current && load(original)?.request_id === latest.current.request_id) store(original, null);
     latest.current = null; body.current = undefined; setRetryable(false); store(key, null); setRecord(null);
-  }, [key]);
+  }, [key, original, chatId]);
   const check = useCallback(async () => {
     const current = latest.current;
     if (!current || busy.current || !authorized.current) return;

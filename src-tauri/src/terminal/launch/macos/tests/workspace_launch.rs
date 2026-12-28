@@ -683,6 +683,7 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
     let order = dispatch::prompt();
     let mut lead = None;
     for (case, prompt) in [
+        ("chat", "first-chat-on-resume"),
         (
             "mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
@@ -855,6 +856,16 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                         r.summary.activity.state = crate::terminal::activity::ActivityState::Idle;
                     }
                 }
+            }
+            if case == "chat" {
+                registry
+                    .submit_codex_chat(&db, &terminal, &stored.id, prompt)
+                    .unwrap();
+                // This call must not submit again once the first turn was accepted.
+                assert!(registry
+                    .submit_codex_chat(&db, &terminal, &stored.id, prompt)
+                    .is_err());
+                return true;
             }
             if let Some(d) = work.as_ref() {
                 let summary = registry.for_session(&stored.id).unwrap();

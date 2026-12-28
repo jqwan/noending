@@ -30,7 +30,7 @@ export type Route =
       view: "session";
       sessionId: string;
       entry?: SessionEntry;
-      messageAnchor?: { id: string; requestId: number };
+      messageAnchor?: import("../features/sessions/messageNavigation").MessageAnchor;
       initialTitle?: string;
       initialTool?: AgentTool;
       initialTotal?: number;

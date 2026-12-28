@@ -1,25 +1,30 @@
 import "./sessions.css";
 import "./messageReveal.css";
-import { useMessageReveal } from "./messageReveal";
 import Icon from "../../components/Icon";
 import DialogActions from "../../components/DialogActions";
-import { useLayoutEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import type { Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import AgentToolIcon from "../../components/AgentToolIcon";
+import { MessageCopy, MessageFileOpen, MessageMarkdown } from "./MessageMarkdown";
+import { RecallActions, useMessageMatch } from "./ConversationRecall";
+import { markedText, messagePattern } from "./messageMatches";
+import { insertMessage, useChatDraft } from "./ChatDraft";
 import { Modal, copyToClipboard } from "../../components/common";
 import { showToast } from "../../components/Toast";
-import { agentDisplayLabel, formatDateTime } from "./SessionTable";
+import { agentDisplayLabel, formatDateTime } from "./sessionDisplay";
 import type { AgentTool, SessionMessage } from "../../types";
+
+export { MD_COMPONENTS } from "./MessageMarkdown";
 
 /** 一条会话消息：Conversation 只剩 user | assistant 两种 role 的 prose，
  *  `who` 由调用方给出（用户 / Codex / …）。 */
 export interface SessionMessageData {
+  id?: string;
   sequence: number;
   role: "user" | "assistant";
   content: string;
   ts: string | null;
   who: string;
+  agent?: AgentTool | null;
   /** 只用于模型回复：是否该轮的最终回复。 */
   turnFinal: boolean;
 }
@@ -27,6 +32,8 @@ export interface SessionMessageData {
 /** 消息的展示形状：谁说的由角色决定。 */
 export function messageData(m: SessionMessage, agent: AgentTool | null): SessionMessageData {
   return {
+    id: m.id,
+    agent,
     sequence: m.sequence,
     role: m.role,
     content: m.content,
@@ -46,18 +53,20 @@ export function messageData(m: SessionMessage, agent: AgentTool | null): Session
 const TRUNCATE_AT = 240;
 
 /** 两种气泡：用户右、运行工具 左。 */
-export default function SessionMessage({ msg, ordinal, highlighted, animate = false, onReveal, chat = false }: {
+export default function SessionMessage({ msg, ordinal, highlighted, previousTs, animate = false, chat = false }: {
   msg: SessionMessageData;
   /** 历史消息显示当前对话位置；sequence 仍用于滚动锚点。 */
   ordinal?: number;
   highlighted?: boolean;
+  previousTs?: string | null;
   /** 由父层仅为本次新增的助手回复开启；历史不播放。 */
   animate?: boolean;
-  /** 正文逐步展示并提交布局后，父层可按跟随状态滚动到底。 */
-  onReveal?: () => void;
   /** 聊天展示完整正文，历史仍沿用原有摘要与全文弹窗。 */
   chat?: boolean;
 }) {
+  const editor = useChatDraft();
+  const { active, query, tools } = useMessageMatch(msg.id, highlighted);
+  const pattern = useMemo(() => query ? messagePattern(query) : undefined, [query]);
   const [open, setOpen] = useState(false);
   const [clamped, setClamped] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -66,79 +75,108 @@ export default function SessionMessage({ msg, ordinal, highlighted, animate = fa
   const text = msg.content.trim();
   const readable = text !== "";
   const animated = animate && msg.role === "assistant";
-  const { visible, revealing, finish } = useMessageReveal(text, `${msg.role}:${msg.sequence}`, animated, onReveal);
-  const full = chat || animated;
+  const full = chat || animated || !!highlighted;
 
-  const cls = msg.role === "user" ? "is-user" : "is-agent";
+  const user = msg.role === "user";
+  const cls = user ? "is-user" : "is-agent";
 
   // 气泡里显示的就是 Markdown 预览。判断只认内容、不认来源。
-  const md = looksLikeMarkdown(text);
+  const md = useMemo(() => looksLikeMarkdown(text), [text]);
 
-  // 只有真的收了角才渐隐。内容本来就短的时候挂一层渐隐，会把最后两行擦掉。
+  // The reader positions the article first. A match in a long answer (or a
+  // wide code block) can still be beyond that viewport.
+  useLayoutEffect(() => {
+    if (!active || !pattern) return;
+    let live = true;
+    // Run after the parent's layout effect even in a background WebKit window
+    // where animation frames are suspended.
+    queueMicrotask(() => {
+      if (!live) return;
+      const hit = bodyRef.current?.querySelector("mark");
+      const scroller = hit?.closest(".conversation-scroll");
+      if (!hit || !scroller?.clientHeight) return;
+      const box = scroller.getBoundingClientRect(), match = hit.getBoundingClientRect();
+      if (match.top < box.top || match.bottom > box.bottom || match.left < box.left || match.right > box.right) {
+        hit.scrollIntoView?.({ block: "center", inline: "nearest" });
+      }
+    });
+    return () => { live = false; };
+  }, [active, pattern]);
+
+  // In a read-only preview, changing the panel width can introduce truncation.
   useLayoutEffect(() => {
     const el = bodyRef.current;
-    setClamped(!full && el !== null && el.scrollHeight > el.clientHeight + 1);
+    if (!el || full || !md) { setClamped(false); return; }
+    const measure = () => setClamped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [text, md, full]);
 
-  const stamp = `#${ordinal ?? msg.sequence}${msg.ts ? `  ${formatDateTime(msg.ts)}` : ""}`;
+  const timestamp = msg.ts ? formatDateTime(msg.ts) : "";
+  const stamp = `#${ordinal ?? msg.sequence}${timestamp ? "  " + timestamp : ""}`;
+  const [date, time] = timestamp.split(" ");
+  const day = date && time && date !== formatDateTime(previousTs).split(" ")[0] ? date : null;
+  const shortened = !full && !md && text.length > TRUNCATE_AT;
+  const clock = <span className="when" title={stamp}>
+    <span className="sr-only">{stamp}</span>
+    {time && <time aria-hidden="true" dateTime={msg.ts ?? undefined}>{time}</time>}
+  </span>;
 
-  // 整行可点会变成一条与内容无关的宽条，所以热区和悬浮效果都只落在气泡上；
-  // 键盘可达靠 role + tabIndex，焦点环由全局的 :focus-visible 给。
   return (
     <>
-      <div className={`event ${cls}${chat ? " message-chat" : ""}${animated ? " message-reveal" : ""}${highlighted ? " is-search-hit" : ""}`} data-seq={msg.sequence}
-        tabIndex={highlighted ? -1 : undefined} aria-current={highlighted ? "location" : undefined}>
-        <div className="head">
-          <span className="who">{msg.role === "assistant" && <Icon name="spark" />}{msg.who}</span>
-          <span className="when">{stamp}</span>
-        </div>
+      <article className={`event ${cls}${chat ? " message-chat" : ""}${animated ? " message-reveal" : ""}${active ? " is-search-hit" : ""}${highlighted ? " message-target" : ""}`}
+        aria-label={`${msg.who} · ${stamp}`} data-seq={msg.sequence}
+        tabIndex={active ? -1 : undefined} aria-current={active ? "location" : undefined}>
+        {day && <div className="message-day">{day}</div>}
+        {!user && <div className="head">
+          <span className="who">{msg.agent ? <AgentToolIcon agent={msg.agent} size={16} /> : <Icon name="spark" />}{msg.who}</span>
+          {clock}
+        </div>}
         <div
           ref={bodyRef}
-          className={`body${md ? " md-body message-prose" : ""}${readable ? " clickable" : ""}${clamped ? " is-clamped" : ""}`}
-          role={readable ? "button" : undefined}
-          tabIndex={readable ? 0 : undefined}
-          aria-label={revealing ? "立即显示完整消息" : undefined}
-          aria-busy={revealing || undefined}
-          title={readable ? revealing ? "立即显示完整消息" : "查看完整消息" : undefined}
-          onClick={readable ? (e) => {
-            // 正文要能拖选复制：点在自己选中的文字上不算「点开」，
-            // 否则一次划选就会弹出弹窗。
-            if (e.target instanceof Element && e.target.closest("button, a, input, select")) return;
-            if ((window.getSelection()?.toString() ?? "") !== "") return;
-            if (revealing) finish();
-            else setOpen(true);
-          } : undefined}
-          onKeyDown={readable ? (e) => {
-            if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              if (revealing) finish();
-              else setOpen(true);
-            }
-          } : undefined}
+          className={`body${md ? " md-body message-prose" : ""}${clamped ? " is-clamped" : ""}`}
+          aria-live={animated ? "polite" : undefined}
         >
           {!readable
             ? <span className="muted">（该消息没有可读文本）</span>
             : md
-              ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{visible}</ReactMarkdown>
-              : (!full && visible.length > TRUNCATE_AT ? visible.slice(0, TRUNCATE_AT) + "…" : visible)}
-          {revealing && <span className="message-reveal-cursor" aria-hidden="true" />}
+              ? <MessageMarkdown text={text} compact={!full} pattern={pattern} />
+              : markedText(shortened ? text.slice(0, TRUNCATE_AT) + "…" : text, pattern)}
         </div>
-        {animated && <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{revealing ? "" : text}</span>}
-      </div>
+        {readable && <div className="message-actions">
+          {shortened || clamped
+            ? <button type="button" className="btn ghost small message-more" onClick={() => setOpen(true)}>查看全文</button>
+            : null}
+          <MessageCopy text={text} label="复制消息" />
+          {editor && <button type="button" className="btn ghost icon-button small" title={user ? "重新编辑" : "引用到输入框"}
+            aria-label={user ? "重新编辑" : "引用到输入框"} onClick={() => insertMessage(editor, text, !user)}>
+            <Icon name={user ? "edit" : "quote"} />
+          </button>}
+          {tools && msg.id && ordinal != null
+            ? <RecallActions user={user} time={timestamp} onFull={shortened || clamped ? undefined : () => setOpen(true)}
+              entry={{ id: msg.id, ordinal, who: msg.who, text }} />
+            : !shortened && !clamped && <button type="button" className="btn ghost icon-button small"
+              title="查看完整消息" aria-label="查看完整消息" onClick={() => setOpen(true)}><Icon name="maximize" /></button>}
+          {user && clock}
+        </div>}
+      </article>
       {open && (
-        <MessageModal who={msg.who} stamp={stamp} text={text} previewable={md} onClose={() => setOpen(false)} />
+        <MessageModal who={msg.who} stamp={stamp} text={text} previewable={md} pattern={pattern} onClose={() => setOpen(false)} />
       )}
     </>
   );
 }
 
 /** 全文弹窗：整块宽度显示，可复制；是 Markdown 的话默认就停在预览上。 */
-function MessageModal({ who, stamp, text, previewable, onClose }: {
+function MessageModal({ who, stamp, text, previewable, onClose, pattern }: {
   who: string;
   stamp: string;
   text: string;
   previewable: boolean;
+  pattern?: RegExp;
   onClose: () => void;
 }) {
   const [preview, setPreview] = useState(previewable);
@@ -158,12 +196,10 @@ function MessageModal({ who, stamp, text, previewable, onClose }: {
       )}
       {preview ? (
         <div className="md-body message-prose">
-          {/* 不开 rehype-raw：转录内容不可信，而这个 webview 能直接调 Tauri IPC。
-              react-markdown 默认只生成 React 节点、不注入 HTML，这就够了。 */}
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{text}</ReactMarkdown>
+          <MessageFileOpen.Provider value={null}><MessageMarkdown text={text} pattern={pattern} /></MessageFileOpen.Provider>
         </div>
       ) : (
-        <div className="msg-full">{text}</div>
+        <div className="msg-full">{markedText(text, pattern)}</div>
       )}
       <DialogActions>
         <button className="btn" onClick={copyAll}>复制全文</button>
@@ -178,19 +214,12 @@ function MessageModal({ who, stamp, text, previewable, onClose }: {
  * 非 Markdown 内容（raw 日志、ANSI、diff、半句话），所以默认永远是「原文」。
  */
 export function looksLikeMarkdown(text: string): boolean {
-  return /^```/m.test(text)                  // 围栏代码块
+  return /^ {0,3}(?:```|~~~)/m.test(text)                  // 围栏代码块
     || /^#{1,6}\s/m.test(text)               // 标题
     || /^\s*([-*+]|\d+\.)\s/m.test(text)     // 列表
     || /^>\s/m.test(text)                    // 引用
     || /^\s*\|.*\|\s*$/m.test(text)          // 表格
+    || /!?\[[^\]\n]*\]\([^)\n]+\)/.test(text)   // 链接或图片
     || /\*\*[^*\n]+\*\*/.test(text)          // 粗体
     || /`[^`\n]+`/.test(text);               // 行内代码
 }
-
-/** 刻意退化两个元素（转录是我们不控制的内容）：
- *  a   —— 点链接会把整个应用导航走（也没装外链插件），只留文字；
- *  img —— 不因一条转录去请求远程地址（本地优先不该外连），显示 alt 与 URL。 */
-export const MD_COMPONENTS: Components = {
-  a: ({ href, children }) => <span className="md-link" title={href}>{children}</span>,
-  img: ({ src, alt }) => <span className="md-img">[{alt || "图片"}] {src}</span>,
-};

@@ -238,16 +238,19 @@ it("reconnects in place without sending drafts, then clears them if the grant ch
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
   await screen.findByText("历史 " + alpha);
   fireEvent.change(screen.getByLabelText("消息内容"), { target: { value: "未发送" } });
+  fireEvent.click(button("引用到输入框"));
   act(() => window.dispatchEvent(new Event("offline")));
   await screen.findByText("暂时无法连接电脑");
-  expect(screen.getByText("历史 " + alpha)).toBeTruthy();
+  expect(within(screen.getByLabelText("会话聊天")).getByText("历史 " + alpha)).toBeTruthy();
   expect(button("发送")).toHaveProperty("disabled", true);
   act(() => window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(screen.queryByText("暂时无法连接电脑")).toBeNull());
   expect(screen.getByLabelText("消息内容")).toHaveProperty("value", "未发送");
+  expect(button("查看引用 1").textContent).toBe("历史 " + alpha);
   a.status.device_id = "device2";
   act(() => window.dispatchEvent(new Event("online")));
   await waitFor(() => expect(screen.getByLabelText("消息内容")).toHaveProperty("value", ""));
+  expect(screen.queryByRole("button", { name: "查看引用 1" })).toBeNull();
   expect(a.call.mock.calls.some(([path]) => path.endsWith("terminal-message"))).toBe(false);
 });
 
@@ -299,25 +302,36 @@ it("does not load a desktop directory or open its contents without a bound devic
 it("uses desktop conversation controls without submitting IME confirmation, repeats or line breaks", async () => {
   const { a } = setup("local", true, [alpha]);
   fireEvent.click(await screen.findByLabelText("来自 alpha"));
-  const message = await screen.findByRole("button", { name: "历史 " + alpha });
-  fireEvent.click(message);
+  await screen.findByText("历史 " + alpha);
+  fireEvent.click(button("更多消息操作"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "查看完整消息" }));
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("历史 " + alpha)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
   expect(screen.getByRole("group", { name: "会话子页" })).toBeTruthy();
   const input = screen.getByLabelText("消息内容");
+  expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  const file = new File(["private"], "本机截图.png", { type: "image/png" });
+  expect(fireEvent.paste(input, { clipboardData: { files: [file] } })).toBe(false);
+  expect(fireEvent.drop(input, { dataTransfer: { files: [file], types: ["Files"] } })).toBe(false);
+  expect(screen.queryByRole("group", { name: "随消息发送的内容" })).toBeNull();
+  fireEvent.click(button("引用到输入框"));
+  expect(input).toHaveProperty("value", "");
+  expect(button("查看引用 1").textContent).toBe("历史 " + alpha);
+  expect(document.activeElement).toBe(input);
   fireEvent.change(input, { target: { value: "保留草稿" } });
   fireEvent.click(button("收起详情栏"));
   fireEvent.click(button("展开详情栏"));
   expect(within(screen.getByRole("complementary")).getByText("Codex")).toBeTruthy();
   expect(input).toHaveProperty("value", "保留草稿");
+  expect(JSON.stringify(localStorage)).not.toContain("保留草稿");
   const writes = () => a.call.mock.calls.filter(([path]) => path.endsWith("terminal-message"));
   for (const event of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { repeat: true }])
     fireEvent.keyDown(input, { key: "Enter", ...event });
   expect(writes()).toHaveLength(0);
   fireEvent.keyDown(input, { key: "Enter" });
   await screen.findByText(/回执丢失/);
-  expect(writes()).toEqual([["/sessions/same/terminal-message", expect.objectContaining({ body: "保留草稿" }), "device1"]]);
+  expect(writes()).toEqual([["/sessions/same/terminal-message", expect.objectContaining({ body: "> 历史 " + alpha + "\n\n保留草稿" }), "device1"]]);
 });
 
 it("removes the directory and session panel when detail verification detects revoked access first", async () => {
@@ -446,13 +460,13 @@ it("shows overlapping remote updates once and folds them together only after com
   const chat = within(await screen.findByLabelText("会话聊天"));
   const refresh = () => act(() => window.dispatchEvent(new Event("online")));
   // Count message bodies separately from screen reader announcements.
-  const expectOnce = (name: string) => expect(chat.getAllByRole("button", { name })).toHaveLength(1);
+  const expectOnce = (name: string) => expect(chat.getAllByText(name, { selector: ".body" })).toHaveLength(1);
   for (const [i, reply] of replies.entries()) {
     if (i > 0) {
       tail++;
       refresh();
     }
-    await chat.findByRole("button", { name: reply });
+    await chat.findByText(reply, { selector: ".body" });
     replies.slice(0, i + 1).forEach(expectOnce);
     expect(chat.queryByRole("button", { name: /中间回复/ })).toBeNull();
   }
@@ -460,10 +474,15 @@ it("shows overlapping remote updates once and folds them together only after com
   refresh();
   const toggle = await chat.findByRole("button", { name: "3 条中间回复", expanded: false });
   expect(chat.getAllByRole("button", { name: /中间回复/ })).toHaveLength(1);
-  for (const name of steps) expect(chat.queryByRole("button", { name })).toBeNull();
+  for (const name of steps) expect(chat.queryByText(name, { selector: ".body" })).toBeNull();
   expectOnce("最终结果");
   fireEvent.click(toggle);
   replies.forEach(expectOnce);
+  fireEvent.click(button("会话详情"));
+  fireEvent.click(button("聊天"));
+  const restored = within(await screen.findByLabelText("会话聊天"));
+  await restored.findByRole("button", { name: "3 条中间回复", expanded: true });
+  for (const reply of replies) expect(restored.getAllByText(reply, { selector: ".body" })).toHaveLength(1);
 });
 
 it("sends user mail to the selected linked workspace without terminal input", async () => {

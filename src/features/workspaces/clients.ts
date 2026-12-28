@@ -4,7 +4,7 @@ import { type MobileApi, type ObjectKind } from "../../mobile/contracts";
 export type Connection = "checking" | "online" | "pending" | "unauthorized" | "offline";
 export type Destination = { kind: ObjectKind; id?: string; title?: string; projectId?: string;
   entry?: "conversation" | "detail" | "mailbox";
-  messageAnchor?: { id: string; requestId: number; ordinal?: number };
+  messageAnchor?: import("../sessions/messageNavigation").MessageAnchor;
 };
 export type Lists = Pick<MobileApi, "sessions" | "agents" | "tasks" | "projects" | "running">;
 export interface ClientProvider {

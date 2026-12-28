@@ -28,6 +28,7 @@ use uuid::Uuid;
 pub(crate) struct Turn {
     ws: WebSocket<UnixStream>,
     thread: Uuid,
+    interrupt_target: Option<String>,
 }
 pub(crate) enum Destination {
     Unavailable,
@@ -287,7 +288,11 @@ impl Turn {
         stream.set_read_timeout(timeout).ok()?;
         stream.set_write_timeout(timeout).ok()?;
         let (ws, _) = tungstenite::client(request, stream).ok()?;
-        let mut client = Self { ws, thread };
+        let mut client = Self {
+            ws,
+            thread,
+            interrupt_target: None,
+        };
         let init = client
             .rpc(
                 1,
@@ -316,6 +321,19 @@ impl Turn {
         thread: Uuid,
         source: &Path,
     ) -> Destination {
+        Self::prepare_for(link, root, thread, source, None)
+    }
+
+    /// An interrupt is allowed only on the exact currently executing turn.
+    /// Never resume or subscribe to a thread to discover its state.
+    pub(crate) fn prepare_for(
+        #[cfg(windows)] link: windows::Endpoint,
+        #[cfg(target_os = "macos")] link: &Path,
+        root: &Path,
+        thread: Uuid,
+        source: &Path,
+        interrupt: Option<&str>,
+    ) -> Destination {
         use Destination::*;
         let Some(mut client) = Self::open(link, root, thread) else {
             return Unavailable;
@@ -332,24 +350,66 @@ impl Turn {
             return Unavailable;
         }
         if row["id"] != thread.to_string()
-            || row["status"]["type"] != "idle"
             || !row["path"]
                 .as_str()
                 .is_some_and(|p| super::history::same_path(Path::new(p), source))
         {
             return Waiting;
         }
+        if let Some(expected) = interrupt {
+            // A prompt can have opened before the hook arrives. Missing flags
+            // on older servers are not proof that interruption is safe.
+            if expected.trim().is_empty()
+                || row["status"]["type"] != "active"
+                || !row["status"]["activeFlags"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            {
+                return Waiting;
+            }
+            let Ok(page) = client.latest() else {
+                return Unavailable;
+            };
+            let turn = &page["data"][0];
+            if turn["id"] != expected || turn["status"] != "inProgress" {
+                return Waiting;
+            }
+            client.interrupt_target = Some(expected.to_owned());
+        } else if row["status"]["type"] != "idle" {
+            return Waiting;
+        }
         Ready(Box::new(client))
+    }
+
+    fn latest(&mut self) -> io::Result<Value> {
+        self.rpc(
+            3,
+            "thread/turns/list",
+            json!({"threadId":self.thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
+        )
+    }
+
+    pub(crate) fn interrupt(mut self) -> Result<()> {
+        let turn_id = self
+            .interrupt_target
+            .take()
+            .ok_or_else(|| other("未核实待中止轮次"))?;
+        let ack = self.rpc(
+            4,
+            "turn/interrupt",
+            json!({"threadId":self.thread, "turnId":turn_id}),
+        );
+        if ack.is_ok_and(|result| result.is_object()) {
+            Ok(())
+        } else {
+            Err(other("未能确认 Codex 的中止结果，请查看原终端"))
+        }
     }
     /// After prepare rechecked the loaded, idle thread, confirm the most
     /// recent turn without fetching its messages. Idle alone is insufficient.
     /// Pending allows a fresh read. A different turn ends observation.
     pub(crate) fn outcome(mut self, turn_id: &str) -> Poll<Option<Outcome>> {
-        let Ok(page) = self.rpc(
-            3,
-            "thread/turns/list",
-            json!({"threadId":self.thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
-        ) else {
+        let Ok(page) = self.latest() else {
             return Poll::Pending;
         };
         let turn = &page["data"][0];
@@ -377,9 +437,23 @@ impl Turn {
     }
 
     // Past this boundary even a timeout can mean the turn already ran.
-    pub(crate) fn submit(mut self) -> Result<String> {
+    pub(crate) fn submit(self) -> Result<String> {
+        let input = event(self.thread);
+        self.start(input)
+    }
+
+    /// A user's chat is part of the native thread, unlike a wake notification.
+    pub(crate) fn submit_chat(self, text: &str) -> Result<String> {
+        let input = json!({"threadId": self.thread, "input": [{"type":"text","text":text}]});
+        self.start(input)
+    }
+
+    fn start(mut self, input: Value) -> Result<String> {
+        if self.interrupt_target.is_some() {
+            return Err(other("不能通过中止请求提交新轮次"));
+        }
         let result = self
-            .rpc(3, "turn/start", event(self.thread))
+            .rpc(3, "turn/start", input)
             .map_err(|_| other("Codex 事件投递结果未确认，请检查原会话，勿重复投递"))?;
         if !matches!(
             result["turn"]["status"].as_str(),
@@ -399,6 +473,115 @@ impl Turn {
 mod tests {
     use super::*;
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    #[test]
+    fn interrupts_only_the_expected_active_turn_without_loading_or_sending_input() {
+        let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+        let home = tmp.path();
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = home.join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let source = home.join("session.jsonl");
+        let thread = Uuid::new_v4();
+        let cases = [
+            "unloaded",
+            "idle",
+            "wrong-thread",
+            "wrong-path",
+            "unknown",
+            "approval",
+            "prompt",
+            "stale",
+            "done",
+            "lost",
+            "accepted",
+        ];
+        for case in cases {
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| {
+                    match Turn::prepare_for(&socket, home, thread, &source, Some("expected")) {
+                        Destination::Ready(client) => {
+                            assert!(matches!(case, "accepted" | "lost"));
+                            assert_eq!(client.interrupt().is_ok(), case == "accepted");
+                        }
+                        _ => assert!(!matches!(case, "accepted" | "lost")),
+                    }
+                });
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut ws = tungstenite::accept(stream).unwrap();
+                let read = |ws: &mut WebSocket<UnixStream>| -> Value {
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
+                };
+                let reply = |ws: &mut WebSocket<UnixStream>, id: u32, result: Value| {
+                    ws.send(Message::text(json!({"id":id,"result":result}).to_string()))
+                        .unwrap();
+                };
+                assert_eq!(read(&mut ws)["method"], "initialize");
+                reply(&mut ws, 1, json!({"codexHome":home}));
+                assert_eq!(read(&mut ws)["method"], "initialized");
+                assert_eq!(
+                    read(&mut ws),
+                    json!({"method":"thread/read","id":2,
+                    "params":{"threadId":thread,"includeTurns":false}})
+                );
+                let id = if case == "wrong-thread" {
+                    Uuid::new_v4()
+                } else {
+                    thread
+                };
+                let path = if case == "wrong-path" {
+                    &socket
+                } else {
+                    &source
+                };
+                let status = match case {
+                    "idle" => json!({"type":"idle"}),
+                    "unloaded" => json!({"type":"notLoaded"}),
+                    "unknown" => json!({"type":"active"}),
+                    "prompt" => json!({"type":"active","activeFlags":["waitingOnUserInput"]}),
+                    "approval" => json!({"type":"active","activeFlags":["waitingOnApproval"]}),
+                    _ => json!({"type":"active","activeFlags":[]}),
+                };
+                reply(
+                    &mut ws,
+                    2,
+                    json!({"thread":{"id":id,"path":path,"status":status}}),
+                );
+                if matches!(case, "stale" | "done" | "lost" | "accepted") {
+                    let request = read(&mut ws);
+                    assert_eq!(request["method"], "thread/turns/list");
+                    assert_eq!(request["params"]["itemsView"], "notLoaded");
+                    let id = if case == "stale" { "other" } else { "expected" };
+                    let status = if case == "done" {
+                        "completed"
+                    } else {
+                        "inProgress"
+                    };
+                    reply(&mut ws, 3, json!({"data":[{"id":id,"status":status}]}));
+                }
+                if matches!(case, "accepted" | "lost") {
+                    assert_eq!(
+                        read(&mut ws),
+                        json!({"method":"turn/interrupt","id":4,
+                        "params":{"threadId":thread,"turnId":"expected"}})
+                    );
+                    if case == "lost" {
+                        drop(ws);
+                        client.join().unwrap();
+                        return;
+                    }
+                    reply(&mut ws, 4, json!({}));
+                }
+                client.join().unwrap();
+                assert!(ws.read().is_err(), "unexpected command for {case}");
+            });
+        }
+    }
+
     #[test]
     fn only_idle_matching_server_can_receive_a_non_retained_turn() {
         let tmp = tempfile::tempdir_in("/private/tmp").unwrap();

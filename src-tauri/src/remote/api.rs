@@ -369,7 +369,7 @@ fn send_terminal_message(
                 {
                     return Err(rejected());
                 }
-                // The launch itself carries the prompt. Never fall through to
+                // The cold-send operation owns the prompt. Never fall through to
                 // another write, including when the launch result is uncertain.
                 resume()?;
                 return Ok(json!({"session_id":id}));
@@ -435,7 +435,7 @@ pub(super) fn dispatch(
             super::history_search::directory_version(db, &registry)
         }
         ("GET", ["history-search"]) => {
-            query_allowed(q, &["q", "session_id"])?;
+            query_allowed(q, &["q", "session_id", "before_ordinal"])?;
             super::history_search::search(db, q)
         }
         ("GET", ["agents"]) => {
@@ -578,7 +578,7 @@ pub(super) fn dispatch(
             let message: TerminalMessage = decode(body)?;
             validate_message(&message.body)?;
             send_terminal_message(db, &registry, home, device, id, &message, || {
-                commands::resume_in_background(app, id, Some(&message.body)).map_err(|error| {
+                commands::resume_chat(app, id, &message.body, None, false).map_err(|error| {
                     if matches!(
                         error,
                         crate::error::AppError::AgentLaunchUncertain(_)

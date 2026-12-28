@@ -14,74 +14,64 @@
 }
 
 /* ---------- Session detail messages ---------- */
-/* 名称和时间可分行，阅读宽度由主区实际可用空间决定。 */
+/* Keep text selectable. Actions reserve their space so hovering never shifts a turn. */
 .event {
   display: flex;
   flex-direction: column;
   gap: var(--space-icon);
-  padding-block: var(--space-md);
+  padding-block: var(--space-sm);
   min-width: 0;
 }
-.event.is-tech { border-top: 1px solid var(--border-subtle); }
-.event.is-tech:first-of-type { border-top: 0; }
-.event .head {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-2xs) var(--space-sm);
-  max-width: 100%;
-  line-height: var(--line-height-ui);
-}
-.event .who {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-icon);
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-weight: var(--weight-semibold);
-  font-size: var(--font-size-base);
-}
-.event .who .ui-icon { flex: none; width: var(--icon-size-xs); height: var(--icon-size-xs); color: var(--accent); }
-.event .from {
-  color: var(--text-muted); font-size: var(--font-size-sm);
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.event .when { color: var(--text-muted); font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; }
-.event .body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; min-width: 0; }
 .event.is-user { align-items: flex-end; }
-.event.is-user .head { justify-content: flex-end; }
-.event.is-user .body {
-  max-width: min(90%, 48rem);
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg);
-  background: var(--accent-wash);
+.event :is(.head, .who, .when, .message-actions, .message-day) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  user-select: none;
 }
-.event.is-agent { margin-inline: calc(-1 * var(--space-sm)); }
-.event.is-agent .head { padding-inline: var(--space-sm); }
-.event.is-agent .body {
-  align-self: flex-start;
+.event .head { line-height: var(--line-height-ui); color: var(--text-primary); }
+.event .who { font-weight: var(--weight-semibold); font-size: var(--font-size-title); }
+.event .who .ui-icon { width: var(--icon-size-sm); height: var(--icon-size-sm); color: var(--accent); }
+.event :is(.when, .message-day) {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+.event .message-day { align-self: center; margin-block: var(--space-xs) var(--space-md); }
+.event .body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-section);
+  line-height: 1.75;
+  min-width: 0;
   max-width: 100%;
-  padding: var(--space-xs) var(--space-sm);
-  margin-block: calc(-1 * var(--space-xs));
-  border-radius: var(--radius-md);
 }
-.event.is-search-hit .body { outline: 2px solid var(--accent); outline-offset: 2px; }
-.event.tool .body { font-family: var(--mono); font-size: var(--font-size-sm); color: var(--text-muted); }
-/* 系统事件里的 Markdown：一份文档用 11.5px 等宽字渲染就不叫预览了。
-   字号归回 .md-body 的 13px、字体归回正文字体；仍然保持 muted 颜色与 system 的降低
-   不透明度——它是系统噪音，只是有结构。 */
-.event.is-tech .body.md-body { font-family: inherit; font-size: var(--font-size-base); }
-.event.system { opacity: 0.65; }
-.event.system .body { font-size: var(--font-size-sm); color: var(--text-muted); }
-/* 热区从整行收到气泡——整行的悬停底色是条与内容无关的宽条，而点开这件事
-   属于这条消息本身。按钮删掉了（气泡自己就是入口），键盘可达靠 role + tabIndex，
-   焦点环由全局的 :focus-visible 给。正文仍要能拖选复制，所以点击时只确认
-   「没有选中文字」，不阻止选择。 */
-.event .body.clickable { cursor: pointer; transition: background var(--duration-fast); }
-.event.is-user .body.clickable:hover { background: var(--accent-wash-hover); }
-.event.is-agent .body.clickable:hover { background: var(--bg-canvas); }
+.event .body[aria-busy] { cursor: pointer; }
+.event.is-user .body {
+  max-width: 86%;
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--accent-wash) 65%, var(--bg-panel));
+}
+.event.is-user .body::selection, .event.is-user .body ::selection {
+  background: color-mix(in srgb, var(--accent) 28%, var(--accent-wash));
+}
+.event.is-search-hit .body { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-sm); }
+.event .message-actions {
+  min-height: var(--control-height-xs);
+  gap: var(--space-xs);
+  margin-inline-start: calc(-1 * var(--space-xs));
+}
+.event .message-actions .when { margin-inline: var(--space-xs); }
+.message-actions .btn.icon-button, .message-code-bar .btn.icon-button { color: var(--text-muted); }
+button.btn.ghost.message-more { color: var(--accent); padding: 0; min-height: var(--control-height-xs); }
+@media (hover: hover) and (pointer: fine) {
+  .event:not(:hover, :focus-within, :last-child, .is-search-hit) .message-actions .icon-button {
+    opacity: 0;
+  }
+}
 /* Markdown 预览直接渲染在气泡里：不能再按字数切——切在 ``` 或 ** 中间会把
-   后半段整块渲染成代码。改成按高度收口 + 底部渐隐，点开看全文。
+   后半段整块渲染成代码。改成按高度收口 + 底部渐隐，点按钮看全文。
    is-clamped 由 JS 量出来：内容本来就短的时候挂渐隐，会把最后两行擦掉。 */
 .event .body.md-body { white-space: normal; max-height: 8.5lh; overflow: hidden; }
 .event:not(.is-search-hit) .body.md-body.is-clamped:not(:focus-visible) {
@@ -115,7 +105,7 @@
 .md-body .md-img { color: var(--text-muted); font-size: var(--font-size-sm); }
 
 /* 历史与全文预览共用，避免改变文档的 Markdown 样式。 */
-.message-prose { overflow-wrap: anywhere; font-size: var(--font-size-body); line-height: 1.75; }
+.message-prose { overflow-wrap: anywhere; font-size: var(--font-size-section); line-height: 1.75; }
 .message-prose :is(p, ul, ol, pre, blockquote, table):not(:last-child) { margin-bottom: var(--space-md); }
 .message-prose :is(li, blockquote) > :last-child { margin-bottom: 0; }
 .message-prose blockquote {
@@ -126,13 +116,60 @@
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 .message-prose pre { border-radius: var(--radius-md); padding: var(--space-md); }
-.event .message-prose pre { white-space: pre-wrap; }
+.message-prose code { font-size: .9em; }
+.message-prose :is(.message-code, .message-table):not(:last-child) { margin-bottom: var(--space-lg); }
+.message-code, .message-table {
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.message-code { overflow: clip; }
+.message-code-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm) var(--space-xs) var(--space-lg);
+  font: var(--font-size-sm)/var(--line-height-ui) var(--mono);
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  user-select: none;
+}
+.message-code-bar .truncate { margin-inline-end: auto; }
+.message-code-bar button[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); }
+.message-prose .message-code pre {
+  margin: 0;
+  padding: var(--space-md) var(--space-lg);
+  border-radius: 0;
+  background: var(--bg-canvas);
+  font: var(--font-size-base)/1.65 var(--mono);
+  white-space: pre;
+  tab-size: 2;
+}
+.message-prose .message-code pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-code pre:focus-visible { outline-offset: -2px; }
+.message-code pre code { font-size: inherit; }
+.message-table { width: fit-content; overflow-x: auto; }
+.message-prose .message-table table { display: table; width: max-content; max-width: none; margin: 0; font-size: var(--font-size-title); }
+.message-table :is(th, td) { overflow-wrap: anywhere; padding: var(--space-icon) var(--space-md); border: none; }
+.message-table tr + tr, .message-table tbody { border-block-start: 1px solid var(--border-subtle); }
+.message-table tbody tr:hover { background: var(--bg-canvas); }
+
 .message-prose table { display: block; max-width: 100%; overflow-x: auto; }
 .message-prose th { background: var(--bg-panel); font-weight: var(--weight-semibold); }
-.message-prose :is(th, td) { min-width: 5em; text-align: start; }
-.message-prose :is(h1, h2, h3) { font-size: var(--font-size-section); }
+.message-prose :is(th, td) { min-width: 6em; max-width: 32em; text-align: start; }
+.message-prose :is(h1, h2, h3) { font-size: var(--font-size-page); line-height: var(--line-height-body); }
 
 /* ---------- Session conversation reader ---------- */
+.detail-main-conversation {
+  container-type: inline-size;
+  --document-max-width: 780px;
+  --chat-gutter: clamp(var(--space-lg), 4cqi, var(--space-4xl));
+}
+
 /* 整屏阅读：页面容器不滚（.main.fill），滚动只发生在消息列上，所以打开时能锚到
    最新、向上翻页时也能原地锚住。 */
 .conversation-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
@@ -169,10 +206,6 @@
   align-items: end;
   gap: var(--space-sm);
   box-shadow: var(--shadow-sm);
-}
-.detail-main-conversation .terminal-message-composer {
-  max-width: var(--document-max-width);
-  margin-inline: auto;
 }
 .terminal-message-bar .terminal-message-composer:has(> textarea:focus) {
   border-color: var(--accent);
@@ -237,10 +270,10 @@
   /* 位置只由代码里的锚点负责：引擎自己再补一次就会叠出一整页的位移。 */
   overflow-anchor: none;
   overscroll-behavior: contain;
-  padding-block: var(--space-sm) var(--space-3xl);
-  padding-inline: max(var(--space-lg), (100% - var(--document-max-width)) / 2);
+  padding-block: var(--space-md) var(--space-lg);
+  padding-inline: max(var(--chat-gutter), (100% - var(--document-max-width)) / 2);
 }
-.conversation-scroll:has(+ .conversation-nav) {
+.conversation-scroll:has(~ .conversation-nav) {
   padding-inline-end: max(var(--space-4xl) + var(--space-sm), (100% - var(--document-max-width)) / 2);
 }
 /* 顶部「还有 N 条更早消息」：向上滑会自动加载，也可以直接点这一条。 */
@@ -248,7 +281,7 @@
 .conversation-missing { padding: var(--space-sm) var(--space-md); }
 /* 中间回复块：默认收起，一行摘要当门（工作了多久、多少条）；展开后把这轮的
    中间消息缩进排在用户消息与最终回复之间。 */
-.turn-block { margin-block: var(--space-xs); }
+.turn-block { margin: 0 0 var(--space-xs) calc(-1 * var(--space-sm)); }
 .turn-toggle {
   display: inline-flex;
   align-items: center;
@@ -269,6 +302,9 @@
   padding-left: 12px;
   border-left: 2px solid var(--border-subtle);
 }
+.turn-body .event { padding-block: var(--space-xs); }
+.turn-body .event .body { font-size: var(--font-size-title); color: var(--text-secondary); }
+.turn-body .event .who { display: none; }
 .turn-truncated { padding: 4px 8px; }
 /* 用户消息导航条：一条用户消息一根短横，按固定间距排成阶梯。位置只由它在用户消息
    里的序号决定，不映射到消息在文档里的位置——它是「跳到第几条提问」的目录，不是
@@ -279,7 +315,7 @@
   right: var(--space-md);
   width: 28px;
   /* 阶梯高过上限就封顶，多出来的由轨道自己滚：刻度间距因此永不被压缩。 */
-  height: min(var(--nav-natural-height, 0px), calc(100% - 48px), 420px);
+  height: min(var(--nav-natural-height, 0px), calc(100% - 96px), 420px);
   transform: translateY(-50%);
   transition: height 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -292,19 +328,51 @@
   scrollbar-width: none;
 }
 .nav-scroll::-webkit-scrollbar { display: none; }
-.nav-scroll.fade-up { mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%); }
-.nav-scroll.fade-down { mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%); }
-.nav-scroll.fade-up.fade-down {
-  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+button.btn.icon-button.nav-index {
+  position: absolute;
+  inset: auto 0 calc(100% + var(--space-xs)) auto;
+  color: var(--text-muted);
+}
+.question-menu { width: 320px; }
+.question-menu .popup-menu-item { flex-shrink: 0; }
+.question-index {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.question-preview {
+  position: absolute;
+  right: calc(100% + var(--space-sm));
+  transform: translateY(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  max-width: min(320px, calc(100cqi - 72px));
+  width: max-content;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-menu);
+  font-size: var(--font-size-base);
+  pointer-events: none;
+}
+.question-preview span:last-child {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 .nav-marks { position: relative; height: var(--nav-natural-height, 0px); }
 .nav-mark {
   position: absolute;
   left: 0;
   right: 0;
-  height: 10px;
+  height: 12px;
   transform: translateY(-50%);
-  transition: top 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
 }
 .nav-tick {
   position: absolute;
@@ -341,7 +409,8 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-.conversation-jump {
+.conversation-body { container-type: inline-size; }
+button.btn.conversation-jump {
   position: absolute;
   left: 0;
   right: 0;
@@ -357,6 +426,15 @@
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-md);
+}
+button.btn.conversation-jump:has(span) {
+  width: max-content;
+  max-width: 90%;
+  gap: var(--space-xs);
+  padding-inline: var(--space-md);
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  background: var(--bg-surface);
 }
 button.btn.conversation-jump:active {
   transform: scale(0.96);
@@ -658,19 +736,99 @@ button.btn.ghost.terminal-exited,
 .mailbox-history-footer { display: flex; justify-content: flex-end; }
 .terminal-activity-marker.is-unknown { width:11px; height:11px; color:var(--text-muted); background:transparent; font-size:var(--font-size-xs); line-height:1; font-weight:var(--weight-semibold); }
 
+/* Conversation and linked chat share one input surface. Keep the TUI bar compact. */
+.detail-main-conversation .terminal-message-bar {
+  padding: var(--space-sm) max(var(--chat-gutter), (100% - var(--document-max-width)) / 2) var(--space-lg);
+  max-height: 48%;
+}
+.detail-main-conversation .terminal-message-composer {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-icon) var(--space-sm);
+  max-width: var(--document-max-width);
+  margin-inline: auto;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-xl);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-sm);
+}
+.detail-main-conversation .terminal-message-bar .terminal-message-composer > textarea {
+  grid-column: 1 / -1;
+  font-size: var(--font-size-section);
+  line-height: var(--line-height-body);
+  resize: none;
+  min-height: var(--space-4xl);
+  max-height: min(9lh, 23vh);
+  padding: var(--space-sm) var(--space-xs);
+}
+.detail-main-conversation .terminal-message-composer > textarea::placeholder { color: var(--text-muted); }
+.detail-main-conversation .terminal-message-composer:has(> textarea:focus) {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border-default));
+  box-shadow: var(--shadow-sm), 0 0 0 2px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.detail-main-conversation .terminal-message-actions { grid-column: 2; gap: var(--space-icon); }
+.detail-main-conversation .terminal-message-submit { width: var(--control-height); height: var(--control-height); }
+.detail-main-conversation button.terminal-message-submit:disabled { background: var(--bg-panel); }
+.message-limit { grid-column: 1 / -1; padding-inline: var(--space-xs); }
+.chat-tools {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-xs);
+}
+.chat-tools > button.btn.icon-button { color: var(--text-secondary); }
 .chat-activity {
   display: flex;
-  flex: none;
-  gap: var(--space-sm);
   align-items: center;
-  padding-inline: var(--main-gutter, var(--space-lg));
-  width: 100%;
-  max-width: calc(var(--document-max-width) + 2 * var(--main-gutter, var(--space-lg)));
-  margin-inline: auto;
-  min-height: var(--control-height);
+  gap: var(--space-sm);
+  min-width: 0;
+  padding-left: var(--space-xs);
+  line-height: var(--line-height-ui);
 }
-.chat-activity .btn { margin-inline-start: auto; }
-.chat-elapsed { font-variant-numeric: tabular-nums; }
+.chat-activity [role="status"] { min-width: 0; overflow-wrap: anywhere; }
+.chat-activity button.btn.ghost { padding-inline: var(--space-icon); flex: none; }
+.chat-elapsed { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-resume { padding-left: 0; }
+.chat-resume .new-session-runtime-pill-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  padding-inline: var(--space-xs);
+}
+.chat-resume .runtime-pill-effort { background: var(--bg-panel); }
+.chat-runtime-popover { width: 280px; }
+@container (max-width: 470px) {
+  .chat-resume [role="status"]:not([aria-busy]) { display: none; }
+  .chat-elapsed { display: none; }
+  .chat-activity { gap: var(--space-xs); padding-left: 0; }
+}
+@container (max-width: 316px) {
+  .chat-tools:has(.chat-activity:not(.chat-resume)) { grid-column: 1 / -1; }
+  .chat-tools:has(.chat-activity:not(.chat-resume)) + .terminal-message-actions { grid-column: 1 / -1; }
+}
 .chat-pending .body { opacity: .78; }
 .chat-pending .head { font-size: var(--font-size-sm); color: var(--text-muted); }
 .chat-empty { display: grid; place-content: center; height: 100%; }
+
+button.btn.selection-quote {
+  position: absolute;
+  translate: -50% 0;
+  z-index: 6;
+  box-shadow: var(--shadow-menu);
+}
+.selection-quote .ui-icon { width: var(--icon-size-xs); height: var(--icon-size-xs); }
+
+.message-prose button.message-file {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--accent);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  user-select: text;
+}
+.message-file:hover { text-decoration: underline; text-underline-offset: .18em; }
