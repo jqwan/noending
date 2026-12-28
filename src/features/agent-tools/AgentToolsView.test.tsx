@@ -346,6 +346,9 @@ describe("AgentToolsView", () => {
     render(<AgentToolsView navigate={vi.fn()} />);
     await screen.findByText("codex-model");
     const open = screen.getByRole("button", { name: "派工顺序" });
+    expect(open.textContent).toBe("");
+    expect(open.title).toBe("派工顺序");
+    expect(open.querySelector("svg")).toBeTruthy();
     expect(api.getDispatchTools).not.toHaveBeenCalled();
     fireEvent.click(open);
     const dialog = within(screen.getByRole("dialog", { name: "派工顺序" }));

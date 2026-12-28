@@ -2,7 +2,7 @@ import { createElement, Suspense, type ComponentType } from "react";
 
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
-import NewSessionView from "../features/sessions/NewSessionView";
+import WorkOverview from "../features/overview/WorkOverview";
 import type { Route } from "./routes";
 import { PageHeaderHost } from "../layout/PageHeader";
 
@@ -30,7 +30,7 @@ function deferredRoute<P extends object>(load: () => Promise<{ default: Componen
 }
 
 const modules = {
-  overview: deferredRoute(() => import("../features/overview/WorkOverview")),
+  "new-session": deferredRoute(() => import("../features/sessions/NewSessionView")),
   linked: deferredRoute(() => import("../features/workspaces/LinkedDetail")),
   "workstreams": deferredRoute(() => import("../features/workstreams/WorkstreamsView")),
   "workstream": deferredRoute(() => import("../features/workstreams/WorkstreamDetailView")),
@@ -52,6 +52,7 @@ const modules = {
   "package": deferredRoute(() => import("../features/packages/PackageDetailView")),
 };
 
+const NewSessionView = modules["new-session"].View;
 const WorkstreamsView = modules["workstreams"].View;
 const WorkstreamDetailView = modules["workstream"].View;
 const SessionsView = modules["sessions"].View;
@@ -69,7 +70,7 @@ const PackagesView = modules["packages"].View;
 const PackageDetailView = modules["package"].View;
 
 export function prepareRouteModule(route: Route) {
-  if (route.view === "new-session") return;
+  if (route.view === "overview") return;
   const key = route.view === "session" && route.entry === "conversation" ? "conversation" : route.view;
   return modules[key].preload();
 }
@@ -96,7 +97,7 @@ function renderRoute(
 ) {
   switch (route.view) {
     case "overview":
-      return <modules.overview.View navigate={navigate} />;
+      return <WorkOverview navigate={navigate} />;
     case "linked":
       return <modules.linked.View key={route.origin} route={route} navigate={navigate} />;
     case "new-session":

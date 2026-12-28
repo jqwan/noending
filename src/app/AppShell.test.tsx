@@ -37,6 +37,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("../api", () => ({ api: {
   desktopLaunchStatus: vi.fn().mockResolvedValue(null), appForeground, takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false), getSessionDetail: vi.fn(), taskRead: vi.fn(),
+  listOverviewTasks: vi.fn().mockResolvedValue([]), recentIdeas: vi.fn().mockResolvedValue({ items: [], next_cursor: null }),
   listProjectCards: vi.fn(), listWorkstreamCards: vi.fn(), getDefaultTool: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
   listSkillCatalog: vi.fn(), listPackages: vi.fn(),   mailboxList: vi.fn(), getOperationStatus: vi.fn(),
   getWorkspaceSettings: vi.fn(), getProjectDetail: vi.fn(),
@@ -90,12 +91,33 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+async function openNewSession() {
+  localStorage.setItem("noending.sidebarCollapsed", "true");
+  render(<AppShell />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "新建会话" })); });
+}
+
+it("starts on one overview without mounting a hidden session, then preserves drafts across home visits", async () => {
+  localStorage.setItem("noending.sidebarCollapsed", "true");
+  render(<AppShell />);
+  expect(screen.getAllByLabelText("当前页面").map(el => el.textContent)).toEqual(["overview"]);
+  expect(screen.getByRole("button", { name: "工作概览" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("button", { name: "返回上一页" })).toHaveProperty("disabled", true);
+  expect(sessionNavigation.navigate).toBeUndefined();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "新建会话" })); });
+  fireEvent.change(screen.getByLabelText("会话草稿"), { target: { value: "稍后继续" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "工作概览" })); });
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "会话" })); });
+  expect(screen.getByLabelText("会话草稿")).toHaveProperty("value", "稍后继续");
+});
+
 it("keeps the current page until AgentTool header prerequisites are ready", async () => {
   let finish!: () => void;
   vi.mocked(preloadAgentToolsCache).mockReturnValue(new Promise(resolve => { finish = resolve; }));
   render(<AppShell />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行工具" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { finish(); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("agent-tools");
 });
@@ -106,7 +128,7 @@ it("prepares task detail before navigation and leaves candidate reads to the dia
   render(<AppShell />);
   await act(async () => { pageNavigation.navigate!({ view: "workstream", workstreamId: "task" }); });
   await waitFor(() => expect(finish).toBeTypeOf("function"));
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { finish({ task_id: "task", title: "协作任务", items: [], dispatches: [] }); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("workstream");
 });
@@ -164,16 +186,14 @@ it("keeps icon navigation fixed and allows toggling the session sidebar in any s
   expect(screen.getByRole("complementary", { name: "会话侧边栏" })).toBeTruthy();
   expect(screen.getByRole("separator")).toBeTruthy();
 
-  // Clicking 会话 restores the previous session page (new-session); clicking again navigates to sessions board
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "会话" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  // The first visit opens the sessions board when there is no session to restore.
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "会话" })); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("sessions");
   expect(screen.getByRole("complementary", { name: "会话侧边栏" })).toBeTruthy();
 });
 
 it("preserves the session page's unsent state while opening AgentTool details from lookup", async () => {
-  render(<AppShell />);
+  await openNewSession();
   fireEvent.change(screen.getByRole("textbox", { name: "会话草稿" }), { target: { value: "未发送的消息" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查找" })); });
@@ -190,7 +210,7 @@ it("restores the last session page and parameters across history navigation", as
   const route: Route = { view: "session", sessionId: "s-4", entry: "conversation", initialTitle: "Existing", initialTool: "codex" };
   sessionDetailCache.set("s-4", { session: { id: "s-4", title: "Existing", agent: "codex" } } as never);
   render(<AppShell />);
-  await act(async () => { sessionNavigation.navigate!(route); });
+  await act(async () => { pageNavigation.navigate!(route); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual(route);
@@ -214,7 +234,7 @@ it("treats the agent and project entrances as one history entry", async () => {
 });
 
 it("remembers a background launch result without changing the current section", async () => {
-  render(<AppShell />);
+  await openNewSession();
   const finishLaunch = sessionNavigation.navigate!;
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行工具" })); });
   act(() => finishLaunch({ view: "terminal", terminalId: "t-created" }));
@@ -259,11 +279,11 @@ it("resolves an ID-only destination before changing pages, and cancels a late re
   let resolve!: (value: Awaited<ReturnType<typeof api.getSessionDetail>>) => void;
   vi.mocked(api.getSessionDetail).mockImplementation(() => new Promise(done => { resolve = done; }));
   render(<AppShell />);
-  await act(async () => { sessionNavigation.navigate!({ view: "session", sessionId: "pending" }); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  await act(async () => { pageNavigation.navigate!({ view: "session", sessionId: "pending" }); });
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => resolve({ session: { id: "pending", title: "Ready", agent: "codex" } } as never));
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toMatchObject({ view: "session", initialTitle: "Ready", initialTool: "codex" });
-  await act(async () => { sessionNavigation.navigate!({ view: "session", sessionId: "late" }); });
+  await act(async () => { pageNavigation.navigate!({ view: "session", sessionId: "late" }); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
   await act(async () => resolve({ session: { id: "late", title: "Late", agent: "codex" } } as never));
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("projects");
@@ -273,8 +293,8 @@ it("waits for full header data even when a destination already supplies its titl
   let resolve!: (value: Awaited<ReturnType<typeof api.getSessionDetail>>) => void;
   vi.mocked(api.getSessionDetail).mockReturnValue(new Promise(done => { resolve = done; }));
   render(<AppShell />);
-  await act(async () => { sessionNavigation.navigate!({ view: "session", sessionId: "ready", initialTitle: "已知标题", initialTool: "codex" }); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  await act(async () => { pageNavigation.navigate!({ view: "session", sessionId: "ready", initialTitle: "已知标题", initialTool: "codex" }); });
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => resolve({ session: { id: "ready", title: "已知标题", agent: "codex" } } as never));
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("session");
 });
@@ -284,7 +304,7 @@ it("retains the current page until code is ready and ignores a late destination 
   modulePreparation.mockImplementation(route => route.view === "projects" ? new Promise<void>(done => { finish = done; }) : undefined);
   render(<AppShell />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行工具" })); });
   await act(async () => finish());
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("agent-tools");
@@ -298,16 +318,16 @@ it("prepares back and forward destinations before hiding the current page", asyn
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("projects");
   await act(async () => finish());
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "前进到下一页" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => finish());
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("projects");
 });
 
 it("keeps agent project launches and terminals in the session section", async () => {
   render(<AppShell />);
-  await act(async () => { sessionNavigation.navigate!({ view: "new-session", projectId: "agent-project" }); });
+  await act(async () => { pageNavigation.navigate!({ view: "new-session", projectId: "agent-project" }); });
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual({ view: "new-session", projectId: "agent-project" });
   await act(async () => { sessionNavigation.navigate!({ view: "terminal", terminalId: "agent-terminal" }); });
   expect(screen.getByRole("button", { name: "会话" }).getAttribute("aria-current")).toBe("page");
@@ -334,7 +354,7 @@ it.each([
   act(() => invalidateTargets({ ...targets, replacement }));
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual(replacement);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "前进到下一页" })); });
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual(replacement);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行工具" })); });
@@ -359,7 +379,7 @@ it("removes a replaced terminal from earlier history while retaining the new ter
   const replacement: Route = { view: "terminal", terminalId: "new" };
   act(() => { pageNavigation.navigate!(replacement); invalidateTargets({ terminalIds: ["old"], replacement }); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "前进到下一页" })); });
   expect(JSON.parse(screen.getByRole("status", { name: "页面参数" }).textContent!)).toEqual(replacement);
 });
@@ -369,7 +389,7 @@ it("keeps the old page visible with delayed progress until the first board list 
   vi.mocked(api.listProjectCards).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   render(<AppShell />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   expect(screen.queryByRole("status", { name: "正在打开页面" })).toBeNull();
   await screen.findByRole("status", { name: "正在打开页面" });
   await act(async () => { finish([]); });
@@ -384,14 +404,14 @@ it("clears pending feedback when an unopened destination is removed", async () =
   await screen.findByRole("status", { name: "正在打开页面" });
   act(() => invalidateTargets({ projectIds: ["pending"] }));
   expect(screen.queryByRole("status", { name: "正在打开页面" })).toBeNull();
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
 });
 
 it("retains a usable page after a failed initial list read and supports a fresh navigation attempt", async () => {
   vi.mocked(api.listProjectCards).mockRejectedValueOnce(new Error("无法读取项目"));
   render(<AppShell />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
-  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("new-session");
+  expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   expect(screen.queryByRole("status", { name: "正在打开页面" })).toBeNull();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "项目" })); });
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("projects");
@@ -412,7 +432,7 @@ it("adds and authorizes another computer without replacing the active desktop dr
     return [] as T;
   }, origin));
   try {
-    render(<AppShell />);
+    await openNewSession();
     fireEvent.change(screen.getByLabelText("会话草稿"), { target: { value: "继续编辑" } });
     fireEvent.click(screen.getByRole("button", { name: "互联工作区" }));
     fireEvent.click(await screen.findByRole("button", { name: /studio.lab.ts.net/ }));

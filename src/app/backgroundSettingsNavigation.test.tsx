@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onFocusChanged: async () => () => {} }),
 }));
 vi.mock("../api", () => ({ api: {
+  listOverviewTasks: vi.fn().mockResolvedValue([]), recentIdeas: vi.fn().mockResolvedValue({ items: [], next_cursor: null }),
   takeBackgroundSettingsRequest: vi.fn().mockResolvedValue(false),
   backgroundStatus: vi.fn().mockResolvedValue({ ready: true, terminals: 0, version: "1", pid: 12 }),
   backgroundRestart: vi.fn(), backgroundQuit: vi.fn(),
@@ -18,7 +19,6 @@ vi.mock("../api", () => ({ api: {
   getWorkspaceSettings: vi.fn().mockResolvedValue({ noending_home: "/tmp/workspace", db_path: "/tmp/workspace/db" }),
 } }));
 vi.mock("../layout/Sidebar", () => ({ default: () => null }));
-vi.mock("../features/sessions/NewSessionView", () => ({ default: () => <p>新建页</p> }));
 vi.mock("../features/settings/RemoteSettings", () => ({ default: () => <input aria-label="互联设置草稿" /> }));
 
 function nativeRequest() {
@@ -72,7 +72,7 @@ it("consumes the native request after subscribing and refocuses settings without
 
   fireEvent.click(screen.getByRole("button", { name: "返回上一页" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "后台运行" })).toBeNull());
-  expect(screen.getByText("新建页")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "工作概览" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "前进到下一页" }));
   const returned = await screen.findByRole("region", { name: "后台运行" });
   expect(document.activeElement).not.toBe(returned);
@@ -95,7 +95,7 @@ it("leaves a normal launch alone until an event has a pending native request", a
   const notify = nativeRequest();
   await act(async () => { notify(); });
   expect(take).toHaveBeenCalledTimes(2);
-  expect(screen.getByText("新建页").closest("[hidden]")).toBeNull();
+  expect(screen.getByRole("heading", { name: "工作概览" }).closest("[hidden]")).toBeNull();
   expect(screen.queryByRole("region", { name: "后台运行" })).toBeNull();
   take.mockResolvedValueOnce(true);
   await act(async () => { notify(); });

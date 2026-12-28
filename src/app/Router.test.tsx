@@ -31,6 +31,7 @@ afterEach(cleanup);
 it("routes new-session presets and resets the draft when any preset changes", async () => {
   const navigate = vi.fn();
   const goBack = vi.fn();
+  await prepareRouteModule({ view: "new-session" });
   const { rerender } = render(<Router route={{ view: "new-session", agent: "codex" }} navigate={navigate} goBack={goBack} actionSeq={0} />);
   expect((screen.getByLabelText("新会话预置")).textContent).toBe("codex::");
   for (const preset of [

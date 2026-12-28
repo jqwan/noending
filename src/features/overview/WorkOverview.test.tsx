@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
 import { deferred } from "../../test/deferred";
@@ -116,10 +116,27 @@ it("does not lose a delivery that arrives during the initial overview read", asy
   ]);
   vi.mocked(api.recentIdeas).mockResolvedValue({items:[],next_cursor:null});
   render(<WorkOverview navigate={vi.fn()} />);
-  await screen.findByText("暂无想法");
+  await waitFor(() => expect(api.listOverviewTasks).toHaveBeenCalledTimes(1));
   act(() => { notifyDataChanged([]); notifyDataChanged([]); });
   await act(async () => old.resolve([task("过时进度")]));
   expect(await screen.findByText("刚送验")).toBeTruthy();
   expect(screen.queryByText("过时进度")).toBeNull();
   expect(api.listOverviewTasks).toHaveBeenCalledTimes(2);
+});
+
+it("waits for both empty sources and offers the two boards without duplicating session creation", async () => {
+  const pending = deferred<OverviewTask[]>();
+  vi.mocked(api.listOverviewTasks).mockReturnValue(pending.promise);
+  vi.mocked(api.recentIdeas).mockResolvedValue({ items: [], next_cursor: null });
+  const navigate = vi.fn();
+  render(<WorkOverview navigate={navigate} />);
+  await screen.findByRole("status", { name: "正在读取列表" });
+  expect(screen.queryByText(/暂无/)).toBeNull();
+  await act(async () => pending.resolve([]));
+  expect(screen.getByText("暂无任务和想法")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /新建/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "任务看板" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstreams" });
+  fireEvent.click(screen.getByRole("button", { name: "全部想法" }));
+  expect(navigate).toHaveBeenLastCalledWith({ view: "templates", tab: "ideas" });
 });
