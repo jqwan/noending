@@ -334,7 +334,7 @@ mod tests {
         use crate::session_control::ControlCommand;
         let current = tools::catalog();
         let bridge = entries();
-        let def = json!({"name":"检查","description":"回顾进展","frequency":{"kind":"daily","time":"08:00"}});
+        let def = json!({"name":"检查","description":"回顾进展","task_id":"t","frequency":{"kind":"daily","time":"08:00"}});
         for (name, args, write) in [
             ("schedule_list", json!({}), false),
             ("schedule_get", json!({"id":"x"}), false),

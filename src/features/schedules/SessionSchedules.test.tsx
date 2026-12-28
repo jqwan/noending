@@ -278,7 +278,7 @@ it("filters templates by frequency and supports name sorting in list view", asyn
 
 it("copies the edited draft into an independent template without saving the session", async () => {
   vi.mocked(api.listSessionSchedules).mockResolvedValue([{
-    id: "instance", definition: draft,
+    id: "instance", definition: { ...draft, task_id: "task" },
     next_at: 2000000000, last_at: null, last_result: null, finished: false,
   }]);
   render(<SessionSchedules sessionId="s" />);
@@ -308,6 +308,7 @@ it("copies the edited draft into an independent template without saving the sess
     ...draft, name: "独立模板", description: "暂未保存的提示词",
   });
   expect(api.saveSessionSchedule).not.toHaveBeenCalled();
+  expect(vi.mocked(api.saveScheduleTemplate).mock.calls[0][1]).not.toHaveProperty("task_id");
   expect(editor.getByLabelText("名称")).toHaveProperty("value", draft.name);
   expect(prompt).toHaveProperty("value", "暂未保存的提示词");
 });

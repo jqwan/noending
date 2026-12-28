@@ -1,4 +1,4 @@
-export const taskStatus = { draft:"草稿", active:"进行中", paused:"已暂停", completed:"已完成", cancelled:"已取消" };
+export const taskStatus = { draft:"草稿", active:"进行中", paused:"已暂停", completed:"已交付", cancelled:"已取消" };
 export const itemStatus = { pending:"待处理", active:"进行中", review:"待验收", completed:"已完成", cancelled:"已取消" };
 export const priorityLabels = { low:"低", normal:"普通", high:"高", urgent:"紧急" };
 export const deliveries = {queued:"排队中",sending:"发送中",delivered:"已投递",uncertain:"送达待核实",failed:"投递失败",revoked:"已撤销"};

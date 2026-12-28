@@ -59,7 +59,7 @@ it("separates decisions from routine in-flight work and opens the right objects 
   const running = within(screen.getByRole("region", { name: "进行中列表" }));
   expect(running.getByRole("button").textContent).toContain("等待执行");
   expect(running.getByRole("progressbar")).toHaveProperty("max", 3);
-  const completed = within(screen.getByRole("region", { name: "近期完成列表" })).getAllByRole("button");
+  const completed = within(screen.getByRole("region", { name: "近期交付列表" })).getAllByRole("button");
   expect(completed[0].textContent).toContain("已交付");
   expect(completed[1].textContent).toContain("旧任务刚更新");
   expect(screen.queryByText(/原文|来源会话|已归档|已取消|草稿/)).toBeNull();

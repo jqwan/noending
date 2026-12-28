@@ -111,11 +111,28 @@ pub(crate) async fn preview_schedule(frequency: Frequency) -> Result<Option<i64>
 pub struct PromptDefinition {
     pub(crate) name: String,
     pub(crate) description: String,
+    /// Optional follow-up for a task led by this session. Requires frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) task_id: Option<String>,
     /// Omit for manual only. at/start are Unix seconds, time is local HH:MM, weekdays are 1 (Mon) to 7 (Sun).
     pub(crate) frequency: Option<Frequency>,
 }
 
 impl PromptDefinition {
+    // A follow-up belongs to the session that scheduled it. Never transfer
+    // its private text with the task or let a stale timer reassign work.
+    fn check_task(&self, c: &Connection, session: &str) -> Result<()> {
+        if let Some(task) = &self.task_id {
+            if self.frequency.is_none() {
+                return Err(other("任务跟进需要设置触发时间"));
+            }
+            if !can_follow(c, session, task)? {
+                return Err(other("只能跟进本会话负责的进行中或已交付任务"));
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self, now: i64) -> Result<Option<i64>> {
         if self.name.trim().is_empty() || self.description.trim().is_empty() {
             return Err(other("请填写名称和提示词"));
@@ -131,6 +148,24 @@ impl PromptDefinition {
             .as_ref()
             .map_or(Ok(None), |frequency| frequency.next(now))
     }
+}
+
+fn can_follow(c: &Connection, session: &str, task: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workstreams WHERE id=?1 AND lead_session_id=?2
+            AND visibility='normal' AND status IN ('active','completed'))",
+        params![task, session],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn pause_follow_ups(c: &Connection, task: &str) -> Result<()> {
+    c.execute(
+        "UPDATE session_schedules SET next_at=NULL
+         WHERE next_at IS NOT NULL AND json_valid(definition) AND json_extract(definition,'$.task_id')=?",
+        [task],
+    )?;
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -182,6 +217,9 @@ pub(crate) fn save_schedule_template(
     id: Option<String>,
     definition: PromptDefinition,
 ) -> Result<String> {
+    if definition.task_id.is_some() {
+        return Err(other("指令模板不能关联具体任务"));
+    }
     definition.validate(Utc::now().timestamp())?;
     let raw = serde_json::to_string(&definition)?;
     let conn = state.db.write();
@@ -268,6 +306,7 @@ fn write_schedule(
     enabled: bool,
     now: i64,
 ) -> Result<String> {
+    definition.check_task(conn, session)?;
     let candidate = definition.validate(now)?;
     let next = if enabled && definition.frequency.as_ref().is_some() {
         Some(candidate.ok_or_else(|| other("该设置没有将来的触发时间"))?)
@@ -328,16 +367,17 @@ pub(crate) async fn save_session_schedule(
         if enabled {
             require_terminal(&state.db, &session_id)?;
         }
-        let conn = state.db.write();
-        write_schedule(
-            &conn,
-            &session_id,
-            id.as_deref(),
-            &definition,
-            enabled,
-            Utc::now().timestamp(),
-        )
-        .map(|_| ())
+        state.db.tx(|conn| {
+            write_schedule(
+                conn,
+                &session_id,
+                id.as_deref(),
+                &definition,
+                enabled,
+                Utc::now().timestamp(),
+            )
+            .map(|_| ())
+        })
     })
     .await?
 }
@@ -365,6 +405,7 @@ fn set_schedule_enabled(
             return Err(other("指令已结束，请先修改触发规则"));
         }
         let definition: PromptDefinition = serde_json::from_str(&raw)?;
+        definition.check_task(conn, session_id)?;
         Some(
             definition
                 .validate(now)?
@@ -407,8 +448,9 @@ pub(crate) async fn set_session_schedule_enabled(
         if enabled {
             require_terminal(&state.db, &session_id)?;
         }
-        let conn = state.db.write();
-        set_schedule_enabled(&conn, &session_id, &id, enabled, Utc::now().timestamp())
+        state.db.tx(|conn| {
+            set_schedule_enabled(conn, &session_id, &id, enabled, Utc::now().timestamp())
+        })
     })
     .await?
 }

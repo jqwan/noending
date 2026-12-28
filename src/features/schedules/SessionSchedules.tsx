@@ -155,7 +155,7 @@ function ScheduleTemplatePicker({ onClose, onFill }: {
     onClose={onClose} onFill={onFill} />;
 }
 
-function ScheduleEditor({ sessionId, task, draft, onClose, onSaved }: {
+export function ScheduleEditor({ sessionId, task, draft, onClose, onSaved }: {
   sessionId: string;
   task?: SessionSchedule;
   draft?: ScheduleDefinition;
@@ -164,10 +164,10 @@ function ScheduleEditor({ sessionId, task, draft, onClose, onSaved }: {
 }) {
   const [copy, setCopy] = useState<ScheduleDefinition | null>(null);
   return <>
-    <ActionDialog title={task ? "编辑指令" : draft ? "添加指令" : "新建指令"} onClose={onClose}>
+    <ActionDialog title={task ? "编辑指令" : draft?.task_id ? "安排任务跟进" : draft ? "添加指令" : "新建指令"} onClose={onClose}>
       {({ busy, onCancel, run }) => <ScheduleForm
         initial={task?.definition ?? draft}
-        saveLabel={draft ? "添加到会话" : "保存"}
+        saveLabel={draft?.task_id ? "安排跟进" : draft ? "添加到会话" : "保存"}
         activeSchedule={!task || task.next_at !== null || task.definition.frequency == null}
         busy={busy}
         onCancel={onCancel}

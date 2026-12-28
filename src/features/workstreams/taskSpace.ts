@@ -35,6 +35,7 @@ export interface FlowItem extends TaskItem {
 export interface Overview extends WorkstreamCardData {
   version:number; status:TaskStatus; priority:Priority;
   can_manage:boolean;
+  follow_ups?: {id:string; name:string; next_at:number}[];
   next_cursor?:number; activities:Activity[]; dispatches:Dispatch[];
   items: FlowItem[];
 }

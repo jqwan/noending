@@ -173,7 +173,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `supports_auto_start` | 当前工具支持自动新建执行会话 |
 | `supports_auto_resume` | 当前会话具备自动续接的静态条件 |
 
-用 `workspace_read` 调 `task_list`，将返回的 `next_cursor` 传入 `after` 续页。任务列表的默认筛选不限制任务详情的访问。
+用 `workspace_read` 调 `task_list`，将返回的 `next_cursor` 传入 `after` 续页。任务列表的默认筛选不限制任务详情的访问。本人近期交付用 `{mine:true,status:"completed",limit:5}`。负责人可在 `task_get.follow_ups` 查看待执行计划的 ID、名称和下次触发时间，正文用 `schedule_get` 查看。
 
 - 不传参数时默认查当前项目。无项目会话默认查整个工作区。
 - 传 `scope:"all"` 查全部项目，或用 `project_id` 指定项目。
@@ -197,7 +197,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 写入 | 参数与使用条件 |
 | --- | --- |
 | `task_create` | `{title,description,project_ids?,items?,development?}` 自动绑定当前会话为负责会话，至少一个本地项目，远程项目仅作附加关联。省略 `project_ids` 默认关联本项目。显式指定时只关联所列项目，可混合普通项目和智能体项目。无项目会话必须指定。`items` 每项只传 `{title}` |
-| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，须保留至少一个本地项目。进入执行前要指定负责会话。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。 |
+| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，须保留至少一个本地项目。进入执行前要指定负责会话。修改同一成果用 `status:"active"` 重开原任务。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。 |
 | `task_transfer` | `{task_id,version,lead_session_id,text}` 当前负责会话可移交给本工作区另一条有效会话，无需先关联对方项目。交接立即生效。交接信的 `subject` 含任务标题，`task_id` 单独返回，正文是 `text` 原文。成功回执含 `task_id,lead_session_id,version,handoff_sent`，原负责人仍可用 `request_get` 核对这份不含正文的回执 |
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
@@ -206,7 +206,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `task_report` | `{dispatch_id,action:"progress"\|"help"\|"submit",message}` 仅本轮执行会话可用。`progress` 用不超过 500 字的单行文本更新内存中的 `items[].progress`；`help` 发求助信，负责人用 `task_append` 答复；`submit` 发送验信并锁定本轮。后两者正文最多 64 KiB。送验后不可重复送验、求助或报进度；补充说明用普通 `mailbox_send`，不改变任务状态。`request_id` 放 `workspace_write` 外层 |
 | `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮送验信 ID，不传 `revision`。通过时省略 `text`。本机隔离事项可附 `merge:true,head,target_head` 合入目标。退回时在 `text` 中简述差距和补做要求，原样发给原会话 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
-| `task_merge` | `{task_id,version,project_id?,head,target_head}` 负责人获准后合并已完成任务。自动定位目标工作树或临时检出，本地执行，不推送 |
+| `task_merge` | `{task_id,version,project_id?,head,target_head}` 负责人获准后合并已交付任务。自动定位目标工作树或临时检出，本地执行，不推送 |
 | `task_close` | `{task_id,version,conclusion}` 事项验收与调度处理完毕后记录整体验收结论 |
 
 指定 `session_id` 时可选具备执行能力的其他非系统会话，包括未关联项目、无项目和智能体的会话。按 `project_id` 自动派工时须先关联项目，无需先查 `task_targets`。个人互联沿用同样规则，传入完整的互联项目或会话 ID。派工不扩大历史、私信或文件访问权限。
@@ -242,8 +242,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | --- | --- |
 | `schedule_list {}` | 列出名称、频率、状态、下次执行时间和版本，省略正文 |
 | `schedule_get {id}` | 读取完整定义及版本 |
-| `schedule_create {name,description,frequency?}` | 创建指令，正文放在 `description`，省略频率时只手动触发 |
-| `schedule_update {id,revision,definition}` | 用完整定义替换，定义字段与创建相同 |
+| `schedule_create {name,description,frequency?,task_id?}` | 正文放在 `description`。任务跟进须指定频率和本人负责的进行中或已交付任务。普通指令可省略频率 |
+| `schedule_update {id,revision,definition}` | 完整替换，保留任务关联须传 `task_id` 和频率 |
 | `schedule_control {id,revision,action}` | 用 `pause`、`resume`、`trigger` 或 `delete` 暂停、恢复、立即触发或删除 |
 
 [频率与触发规则](#频率与触发规则)与桌面端一致。更新和控制传入实际读到的版本，遇到 `revision_conflict` 先重读。写请求重试复用 `request_id`。通过[按需调用](#按需调用)执行。

@@ -873,6 +873,7 @@ export type ScheduleFrequency =
   | { kind: "daily"; time: string }
   | { kind: "weekly"; time: string; weekdays: number[] };
 export interface ScheduleDefinition {
+  task_id?: string;
   name: string;
   description: string;
   frequency: ScheduleFrequency | null;

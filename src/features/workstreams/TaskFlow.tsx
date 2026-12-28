@@ -1,3 +1,6 @@
+import { ScheduleEditor } from "../schedules/SessionSchedules";
+import { sessionSchedules } from "../schedules/resources";
+import type { ScheduleDefinition, SessionSchedule } from "../../types";
 import { ItemFilter, TaskOverview } from "./TaskOverview";
 import DevelopmentRows from "./DevelopmentRows";
 import TaskItemPanel from "./TaskItemPanel";
@@ -11,7 +14,7 @@ import { ReadFailure } from "../../components/ActionDialog";
 import Icon from "../../components/Icon";
 import { taskDate } from "../../taskDate";
 import { dispatchIssue, dispatchStatus, itemCompletion, itemRows, filterItems, requiresCheck } from "../../taskLabels";
-import { unresolved, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
+import { taskOverview, useTaskWrite, unresolved, useSpaceQuery, type Overview, type Activity } from "./taskSpace";
 import TaskAction, {type Intent} from "./TaskAction";
 
 type Navigate = (r: Route) => void;
@@ -72,6 +75,27 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const [filter,setFilter] = useViewState("task.items.filter." + task.id, "all");
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
+  const [follow, setFollow] = useState<{ lead: string; draft?: ScheduleDefinition; schedule?: SessionSchedule }>();
+  const [reopening, setReopening] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const write = useTaskWrite(task.id);
+  const lead = task.lead_session_id;
+  async function editFollowUp(id: string) {
+    if (!lead) return;
+    setActionError("");
+    try {
+      const schedule = (await sessionSchedules.refresh(lead)).find(s => s.id === id && s.definition.task_id === task.id);
+      if (schedule) setFollow({lead, schedule});
+      else void taskOverview.refresh(task.id).catch(() => {});
+    } catch (e) { setActionError(String(e)); }
+  }
+  async function reopen() {
+    setReopening(true);
+    setActionError("");
+    try { await write({kind:"task_update", version:task.version, status:"active"}); }
+    catch (e) { setActionError(String(e)); }
+    finally { setReopening(false); }
+  }
   const focus = useRef<FocusTarget>();
   const pendingItem = useRef<string>();
   const rows = itemRows(task.items, task.dispatches);
@@ -84,6 +108,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   }, [current?.item.id, selected.itemId]);
   const showing = !!current && tab === "item";
   const manage = task.can_manage && task.visibility === "normal";
+  const canFollow = manage && !task.needs_takeover && (task.status === "active" || task.status === "completed");
   const canAdd = manage && ["active", "draft"].includes(task.status);
   const executing = manage && task.status === "active" && !task.needs_takeover;
   const canClose = executing && task.items.some(i=>i.status==="completed") &&
@@ -154,6 +179,12 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     </div>
   </>;
   return <>
+    {canFollow && follow && lead && lead === follow.lead && (follow.draft ?? follow.schedule?.definition)?.task_id === task.id &&
+      <ScheduleEditor key={lead} sessionId={lead} task={follow.schedule} draft={follow.draft}
+      onClose={() => setFollow(undefined)} onSaved={() => {
+        void sessionSchedules.refresh(lead).catch(() => {});
+        void taskOverview.refresh(task.id).catch(() => {});
+      }} />}
     <DetailLayout panel={info} alternate={{tools, visible:showing, content:current &&
       <TaskItemPanel key={current.item.id} item={current.item} rounds={current.history} task={task}
         navigate={navigate} focused={selected} act={executing ? setIntent : undefined} />}}>
@@ -164,14 +195,29 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
         {checks.map(d => <button className="btn small task-check" key={d.id} onClick={()=>select(d.item_id,d.id)}>
           {d.delivery === "uncertain" ? "送达待核实" : "须核实原执行已停止"} · {task.items.find(i=>i.id===d.item_id)?.title} · 第 {d.round} 轮
         </button>)}
-        {manage && !["completed", "cancelled"].includes(task.status) && (task.needs_takeover || !task.lead_session_id) &&
+        {manage && task.status !== "cancelled" && (task.needs_takeover || !task.lead_session_id) &&
           <button className="btn small task-next" onClick={() => setIntent({type:"transfer", task})}>
             <Icon name="chat" />{task.lead_session_id ? "交接任务" : "指定负责会话"}
           </button>}
         {manage && task.status === "draft" && task.lead_session_id && !task.needs_takeover &&
           <button className="btn primary small task-next" onClick={() => setIntent({type:"configure",task})}>设置并开始执行</button>}
-        {canClose && <button className="btn small primary task-next" onClick={() => setIntent({type:"close",task})}>交付任务</button>}
+        {(canClose || (canFollow && lead)) && <div className="flow-buttons">
+          {task.status === "completed" &&
+            <button type="button" className="btn small" disabled={reopening} onClick={() => void reopen()}>重新打开任务</button>}
+          {canClose && <button className="btn small primary" onClick={() => setIntent({type:"close",task})}>交付任务</button>}
+          {lead && <button type="button" className="btn ghost small task-next" onClick={() => setFollow({ lead, draft: {
+            task_id: task.id, name: "跟进 · " + task.title, description: "",
+            frequency: {kind:"once", at:Math.floor(Date.now()/60000)*60+1800},
+          }})}><Icon name="clock" />安排跟进</button>}
+        </div>}
+        {actionError && <span role="alert" className="small warning">{actionError}</span>}
       </TaskOverview>
+      {lead && !!task.follow_ups?.length && <DetailSection sectionId="follow-ups" label="后续跟进"
+        title={<><Icon name="clock" />后续跟进（{task.follow_ups.length}）</>}>
+        <DetailList label="跟进计划">{task.follow_ups.map(plan => <DetailListRow key={plan.id}
+          title={plan.name} description={"下次 " + taskDate(new Date(plan.next_at * 1000).toISOString())}
+          onOpen={canFollow ? () => void editFollowUp(plan.id) : undefined} />)}</DetailList>
+      </DetailSection>}
       <DetailSection sectionId="items" label="任务事项" title={<><Icon name="tasksExpanded" />事项（{shown.length}）</>}
         actions={({expanded}) => <>
           {expanded && rows.length > 0 && <ItemFilter filters={filters} value={filter} onChange={setFilter} />}

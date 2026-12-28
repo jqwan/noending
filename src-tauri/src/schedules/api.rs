@@ -230,6 +230,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn follow_up_survives_delivery_and_reopens_the_same_non_git_task() {
+        use crate::workspace::{dispatch, task_space};
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let write = |name, args| {
+            task_space::write(&db, Some("s"), name, &args, &crate::storage::new_id()).unwrap()
+        };
+        let task =
+            |actor| task_space::read(&db, actor, "task_get", &json!({"task_id":"t"})).unwrap();
+        let schedule = |actor, def| {
+            execute(
+                &db,
+                actor,
+                ScheduleCommand::Create(def),
+                || Ok(()),
+                |_| unreachable!(),
+            )
+        };
+        let mut def = PromptDefinition {
+            task_id: Some("t".into()),
+            name: "复查".into(),
+            description: "实际跟进提示词".into(),
+            frequency: None,
+        };
+        assert!(schedule("s", def.clone()).is_err());
+        let deadline = Utc::now().timestamp() + 600;
+        def.frequency = Some(Frequency::Once { at: deadline });
+        assert!(schedule("x", def.clone()).is_err());
+        let saved = schedule("s", def.clone()).unwrap();
+        assert_eq!(saved["definition"]["task_id"], "t");
+        for item in ["i", "j"] {
+            write(
+                "item_update",
+                json!({"task_id":"t","item_id":item,"revision":1,"status":"completed"}),
+            );
+        }
+        let result = write(
+            "task_close",
+            json!({"task_id":"t","version":1,"conclusion":"首次交付"}),
+        );
+        assert!(!result["hint"].as_str().unwrap().contains("schedule_create"));
+        let list = task_space::read(
+            &db,
+            Some("s"),
+            "task_list",
+            &json!({"mine":true,"status":"completed","limit":1}),
+        )
+        .unwrap();
+        assert_eq!(list["items"][0]["id"], "t");
+        assert_eq!(task(None)["follow_ups"][0]["next_at"], deadline);
+        assert_eq!(task(Some("s"))["follow_ups"][0]["id"], saved["id"]);
+        assert!(task(Some("x")).get("follow_ups").is_none());
+        assert!(!task(None).to_string().contains("实际跟进提示词"));
+        assert_eq!(db.tx(|c| worker::deliver_due(c, "s", deadline)).unwrap(), 1);
+        let receive = || crate::mailbox::receive::batch(&db, "s", "check-follow-up").unwrap();
+        let batch = receive();
+        assert_eq!(batch, receive());
+        let letter = &batch["items"][0];
+        assert_eq!(letter["type"], "task_notice");
+        assert_eq!(letter["body"], "实际跟进提示词");
+        assert_eq!(letter["refs"][0]["id"], "t");
+        let closed = task(Some("s"));
+        assert_eq!(closed["status"], "completed");
+        assert!(closed.get("follow_ups").is_none());
+        let args = json!({"task_id":"t","version":closed["version"],"status":"active"});
+        assert!(task_space::write(&db, Some("x"), "task_update", &args, "foreign").is_err());
+        let reopened = write("task_update", args);
+        let current = task(Some("s"));
+        assert_eq!(current["conclusion"], "首次交付");
+        assert_eq!(current["status"], "active");
+        assert_eq!(current["hint"], reopened["hint"]);
+        assert!(current["hint"].as_str().unwrap().contains("item_update"));
+        write(
+            "item_update",
+            json!({"task_id":"t","item_id":"i","revision":2,"status":"active"}),
+        );
+        assert_eq!(task(Some("s"))["counts"]["active"], 1);
+        let future = schedule("s", def).unwrap();
+        write(
+            "task_transfer",
+            json!({"task_id":"t","version":current["version"],"lead_session_id":"x","text":"交接"}),
+        );
+        let row = get(&db.read(), "s", future["id"].as_str().unwrap()).unwrap();
+        assert_eq!(row.next_at, None);
+        assert!(set_schedule_enabled(&db.write(), "s", &row.id, true, deadline - 100).is_err());
+        assert_eq!(db.tx(|c| worker::deliver_due(c, "s", deadline)).unwrap(), 0);
+    }
+
+    #[test]
     fn prompts_are_private_and_versioned() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.sqlite")).unwrap();
@@ -248,6 +336,7 @@ mod tests {
             )
         };
         let mut definition = PromptDefinition {
+            task_id: None,
             name: "核对".into(),
             description: "只显示在详情".into(),
             frequency: None,
@@ -328,6 +417,7 @@ mod tests {
                 id: id.clone(),
                 revision: timed["revision"].as_str().unwrap().into(),
                 definition: PromptDefinition {
+                    task_id: None,
                     name: "过期请求".into(),
                     description: "不得保存".into(),
                     frequency: None,

@@ -73,7 +73,7 @@ enum ReportAction {
 
 operations! {
     "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "默认查当前项目，scope=all 跨项目。mine=true 查本人负责的任务，scope=assigned 只列本人已接单未送验的轮次（仅配 after、limit）。查重省略 mine。",false,false,TaskList {
+    "task_list", "默认查本项目，scope=all 跨项目。本人近期交付用 mine=true、status=completed。scope=assigned 查本人接单未送验轮次（仅配 after、limit）。",false,false,TaskList {
         scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
@@ -82,10 +82,10 @@ operations! {
     "task_get","用 task_id 查任务详情和进度（活动用 before、limit），或单传 dispatch_id 回看本人本轮已读工作信（续页用 after）。不接单、不标读。",false,false,TaskGet {
         task_id:Option<String>,before:Option<i64>,limit:Option<u32>,dispatch_id:Option<String>,after:Option<u64>
     };
-    "task_create","建任务并负责。独立开发传 development:true，多项目或复用见 planning。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,false,TaskCreate {
+    "task_create","仅为独立目标建任务并负责。修改已有成果优先重开。默认关联当前项目，至少一个本地项目。独立开发传 development:true，详见 planning。",true,false,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,development:Option<crate::workspace::task_development::Development>
     };
-    "task_update","按 version 更新，至少保留一个本地项目。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
+    "task_update","按 version 更新。重开传 status=active。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
         task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
         priority:Option<String>,
         status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,development:Option<crate::workspace::task_development::Development>
@@ -111,7 +111,7 @@ operations! {
     "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本地隔离可加 merge:true 和双方提交号。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>,merge:Option<bool>,head:Option<String>,target_head:Option<String>
     };
-    "task_merge","负责人获准后合并本机已完成任务。核对共享任务和双方提交。自动定位或临时检出目标，不推送。",true,true,TaskMerge {
+    "task_merge","负责人获准后合并本机已交付任务。核对共享任务和双方提交。自动定位或临时检出目标，不推送。",true,true,TaskMerge {
         task_id:String, version:i64, project_id:Option<String>,head:String,target_head:String
     };
     "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {
