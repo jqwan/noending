@@ -72,7 +72,7 @@
 
 - 用隔离的 `NOENDING_HOME`。在 `src-tauri` 下执行 `cargo test --locked --lib -- terminal::chat chat_switch reconnect remote::history_search` 和 `cargo test --locked --test search_test`。覆盖终端换绑、轮次过期、待发编辑与插队、只读投影分页、检查命令的真实结果、正文片段和未完成的原生记录。
 - 前端执行 `pnpm exec vitest run src/features/sessions src/features/workspaces src/app/ConversationDesk.test.tsx src/mobile/intentPanes.test.tsx src/features/git`。对照窄窗和宽窗、深浅主题、中文输入法、长草稿、切换授权、转录改写、网络断开、单次提交和滚动锚点。
-- 桌面交互验收时，同时打开两条有草稿的会话，分别查找、引用、发消息和查看文件。缩至页签再展开，核对隐藏页未标成已看。切换模型前让终端状态发生变化，确认重启被拒绝。工作中的停止操作只能作用于当前原生轮次。
+- 桌面交互验收时，同时打开两条有草稿的会话，分别查找、引用、发消息和查看文件。缩至页签再展开，核对隐藏页未标成已看。切换模型前让终端状态发生变化，确认重启被拒绝。工作中的停止操作只能作用于当前原生轮次，停止后托管状态不变，可继续发送，未发送的队列仍要手动恢复。
 - 使用原生工具联调时，在独立配置目录用本地模拟服务生成可控的中间消息、工具返回和最终回复。核对 Pi 增量正文与入库消息无重复，Codex 和 Claude Code 的新记录及时同步。测试报告区分模拟服务、实际模型、交叉编译和各平台实机。
 
 ## 内嵌模型与派工

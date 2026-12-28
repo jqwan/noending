@@ -25,7 +25,8 @@ export default function ConversationPicker({ exclude, recent, close, select, spl
     function add(row: Choice) {
       const id = conversationId(row.route);
       if (!id || id === exclude) return;
-      if (!normalized || [row.title, row.hint, agentDisplayLabel(row.agent)].some(value =>
+      const session = row.route.view === "session" ? row.route.sessionId : row.route.target.id;
+      if (!normalized || [session, row.title, row.hint, agentDisplayLabel(row.agent)].some(value =>
         value?.toLocaleLowerCase().includes(normalized))) all.push(row);
     }
     for (const s of value ?? []) {
@@ -56,7 +57,7 @@ export default function ConversationPicker({ exclude, recent, close, select, spl
       <Icon name="search" />
       <input autoFocus aria-label="查找会话" role="combobox" aria-expanded="true" aria-controls="chat-pick-list"
         aria-activedescendant={rows.length ? "chat-pick-" + active : undefined} value={query}
-        placeholder="搜索会话、工作目录或设备" onChange={event => {
+        placeholder="搜索会话、ID、工作目录或设备" onChange={event => {
           setQuery(event.target.value); setIndex(0); setCount(60);
           if (list.current) list.current.scrollTop = 0;
         }}

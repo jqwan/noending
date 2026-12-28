@@ -343,8 +343,8 @@ fn finish_turn(record: &mut TerminalRecord, turn: String, status: Outcome) -> bo
     }) {
         return false;
     }
-    // Event-only turns can finish without the native hook that drops management.
-    record.notification.observe(state);
+    // Event-only turns can finish without a native hook.
+    record.observe_input_ownership();
     true
 }
 
@@ -479,10 +479,11 @@ fn event_completion_respects_management_and_never_pauses_a_newer_turn() {
     let id = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("worker"));
     let record = registry.records.lock().unwrap()[&id].clone();
     let mut r = record.lock().unwrap();
-    for (status, managed) in [
-        (Outcome::Completed, true),
-        (Outcome::Interrupted, false),
-        (Outcome::Network, false),
+    for (status, requested, managed) in [
+        (Outcome::Completed, false, true),
+        (Outcome::Interrupted, true, true),
+        (Outcome::Interrupted, false, false),
+        (Outcome::Network, true, false),
     ] {
         r.notification.managed = true;
         r.notification.pending = vec!["unread".into()];
@@ -491,6 +492,8 @@ fn event_completion_respects_management_and_never_pauses_a_newer_turn() {
             turn_id: Some("current".into()),
             starts_turn: true,
         });
+        assert!(!r.summary.activity.interrupt_requested);
+        r.summary.activity.interrupt_requested = requested;
         assert!(!finish_turn(&mut r, "old".into(), Outcome::Failed));
         assert!(r.notification.managed);
         assert!(finish_turn(&mut r, "current".into(), status));

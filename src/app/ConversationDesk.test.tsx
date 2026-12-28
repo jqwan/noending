@@ -95,6 +95,19 @@ it("uses two retained tabs at small widths, and never reopens a closed chat from
   await waitFor(() => expect(other()).toBeNull());
 });
 
+it("finds a linked conversation by ID among duplicate titles", () => {
+  const target = { id: "ab123456-0000-4000-8000-000000000001", title: "接续", agent: "codex" };
+  state.peers = [{ origin: alpha, state: "online", name: "Windows", grant: "same", memory: { grant: "same" },
+    sessions: [target, { ...target, id: "different" }] } as unknown as LinkedSource];
+  render(<Example />);
+  click("并排查看会话");
+  const input = screen.getByRole("combobox");
+  fireEvent.change(input, { target: { value: "AB123456" } });
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(other()?.textContent).toContain(target.id);
+});
+
 it("separates a same-ID peer, and closes its pane instead of carrying it into a new grant", () => {
   const source = (grant: string) => ({ origin: alpha, state: "online", grant, memory: { grant }, sessions: [] } as unknown as LinkedSource);
   state.peers = [source("old")];

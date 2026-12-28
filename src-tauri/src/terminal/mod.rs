@@ -973,8 +973,7 @@ impl TerminalRegistry {
                 record.notification.manual_input = false;
                 record.notification.awaiting_input_hook = None;
             }
-            let state = record.summary.activity.state;
-            record.notification.observe(state);
+            record.observe_input_ownership();
             (
                 record.summary.clone(),
                 (identity_changed || cwd_changed, activity_changed),
@@ -1129,8 +1128,7 @@ impl TerminalRegistry {
             record.summary.session_id = Some(session.id.clone());
             record.summary.session_title = current.title;
             record.summary.identity_revision += 1;
-            let state = record.summary.activity.state;
-            record.notification.observe(state);
+            record.observe_input_ownership();
             (record.summary.clone(), record.launch_runtime.clone())
         };
         drop(reservations);

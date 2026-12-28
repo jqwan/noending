@@ -423,7 +423,14 @@ mod tests {
             )
             .unwrap();
         set(ActivityState::Interrupted, 2);
+        {
+            let mut r = record.lock().unwrap();
+            r.summary.activity.interrupt_requested = true;
+            r.observe_input_ownership();
+            assert!(r.notification.managed);
+        }
         queue.drain(&registry, &db);
+        assert!(bytes.lock().unwrap().is_empty());
         let resume = |revision| {
             let row = &queue.list(&session)[0];
             assert_eq!(row.phase, Phase::Held);

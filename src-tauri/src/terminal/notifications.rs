@@ -82,14 +82,26 @@ impl NotificationState {
         self.manual_check = false;
         self.input_revision += 1;
     }
-    pub fn observe(&mut self, state: ActivityState) {
-        if matches!(state, ActivityState::Failed | ActivityState::Interrupted)
-            && (self.managed || !self.pending.is_empty())
+}
+
+impl super::TerminalRecord {
+    pub(super) fn observe_input_ownership(&mut self) {
+        let activity = &self.summary.activity;
+        // Stopping the current turn from chat is not a manual takeover. The
+        // queue still sees Interrupted and requires an explicit resume.
+        if activity.state == ActivityState::Interrupted && activity.interrupt_requested {
+            return;
+        }
+        let input = &mut self.notification;
+        if matches!(
+            activity.state,
+            ActivityState::Failed | ActivityState::Interrupted
+        ) && (input.managed || !input.pending.is_empty())
         {
-            self.managed = false;
-            self.pending.clear();
-            self.hinted.clear();
-            self.input_revision += 1;
+            input.managed = false;
+            input.pending.clear();
+            input.hinted.clear();
+            input.input_revision += 1;
         }
     }
 }
