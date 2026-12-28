@@ -255,16 +255,70 @@ mod tests {
     }
 
     #[test]
+    fn card_filters_before_paging_and_never_consumes_or_releases_work_letters() {
+        let (_dir, db, _) = fixture();
+        db.tx(|c| insert_task_notice(c, "x", "first", "first notice", "t", None))
+            .unwrap();
+        db.tx(|c| insert_notice(c, "x", "service", "service notice"))
+            .unwrap();
+        db.tx(|c| insert_task_notice(c, "x", "next", "next notice", "t", Some("i")))
+            .unwrap();
+        db.mailbox_local_with_refs(
+            "s",
+            LocalTarget::Session("x", false),
+            "【送验】ordinary",
+            None,
+            &[MailRef {
+                kind: RefType::Item,
+                id: "i".into(),
+            }],
+        )
+        .unwrap();
+        let list = |filter, cursor| db.mailbox_list_latest("x", filter, cursor, 1).unwrap();
+        let task = list("task", None);
+        assert_eq!((task.total, task.unread), (4, 4));
+        assert_eq!(task.items[0].body, "next notice");
+        let older = list("task", Some(task.next_cursor.unwrap()));
+        assert_eq!(older.items[0].body, "first notice");
+        assert!(older.next_cursor.is_none());
+        assert_eq!(list("ordinary", None).items[0].kind, "mail");
+        assert_eq!(list("system", None).items[0].kind, "notice");
+        assert_eq!(list("all", None).items[0].kind, "mail");
+        let msg = &task.items[0];
+        assert!(db
+            .mailbox_card_detail("x", &msg.id)
+            .unwrap()
+            .read_at
+            .is_none());
+        assert!(db
+            .mailbox_edit("x", &msg.id, msg.revision, "changed")
+            .is_err());
+        assert!(db.mailbox_delete("x", &msg.id, msg.revision).is_err());
+        assert_eq!(db.mailbox_list("x", "all", None, 10).unwrap().total, 2);
+        assert!(db.mailbox_list("x", "task", None, 10).is_err());
+        let guest = db.mailbox_card("x", "task", None, 10, false).unwrap();
+        assert_eq!((guest.total, guest.unread, guest.items.len()), (2, 2, 0));
+        let page = crate::mailbox::receive::batch(&db, "x", "all-letters").unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 4);
+        assert!(list("unread", None).items.is_empty());
+        assert_eq!(list("task", None).items[0].id, msg.id);
+    }
+
+    #[test]
     fn task_notice_deduplicates_and_routes_to_task_channel_with_real_item() {
         let (_dir, db, _) = fixture();
         for _ in 0..2 {
             db.tx(|c| insert_task_notice(c, "x", "task-event", "ready", "t", Some("i")))
                 .unwrap();
         }
+        let owner = db.mailbox_list_latest("x", "all", None, 50).unwrap();
+        assert_eq!((owner.total, owner.unread), (1, 1));
+        assert_eq!(owner.items[0].kind, "task_notice");
         assert_eq!(
-            db.mailbox_list_latest("x", "all", None, 50).unwrap().total,
+            db.mailbox_card("x", "all", None, 50, false).unwrap().total,
             0
         );
+        assert_eq!(db.mailbox_list("x", "all", None, 50).unwrap().total, 0);
         assert!(db
             .tx(|c| insert_task_notice(c, "x", "bad", "bad", "missing", Some("i")))
             .is_err());

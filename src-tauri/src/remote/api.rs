@@ -407,6 +407,7 @@ pub(super) fn dispatch(
     app: &AppHandle,
     home: &NoEndingHome,
     device: &str,
+    own: bool,
     method: &str,
     path: &[&str],
     q: &HashMap<String, String>,
@@ -552,14 +553,15 @@ pub(super) fn dispatch(
             read_history(db, id, before, after, size)
         }
         ("GET", ["sessions", id, "mailbox"]) => {
-            query_allowed(q, &["cursor", "limit"])?;
+            query_allowed(q, &["cursor", "limit", "filter"])?;
             session_exists(db, id)?;
             let page = db
-                .mailbox_list_latest(
+                .mailbox_card(
                     id,
-                    "all",
+                    q.get("filter").map(String::as_str).unwrap_or("all"),
                     query_number(q, "cursor", 1, i64::MAX)?,
                     limit(q, 50, 100)?,
+                    own,
                 )
                 .map_err(|_| rejected())?;
             let mut value = json!(page);

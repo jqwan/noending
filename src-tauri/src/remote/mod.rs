@@ -728,11 +728,12 @@ fn route(
         headers,
         q,
         body,
-        |device, segments| {
+        |device, segments, own| {
             api::dispatch(
                 app,
                 &remote.home,
                 device,
+                own,
                 method.as_str(),
                 segments,
                 q,
@@ -769,7 +770,7 @@ fn route_with(
     headers: &header::HeaderMap,
     q: &HashMap<String, String>,
     body: &[u8],
-    dispatch: impl FnOnce(&str, &[&str]) -> CliResult<Value>,
+    dispatch: impl FnOnce(&str, &[&str], bool) -> CliResult<Value>,
     asset: impl FnOnce(&str) -> HttpResponse,
 ) -> HttpResponse {
     // Hold the desktop-owned authorization lock through each bounded business
@@ -859,7 +860,7 @@ fn route_api(
     body: &[u8],
     client_origin: Option<&str>,
     headers: &header::HeaderMap,
-    dispatch: impl FnOnce(&str, &[&str]) -> CliResult<Value>,
+    dispatch: impl FnOnce(&str, &[&str], bool) -> CliResult<Value>,
 ) -> HttpResponse {
     let Some(owner) = network.owner.as_ref() else {
         return json_response(Err(unavailable()));
@@ -951,7 +952,11 @@ fn route_api(
     if matches!(segments.as_slice(), ["projects", _, "files", ..]) {
         return json_response(Err(fail("not_found", "未知接口。")));
     }
-    json_response(dispatch(&device.id, &segments))
+    json_response(dispatch(
+        &device.id,
+        &segments,
+        device.own && owner.user == node.user,
+    ))
 }
 
 fn asset(app: &AppHandle, path: &str) -> HttpResponse {

@@ -1272,10 +1272,16 @@ pub(crate) mod tests {
             .unwrap()
             .items
             .is_empty());
-        assert!(crate::search::messages::mailbox(db, "x", &d.message_id)
-            .unwrap()
-            .items
-            .is_empty());
+        assert_eq!(
+            crate::search::messages::mailbox(db, "x", &d.message_id)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        let card = db.mailbox_card_detail("x", &d.message_id).unwrap();
+        assert_eq!(card.kind, "assignment");
+        assert!(db.mailbox_card_detail("y", &d.message_id).is_err());
         assert!(db.mailbox_read_with_sender("x", &d.message_id).is_err());
         let original = db.mailbox_read("x", &d.message_id).unwrap();
         assert_ne!(original.body, d.instruction);

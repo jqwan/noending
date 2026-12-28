@@ -150,7 +150,7 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
     const snapshot = liveTerminals.get(route.terminalId)?.snapshot;
     const sessionId = snapshot ? snapshot.session_id : route.initialSessionId;
     if (sessionId) {
-      add(mailboxes.unread.ensure(sessionId));
+      add(mailboxes.all.ensure(sessionId));
       if (showsDetailPanel("session", `session:${sessionId}`) && !sessionDetailCache.get(sessionId)?.session.archived_at) {
         add(prepareSchedules(sessionId));
       }

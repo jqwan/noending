@@ -96,7 +96,7 @@ fn call(
         h,
         &HashMap::new(),
         &serde_json::to_vec(&body).unwrap(),
-        |id, segments| Ok(json!({"device":id,"segments":segments})),
+        |id, segments, _| Ok(json!({"device":id,"segments":segments})),
         |_| response(StatusCode::OK, "text/html", "page"),
     )
 }

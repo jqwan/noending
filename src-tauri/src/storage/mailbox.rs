@@ -124,7 +124,7 @@ pub struct MailboxMessage {
 #[derive(Debug, Clone, Serialize)]
 pub struct MailboxPage<T = MailboxMessage> {
     pub items: Vec<T>,
-    /// Ordinary mail and system notices, including read messages.
+    /// Total in this reader’s inbox, independent of the selected filter.
     pub total: i64,
     /// Letters still awaiting attention. Answering does not change read_at.
     pub unread: i64,
@@ -185,10 +185,10 @@ pub(crate) const REMINDABLE: &str = concat!(
     current_reviews!(),
     ")))"
 );
-// User-facing mailbox queries exclude task traffic BEFORE counting or paging.
+// Agent mailbox operations and guest devices exclude private work letters.
 // Wakeups and inbox_receive still see the full stream. Older answers were
 // ordinary replies to a help letter, including across personal links.
-pub(crate) const MAIL: &str = "(SELECT m.* FROM visible_mailbox_messages m
+const MAIL: &str = "(SELECT m.* FROM visible_mailbox_messages m
  WHERE m.dispatch_id IS NULL AND m.feedback IS NULL AND m.dispatch_late IS NULL
    AND json_extract(m.headers,'$.supplement_to') IS NULL
    AND json_extract(m.headers,'$.task_id') IS NULL
@@ -200,6 +200,13 @@ pub(crate) const MAIL: &str = "(SELECT m.* FROM visible_mailbox_messages m
        AND s.message_id=m.reply_to AND s.actor=m.recipient_session_id
        AND json_extract(s.payload,'$.target_epoch')=m.remote_epoch AND json_extract(s.payload,'$.feedback') IS NOT NULL)))";
 const UNREAD: &str = "read_at IS NULL AND NOT replied";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reader {
+    Agent,
+    Guest,
+    Owner,
+}
 
 struct Projection<T> {
     columns: &'static str,
@@ -316,14 +323,22 @@ fn message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
     Ok(mail)
 }
 fn ordinary_message(c: &Connection, session: &str, id: &str) -> Result<MailboxMessage> {
+    visible_message(c, session, id, MAIL)
+}
+fn visible_message(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    source: &str,
+) -> Result<MailboxMessage> {
     require_id(id)?;
     c.query_row(
-        &format!("SELECT {MESSAGE_COLUMNS} FROM {MAIL} WHERE recipient_session_id=? AND id=?"),
+        &format!("SELECT {MESSAGE_COLUMNS} FROM {source} WHERE recipient_session_id=? AND id=?"),
         params![session, id],
         row,
     )
     .optional()?
-    .ok_or_else(|| other("普通信箱中没有这封信"))
+    .ok_or_else(|| other("信箱中没有这封信"))
 }
 
 fn attach_refs(c: &Connection, items: &mut [MailboxMessage]) -> Result<()> {
@@ -1016,6 +1031,13 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         message(&tx, session, id)
     }
+    pub(crate) fn mailbox_card_detail(&self, session: &str, id: &str) -> Result<MailboxMessage> {
+        let conn = self.read();
+        let tx = conn.unchecked_transaction()?;
+        let mut item = visible_message(&tx, session, id, "visible_mailbox_messages")?;
+        attach_senders(&tx, std::slice::from_mut(&mut item))?;
+        Ok(item)
+    }
     pub(crate) fn mailbox_read_with_sender(
         &self,
         session: &str,
@@ -1034,7 +1056,7 @@ impl Db {
         cursor: Option<i64>,
         limit: usize,
     ) -> Result<MailboxPage> {
-        self.mailbox_list_ordered(session, state, cursor, limit, false, MESSAGES)
+        self.mailbox_list_ordered(session, state, cursor, limit, Reader::Agent, MESSAGES)
     }
 
     /// A list page must not load bodies before the caller chooses a letter.
@@ -1045,7 +1067,7 @@ impl Db {
         cursor: Option<i64>,
         limit: usize,
     ) -> Result<MailboxPage<MailboxHeader>> {
-        self.mailbox_list_ordered(session, state, cursor, limit, false, HEADERS)
+        self.mailbox_list_ordered(session, state, cursor, limit, Reader::Agent, HEADERS)
     }
     /// Desktop cards start with the latest arrivals; agent tool readers keep FIFO order.
     pub fn mailbox_list_latest(
@@ -1055,12 +1077,23 @@ impl Db {
         cursor: Option<i64>,
         limit: usize,
     ) -> Result<MailboxPage> {
+        self.mailbox_card(session, state, cursor, limit, true)
+    }
+
+    pub(crate) fn mailbox_card(
+        &self,
+        session: &str,
+        state: &str,
+        cursor: Option<i64>,
+        limit: usize,
+        owner: bool,
+    ) -> Result<MailboxPage> {
         self.mailbox_list_ordered(
             session,
             state,
             cursor,
             limit,
-            true,
+            if owner { Reader::Owner } else { Reader::Guest },
             Projection {
                 enrich: attach_senders,
                 ..MESSAGES
@@ -1073,13 +1106,31 @@ impl Db {
         state: &str,
         cursor: Option<i64>,
         limit: usize,
-        latest_first: bool,
+        reader: Reader,
         projection: Projection<T>,
     ) -> Result<MailboxPage<T>> {
-        if !matches!(state, "all" | "unread" | "read" | "pending_reply")
-            || !(1..=100).contains(&limit)
-            || cursor.is_some_and(|v| v < 0)
-        {
+        // Apply the category before pagination. An ordinary letter may carry
+        // task references without being a work order. Reuse the agent boundary.
+        let source = if reader == Reader::Owner {
+            "visible_mailbox_messages"
+        } else {
+            MAIL
+        };
+        let filter = match state {
+            "all" => "1".into(),
+            "unread" => UNREAD.into(),
+            "read" => "read_at IS NOT NULL".into(),
+            "pending_reply" => "read_at IS NOT NULL AND reply_required AND NOT replied".into(),
+            "task" if reader != Reader::Agent => {
+                format!("NOT EXISTS(SELECT 1 FROM {MAIL} a WHERE a.id=inbox.id)")
+            }
+            "ordinary" | "system" if reader != Reader::Agent => {
+                let op = if state == "system" { "=" } else { "!=" };
+                format!("sender_session_id{op}'system' AND EXISTS(SELECT 1 FROM {MAIL} a WHERE a.id=inbox.id)")
+            }
+            _ => return Err(other("信箱筛选或分页参数无效")),
+        };
+        if !(1..=100).contains(&limit) || cursor.is_some_and(|v| v < 0) {
             return Err(other("信箱筛选或分页参数无效"));
         }
         let c = self.read();
@@ -1088,29 +1139,26 @@ impl Db {
         let (total, unread) = tx.query_row(
             &format!(
                 "SELECT count(*),count(*) FILTER (WHERE {UNREAD})
-                FROM {MAIL} AS inbox WHERE recipient_session_id=?1"
+                FROM {source} AS inbox WHERE recipient_session_id=?1"
             ),
             [session],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let (comparison, order, start) = if latest_first {
+        let (comparison, order, start) = if reader != Reader::Agent {
             ("<", "DESC", i64::MAX)
         } else {
             (">", "ASC", 0)
         };
         let columns = projection.columns;
         let mut stmt = tx.prepare(&format!(
-            "SELECT seq,{columns} FROM {MAIL} AS inbox
-             WHERE recipient_session_id=?1 AND seq{comparison}?2
-             AND (?3='all' OR (?3='unread' AND {UNREAD}) OR (?3='read' AND read_at IS NOT NULL)
-               OR (?3='pending_reply' AND read_at IS NOT NULL AND reply_required AND NOT replied))
-             ORDER BY seq {order} LIMIT ?4"
+            "SELECT seq,{columns} FROM {source} AS inbox
+             WHERE recipient_session_id=?1 AND seq{comparison}?2 AND ({filter})
+             ORDER BY seq {order} LIMIT ?3"
         ))?;
         let rows = stmt
-            .query_map(
-                params![session, cursor.unwrap_or(start), state, limit + 1],
-                |r| Ok((r.get::<_, i64>(0)?, (projection.decode)(r)?)),
-            )?
+            .query_map(params![session, cursor.unwrap_or(start), limit + 1], |r| {
+                Ok((r.get::<_, i64>(0)?, (projection.decode)(r)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next_cursor = (rows.len() > limit).then(|| rows[limit - 1].0);
         let mut items: Vec<_> = rows.into_iter().take(limit).map(|(_, m)| m).collect();

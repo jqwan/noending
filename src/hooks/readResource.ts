@@ -69,7 +69,7 @@ export function createReadResource<T>(read: (key: string) => Promise<T>) {
       const subscribers = listeners.get(key) ?? new Set();
       subscribers.add(listener); listeners.set(key, subscribers);
       return () => { subscribers.delete(listener); if (!subscribers.size) listeners.delete(key); };
-    }, [key]), useCallback(() => get(key), [key]));
+    }, [key, listeners]), useCallback(() => get(key), [key, get]));
   }
   return { get, set, clear, refresh, revalidate, ensure, useValue };
 }

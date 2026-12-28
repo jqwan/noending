@@ -1,10 +1,10 @@
 import { RemoteMailboxWriteButton } from "../sessions/MailboxCompose";
 import { useLayoutEffect, useState } from "react";
 import MessageBar from "../sessions/MessageBar";
-import { useRead } from "../../mobile/hooks";
+import { useRemoteMailbox } from "../../mobile/useRemoteMailbox";
 import type { useIntent } from "../../mobile/intent";
 import type { MobileApi } from "../../mobile/contracts";
-import type { AgentTool, MailboxMessage, TerminalMessageDelivery } from "../../types";
+import type { AgentTool, TerminalMessageDelivery } from "../../types";
 import { MailboxList } from "../sessions/MailboxMessages";
 import type { Destination } from "./clients";
 import type { LinkedSource } from "./linked";
@@ -49,25 +49,15 @@ export function LinkedMailbox(props: Props & {
   open: (target: Destination) => void;
 }) {
   const { epoch, onError, id, online, api, source, open } = props;
-  const [depth, setDepth] = useState(1);
-  const { data, error } = useRead(async () => {
-    const items = new Map<string, MailboxMessage>();
-    let page = await api.mailbox(id);
-    const total = page.total, unread = page.unread;
-    for (let n = 1; ; n++) {
-      for (const letter of page.items) {
-        const sender = source.sessions.find(s => s.id === letter.sender_session_id);
-        items.set(letter.id, { ...letter, recipient_session_id: id,
-          sender: sender ? { title: sender.title, agent: sender.agent as AgentTool } : undefined });
-      }
-      if (n >= depth || page.next_cursor == null) break;
-      page = await api.mailbox(id, page.next_cursor);
-    }
-    return { items: [...items.values()], total: total ?? items.size, unread, next_cursor: page.next_cursor, depth };
-  }, epoch + depth, onError);
+  const { page, filter, setFilter, error, loading, more } = useRemoteMailbox(api, id, epoch, onError);
+  const items = page?.items.map(letter => {
+    const sender = source.sessions.find(s => s.id === letter.sender_session_id);
+    return { ...letter, recipient_session_id: id,
+      sender: sender ? { title: sender.title, agent: sender.agent as AgentTool } : undefined };
+  });
   return <>
-    <MailboxList linked sessionId={id} page={data} error={error} disabled={!online || data?.depth !== depth}
-      more={() => setDepth(n => n + 1)} navigate={route => {
+    <MailboxList linked sessionId={id} page={page && { ...page, items: items ?? [] }} error={error}
+      disabled={!online || loading} filter={filter} setFilter={setFilter} more={more} navigate={route => {
         if (route.view === "session") open({ kind: "session", id: route.sessionId, title: route.initialTitle });
       }} actions={<RemoteMailboxWriteButton sessionId={id} disabled={props.disabled} intents={props.intents} drafts={source.memory.drafts} sent={source.memory.sent} />} />
   </>;

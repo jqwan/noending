@@ -49,7 +49,7 @@ fn validate(path: &str, post: bool) -> Result<(), String> {
         (false, ["tasks"]) => &["project_id"],
         (false, ["sessions", _, "task-work" | "dispatch-status"]) => &[],
         (false, ["sessions", _, "messages"]) => &["before_ordinal", "after_ordinal", "limit"],
-        (false, ["sessions", _, "mailbox"]) => &["cursor", "limit"],
+        (false, ["sessions", _, "mailbox"]) => &["cursor", "limit", "filter"],
         (
             false,
             ["directory-version" | "discover" | "status" | "hosts" | "running" | "agents"
@@ -258,6 +258,11 @@ mod user_mail_tests {
     #[test]
     fn user_mail_post_only_allows_the_exact_session_route() {
         assert!(validate("/sessions/session-1/mailbox", true).is_ok());
+        assert!(validate(
+            "/sessions/session-1/mailbox?filter=task&cursor=8&limit=50",
+            false
+        )
+        .is_ok());
         for path in [
             "/sessions/session-1/mailbox?sender=user",
             "/sessions/session-1/mailbox/extra",

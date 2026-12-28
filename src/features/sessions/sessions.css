@@ -541,10 +541,13 @@ button.btn.ghost.terminal-exited,
   border-color: var(--accent);
   box-shadow: var(--selection-ring);
 }
-.mailbox-history-list, .mailbox-unread-list { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.mailbox-history-list { display: flex; flex-direction: column; max-height: var(--detail-list-max-height); }
-.mailbox-unread-list { max-height: min(300px, 40vh); }
-.detail-panel .mailbox-unread-list { max-height: none; overflow: visible; }
+.mailbox-history-list, .mailbox-terminal-list {
+  min-width: 0;
+  min-height: 0;
+  max-height: var(--detail-list-max-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .mailbox-history-entry { margin: 0; padding: 0; }
 .mailbox-history-entry + .mailbox-history-entry { border-top: 1px solid var(--border-subtle); }
 .mailbox-message-item, .mailbox-message-detail { min-width: 0; container: mail / inline-size; }

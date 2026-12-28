@@ -111,11 +111,33 @@ it("uses the verified address to distinguish system, remote and deleted senders"
   expect(screen.getByRole("button", {name:"写信"})).toBeTruthy();
 });
 
+it("filters work and system mail, keeps delivery state and never offers work edits", async () => {
+  const job = { ...message, type: "assignment" as const, dispatch_id: "round", body: "核对稿件" };
+  const notice = { ...message, type: "upgrade" as const, sender_session_id: "system", id: "sys", body: "升级完成" };
+  vi.mocked(api.mailboxList).mockImplementation(async (_, filter) => ({
+    items: filter === "system" ? [notice] : filter === "task" ? [job] : [notice, job], total: 2, unread: 2, next_cursor: null,
+  }));
+  mount();
+  await screen.findByText("升级");
+  expect(screen.getByText("派工")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "编辑消息" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "任务" }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看来信：核对稿件" }));
+  expect(within(screen.getByRole("dialog")).getByText("未读")).toBeTruthy();
+  expect(screen.queryByText("升级完成")).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "系统" }));
+  await screen.findByText("升级完成");
+  expect(screen.queryByText("核对稿件")).toBeNull();
+  expect(api.mailboxEdit).not.toHaveBeenCalled();
+});
+
 it("keeps latest unread arrivals first when the terminal sidebar loads older messages", async () => {
   vi.mocked(api.mailboxList).mockImplementation(async (_session, _filter, cursor) => cursor == null
     ? { items: [{ ...message, body: "最新未读来信", created_at: "2026-10-24T03:00:00Z" }], total: 2, unread: 2, next_cursor: 2 }
     : { items: [{ ...message, id: "older", body: "较早未读来信" }], total: 2, unread: 2, next_cursor: null });
   mount();
+  fireEvent.click(screen.getByRole("button", {name:"未读"}));
   await screen.findByRole("button", { name: "查看来信：最新未读来信" });
   fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
   await screen.findByRole("button", { name: "查看来信：较早未读来信" });
@@ -227,7 +249,8 @@ it("allows editing received unread content and requires a second inline delete a
   await waitFor(() => expect(api.mailboxEdit).toHaveBeenCalledWith("t", 2, "mail-1", 1, null));
 });
 it("removes mail from the sidebar after an external read-state update", async () => {
-  mount(); fireEvent.click(await screen.findByRole("button", { name: `查看来信：${message.body}` }));
+  mount(); fireEvent.click(screen.getByRole("button", {name:"未读"}));
+  fireEvent.click(await screen.findByRole("button", { name: `查看来信：${message.body}` }));
   const dialog = screen.getByRole("dialog", { name: "来信" });
   expect(within(dialog).getByText(message.body)).toBeTruthy();
   expect(within(dialog).queryByRole("button", { name: "编辑消息" })).toBeNull();
@@ -319,7 +342,7 @@ it("shows answered letters and pending replies in history without marking them r
   render(<MailboxHistory navigate={navigate} sessionId="self" />);
   await screen.findByText("已回复");
   screen.getByText("待回复");
-  expect(screen.getAllByText("未读")).toHaveLength(1);
+  expect(screen.getAllByText("未读", {selector:"span"})).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
 });
 

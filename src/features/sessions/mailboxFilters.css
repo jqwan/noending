@@ -1,0 +1,27 @@
+.mailbox-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  border-radius: var(--radius-md);
+  padding: var(--space-2xs);
+  background: var(--bg-canvas);
+}
+.mailbox-filters button {
+  flex: 1 0 auto;
+  min-height: var(--control-height-sm);
+  padding-inline: var(--space-icon);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.mailbox-filters button:hover { background: var(--bg-hover); }
+.mailbox-filters button[aria-pressed=true] {
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+.mobile-mailbox .mailbox-filters button { min-height: 40px; }

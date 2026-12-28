@@ -14,7 +14,8 @@ import { sessionDisplayTitle } from "./sessionDisplay";
 import { showToast } from "../../components/Toast";
 
 import { mailboxes } from "./mailboxResources";
-import { noEndingSender, mailLabel, mailState, remoteOrigin } from "./mailboxOrigin";
+import MailboxFilters from "./MailboxFilters";
+import { type MailFilter, emptyMailbox, noEndingSender, mailLabel, mailState, remoteOrigin } from "./mailboxOrigin";
 import { contactLabel, useWorkspaceMail, WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
 
 function referenceRoute(reference: MailboxReference): Route | null {
@@ -43,7 +44,8 @@ function MailboxReferenceTag({ reference, navigate, linkable = true }: {
     : <span className="badge mailbox-reference-tag">{label} · {title}</span>;
 }
 
-export function useMailboxMessages(session: string | null, filter: "all" | "unread") {
+export function useMailboxMessages(session: string | null) {
+  const [filter, setFilter] = useState<MailFilter>("all");
   const resource = mailboxes[filter];
   const page = resource.useValue(session ?? "") ?? null;
   const [error, setError] = useState("");
@@ -65,13 +67,13 @@ export function useMailboxMessages(session: string | null, filter: "all" | "unre
   useEffect(() => {
     let active = true;
     const stops: (() => void)[] = [];
-    void refresh();
+    setError("");
     void Promise.all(["mailbox-changed", "cli-data-changed"].map(name => listen(name, () => { if (active) void refresh(); })
       .then(stop => { if (active) stops.push(stop); else stop(); }))).then(() => { if (active) void refresh(); })
-      .catch(e => { if (active) setError(String(e)); });
+      .catch(e => { if (active) { void refresh(); setError(String(e)); } });
     return () => { active = false; ++request.current; stops.forEach(stop => stop()); };
   }, [refresh]);
-  return { page, error, refresh, more };
+  return { page, error, refresh, more, filter, setFilter };
 }
 function MailboxMetadata({ message, navigate, linked = false }: { linked?: boolean; message: MailboxMessage; navigate: (route: Route) => void }) {
   const notice = noEndingSender(message);
@@ -158,28 +160,28 @@ export function MailboxHistory(props: MailboxHistoryProps) {
 }
 
 function MailboxHistoryContent({ sessionId, navigate, readOnly }: MailboxHistoryProps) {
-  const { page, error, more, refresh } = useMailboxMessages(sessionId, "all");
+  const { page, error, more, refresh, filter, setFilter } = useMailboxMessages(sessionId);
   return <WorkspaceMailProvider session={sessionId} latest={page?.items[0]?.id}>
-    <MailboxList sessionId={sessionId} page={page} error={error} more={more} navigate={navigate}
+    <MailboxList sessionId={sessionId} page={page} filter={filter} setFilter={setFilter} error={error} more={more} navigate={navigate}
       actions={<><WorkspaceReceipts /><MailboxWriteButton sessionId={sessionId} disabled={readOnly} onSent={() => void refresh()} /></>} />
   </WorkspaceMailProvider>;
 }
 
-export function MailboxList({ sessionId, page, error, more, navigate, actions, linked, disabled }: MailboxHistoryProps & {
+export function MailboxList({ sessionId, page, error, more, navigate, actions, linked, disabled, filter, setFilter }: MailboxHistoryProps & {
+  filter: MailFilter; setFilter: (filter: MailFilter) => void;
   page?: MailboxPage | null; error: string; more: () => void; actions?: React.ReactNode;
   linked?: boolean; disabled?: boolean;
 }) {
   return <DetailSection sectionId="mailbox" label="对话信箱" className="mailbox-history" title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} actions={actions} status={<>
       {error && <div role="alert" className="badge warn mailbox-history-error">{error}</div>}
     </>}>
-
-
+    <MailboxFilters unread={page?.unread} value={filter} onChange={setFilter} />
     {!page && !error && <DetailLoading>正在读取信箱…</DetailLoading>}
-    <div className="mailbox-history-list detail-scroll" role="region" aria-label="来信列表" tabIndex={0}>
+    <div key={filter} className="mailbox-history-list detail-scroll" role="region" aria-label="来信列表" tabIndex={0}>
       {page?.items.map(m => <article className="mailbox-history-entry" key={`${sessionId}:${m.id}`}>
         <MailboxMessagePreview linked={linked} message={m} navigate={navigate} />
       </article>)}
-      {page?.items.length === 0 && <div className="l1-none">暂无来信</div>}
+      {page?.items.length === 0 && <div className="l1-none">{emptyMailbox(filter)}</div>}
       {page?.next_cursor != null && <div className="mailbox-history-footer"><button className="btn small ghost" disabled={disabled} onClick={() => void more()}>加载更多</button></div>}
     </div>
     </DetailSection>;

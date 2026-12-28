@@ -39,6 +39,7 @@ export type HistoryPage = {
   tail_ordinal: number; remaining: number; next_before_ordinal: number | null;
 };
 export type Letter = {
+  type?: import("../features/sessions/mailboxOrigin").LetterType;
   replied: boolean;
   reply_required: boolean;
   subject?: string | null;
@@ -76,7 +77,7 @@ export interface MobileApi {
   sessions(projectId?: string, offset?: number, resume?: boolean): Promise<Session[]>;
   session(id: string): Promise<Session>;
   history(id: string, params?: { before_ordinal?: number; after_ordinal?: number }): Promise<HistoryPage>;
-  mailbox(id: string, cursor?: number): Promise<LettersPage>;
+  mailbox(id: string, cursor?: number, filter?: import("../features/sessions/mailboxOrigin").MailFilter): Promise<LettersPage>;
   send(intent: IntentRecord, body: string): Promise<{ message_id: string; created_at: string }>;
   sendMessage(intent: Extract<IntentRecord, { action: "message" }>, body: string): Promise<{ session_id: string }>;
   resume(intent: IntentRecord): Promise<{ session_id: string; already_live: boolean }>;

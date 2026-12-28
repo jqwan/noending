@@ -72,7 +72,7 @@ export function createMobileApi(send: Requester, workspaceKey?: string, device?:
     sessions: (projectId, offset, resume) => request("/sessions" + query({ project_id: projectId, limit: 100, offset, resume: resume ? 1 : undefined })),
     session: id => request(sessionPath(id)),
     history: (id, params) => request(sessionPath(id) + "/messages" + query({ ...params, limit: 60 })),
-    mailbox: (id, cursor) => request(mailboxPath(id) + query({ cursor, limit: 50 })),
+    mailbox: (id, cursor, filter) => request(mailboxPath(id) + query({ cursor, limit: 50, filter })),
     send: (intent, body) => request(mailboxPath(intent.target), { request_id: intent.request_id, body }),
     sendMessage: (intent, body) => request(sessionPath(intent.target) + "/terminal-message", {
       request_id: intent.request_id, body, delivery: intent.delivery,

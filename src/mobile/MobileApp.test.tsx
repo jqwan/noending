@@ -514,9 +514,14 @@ it("keeps answered letters in mobile history and counts only outstanding mail", 
   fireEvent.click(screen.getByRole("button", { name: "信箱" }));
   await screen.findByText("已回复");
   expect(screen.getByText("断线重连 · 手机端")).toBeTruthy();
-  expect(screen.getByText("1 封待查阅")).toBeTruthy();
-  expect(screen.getAllByText("未读")).toHaveLength(1);
+  expect(screen.getByRole("button", {name:"未读"}).textContent).toBe("未读 1");
+  expect(screen.getAllByText("未读", {selector:"span"})).toHaveLength(1);
   expect(screen.queryByText("已读")).toBeNull();
+  vi.mocked(api.mailbox).mockResolvedValueOnce({ unread: 1, total: 2, next_cursor: null, items: [] });
+  fireEvent.click(within(screen.getByRole("group", {name: "筛选来信"})).getByRole("button", {name: "任务"}));
+  await screen.findByText("暂无任务来信");
+  expect(screen.queryByText("已回复")).toBeNull();
+  expect(api.mailbox).toHaveBeenLastCalledWith(expect.any(String), undefined, "task");
 });
 
 it("shows actionable replies on mobile without counting ordinary waiting rounds or exposing write actions", async () => {

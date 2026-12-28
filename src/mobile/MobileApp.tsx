@@ -12,7 +12,9 @@ import Notice from "../components/Notice";
 import EmptyState from "../components/EmptyState";
 import TerminalMessageActions from "../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../types";
-import { noEndingSender, mailLabel, mailState, remoteOrigin } from "../features/sessions/mailboxOrigin";
+import MailboxFilters from "../features/sessions/MailboxFilters";
+import { useRemoteMailbox } from "./useRemoteMailbox";
+import { emptyMailbox, noEndingSender, mailLabel, mailState, remoteOrigin } from "../features/sessions/mailboxOrigin";
 import { mobileApi } from "./api";
 import { MobileError, type Letter, type MobileApi, type ObjectKind, type Session, type Status, type Task } from "./contracts";
 import History, { dateLabel, sessionTimeLabel } from "./History";
@@ -229,31 +231,14 @@ function mailSender(letter: Letter) {
 }
 
 function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }) {
-  // Re-read the visible window from the newest page on every invalidation.
-  // This keeps earlier read_at edits current and avoids gaps when many new
-  // letters arrive while offline. Never continue from a stale cursor.
-  const [depth, setDepth] = useState(1);
-  const { data, error } = useRead(async () => {
-    const rows = new Map<string, Letter>();
-    let page = await api.mailbox(id);
-    const unread = page.unread;
-    page.items.forEach(letter => rows.set(letter.id, letter));
-    let pages = 1;
-    while (pages < depth && page.next_cursor !== null) {
-      page = await api.mailbox(id, page.next_cursor);
-      page.items.forEach(letter => rows.set(letter.id, letter));
-      pages++;
-    }
-    return { items: [...rows.values()], unread, pages, next: page.next_cursor };
-  }, epoch + depth, onError);
+  const { page: data, filter, setFilter, error, loading, more } = useRemoteMailbox(api, id, epoch, onError);
   const letters = data?.items ?? [];
-  const next = data?.next;
-  const loading = data !== undefined && data.pages < depth && next != null;
+  const next = data?.next_cursor;
   return <div className="mobile-mailbox" tabIndex={0} aria-label="来信列表">
+    <MailboxFilters unread={data?.unread} value={filter} onChange={setFilter} />
     <p className="mobile-list-caption">浏览来信不会标记已读。</p>
     <Loading loaded={!!data} error={error} />
-    {data && !letters.length && <EmptyState title="暂无来信" />}
-    {!!data?.unread && <p className="mobile-list-caption">{data.unread} 封待查阅</p>}
+    {data && !letters.length && <EmptyState title={emptyMailbox(filter)} />}
     {letters.map(letter => <article className="mobile-document" key={letter.id}>
       <div className="mobile-message-meta"><strong>{mailSender(letter)}</strong>
         <MailId id={letter.id}/>
@@ -263,7 +248,7 @@ function Mailbox({ api, id, epoch, onError, online }: ViewProps & { id: string }
       {letter.subject && <strong className="mobile-mail-subject">{letter.subject}</strong>}
       <p className="mobile-message-content">{letter.body}</p><div className="small muted">{dateLabel(letter.created_at)}</div>
     </article>)}
-    {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={() => setDepth(n => n + 1)}>{loading ? "读取中…" : "更早的来信"}</button>}
+    {next != null && <button className="btn mobile-older" disabled={!online || loading} onClick={more}>{loading ? "读取中…" : "更早的来信"}</button>}
   </div>;
 }
 function Composer({ disabled, onSend, completed, hidden, drafts, draftKey, sent }: {

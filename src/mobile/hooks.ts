@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 // Serialize reads per mounted view, collapse invalidations, ignore late responses.
-export function useRead<T>(load: () => Promise<T>, epoch: number, onError: (e: unknown) => void) {
+export function useRead<T>(load: () => Promise<T>, epoch: number | string, onError: (e: unknown) => void) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const latest = useRef(load); latest.current = load;

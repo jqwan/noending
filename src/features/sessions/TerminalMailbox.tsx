@@ -8,8 +8,9 @@ import MessageBar from "./MessageBar";
 import Icon from "../../components/Icon";
 import { useViewState, viewState } from "../../hooks/useViewState";
 import { MailboxMessagePreview, useMailboxMessages } from "./MailboxMessages";
-import { WorkspaceMailProvider } from "./WorkspaceMail";
-import { noEndingSender } from "./mailboxOrigin";
+import { WorkspaceMailProvider, WorkspaceReceipts } from "./WorkspaceMail";
+import MailboxFilters from "./MailboxFilters";
+import { emptyMailbox, noEndingSender } from "./mailboxOrigin";
 import type { Route } from "../../app/routes";
 
 type TerminalProps = {
@@ -33,30 +34,36 @@ function useTerminalAction(refresh: TerminalProps["refresh"], refreshMessages?: 
   return { busy, error, run };
 }
 
+function editable(message: MailboxMessage) {
+  return !message.read_at && !message.replied && (!message.type || message.type === "mail")
+    && !message.dispatch_id && !message.supplement_to && !message.feedback && !message.reply_to
+    && !message.sender_session_id?.startsWith("peer:") && !noEndingSender(message);
+}
+
 export default function TerminalMailbox({ terminalId, sessionId: session, notification, error: loadError, refresh, navigate, readOnly }: TerminalProps & {
   error: string;
   readOnly?: boolean;
   navigate: (route: Route) => void;
 }) {
   const confirmedSession = notification?.session_id === session ? session : null;
-  const { page, error: listError, refresh: refreshMessages, more } = useMailboxMessages(session, "unread");
+  const { page, error: listError, refresh: refreshMessages, more, filter, setFilter } = useMailboxMessages(session);
   const { busy, error, run } = useTerminalAction(refresh, refreshMessages);
   const [editing, setEditing] = useState<{ message: MailboxMessage; text: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   useEffect(() => {
-    if (notification?.managed) { setEditing(null); setDeleting(null); }
-    if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision)) setEditing(null);
-    if (page && deleting && !page.items.some(m => m.id === deleting)) setDeleting(null);
-  }, [notification?.managed, page, editing, deleting]);
+    if (readOnly || !confirmedSession || notification?.managed) { setEditing(null); setDeleting(null); }
+    if (page && editing && !page.items.some(m => m.id === editing.message.id && m.revision === editing.message.revision && editable(m))) setEditing(null);
+    if (page && deleting && !page.items.some(m => m.id === deleting && editable(m))) setDeleting(null);
+  }, [readOnly, confirmedSession, notification?.managed, page, editing, deleting]);
   const edit = (m: MailboxMessage, body: string | null) => run(async () => {
     if (!notification) return;
     await api.mailboxEdit(terminalId, notification.identity_revision, m.id, m.revision, body);
     setEditing(null); setDeleting(null);
   });
   const managed = notification?.managed ?? false;
-  const mutable = !!confirmedSession && !managed && !notification?.writing;
+  const mutable = !!confirmedSession && !readOnly && !managed && !notification?.writing;
   return <WorkspaceMailProvider session={confirmedSession} latest={page?.items[0]?.id}>
-    <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" actions={confirmedSession && <MailboxWriteButton key={confirmedSession} sessionId={confirmedSession} disabled={readOnly} onSent={() => void refreshMessages()} />} title={<><Icon name="inbox" /><span>信箱{page ? `（${page.unread}）` : ""}</span></>} status={<>
+    <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" actions={confirmedSession && <><WorkspaceReceipts /><MailboxWriteButton key={confirmedSession} sessionId={confirmedSession} disabled={readOnly} onSent={() => void refreshMessages()} /></>} title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} status={<>
       {(error || loadError || listError || notification?.error) && <p role="alert" className="small warning">{error || loadError || listError || notification?.error}</p>}
     </>}>
 
@@ -64,19 +71,20 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
       title={`${page.unread} 封未读来信`}>{page.unread}</span></DetailPanelBadge>}
     {!session && notification && <p className="small muted">对话就绪后可以使用信箱。</p>}
     {((!session && !notification && !loadError) || (session && !page && !listError)) && <DetailLoading>正在读取信箱…</DetailLoading>}
-    <div className="mailbox-unread-list" role="region" aria-label="未读来信列表" tabIndex={0}>
-    {page?.items.map(m => <article className="mailbox-item" key={`${session}:${m.id}`} aria-label="未读来信">
+    {session && <MailboxFilters unread={page?.unread} value={filter} onChange={next => { setEditing(null); setDeleting(null); setFilter(next); }} />}
+    <div key={filter} className="mailbox-terminal-list" role="region" aria-label="来信列表" tabIndex={0}>
+    {page?.items.map(m => <article className="mailbox-item" key={`${session}:${m.id}`} aria-label={m.read_at || m.replied ? "已读来信" : "未读来信"}>
       {editing?.message.id === m.id ? <div>
         <textarea aria-label="编辑来信" value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} disabled={busy} />
         <div className="mailbox-actions"><button className="btn small" disabled={busy || !editing.text.trim()} onClick={() => void edit(editing.message, editing.text)}>保存</button><button className="btn small ghost" onClick={() => setEditing(null)}>取消</button></div>
       </div> : <MailboxMessagePreview message={m} navigate={navigate} />}
-      {mutable && !m.sender_session_id?.startsWith("peer:") && !m.reply_to && !noEndingSender(m) && <div className="mailbox-actions">
+      {mutable && editable(m) && <div className="mailbox-actions">
           <button className="btn ghost icon-button small" aria-label="编辑消息" disabled={busy} onClick={() => { setDeleting(null); setEditing({ message: m, text: m.body }); }}><Icon name="edit" /></button>
           {deleting === m.id ? <><button className="btn small danger" disabled={busy} onClick={() => void edit(m, null)}>确认永久删除</button><button className="btn small ghost" onClick={() => setDeleting(null)}>取消</button></>
             : <button className="btn ghost icon-button small" aria-label="删除消息" disabled={busy} onClick={() => { setEditing(null); setDeleting(m.id); }}><Icon name="trash" /></button>}
       </div>}
     </article>)}
-    {page?.items.length === 0 && <p className="small muted">暂无未读来信</p>}
+    {page?.items.length === 0 && <p className="small muted">{emptyMailbox(filter)}</p>}
     {page?.next_cursor != null && <button className="btn small" onClick={() => void more()}>加载更多</button>}
     </div>
     </DetailSection>

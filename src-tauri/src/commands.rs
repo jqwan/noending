@@ -1224,7 +1224,7 @@ pub async fn get_session_mailbox_message(
     message_id: String,
 ) -> Result<crate::storage::mailbox::MailboxMessage> {
     let db = state.db.clone();
-    run_on_blocking_worker(move || db.mailbox_read_with_sender(&session_id, &message_id)).await?
+    run_on_blocking_worker(move || db.mailbox_card_detail(&session_id, &message_id)).await?
 }
 
 pub(crate) fn notify_mailbox_changed(app: &AppHandle) {

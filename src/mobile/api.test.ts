@@ -25,6 +25,8 @@ it("uses the independent same-origin API paths, no cache and no reusable token",
   await mobileApi.requestAccess();
   expect(fetcher.mock.calls[5][0]).toBe("/api/v1/access");
   expect(JSON.parse(fetcher.mock.calls[5][1].body)).toEqual({});
+  await mobileApi.mailbox("session/id", 42, "task");
+  expect(fetcher.mock.calls[6][0]).toBe("/api/v1/sessions/session%2Fid/mailbox?cursor=42&limit=50&filter=task");
 });
 
 it("reads session task-work summaries through the exact session route", async () => {

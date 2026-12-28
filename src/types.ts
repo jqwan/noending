@@ -759,6 +759,7 @@ export interface MailboxReference extends MailboxReferenceInput {
   title?: string;
 }
 export interface MailboxMessage {
+  type?: import("./features/sessions/mailboxOrigin").LetterType;
   replied: boolean;
   reply_required: boolean;
   feedback?: import("./features/sessions/mailboxOrigin").MailFeedback | null;
