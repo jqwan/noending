@@ -12,7 +12,7 @@ vi.mock("./useTerminalResumeStates", () => ({ useTerminalResumeStates: () => ({ 
 
 const session = { id: "self", agent: "codex", archived_at: null } as Session;
 beforeEach(() => {
-  cleanup(); vi.resetAllMocks(); viewState.clear();
+  cleanup(); vi.resetAllMocks(); viewState.clear(); localStorage.clear();
   vi.mocked(useSessionTerminals).mockReturnValue({ terminals: [], loading: false, failed: false });
   vi.mocked(api.historySendMessage).mockResolvedValue("started-terminal");
 });
@@ -72,11 +72,12 @@ it("pastes a draft image without launching a terminal until send", async () => {
   const input = screen.getByRole("textbox", { name: "发送消息" });
   const file = new File(["image"], "image.png", { type: "image/png" });
   fireEvent.paste(input, { clipboardData: { files: [file] } });
-  await waitFor(() => expect(input).toHaveProperty("value", "/cached/image.png"));
+  await screen.findByRole("button", { name: "预览图片 image.png" });
+  expect(input).toHaveProperty("value", "");
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();
   expect(api.chatCacheImage).toHaveBeenCalledWith("self", { mime: "image/png", data_base64: "aW1hZ2U=" });
   expect(api.historySendMessage).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: "Enter" });
-  await waitFor(() => expect(input).toHaveProperty("value", ""));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "预览图片 image.png" })).toBeNull());
   expect(api.historySendMessage).toHaveBeenCalledWith("self", "/cached/image.png");
 });

@@ -6,6 +6,7 @@ import CommandPalette from "../../components/CommandPalette";
 import { createMobileApi } from "../../mobile/api";
 import { createMemory } from "../../mobile/MobileApp";
 import { DeviceMark, LinkedProvider, useLinked } from "./linked";
+import { messageLink } from "../sessions/messageNavigation";
 
 vi.mock("../../api", () => ({ api: { lookupNavigation: vi.fn(async () => ({ items: [], has_more: false })),
   searchHistoryMessages: vi.fn(async () => ({ items: [{ session_id: "same", id: "m", title: "本机结果", snippet: "关键词" }], has_more: false })) } }));
@@ -50,7 +51,8 @@ it("keeps device names out of rows and separates equal message IDs across device
   fireEvent.click(await screen.findByText("dev的会话"));
   expect(navigate).toHaveBeenCalledWith({ view: "linked", origin: b.source.origin,
     target: { kind: "session", id: "same", title: "dev的会话", entry: "conversation",
-      messageAnchor: { id: "m", ordinal: 34, requestId: expect.any(Number) } } });
+      messageAnchor: { id: "m", ordinal: 34, requestId: expect.any(Number), grant: "g1",
+        search: { query: "关键词", hits: [{ id: "m", ordinal: 34 }], more: false } } } });
 });
 
 it("binds a session search to exactly one peer without calling the local message search", async () => {
@@ -62,6 +64,29 @@ it("binds a session search to exactly one peer without calling the local message
   expect(api.searchHistoryMessages).not.toHaveBeenCalled();
   expect(a.read).toHaveBeenCalledWith("/history-search?q=two+words&session_id=same", undefined, "g1");
   expect(b.read.mock.calls.some(([path]) => path.startsWith("/history-search"))).toBe(false);
+});
+
+it("只在原工作区和授权下解析消息链接，粘贴时不向任何设备转发链接", async () => {
+  const a = fixture(), b = fixture("other");
+  const navigate = vi.fn();
+  const value = messageLink({ sessionId: "same", remote: { origin: a.source.origin, grant: "g1" } }, { id: "m", ordinal: 34 });
+  render(<LinkedProvider sources={[a.source, b.source]}><Directory />
+    <CommandPalette onClose={vi.fn()} navigate={navigate} /></LinkedProvider>);
+  await screen.findAllByText("online");
+  fireEvent.click(screen.getByRole("button", { name: "历史消息" }));
+  const input = screen.getByRole("combobox");
+  fireEvent.change(input, { target: { value } });
+  fireEvent.click(await screen.findByRole("option", { name: /打开第 34 条消息/ }));
+  expect(navigate).toHaveBeenCalledWith({ view: "linked", origin: a.source.origin,
+    target: { kind: "session", id: "same", title: "已读取", entry: "conversation",
+      messageAnchor: { id: "m", ordinal: 34, requestId: expect.any(Number), grant: "g1" } } });
+  a.status.device_id = "new-grant";
+  act(() => window.dispatchEvent(new Event("online")));
+  await screen.findByText("无法打开这条消息链接");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(navigate).toHaveBeenCalledTimes(1);
+  expect(api.searchHistoryMessages).not.toHaveBeenCalled();
+  expect([...a.read.mock.calls, ...b.read.mock.calls].some(([path]) => path.startsWith("/history-search"))).toBe(false);
 });
 
 it("skips unchanged pages, retains the directory on transient disconnect and clears it on revocation", async () => {

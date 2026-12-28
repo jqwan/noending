@@ -16,6 +16,7 @@
 - [插件包](guides/packages.md)介绍本地目录和市场导入、原生启停、卸载及包内资源的显示范围。
 - [CLI 使用说明](guides/cli.md)：本机安装、后台管理、工具检查和身份诊断。
 - [MCP 使用说明](guides/mcp.md)：stdio 服务接入、工具与请求语义。
+- [会话聊天](guides/chat.md)介绍输入、排队、运行状态、消息定位、并排查看和工作树变更。
 - [会话指令](guides/session-schedules.md)：设置单次或周期提示，管理模板并查看投递结果。
 - [任务、调度和验收](guides/tasks.md)介绍自办、并行执行、原信反馈、移交及交付。
 - [智能体档案与会话权限](guides/agents.md)介绍分身、联系方式、模板和会话权限。

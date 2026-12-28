@@ -341,6 +341,7 @@ export interface NavigationResults {
 }
 
 export interface MessageSearchHit {
+  ordinal?: number;
   id: string;
   session_id: string;
   title: string | null;
@@ -589,7 +590,26 @@ export interface LaunchResult {
 
 // ---------------- Embedded terminal（内嵌终端子页） ----------------
 
+export interface TerminalRuntime {
+  model?: string;
+  provider?: string;
+  effort?: string;
+  context_tokens?: number;
+  context_window?: number;
+  compacted?: boolean;
+}
+
+export interface TerminalCheck {
+  name: string;
+  success: boolean;
+  code?: number;
+}
+
 interface TerminalActivity {
+  checks?: TerminalCheck[];
+  can_interrupt?: boolean;
+  progress?: { kind: string; label: string; detail?: string };
+  runtime?: TerminalRuntime;
   state: "unknown" | "idle" | "working" | "waiting" | "completed" | "failed" | "interrupted";
   revision: number;
   unread: boolean;

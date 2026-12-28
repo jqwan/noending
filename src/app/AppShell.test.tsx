@@ -9,7 +9,8 @@ import { sessionPages, sessionTerminals } from "../features/sessions/sessionNavi
 import type { Route } from "./routes";
 import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { ConversationPair } from "./conversationPanes";
 import { listen } from "@tauri-apps/api/event";
 import { useRefreshSignal } from "../components/common";
 import { projectDetailCache } from "../features/projects/projectDetailCache";
@@ -46,7 +47,12 @@ vi.mock("../api", () => ({ api: {
 vi.mock("../features/agent-tools/agentToolsCache", async importOriginal => ({
   ...await importOriginal<typeof import("../features/agent-tools/agentToolsCache")>(), preloadAgentToolsCache: vi.fn(),
 }));
-vi.mock("../layout/Sidebar", () => ({ default: ({ collapsed, hidden }: { collapsed?: boolean; hidden?: boolean }) => <aside id="session-sidebar" aria-label="会话侧边栏" hidden={collapsed || hidden} /> }));
+vi.mock("../layout/Sidebar", () => ({ default: function Sidebar({ collapsed, hidden }: { collapsed?: boolean; hidden?: boolean }) {
+  const pair = useContext(ConversationPair);
+  return <aside id="session-sidebar" aria-label="会话侧边栏" hidden={collapsed || hidden}>
+    {pair && <button onClick={() => pair.beside({ view: "session", sessionId: "b", initialTitle: "会话乙", entry: "conversation" })}>并排打开乙</button>}
+  </aside>;
+} }));
 const pageNavigation = vi.hoisted(() => ({ navigate: undefined as undefined | ((route: Route) => void) }));
 const sessionNavigation = vi.hoisted(() => ({ navigate: undefined as undefined | ((route: Route) => void) }));
 vi.mock("./Router", () => ({ prepareRouteModule: modulePreparation, default: ({ route, navigate }: { route: Route; navigate: (route: Route) => void }) => {
@@ -110,6 +116,28 @@ it("starts on one overview without mounting a hidden session, then preserves dra
   expect(screen.getByRole("status", { name: "当前页面" }).textContent).toBe("overview");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "会话" })); });
   expect(screen.getByLabelText("会话草稿")).toHaveProperty("value", "稍后继续");
+});
+
+it.each([480, 1050])("keeps the overview separate from both conversation panes at %i px", async width => {
+  const size = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+  try {
+    for (const id of ["a", "b"]) sessionDetailCache.set(id, { session: { id, agent: "codex" } } as never);
+    render(<AppShell />);
+    const visible = () => screen.getAllByRole("status", { name: "页面参数" }).map(el => {
+      const route = JSON.parse(el.textContent!);
+      return route.sessionId ?? route.view;
+    });
+    expect(visible()).toEqual(["overview"]);
+    await act(async () => { pageNavigation.navigate!({ view: "session", sessionId: "a", initialTitle: "会话甲", entry: "conversation" }); });
+    expect(visible()).toEqual(["a"]);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "并排打开乙" })); });
+    expect(visible()).toEqual(width === 480 ? ["b"] : ["a", "b"]);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "工作概览" })); });
+    expect(visible()).toEqual(["overview"]);
+    expect(screen.queryByRole("button", { name: "并排打开乙" })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "返回上一页" })); });
+    expect(visible()).toEqual(width === 480 ? ["a"] : ["a", "b"]);
+  } finally { size.mockRestore(); }
 });
 
 it("keeps the current page until AgentTool header prerequisites are ready", async () => {

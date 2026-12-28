@@ -1,0 +1,43 @@
+.chat-native .chat-stage { flex: 1 1 auto; white-space: nowrap; }
+.chat-native .chat-metrics.btn {
+  color: var(--text-secondary); min-width: var(--control-height-sm);
+  gap: var(--space-xs); max-width: 16em; flex: 0 1 auto;
+}
+.chat-native .chat-metrics .ui-icon { flex: none; }
+.chat-meter { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; transform: rotate(-90deg); }
+.chat-metric-popup dl {
+  font-size: var(--font-size-sm);
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  margin: var(--space-sm); gap: var(--space-md);
+}
+.chat-metric-popup dt { color: var(--text-muted); }
+.chat-metric-popup dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.chat-stop.btn .ui-icon { stroke: currentColor; fill: currentColor; }
+.chat-native .chat-stop.btn { color: var(--text-primary); background: var(--bg-panel); border-radius: 50%; }
+.chat-native .chat-open-terminal .ui-icon { display: none; }
+@container (max-width: 810px) {
+  .chat-native .chat-open-terminal span { display: none; }
+  .chat-native .chat-open-terminal .ui-icon { display: block; }
+  .chat-native[data-busy] .chat-model { display: none; }
+}
+@container (max-width: 564px) {
+  .chat-native[data-busy] .chat-percent, .chat-native .chat-elapsed { display: none; }
+  .chat-native .chat-step { display: none; }
+}
+@container (max-width: 482px) {
+  .chat-native { gap: var(--space-2xs); }
+  .chat-native .chat-stage { font-size: var(--font-size-sm); }
+  .chat-native .chat-stop + .chat-open-terminal { display: none; }
+  .chat-native[data-busy] .chat-metrics.btn { flex-basis: var(--control-height-sm); }
+}
+@container (max-width: 361px) {
+  .chat-tools:has(.chat-native[data-busy]) { grid-column: 1 / -1; }
+  .chat-tools:has(.chat-native[data-busy]) + .terminal-message-actions { grid-column: 1 / -1; }
+}
+.event.chat-preview { margin-bottom: var(--space-md); }
+.event.chat-preview .body { overflow-wrap: anywhere; }
+.event.chat-preview .body > :last-child { margin-bottom: 0; }
+.event.chat-preview .message-reveal-cursor { margin-right: 2px; }
+.chat-metric-popup .chat-change.btn { width: 100%; justify-content: space-between; gap: var(--space-lg); }
+.chat-model-choice { margin-block: var(--space-lg); }
+.chat-native .chat-model-switch { gap: var(--space-icon); }

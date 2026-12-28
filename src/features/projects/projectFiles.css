@@ -381,12 +381,6 @@
   font: inherit;
 }
 
-/* Use color alone so code metrics, selections and column positions stay stable. */
-.project-files-line [data-syntax="keyword"] { color: color-mix(in srgb, var(--accent) 80%, var(--text-primary)); }
-.project-files-line [data-syntax="string"] { color: color-mix(in srgb, var(--success) 85%, var(--text-primary)); }
-.project-files-line [data-syntax="number"] { color: color-mix(in srgb, var(--warning) 85%, var(--text-primary)); }
-.project-files-line [data-syntax="comment"] { color: color-mix(in srgb, var(--text-secondary) 60%, var(--text-muted)); }
-
 .project-files-line mark,
 .project-files-character {
   background: var(--warning-wash);
@@ -518,3 +512,6 @@
 .git-diff-line[data-kind="hunk"] { color: var(--accent); background: var(--accent-wash); }
 .git-diff-line[data-kind="added"] { background: var(--success-wash); color: var(--success); }
 .git-diff-line[data-kind="removed"] { background: var(--danger-wash); color: var(--danger); }
+.git-line-totals { display: inline-flex; gap: var(--space-xs); font-variant-numeric: tabular-nums; }
+.git-line-totals span:first-child { color: var(--success); }
+.git-line-totals span:last-child { color: var(--danger); }

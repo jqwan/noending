@@ -64,3 +64,10 @@ export function useSessionFiles(sessionId: string | null, projectId: string | nu
     ? { project, scopeKey: `session:${sessionId}`, cwd: cwd ?? null }
     : null, [project, boundProject, sessionId, cwd]);
 }
+
+// The file reader remembers the last handled request across chat and terminal
+// mounts. Both views of the same session must use the same sequence.
+let fileSequence = 0;
+export function nextSessionFileRequest() {
+  return ++fileSequence;
+}

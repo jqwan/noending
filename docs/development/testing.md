@@ -66,6 +66,15 @@
 
 信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive` 和 `cargo test --locked --test mcp_test`。核对普通引用不触发派工、异常通知去重、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
 
+## 会话聊天
+
+从已关闭的 Codex 历史会话首发 A，运行中排队 B。逐条核对原始会话 ID、正文、回复次序和条数。在互联会话重复，断线时核对回执。覆盖启动失败、原会话尚未加载、终端被接管或绑定变化，确认不会自动改用键盘补发。
+
+- 用隔离的 `NOENDING_HOME`。在 `src-tauri` 下执行 `cargo test --locked --lib -- terminal::chat chat_switch reconnect remote::history_search` 和 `cargo test --locked --test search_test`。覆盖终端换绑、轮次过期、待发编辑与插队、只读投影分页、检查命令的真实结果、正文片段和未完成的原生记录。
+- 前端执行 `pnpm exec vitest run src/features/sessions src/features/workspaces src/app/ConversationDesk.test.tsx src/mobile/intentPanes.test.tsx src/features/git`。对照窄窗和宽窗、深浅主题、中文输入法、长草稿、切换授权、转录改写、网络断开、单次提交和滚动锚点。
+- 桌面交互验收时，同时打开两条有草稿的会话，分别查找、引用、发消息和查看文件。缩至页签再展开，核对隐藏页未标成已看。切换模型前让终端状态发生变化，确认重启被拒绝。工作中的停止操作只能作用于当前原生轮次，停止后托管状态不变，可继续发送，未发送的队列仍要手动恢复。
+- 使用原生工具联调时，在独立配置目录用本地模拟服务生成可控的中间消息、工具返回和最终回复。核对 Pi 增量正文与入库消息无重复，Codex 和 Claude Code 的新记录及时同步。测试报告区分模拟服务、实际模型、交叉编译和各平台实机。
+
 ## 内嵌模型与派工
 
 在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖工具顺序与限定、Pi 目录和认证、额度过期、模型顺序、续接保留启动模型、禁用后换模型和写入前的重选。验证切换工具时工作信和轮次保持不变、失败工具不影响其他事项，已写入或结果不明时不重发。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。检查禁用项从排序和添加列表消失，恢复不改顺序，刷新保留未保存的设置。

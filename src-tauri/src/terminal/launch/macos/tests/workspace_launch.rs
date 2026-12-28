@@ -683,6 +683,8 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
     let order = dispatch::prompt();
     let mut lead = None;
     for (case, prompt) in [
+        ("chat", "first-chat-on-resume"),
+        ("chat-queue", "queued-chat-after-completion"),
         (
             "mail",
             crate::terminal::notifications::INCOMING_MAIL_REMINDER,
@@ -855,6 +857,55 @@ fn installed_codex_receives_both_wake_prompts_without_terminal_input() {
                         r.summary.activity.state = crate::terminal::activity::ActivityState::Idle;
                     }
                 }
+            }
+            if case == "chat" {
+                registry
+                    .submit_codex_chat(&db, &terminal, &stored.id, prompt)
+                    .unwrap();
+                // This call must not submit again once the first turn was accepted.
+                assert!(registry
+                    .submit_codex_chat(&db, &terminal, &stored.id, prompt)
+                    .is_err());
+                return true;
+            }
+            if case == "chat-queue" {
+                use crate::terminal::{
+                    activity::ActivityState,
+                    chat_queue::{ChatQueue, Request},
+                    notifications::events::Route,
+                };
+                let record = registry.records.lock().unwrap()[&terminal].clone();
+                let summary = registry.for_session(&stored.id).unwrap();
+                if !matches!(
+                    Route::native(&db, &record, &summary, &stored.id, None).unwrap(),
+                    Route::Codex(_)
+                ) {
+                    return false;
+                }
+                let queue = ChatQueue::default();
+                record.lock().unwrap().summary.activity.state = ActivityState::Working;
+                queue
+                    .perform(
+                        &registry,
+                        &db,
+                        &stored.id,
+                        Request::Enqueue {
+                            terminal_id: terminal.clone(),
+                            identity_revision: summary.identity_revision,
+                            body: prompt.to_string(),
+                        },
+                    )
+                    .unwrap();
+                queue.drain(&registry, &db);
+                assert!(queue.has_pending(&stored.id));
+                record.lock().unwrap().summary.activity.state = ActivityState::Completed;
+                queue.drain(&registry, &db);
+                assert!(!queue.has_pending(&stored.id));
+                assert_eq!(
+                    record.lock().unwrap().summary.activity.state,
+                    ActivityState::Working
+                );
+                return true;
             }
             if let Some(d) = work.as_ref() {
                 let summary = registry.for_session(&stored.id).unwrap();

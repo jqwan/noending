@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { ConversationPair, conversationId, type ChatRoute } from "../app/conversationPanes";
 import type { Route } from "../app/routes";
 import { DeviceMark } from "../features/workspaces/linked";
 import PopupMenu, { PopupMenuItem } from "../components/PopupMenu";
@@ -89,7 +90,14 @@ export default function SidebarSessionRow({
 
   const chat = !s.archived_at && (s.linked ? s.linked.live || s.linked.canResume
     : hasLiveTerminal || caps.terminal && !!resumeState?.available);
-  const onSelectSession = () => {
+  const pair = React.useContext(ConversationPair);
+  const candidate: ChatRoute | null = s.linked
+    ? { view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: "conversation" } }
+    : s.sessionId ? { view: "session", sessionId: s.sessionId, initialTitle: title, initialTool: s.agent, entry: "conversation" } : null;
+  const beside = candidate && pair && conversationId(candidate) !== pair.primary ? () => pair.beside(candidate) : null;
+  const companion = !!(pair?.other && candidate && conversationId(candidate) === pair.other);
+  const onSelectSession = (alternate: boolean) => {
+    if (beside && (alternate || companion)) { beside(); return; }
     if (s.linked) {
       navigate({ view: "linked", origin: s.linked.origin, target: { kind: "session", id: s.linked.id, title, entry: chat ? "conversation" : undefined } });
       return;
@@ -145,6 +153,7 @@ export default function SidebarSessionRow({
   return (
     <div
       className={`nav-item sidebar-recent-item ${active ? "active" : ""}`}
+      data-companion={companion || undefined}
       onContextMenu={event => {
         if (!s.linked && !s.sessionId) return;
         event.preventDefault();
@@ -155,7 +164,7 @@ export default function SidebarSessionRow({
       onClick={(e) => {
         if ((e.target as HTMLElement).closest(".sidebar-session-action, .popup-menu")) return;
         setMenu(false);
-        onSelectSession();
+        onSelectSession(e.altKey);
       }}
     >
       <button
@@ -173,7 +182,7 @@ export default function SidebarSessionRow({
         onClick={(e) => {
           e.stopPropagation();
           setMenu(false);
-          onSelectSession();
+          onSelectSession(e.altKey);
         }}
       >
         {showIcon && <AgentToolIcon agent={s.agent} size={14} />}
@@ -264,6 +273,9 @@ export default function SidebarSessionRow({
       </span>
       {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}>
         <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />{chat ? "聊天" : "历史消息"}</PopupMenuItem>
+        {beside && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); beside(); }}>
+          <Icon name="splitView" />{companion ? "前往并排会话" : "并排查看"}<span className="small muted">{/Mac/.test(navigator.userAgent) ? "⌥" : "Alt"} + 点击</span>
+        </PopupMenuItem>}
         <PopupMenuItem role="menuitem" onClick={() => openPage("detail")}><Icon name="info" />会话详情</PopupMenuItem>
         {onTogglePin && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); onTogglePin(); }}>
           <Icon name="pin" />{isPinned ? "取消置顶" : "置顶会话"}

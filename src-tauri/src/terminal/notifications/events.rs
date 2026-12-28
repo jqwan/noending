@@ -20,7 +20,7 @@ use std::{
 };
 use tauri::Manager;
 
-pub(super) enum Route {
+pub(in crate::terminal) enum Route {
     Keyboard,
     Wait,
     Codex(Box<Turn>),
@@ -43,7 +43,7 @@ fn pi_channel(r: &TerminalRecord, native: &str) -> Option<TcpStream> {
         binding.pi_inbox(native)
     }
 }
-pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
+pub(in crate::terminal) fn bound_worker(r: &TerminalRecord) -> bool {
     if r.summary.agent == AgentTool::Pi {
         return r
             .root_native_session_id
@@ -77,7 +77,7 @@ pub(super) fn bound_worker(r: &TerminalRecord) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn authorized(record: &Mutex<TerminalRecord>) -> bool {
+pub(in crate::terminal) fn authorized(record: &Mutex<TerminalRecord>) -> bool {
     // Authorization reads the database. Release the terminal lock first.
     let binding = record
         .lock()
@@ -130,8 +130,12 @@ fn reserved_codex_work_ready(record: &Mutex<TerminalRecord>, kind: ReminderKind<
 }
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool) -> bool {
-    matches!(agent, AgentTool::Codex | AgentTool::Pi)
-        && matches!(kind, ReminderKind::Automatic | ReminderKind::Work(..))
+    match kind {
+        ReminderKind::Automatic | ReminderKind::Work(..) => {
+            matches!(agent, AgentTool::Codex | AgentTool::Pi)
+        }
+        _ => false,
+    }
 }
 
 pub(super) enum Receipt {
@@ -172,9 +176,21 @@ impl Route {
         session: &str,
         kind: ReminderKind<'_>,
     ) -> Result<Self> {
-        if !uses_events(kind, summary.agent) {
+        if !uses_events(kind, summary.agent) && !kind.needs_chat_receipt(summary) {
             return Ok(Self::Keyboard);
         }
+        Self::native(db, record, summary, session, None)
+    }
+
+    /// The pinned endpoint and rollout admission rules apply equally to
+    /// interrupts. An interrupt never consumes or appends a queued input.
+    pub(in crate::terminal) fn native(
+        db: &Db,
+        record: &Mutex<TerminalRecord>,
+        summary: &TerminalSummary,
+        session: &str,
+        interrupt: Option<&str>,
+    ) -> Result<Self> {
         #[cfg(windows)]
         let (binding, id, worker) = {
             let r = record.lock().unwrap();
@@ -186,7 +202,10 @@ impl Route {
             let Some(b) = r.windows_binding.as_ref().and_then(|w| w.upgrade()) else {
                 return Ok(Self::Wait);
             };
-            if !b.matches(&r) || r.notification.queued_inputs != 0 || r.session_access.is_empty() {
+            if !b.matches(&r)
+                || (interrupt.is_none() && r.notification.queued_inputs != 0)
+                || r.session_access.is_empty()
+            {
                 return Ok(Self::Wait);
             }
             let Some(id) = r.root_native_session_id.clone() else {
@@ -212,7 +231,9 @@ impl Route {
             {
                 return Ok(Self::Keyboard);
             }
-            if r.notification.queued_inputs != 0 || r.session_access.is_empty() {
+            if (interrupt.is_none() && r.notification.queued_inputs != 0)
+                || r.session_access.is_empty()
+            {
                 return Ok(Self::Wait);
             }
             let Some(id) = r.root_native_session_id.clone() else {
@@ -250,7 +271,7 @@ impl Route {
         };
         let thread = uuid::Uuid::parse_str(&id).map_err(other)?;
         Ok(
-            match Turn::prepare(
+            match Turn::prepare_for(
                 #[cfg(target_os = "macos")]
                 &socket,
                 #[cfg(windows)]
@@ -258,6 +279,7 @@ impl Route {
                 &root,
                 thread,
                 &source,
+                interrupt,
             ) {
                 Destination::Ready(turn) => Self::Codex(turn),
                 _ => Self::Wait,
@@ -267,7 +289,7 @@ impl Route {
 
     pub(super) fn submit(
         self,
-        _prompt: &str,
+        prompt: &str,
         kind: ReminderKind<'_>,
         record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
@@ -278,7 +300,12 @@ impl Route {
                 identity::submit_pi_event(inbox, &native).map(|ok| Receipt::pi(kind, ok))
             }
             Self::Codex(client) => {
-                let turn_id = client.submit().map_err(std::io::Error::other)?;
+                let turn_id = if kind.needs_chat_receipt(summary) {
+                    client.submit_chat(prompt)
+                } else {
+                    client.submit()
+                }
+                .map_err(std::io::Error::other)?;
                 // Tool-output turns skip UserPromptSubmit. Correlate their
                 // later Stop hook without overwriting a faster callback.
                 let mut r = record.lock().unwrap();
@@ -315,8 +342,8 @@ fn finish_turn(record: &mut TerminalRecord, turn: String, status: Outcome) -> bo
     }) {
         return false;
     }
-    // Event-only turns can finish without the native hook that drops management.
-    record.notification.observe(state);
+    // Event-only turns can finish without a native hook.
+    record.observe_input_ownership();
     true
 }
 
@@ -451,10 +478,11 @@ fn event_completion_respects_management_and_never_pauses_a_newer_turn() {
     let id = identity_terminal(&registry, AgentTool::Codex, Some("native"), Some("worker"));
     let record = registry.records.lock().unwrap()[&id].clone();
     let mut r = record.lock().unwrap();
-    for (status, managed) in [
-        (Outcome::Completed, true),
-        (Outcome::Interrupted, false),
-        (Outcome::Network, false),
+    for (status, requested, managed) in [
+        (Outcome::Completed, false, true),
+        (Outcome::Interrupted, true, true),
+        (Outcome::Interrupted, false, false),
+        (Outcome::Network, true, false),
     ] {
         r.notification.managed = true;
         r.notification.pending = vec!["unread".into()];
@@ -463,6 +491,8 @@ fn event_completion_respects_management_and_never_pauses_a_newer_turn() {
             turn_id: Some("current".into()),
             starts_turn: true,
         });
+        assert!(!r.summary.activity.interrupt_requested);
+        r.summary.activity.interrupt_requested = requested;
         assert!(!finish_turn(&mut r, "old".into(), Outcome::Failed));
         assert!(r.notification.managed);
         assert!(finish_turn(&mut r, "current".into(), status));

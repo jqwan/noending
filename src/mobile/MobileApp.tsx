@@ -32,7 +32,7 @@ export interface WorkspaceMemory {
   drafts: Map<string, string>;
   positions: Map<string, number>;
   pages: Map<string, NonNullable<Route["entry"]>>;
-  readings: Map<string, { page: import("./contracts").HistoryPage; top?: number }>;
+  readings: Map<string, { page: import("./contracts").HistoryPage; top?: number; openTurn?: string }>;
 }
 export const createMemory = (): WorkspaceMemory => ({ sent: new Map(), drafts: new Map(), positions: new Map(), pages: new Map(), readings: new Map() });
 const tabs: { kind: ObjectKind; label: string; icon: IconName }[] = [

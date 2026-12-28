@@ -1,6 +1,7 @@
 import { RemoteMailboxWriteButton } from "../sessions/MailboxCompose";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import MessageBar from "../sessions/MessageBar";
+import { emptyMessage, messageBody, type MessageDraft } from "../sessions/messageDraft";
 import { useRemoteMailbox } from "../../mobile/useRemoteMailbox";
 import type { useIntent } from "../../mobile/intent";
 import type { MobileApi } from "../../mobile/contracts";
@@ -14,31 +15,44 @@ type Props = { id: string; source: LinkedSource; intents: ReturnType<typeof useI
 function useDraft({ source, id, intents, disabled }: Props) {
   const { drafts, sent } = source.memory;
   const key = "message:" + id;
-  const [text, update] = useState(() => drafts.get(key) ?? "");
+  // Keep the wire body under the shared key so the existing receipt handler
+  // can still reconcile and clear it while the editor is unmounted.
+  const partsKey = "messageParts:" + id;
+  const [value, update] = useState<MessageDraft>(() => {
+    const text = drafts.get(key) ?? "";
+    const parts = drafts.get(partsKey);
+    if (parts && text) {
+      const { text: content, quotes } = JSON.parse(parts);
+      const saved = { ...emptyMessage, text: content, quotes };
+      if (messageBody(saved) === text) return saved;
+    }
+    return { ...emptyMessage, text };
+  });
   const completed = intents.completed;
+  const body = messageBody(value);
   useLayoutEffect(() => {
-    if (completed?.target === id && completed.action === "message" && text === sent.get(key)) update("");
+    if (completed?.target === id && completed.action === "message" && body === sent.get(key)) change(emptyMessage);
   }, [completed]);
-  const oversize = new TextEncoder().encode(text).length > 16384;
-  const locked = disabled || !!intents.record || !text.trim() || oversize;
-  function change(value: string) {
-    if (value) drafts.set(key, value); else drafts.delete(key);
-    update(value);
+  const locked = disabled || !!intents.record;
+  function change({ text, quotes }: MessageDraft) {
+    const next = { ...emptyMessage, text, quotes };
+    const body = messageBody(next);
+    if (body) drafts.set(key, body); else drafts.delete(key);
+    if (quotes.length) drafts.set(partsKey, JSON.stringify({ text, quotes })); else drafts.delete(partsKey);
+    update(next);
   }
-  function send(delivery?: TerminalMessageDelivery) {
-    if (locked || !intents.start(id, "message", text, delivery, true)) return false;
-    sent.set(key, text);
-    return true;
+  function send(delivery: TerminalMessageDelivery) {
+    if (!locked && intents.start(id, "message", body, delivery, true)) sent.set(key, body);
   }
-  return { text, change, send, oversize, locked };
+  return { value, change, send, locked };
 }
 
-export function LinkedComposer(props: Props) {
-  const { text, change, send, locked } = useDraft(props);
+export function LinkedComposer(props: Props & { activity?: ReactNode }) {
+  const { value, change, send, locked } = useDraft(props);
   const modes = props.source.memory.drafts;
   const key = "delivery:" + props.id;
   const [delivery, setDelivery] = useState<TerminalMessageDelivery>(() => modes.get(key) === "steer" ? "steer" : "queue");
-  return <MessageBar label="消息内容" text={text} change={change} delivery={delivery}
+  return <MessageBar context={props.activity} label="消息内容" value={value} change={change} delivery={delivery}
     setDelivery={value => { modes.set(key, value); setDelivery(value); }}
     send={() => send(delivery)} disableMode={props.disabled} disableSend={locked}
     manualInput />;

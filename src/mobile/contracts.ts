@@ -67,7 +67,7 @@ export interface MobileApi {
   readonly workspaceKey?: string;
   forDevice?(id: string): MobileApi;
   directoryVersion?(): Promise<string>;
-  searchHistory?(query: string, sessionId?: string): Promise<{ items: (import("../types").MessageSearchHit & { ordinal: number })[]; has_more: boolean }>;
+  searchHistory?(query: string, sessionId?: string, beforeOrdinal?: number): Promise<{ items: (import("../types").MessageSearchHit & { ordinal: number })[]; has_more: boolean }>;
   hosts?(): Promise<string[]>;
   status(signal?: AbortSignal): Promise<Status>;
   discover(): Promise<{ service: string; version: number }>;

@@ -49,12 +49,38 @@ pub struct ActivitySignal {
     pub starts_turn: bool,
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug)]
+pub(super) struct ChatWatch {
+    pub(super) ready: bool,
+    pub(super) until: std::time::Instant,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TerminalActivity {
     pub state: ActivityState,
     /// Monotonic even across native session switches. Guards late read receipts.
     pub revision: u64,
     pub unread: bool,
+    /// The remote API and CLI share this type. Only explicitly constructed
+    /// desktop snapshots carry tool, model or control details.
+    #[serde(flatten)]
+    pub(super) desktop: Option<super::chat::Desktop>,
+    #[serde(skip)]
+    pub(super) checks: Vec<super::chat::checks::Check>,
+    #[serde(skip)]
+    pub(super) progress: Option<super::chat::Progress>,
+    #[serde(skip)]
+    pub(super) runtime: Option<super::chat::Runtime>,
+    #[cfg(any(target_os = "macos", windows))]
+    #[serde(skip)]
+    pub(super) watch: std::sync::Weak<std::sync::Mutex<ChatWatch>>,
+    #[serde(skip)]
+    pub(super) interrupt_requested: bool,
+    #[serde(skip)]
+    pub(super) pi_control: bool,
+    #[serde(skip)]
+    pub(super) preview_sequence: u64,
     /// Read receipts advance the UI revision without superseding a native event.
     #[serde(skip)]
     signal_revision: u64,
@@ -65,6 +91,12 @@ pub struct TerminalActivity {
 }
 
 impl TerminalActivity {
+    pub(super) fn working_turn(&self) -> Option<&str> {
+        self.turn_id.as_deref().filter(|id| {
+            self.state == ActivityState::Working && !id.trim().is_empty() && id.len() <= 256
+        })
+    }
+
     pub fn reset(&mut self) {
         *self = Self {
             revision: self.revision + 1,
@@ -114,6 +146,18 @@ impl TerminalActivity {
                 || !matches!(self.state, ActivityState::Working | ActivityState::Waiting));
         if self.state == signal.state && !new_turn {
             return false;
+        }
+        self.progress = None;
+        if new_turn {
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                self.watch = Default::default();
+            }
+            self.interrupt_requested = false;
+            self.checks.clear();
+            self.pi_control = false;
+            self.preview_sequence = 0;
+            self.runtime = None;
         }
         if signal.starts_turn
             || (self.turn_id.is_none()

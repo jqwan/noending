@@ -18,3 +18,8 @@
 @media (prefers-reduced-motion: reduce) {
   .message-reveal-cursor { animation: none; }
 }
+/* Paint a complete committed reply once. Only a native preview has a cursor. */
+@media (prefers-reduced-motion: no-preference) {
+  .event.message-reveal .body { animation: chat-arrive 130ms ease-out; }
+}
+@keyframes chat-arrive { from { opacity: .75; } to { opacity: 1; } }

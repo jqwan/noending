@@ -145,10 +145,16 @@ pub struct LaunchResult {
     pub terminal_id: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Reconnect<'a> {
+    pub expected: &'a crate::terminal::TerminalSummary,
+    pub idle: Option<crate::terminal::IdleReconnect>,
+}
+
 /// A terminal launch requires a registry. Desktop URI dispatch does not.
 pub struct EmbeddedSpawn<'a> {
     pub registry: &'a crate::terminal::TerminalRegistry,
-    pub reconnect: Option<&'a crate::terminal::TerminalSummary>,
+    pub reconnect: Option<Reconnect<'a>>,
     /// Set only by verified, direct users. Scheduled and agent requests leave it false.
     pub user_initiated: bool,
     pub spawn: &'a dyn Fn(
@@ -511,8 +517,12 @@ impl SessionLauncher {
             // this resume, and hold the reservation through spawn and
             // registry registration to exclude concurrent resumes.
             embedded.registry.bind_discovered(db);
-            let reservation = if let Some(expected) = embedded.reconnect {
-                embedded.registry.reserve_reconnect(expected, session_id)?
+            let reservation = if let Some(reconnect) = embedded.reconnect {
+                embedded.registry.reserve_reconnect(
+                    reconnect.expected,
+                    session_id,
+                    reconnect.idle,
+                )?
             } else {
                 embedded.registry.reserve_resume(session_id)?
             };

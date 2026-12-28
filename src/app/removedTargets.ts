@@ -1,5 +1,6 @@
 import { notifyDataChanged, EVT_TERMINALS, type Route } from "./routes";
 import { sessionPages, sessionTerminals } from "../features/sessions/sessionNavigation";
+import { clearMessageDraft } from "../features/sessions/messageDraft";
 import { disposeTerminal } from "../features/sessions/terminalCache";
 import { viewState } from "../hooks/useViewState";
 
@@ -44,6 +45,9 @@ export function isRemovedRoute(route: Route): boolean {
 export function invalidateTargets(targets: RemovedTargets) {
   for (const id of targets.sessionIds ?? []) {
     removedTargets.sessions.add(id);
+    clearMessageDraft(id);
+    try { localStorage.removeItem(`noending.view.session.${id}.bookmarks`); } catch { /* unavailable */ }
+    viewState.delete(`conversation.${id}.position`);
     sessionPages.delete(id);
     sessionTerminals.delete(id);
   }

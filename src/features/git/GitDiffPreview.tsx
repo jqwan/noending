@@ -9,6 +9,22 @@ export type DiffTarget = { path: string; staged: boolean };
 
 const pageSize = 500;
 
+// Count within ordinary unified hunks only, not file headers. Don't present a
+// truncated patch, binary or combined merge diff as an exact line count.
+function lineChanges(diff?: GitDiff) {
+  if (!diff?.text || diff.binary || diff.truncated) return;
+  let added = 0, removed = 0, active = false;
+  for (const match of diff.text.matchAll(/^.*$/gm)) {
+    const line = match[0];
+    if (line.startsWith("@@@")) return;
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(line)) active = true;
+    else if (line.startsWith("diff ")) active = false;
+    else if (active && line.startsWith("+")) added++;
+    else if (active && line.startsWith("-")) removed++;
+  }
+  return added || removed ? { added, removed } : undefined;
+}
+
 // Even a byte-limited diff may contain hundreds of thousands of short lines.
 function diffLines(text: string, count: number) {
   let before = 0, after = 0, inHunk = false;
@@ -62,6 +78,7 @@ export default function GitDiffPreview({ projectId, rootId, target, status, visi
     }
   }, []);
   const [count, setCount] = useState(pageSize);
+  const changes = useMemo(() => lineChanges(diff), [diff]);
   const lines = useMemo(() => diff && !diff.binary && diff.text ? diffLines(diff.text, count) : null, [diff, count]);
   return <section className="project-files-preview" aria-label="差异预览">
     <div className="project-files-preview-header git-diff-heading">
@@ -70,6 +87,9 @@ export default function GitDiffPreview({ projectId, rootId, target, status, visi
       </button>
       <span className="small muted">{staged ? "已暂存" : "未暂存"}</span>
       <CompactPath path={path} />
+      {changes && <span className="small git-line-totals" aria-label={`新增 ${changes.added} 行，删除 ${changes.removed} 行`}>
+        <span>+{changes.added}</span><span>−{changes.removed}</span>
+      </span>}
     </div>
     {diff?.truncated && <Notice tone="warning">差异过长，仅显示部分内容。</Notice>}
     <div className="project-files-content git-diff" tabIndex={0} ref={content} role="region" aria-label="文件差异"
