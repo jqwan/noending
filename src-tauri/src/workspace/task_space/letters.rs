@@ -1,23 +1,14 @@
-//! Private, read-only re-entry point. Never attach correspondence to shared
-//! task projections or infer today's authority from an old receipt.
+//! Session-only work letters. Remote workers may have no local task row.
 use super::*;
 
-pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
-    let after = args["after"].as_u64().unwrap_or(0);
-    if after > i64::MAX as u64 {
-        return Err(invalid());
-    }
-    if args["dispatch_id"].is_null() {
-        return index(c, who, after);
-    }
-    let id = field(args, "dispatch_id")?;
-    let (sender, target, original): (String, String, String) = c
+pub(super) fn get(c: &Connection, who: &str, id: &str, after: u64) -> Result<Value> {
+    let (sender, original): (String, String) = c
         .query_row(
-            "SELECT sender_session_id,target_session_id,message_id FROM dispatches
+            "SELECT sender_session_id,message_id FROM dispatches
          WHERE id=?1 AND active=1 AND delivery='delivered'
          AND (sender_session_id=?2 OR (target_session_id=?2 AND accepted_at IS NOT NULL))",
             params![id, who],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or_else(denied)?;
@@ -29,10 +20,7 @@ pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
         }
         return feedback(c, who, id);
     }
-    if target != who
-        || !dispatch::current_instruction(c, who, &original, true)?
-        || dispatch::submitted(c, &original)?
-    {
+    if !in_progress(c, who, &original)? {
         return Err(denied());
     }
     // Like inbox_receive, verify the physical checkout. A recorded path may
@@ -47,45 +35,40 @@ pub(super) fn read(c: &Connection, who: &str, args: &Value) -> Result<Value> {
     }
 }
 
-// No mailbox text, Git processes, or large descriptions on discovery.
-fn index(c: &Connection, who: &str, after: u64) -> Result<Value> {
-    const PAGE: usize = 20;
-    let mut stmt = c.prepare(&format!(
-        "SELECT w.id,w.title,w.updated_at,NULL,w.status FROM workstreams w
-         WHERE w.lead_session_id=?1 AND {}
-         UNION ALL
-         SELECT d.id,NULL,d.updated_at,d.message_id,NULL FROM dispatches d
+fn in_progress(c: &Connection, who: &str, mid: &str) -> Result<bool> {
+    Ok(dispatch::current_instruction(c, who, mid, true)? && !dispatch::submitted(c, mid)?)
+}
+
+// Filter before counting pages. Superseded orders and local submissions can
+// still be active while their peer is catching up.
+pub(super) fn assigned(c: &Connection, who: &str, after: usize, limit: usize) -> Result<Value> {
+    let mut stmt = c.prepare(
+        "SELECT d.id,d.message_id,d.task_id,d.item_id,json_extract(m.headers,'$.subject')
+         FROM dispatches d JOIN mailbox_messages m ON m.id=d.message_id
          WHERE d.target_session_id=?1 AND d.active=1 AND d.accepted_at IS NOT NULL
-           AND d.delivery='delivered'
-         ORDER BY 3 DESC,1 LIMIT ?2 OFFSET ?3",
-        projection::IN_FLIGHT
-    ))?;
-    let mut rows = stmt.query(params![who, PAGE + 1, after])?;
-    let mut items = vec![];
+           AND d.delivery='delivered' AND m.read_at IS NOT NULL
+         ORDER BY d.updated_at DESC,d.id",
+    )?;
+    let mut rows = stmt.query([who])?;
+    let mut items = Vec::new();
+    let mut skip = after;
     let mut cursor = None;
-    let mut scanned = 0;
     while let Some(r) = rows.next()? {
-        if scanned == PAGE {
-            cursor = Some(after + PAGE as u64);
+        if !in_progress(c, who, &r.get::<_, String>(1)?)? {
+            continue;
+        }
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        if items.len() == limit {
+            cursor = Some(after + limit);
             break;
         }
-        scanned += 1;
-        let id: String = r.get(0)?;
-        if let Some(title) = r.get::<_, Option<String>>(1)? {
-            let projection::Summary {
-                counts, pending, ..
-            } = projection::summary(c, &id)?;
-            items.push(json!({
-                "role": "lead", "task_id": id, "title": title, "status": r.get::<_,String>(4)?,
-                "counts": counts, "pending_count": pending
-            }));
-        } else {
-            let mid: String = r.get(3)?;
-            if dispatch::current_instruction(c, who, &mid, true)? && !dispatch::submitted(c, &mid)?
-            {
-                items.push(json!({"role":"worker","dispatch_id":id}));
-            }
-        }
+        items.push(json!({
+            "dispatch_id":r.get::<_,String>(0)?, "task_id":r.get::<_,Option<String>>(2)?,
+            "item_id":r.get::<_,Option<String>>(3)?, "subject":r.get::<_,Option<String>>(4)?
+        }));
     }
     Ok(json!({"items":items,"next_cursor":cursor}))
 }

@@ -290,9 +290,10 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     let list =
         || read(&db, None, "task_list", &json!({"scope":"overview"})).unwrap()["items"].clone();
     let rows = list();
-    let resume = || read(&db, Some("s"), "task_context", &json!({})).unwrap()["items"].clone();
-    assert_eq!(resume()[0]["status"], "cancelled");
-    assert_eq!(resume()[0]["counts"]["checks"], 1);
+    let mine =
+        || read(&db, Some("s"), "task_list", &json!({"mine":true})).unwrap()["items"].clone();
+    assert_eq!(mine()[0]["status"], "cancelled");
+    assert_eq!(mine()[0]["counts"]["checks"], 1);
     assert_eq!(rows.as_array().unwrap().len(), 6);
     assert!(!rows.to_string().contains("hidden"));
     assert!(!rows.to_string().contains("old2"));
@@ -310,7 +311,7 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     )
     .unwrap();
     assert_eq!(list().as_array().unwrap().len(), 5);
-    assert_eq!(resume(), json!([]));
+    assert_eq!(mine()[0]["counts"]["checks"], 0);
 }
 
 #[test]
@@ -976,15 +977,9 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     let d = dispatch::next(db).unwrap().unwrap();
     let mid = &d.message_id;
     let s = "technical";
-    let recover = |actor: &str| {
-        read(
-            db,
-            Some(actor),
-            "task_context",
-            &json!({"dispatch_id":d.id}),
-        )
-    };
-    let index = |actor: &str| read(db, Some(actor), "task_context", &json!({})).unwrap();
+    let recover = |actor: &str| read(db, Some(actor), "task_get", &json!({"dispatch_id":d.id}));
+    let index =
+        |actor: &str| read(db, Some(actor), "task_list", &json!({"scope":"assigned"})).unwrap();
     let args = json!({"task_id":t,"dispatch_id":d.id,"instruction":"追加一项"});
     let append = |who: &str, key: &str| write(db, Some(who), "task_append", &args, key);
     dispatch::claim(db, &d, false).unwrap();
@@ -993,10 +988,15 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     assert!(recover(s).is_err());
     assert_eq!(index(s)["items"], json!([]));
     assert_eq!(batch(db, s, "accept").unwrap()["items"][0]["id"], *mid);
-    assert_eq!(index(s)["items"][0]["dispatch_id"], d.id);
-    assert_eq!(index("planning")["items"][0]["task_id"], *t);
+    let assigned = index(s);
+    assert_eq!(assigned["items"][0]["dispatch_id"], d.id);
+    assert_eq!(assigned["items"][0]["task_id"], *t);
+    assert_eq!(assigned["items"][0]["item_id"], *i);
+    assert!(!assigned.to_string().contains("检查"));
+    assert_eq!(index("planning")["items"], json!([]));
+    assert!(read(db, None, "task_list", &json!({"scope":"assigned"})).is_err());
     assert!(recover("design").is_err());
-    assert!(read(db, None, "task_context", &json!({"dispatch_id":d.id})).is_err());
+    assert!(read(db, None, "task_get", &json!({"dispatch_id":d.id})).is_err());
     assert!(append(s, &new_id()).is_err());
     assert!(db.mailbox_reply_local(s, mid, "正在检查").is_err());
     let key = new_id();
@@ -1056,7 +1056,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     let second = read(
         db,
         Some(s),
-        "task_context",
+        "task_get",
         &json!({"dispatch_id":d.id,"after":first["next_cursor"]}),
     )
     .unwrap();

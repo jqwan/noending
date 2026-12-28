@@ -263,7 +263,6 @@ mod tests {
         let manager = Scope {
             can_lead: true,
             manages: true,
-            tasks: true,
         };
         let Resolution::Catalog(schema) =
             request(json!({"kind":"discover","name":"task_assign"}), manager).unwrap()
@@ -455,7 +454,6 @@ mod tests {
     fn scope_filters_catalog_schema_and_invocation_on_each_call() {
         let ordinary = Scope {
             can_lead: true,
-            tasks: true,
             ..Default::default()
         };
         let manager = Scope {
@@ -468,8 +466,8 @@ mod tests {
                 panic!()
             };
             for (name, allowed) in [
-                ("task_get", scope.tasks),
-                ("task_context", scope.can_lead),
+                ("task_get", scope.can_lead),
+                ("task_list", scope.can_lead),
                 ("task_create", scope.can_lead),
                 ("task_assign", scope.manages),
                 ("task_append", scope.manages),

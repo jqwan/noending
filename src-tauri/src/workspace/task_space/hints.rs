@@ -5,7 +5,8 @@ use super::*;
 // An empty personal task list or a filtered page is not a project-wide duplicate check.
 // Keep listing read-only. Only a separate user request to collaborate calls for writes.
 pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
-    if args["after"].as_u64().unwrap_or(0) != 0
+    if args["scope"] == "assigned"
+        || args["after"].as_u64().unwrap_or(0) != 0
         || args["pending_changes"] == true
         || !args["status"].is_null()
         || args["visibility"] == "archived"
@@ -71,10 +72,10 @@ pub(super) fn next(task: &Value) -> &'static str {
         _ => return "确认任务范围后用 task_update 启动。",
     }
     if count("blocked") > 0 {
-        return "求助用 task_append 的 reply_to 答复。缺原信时用 task_context {dispatch_id} 核对。";
+        return "求助用 task_append 的 reply_to 答复。缺原信时用 task_get {dispatch_id} 核对。";
     }
     if count("review") > 0 {
-        return "用 task_review 验收。缺送验信 id 时用 task_context {dispatch_id} 核对。";
+        return "用 task_review 验收。缺送验信 id 时用 task_get {dispatch_id} 核对。";
     }
     if count("issues") > 0 {
         return "按 items[].issue 核对当前轮次和原执行现场，结果不明勿重派。";
@@ -167,7 +168,7 @@ mod tests {
         assert!(next(&task).contains("task_review"));
         task["counts"]["blocked"] = 1.into();
         assert!(next(&task).contains("task_append"));
-        assert!(next(&task).contains("task_context"));
+        assert!(next(&task).contains("task_get {dispatch_id}"));
         task["counts"]["blocked"] = 0.into();
         task["counts"]["replies"] = 0.into();
         task["counts"]["review"] = 0.into();

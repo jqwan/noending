@@ -145,11 +145,26 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(work[0]["id"], d.message_id);
     assert_eq!(work[0]["subject"], "owner · check");
     assert_eq!(work[0]["body"], "verify-build");
+    let assigned = || {
+        task_space::read(
+            &b.db,
+            Some(&b.session),
+            "task_list",
+            &json!({"scope":"assigned"}),
+        )
+        .unwrap()["items"]
+            .clone()
+    };
+    let orders = assigned();
+    assert_eq!(orders[0]["dispatch_id"], d.id);
+    assert_eq!(orders[0]["subject"], "owner · check");
+    assert!(orders[0]["task_id"].is_null());
+    assert!(!orders.to_string().contains("verify-build"));
     let worker_context = || {
         task_space::read(
             &b.db,
             Some(&b.session),
-            "task_context",
+            "task_get",
             &json!({"dispatch_id":d.id}),
         )
     };
@@ -266,6 +281,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     );
     b.report(&d.message_id, "ready", "submit").unwrap();
     assert!(worker_context().is_err());
+    assert_eq!(assigned(), json!([]));
     assert!(b.report(&d.message_id, "duplicate", "submit").is_err());
     a.work(&b);
     let submitted = receive(&a, "submission");
@@ -413,7 +429,7 @@ fn explicit_orders_target_unbound_and_agent_sessions_without_requiring_a_project
         assert_eq!(feedback["feedback"], "review");
         let observed = read("task_get", json!({"task_id":task["id"]})).unwrap();
         assert!(observed["dispatches"][0]["accepted_at"].is_null());
-        let recovered = read("task_context", json!({"dispatch_id":order["dispatch_id"]})).unwrap();
+        let recovered = read("task_get", json!({"dispatch_id":order["dispatch_id"]})).unwrap();
         assert_eq!(recovered["letter"]["id"], feedback["id"]);
         let accepted = a.change(
             "task_review",

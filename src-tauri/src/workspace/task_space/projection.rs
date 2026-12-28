@@ -349,8 +349,8 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
 }
 
 // Cancellation or pausing does not prove that the previous writer stopped.
-// Keep these checks visible in both the desktop and the lead's recovery list.
-pub(super) const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
+// Keep these checks visible on the desktop overview.
+const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
     AND (w.status='active' OR EXISTS(
         SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
         (d.delivery='uncertain' OR (d.delivery='delivered' AND d.active=0))))";
@@ -400,10 +400,18 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
     Ok(json!({"items":items}))
 }
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
-    let default_project = if let Some(who) = session {
+    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
+    let offset = args["after"].as_u64().unwrap_or(0) as usize;
+    if let Some(who) = session {
         if !valid_lead(c, who)? {
             return Err(denied());
         }
+    }
+    if args["scope"] == "assigned" {
+        let who = session.ok_or_else(denied)?;
+        return super::letters::assigned(c, who, offset, limit);
+    }
+    let default_project = if let Some(who) = session {
         if args["project_id"].is_null()
             && args["scope"] != "all"
             && args["mine"] != true
@@ -436,8 +444,6 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
         ],
         |r| r.get::<_, String>(0),
     )?;
-    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
-    let offset = args["after"].as_u64().unwrap_or(0) as usize;
     let mut skip = offset;
     let mut items = vec![];
     let mut cursor = None;
@@ -464,12 +470,17 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let c = &tx;
-    if name == "task_context" {
+    // Dispatch lookups require a verified session, even on a local desktop.
+    if name == "task_get" && !args["dispatch_id"].is_null() {
         let who = session.ok_or_else(denied)?;
         if !valid_lead(c, who)? {
             return Err(denied());
         }
-        return super::context::read(c, who, args);
+        let after = args["after"].as_u64().unwrap_or(0);
+        if after > i64::MAX as u64 || !args["task_id"].is_null() {
+            return Err(invalid());
+        }
+        return super::letters::get(c, who, field(args, "dispatch_id")?, after);
     }
     if name == "task_projects" {
         if let Some(who) = session {

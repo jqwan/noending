@@ -1,6 +1,6 @@
 # 交接与接续
 
-原会话中断后用 `task_context {}` 找回本人在途任务和已接单的轮次。负责人用 `task_get` 核对当前事项，按需用 `task_context {dispatch_id}` 回看已读求助或送验。执行方用同一入口找回原信、追加和工作目录。响应有 `next_cursor` 时传入 `after` 继续。未读用 `inbox_receive`。核对实际成果，勿重复执行。
+原会话用 `task_list {mine:true}` 查负责的任务，或用 `task_list {scope:"assigned"}` 查已接单未送验的轮次。缺工作信时用 `task_get {dispatch_id}` 回看本人已读反馈或指令、追加和工作目录。翻页将 `next_cursor` 传给 `after`。未读用 `inbox_receive`。先核对现场，勿重复执行。
 
 移交前核对在途工作和目标会话。仅交给本工作区另一有效会话。接手会话的项目无需预先关联。
 

@@ -73,15 +73,16 @@ enum ReportAction {
 
 operations! {
     "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "默认查当前项目。无项目会话、mine=true、pending_changes=true、dispatch_id 或 scope=all 跨项目。可用 project_id 限定。查重省略 mine，翻页将 next_cursor 传给 after。",false,false,TaskList {
+    "task_list", "默认查当前项目，scope=all 跨项目。mine=true 查本人负责的任务，scope=assigned 只列本人已接单未送验的轮次（仅配 after、limit）。查重省略 mine。",false,false,TaskList {
         scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
-    "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,true,TaskProjects {};
+    "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,false,TaskProjects {};
     "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
-    "task_context","中断后查本人在途工作。传 dispatch_id 回看本轮已读工作信，不接单、不标读。",false,false,TaskContext {dispatch_id:Option<String>,after:Option<u64>};
-    "task_get","查任务版本、事项、最新临时进度、活动及派工轮次，私信除外。approved 为验收结论。",false,false,TaskGet {task_id:String,before:Option<i64>,limit:Option<u32>};
-    "task_create","建任务并负责。独立开发传 development:true，多项目或复用见 planning。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,true,TaskCreate {
+    "task_get","用 task_id 查任务详情和进度（活动用 before、limit），或单传 dispatch_id 回看本人本轮已读工作信（续页用 after）。不接单、不标读。",false,false,TaskGet {
+        task_id:Option<String>,before:Option<i64>,limit:Option<u32>,dispatch_id:Option<String>,after:Option<u64>
+    };
+    "task_create","建任务并负责。独立开发传 development:true，多项目或复用见 planning。至少关联一个本地项目。省略 project_ids 默认所属项目，无项目会话须指定。可混合关联普通、智能体及个人互联项目。",true,false,TaskCreate {
         title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,development:Option<crate::workspace::task_development::Development>
     };
     "task_update","按 version 更新，至少保留一个本地项目。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
@@ -122,6 +123,7 @@ operations! {
 #[serde(rename_all = "snake_case")]
 enum TaskListScope {
     All,
+    Assigned,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -150,6 +152,38 @@ fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
         .filter(|op| op.write == write && args.is_object())
         .ok_or_else(|| CliError::new("invalid_arguments", "任务操作、参数或读写入口错误"))?;
     (op.validate)(args)?;
+    if name == "task_get" {
+        let task = args["task_id"].as_str();
+        let dispatch = args["dispatch_id"].as_str();
+        if task.is_some() == dispatch.is_some()
+            || task.or(dispatch).is_some_and(|id| id.trim().is_empty())
+            || task.is_some() && !args["after"].is_null()
+            || dispatch.is_some() && (!args["before"].is_null() || !args["limit"].is_null())
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "传 task_id（可带 before、limit）或 dispatch_id（可带 after），不能混用",
+            ));
+        }
+    }
+    if name == "task_list"
+        && args["scope"] == "assigned"
+        && [
+            "project_id",
+            "mine",
+            "pending_changes",
+            "status",
+            "visibility",
+            "dispatch_id",
+        ]
+        .iter()
+        .any(|k| !args[*k].is_null())
+    {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "scope=assigned 只支持 after 和 limit 翻页",
+        ));
+    }
     if name == "task_targets" {
         let project = args["project_id"].as_str();
         let workspace = args["workspace_id"].as_str();
@@ -247,34 +281,24 @@ pub(super) fn write(
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Scope {
     pub can_lead: bool,
-    pub tasks: bool,
     pub manages: bool,
 }
 
 impl Scope {
     pub(crate) fn verified(access: &super::access::Access) -> CliResult<Self> {
         access.require(access.active_session)?;
-        let tasks = access.scoped_ids(super::service::Kind::Task);
         Ok(Self {
             can_lead: access.can_lead(),
-            tasks: !tasks.is_empty(),
             manages: !access.managed.is_empty(),
         })
     }
     pub(crate) fn allows(self, name: &str) -> bool {
-        if let Some(op) = operation(name) {
-            if op.manager_only {
-                return match name {
-                    "task_create" | "task_projects" => self.can_lead,
-                    _ => self.manages,
-                };
-            }
-            if matches!(name, "task_list" | "task_report" | "task_context") {
-                return self.can_lead;
-            }
-            return !op.write && self.tasks;
+        // A remote worker can have an accepted dispatch but no local tasks.
+        match operation(name) {
+            Some(op) if op.manager_only => self.manages,
+            Some(_) => self.can_lead,
+            None => true,
         }
-        true
     }
 }
 
@@ -287,9 +311,25 @@ mod tests {
     fn task_list_scope_is_explicit_and_session_launch_is_not_a_task_privilege() {
         assert!(command("task_list", json!({"scope":"all","project_id":"p"})).is_ok());
         assert!(command("task_list", json!({"scope":"invalid"})).is_err());
+        assert!(command("task_list", json!({"scope":"assigned","limit":1,"after":0})).is_ok());
+        for extra in [
+            "project_id",
+            "mine",
+            "pending_changes",
+            "dispatch_id",
+            "status",
+            "visibility",
+        ] {
+            let mut args = json!({"scope":"assigned"});
+            args[extra] = if matches!(extra, "mine" | "pending_changes") {
+                json!(true)
+            } else {
+                json!("normal")
+            };
+            assert!(command("task_list", args).is_err(), "{extra}");
+        }
         let reader = Scope {
             can_lead: true,
-            tasks: true,
             manages: false,
         };
         for tool in [

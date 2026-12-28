@@ -1910,16 +1910,19 @@ fn task_item_contract_separates_updates_from_review() {
     );
     let task = &created["task_id"];
     let internal = lead.ok("task_get", json!({"task_id":task}));
-    let resume = lead.ok("task_context", json!({}));
-    assert!(resume["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["task_id"] == *task && row["role"] == "lead"));
-    assert_eq!(
-        lead.call("task_context", json!({"session_id":"other"}))["error"]["code"],
-        "invalid_arguments"
-    );
+    for args in [
+        json!({}),
+        json!({"session_id":"other","dispatch_id":"d"}),
+        json!({"dispatch_id":"d","task_id":task}),
+        json!({"task_id":task,"after":1}),
+        json!({"dispatch_id":"d","before":1}),
+        json!({"dispatch_id":"d","limit":1}),
+    ] {
+        assert_eq!(
+            lead.call("task_get", args)["error"]["code"],
+            "invalid_arguments"
+        );
+    }
     assert_eq!(internal["projects"].as_array().unwrap().len(), 1);
     assert_eq!(internal["projects"][0]["is_agent"], true);
     assert_eq!(internal["lead_session_id"], "manager");
@@ -1927,7 +1930,7 @@ fn task_item_contract_separates_updates_from_review() {
     let id = &item["item_id"];
     let revision = &item["revision"];
     for (name, fields) in [
-        ("task_context", "after dispatch_id"),
+        ("task_get", "after before dispatch_id limit task_id"),
         ("item_update", "item_id revision status task_id title"),
         (
             "task_review",
@@ -2191,6 +2194,14 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     let mut lead = start("developer");
     let mut peer = start("reviewer");
     let list = json!({"project_id":path.project_id});
+    // Even without a local task, a worker needs the dispatch lookup.
+    assert_eq!(
+        peer.ok("workspace_tools", json!({"name":"task_get"}))["tool"]["via"],
+        "workspace_read"
+    );
+    let none = peer.ok("task_list", json!({"scope":"assigned"}));
+    assert_eq!(none["items"], json!([]));
+    assert!(none.get("hint").is_none());
     let empty = lead.ok("task_list", list.clone());
     assert_eq!(empty["items"], json!([]));
     assert!(empty["hint"].as_str().unwrap().contains("task_create"));
@@ -2231,7 +2242,19 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     let round = &batch["assignments"][0]["dispatch_id"];
     db.write().execute("UPDATE dispatches SET delivery='delivered',attempted_at='now',confirmed_at='now' WHERE id=?",
         [round.as_str().unwrap()]).unwrap();
+    let assigned = json!({"scope":"assigned"});
+    let letters = json!({"dispatch_id":round});
+    assert_eq!(peer.ok("task_list", assigned.clone())["items"], json!([]));
+    assert_eq!(peer.call("task_get", letters.clone())["ok"], false);
     let order = peer.ok("inbox_receive", json!({"request_id":"new-task"}));
+    assert_eq!(
+        peer.ok("task_list", assigned.clone())["items"][0]["dispatch_id"],
+        *round
+    );
+    assert_eq!(
+        peer.ok("task_get", letters.clone())["letters"][0]["body"],
+        "check"
+    );
     assert_eq!(order["items"][0]["dispatch_id"], *round);
     let hint = order["hint"].as_str().unwrap();
     assert!(hint.contains("task_report") && hint.contains("help"));
@@ -2304,7 +2327,14 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         .unwrap()
         .iter()
         .all(|i| i.get("progress").is_none()));
+    assert_eq!(peer.ok("task_list", assigned)["items"], json!([]));
+    assert_eq!(peer.call("task_get", letters.clone())["ok"], false);
+    assert!(lead.ok("task_get", letters.clone())["letter"].is_null());
     let review = lead.ok("inbox_receive", json!({"request_id":"review-received"}));
+    assert_eq!(
+        lead.ok("task_get", letters)["letter"]["id"],
+        sent["message_id"]
+    );
     assert_eq!(review["items"][0]["id"], sent["message_id"]);
     assert_eq!(review["items"][0]["type"], "submission");
     assert_eq!(

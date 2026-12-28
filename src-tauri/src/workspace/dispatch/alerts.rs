@@ -242,8 +242,7 @@ mod tests {
         assert!(!sweep(&db).unwrap());
         let approve = |id: &str| {
             let recovered =
-                task_space::read(&db, Some("s"), "task_context", &json!({"dispatch_id":id}))
-                    .unwrap();
+                task_space::read(&db, Some("s"), "task_get", &json!({"dispatch_id":id})).unwrap();
             assert_eq!(recovered["letter"]["body"], "private proof");
             task_space::write(&db,Some("s"),"task_review",&json!({"task_id":"t","item_id":recovered["item_id"],"reply_id":recovered["letter"]["id"],"approved":true}),&crate::storage::new_id()).unwrap();
         };
@@ -269,7 +268,10 @@ mod tests {
         assert!(!notice.to_string().contains(&ids[0]));
         assert_eq!(notice["body"].as_str().unwrap().lines().count(), 1);
         assert!(!notice.to_string().contains("private proof"));
-        assert!(notices["hint"].as_str().unwrap().contains("task_context"));
+        assert!(notices["hint"]
+            .as_str()
+            .unwrap()
+            .contains("task_get {dispatch_id}"));
         approve(&ids[1]);
         assert!(!sweep(&db).unwrap());
         assert_eq!(notices, batch(&db, "s", "followup").unwrap());
