@@ -77,8 +77,15 @@ it("limits recent entries after sorting and excludes removed objects on refresh"
   render(<WorkOverview navigate={navigate} />);
   const list = within(await screen.findByRole("region", { name: "想法列表" }));
   expect(list.getAllByRole("button").map(row => row.textContent?.slice(0, 3))).toEqual(["笔记6", "笔记5", "笔记4", "笔记3", "笔记2"]);
-  fireEvent.click(screen.getByRole("button", { name: /全部想法/ }));
-  expect(navigate).toHaveBeenCalledWith({ view: "templates", tab: "ideas" });
+  for (const label of ["任务看板", "全部想法"]) {
+    const button = screen.getByRole("button", { name: label });
+    expect(button.title).toBe(label);
+    expect(button.textContent).toBe("");
+    expect(button.querySelector("svg")).toBeTruthy();
+    fireEvent.click(button);
+  }
+  expect(navigate).toHaveBeenNthCalledWith(1, { view: "workstreams" });
+  expect(navigate).toHaveBeenNthCalledWith(2, { view: "templates", tab: "ideas" });
   vi.mocked(api.recentIdeas).mockResolvedValue({items:rows.slice(1,6),next_cursor:5});
   removedTargets.ideas.add("6");
   removedTargets.workstreams.add("运行中");

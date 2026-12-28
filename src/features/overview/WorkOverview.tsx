@@ -49,6 +49,12 @@ function groupTasks(tasks: OverviewTask[]) {
   return { pending, active, completed: completed.slice(0, recentLimit) };
 }
 
+function BoardLink({ label, onOpen }: { label: string; onOpen: () => void }) {
+  return <button type="button" className="btn ghost icon-button small" title={label} aria-label={label} onClick={onOpen}>
+    <Icon name="arrowUpRight" />
+  </button>;
+}
+
 function Group({ id, label, icon, rows, empty, actions }: {
   id: string; label: string; icon: IconName; rows: ReactNode[] | undefined; empty: string; actions?: ReactNode;
 }) {
@@ -113,7 +119,7 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
           {tasks.error && <ReadFailure message={groups ? "任务刷新失败，仍显示上次结果。" : "无法读取任务。"} retry={tasks.retry} />}
           {(groups || !tasks.error) && <>
             <Group id="pending" label="待处理" icon="inbox" rows={groups?.pending.map(taskRow)} empty="暂无需要处理的任务"
-              actions={<button className="btn small ghost" onClick={openTasks}>任务看板<Icon name="arrowRight" /></button>} />
+              actions={<BoardLink label="任务看板" onOpen={openTasks} />} />
             <Group id="active" label="进行中" icon="pulse" rows={groups?.active.map(taskRow)} empty="暂无进行中的任务" />
           </>}
         </div>
@@ -122,7 +128,7 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
             rows={groups?.completed.map(taskRow)} empty="暂无已完成的任务" />}
           {ideas.error && <ReadFailure message={notes ? "想法刷新失败，仍显示上次结果。" : "无法读取想法。"} retry={ideas.retry} />}
           {(notes || !ideas.error) && <Group id="ideas" label="想法" icon="bulb" empty="暂无想法"
-            actions={<button className="btn small ghost" onClick={openIdeas}>全部想法<Icon name="arrowRight" /></button>}
+            actions={<BoardLink label="全部想法" onOpen={openIdeas} />}
             rows={notes?.slice(0, recentLimit).map(idea => <DetailListRow key={idea.id} title={idea.title}
               description={metadata(idea.project_id && idea.project_name, idea.updated_at)}
               onOpen={() => navigate({ view: "idea", ideaId: idea.id, initialTitle: idea.title })} />)} />}
