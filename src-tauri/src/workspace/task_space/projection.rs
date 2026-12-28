@@ -307,15 +307,18 @@ pub(crate) fn shared_conn(c: &Connection, id: &str) -> Result<Value> {
     detail(c, id, false)
 }
 
+type ItemSnapshots = BTreeMap<String, (Value, Option<String>)>;
+
 // Only local task_get needs the execution directory. Keep the original letter
 // ID out of session responses, and never attach a reused tree to a past round.
-fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> Result<()> {
+fn item_snapshots(c: &Connection, task: &Value, session: Option<&str>) -> Result<ItemSnapshots> {
     let mut stmt = c.prepare(
-        "SELECT d.item_id,d.message_id,d.target_session_id FROM dispatches d
+        "SELECT d.item_id,d.message_id,d.target_session_id,w.target FROM dispatches d
+         LEFT JOIN item_worktrees w ON w.message_id=d.message_id
          WHERE d.task_id=? AND d.active=1",
     )?;
     let mut rows = stmt.query([field(task, "id")?])?;
-    let mut trees = std::collections::HashMap::new();
+    let mut trees = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let Some(mut tree) = crate::workspace::item_worktrees::info(c, &row.get::<_, String>(1)?)?
         else {
@@ -327,21 +330,29 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
                     "base_commit":tree["base_commit"],"path":null,"root_id":null});
             }
         }
-        super::super::task_development::enrich_item(c, &row.get::<_, String>(1)?, &mut tree);
-        trees.insert(row.get::<_, String>(0)?, tree);
+        trees.insert(row.get(0)?, (tree, row.get(3)?));
     }
+    Ok(trees)
+}
+
+fn attach_worktrees(task: &mut Value, mut trees: ItemSnapshots) -> Result<()> {
     if trees.is_empty() {
         return Ok(());
     }
+    for (tree, target) in trees.values_mut() {
+        if let Some(target) = target {
+            super::super::task_development::enrich_item(target, tree);
+        }
+    }
     for round in task["dispatches"].as_array_mut().ok_or_else(invalid)? {
         if round["active"] == true {
-            if let Some(tree) = trees.get(field(round, "item_id")?) {
+            if let Some((tree, _)) = trees.get(field(round, "item_id")?) {
                 round["worktree"] = tree.clone();
             }
         }
     }
     for item in task["items"].as_array_mut().ok_or_else(invalid)? {
-        if let Some(tree) = trees.remove(field(item, "id")?) {
+        if let Some((tree, _)) = trees.remove(field(item, "id")?) {
             item["worktree"] = tree;
         }
     }
@@ -591,15 +602,12 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         }
         "task_get" => {
             let mut t = detail(c, id, session.is_none())?;
-            attach_worktrees(c, &mut t, session)?;
-            let dev = super::super::task_development::describe(
+            let items = item_snapshots(c, &t, session)?;
+            let snapshots = super::super::task_development::snapshot(
                 c,
                 id,
                 session.is_none_or(|s| t["lead_session_id"] == s),
             )?;
-            if !dev.is_empty() {
-                t["development"] = Value::Array(dev);
-            }
             t["workspace_id"] = json!(c.query_row(
                 "SELECT value FROM settings WHERE key='dispatch.workspace_id'",
                 [],
@@ -616,6 +624,17 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 t["next_cursor"] = activities.last().unwrap()["id"].clone();
             }
             t["activities"] = Value::Array(activities);
+            drop(tx);
+            drop(conn);
+            attach_worktrees(&mut t, items)?;
+            if !snapshots.is_empty() {
+                t["development"] = Value::Array(
+                    snapshots
+                        .into_iter()
+                        .map(|row| row.resolve(false))
+                        .collect(),
+                );
+            }
             Ok(t)
         }
         "dispatch_get" => rounds(c, id, Some(field(args, "dispatch_id")?), session.is_none())?

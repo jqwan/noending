@@ -202,13 +202,6 @@ pub(crate) fn snapshot(c: &Connection, task: &str, private: bool) -> Result<Vec<
         .map(|b| b.snapshot(c, private))
         .collect()
 }
-pub(crate) fn describe(c: &Connection, task: &str, private: bool) -> Result<Vec<Value>> {
-    Ok(snapshot(c, task, private)?
-        .into_iter()
-        .map(|row| row.resolve(false))
-        .collect())
-}
-
 #[tauri::command]
 pub(crate) async fn check_task_merge(
     state: State<'_, AppState>,
@@ -227,14 +220,15 @@ pub(crate) async fn check_task_merge(
     .await?
 }
 
-pub(super) fn list(c: &Connection, project: &str) -> Result<Vec<Value>> {
+pub(super) fn project_snapshots(c: &Connection, project: &str) -> Result<Vec<Snapshot>> {
     let mut q = c.prepare(&format!(
         "{COLUMNS} WHERE project_id=? AND root_id IS NOT NULL AND phase!='merged' GROUP BY root_id"
     ))?;
     let mut result = Vec::new();
     for b in q.query_map([project], row)? {
         let b = b?;
-        let mut v = b.snapshot(c, true)?.resolve(false);
+        let mut pending = b.snapshot(c, true)?;
+        let v = &mut pending.out;
         v["item_id"] = json!("");
         v["active"] = json!(!b.idle(c)?);
         let mut sessions=c.prepare("SELECT DISTINCT d.target_session_id FROM dispatches d JOIN task_worktrees b ON b.task_id=d.task_id AND d.project_id=b.project_id
@@ -245,7 +239,7 @@ pub(super) fn list(c: &Connection, project: &str) -> Result<Vec<Value>> {
             .query_map([&b.root], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         v["session_ids"] = json!(targets);
-        result.push(v)
+        result.push(pending)
     }
     Ok(result)
 }
@@ -525,25 +519,20 @@ pub(super) fn merge_item(
 }
 
 // Only local callers with access to the execution directory get live Git details.
-pub(super) fn enrich_item(c: &Connection, mid: &str, tree: &mut Value) {
+pub(super) fn enrich_item(target: &str, tree: &mut Value) {
     let Some(path) = tree["path"].as_str() else {
         return;
     };
     let data = (|| -> Result<_> {
-        let target: String = c.query_row(
-            "SELECT target FROM item_worktrees WHERE message_id=?",
-            [mid],
-            |r| r.get(0),
-        )?;
         let check = git::compare(
             Path::new(path),
             tree["branch"].as_str().unwrap_or_default(),
-            &target,
+            target,
             false,
         )?;
-        Ok((target, check, git::dirty(Path::new(path))?))
+        Ok((check, git::dirty(Path::new(path))?))
     })();
-    if let Ok((target, check, dirty)) = data {
+    if let Ok((check, dirty)) = data {
         tree["target"] = json!(target);
         tree["head"] = json!(check.head);
         tree["target_head"] = json!(check.target_head);

@@ -206,3 +206,12 @@ it("prepares the unread count before opening a bound terminal", async () => {
   expect(screen.getByRole("heading", { name: "信箱（0）" })).toBeTruthy();
   expect(screen.getByText("暂无来信")).toBeTruthy();
 });
+
+it("can commit a branch jump before project details and operation status are ready", async () => {
+  const route = { view: "project", projectId: "p", fileRootId: "task-root", initialTitle: "项目" } as const;
+  vi.mocked(api.getProjectDetail).mockResolvedValue({ project: { id: "p", name: "项目" } } as never);
+  vi.mocked(api.getOperationStatus).mockResolvedValue([]);
+  expect(await prepareNavigation(route)).toEqual(route);
+  expect(api.getProjectDetail).not.toHaveBeenCalled();
+  expect(api.getOperationStatus).not.toHaveBeenCalled();
+});

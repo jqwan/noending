@@ -304,7 +304,11 @@ fn list(db: &Db, project: &str) -> Result<Vec<Value>> {
             entry["cleanup_status"] = json!(git::cleanup_status(reason));
         }
     }
-    result.extend(super::task_development::list(&c, project)?);
+    drop(q);
+    let snapshots = super::task_development::project_snapshots(&c, project)?;
+    // Comparing all branches can take seconds. File reads need this same reader.
+    drop(c);
+    result.extend(snapshots.into_iter().map(|row| row.resolve(false)));
     Ok(result)
 }
 

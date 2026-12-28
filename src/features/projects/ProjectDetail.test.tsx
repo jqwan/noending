@@ -14,6 +14,7 @@ vi.mock("../../api", () => ({
     getOperationStatus: vi.fn().mockResolvedValue([]),
     getSessionTerminalStates: vi.fn(),
     getProjectDetail: vi.fn(),
+    getProjectFileRoots: vi.fn(),
     listProjectFiles: vi.fn(),
     readProjectFile: vi.fn(),
     refreshProjectPaths: vi.fn(),
@@ -728,13 +729,23 @@ it("shows task branches, opens the linked task and locates its files before conf
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-it("opens a task root from navigation without using the main directory", async () => {
-  vi.mocked(api.getProjectDetail).mockResolvedValue(mockDetail());
+it("opens only the requested root before project details and defers other worktrees until needed", async () => {
+  const detail = mockDetail();
+  let finish!: (data: ProjectDetailData) => void;
+  vi.mocked(api.getProjectFileRoots).mockResolvedValue(detail);
+  vi.mocked(api.getProjectDetail).mockReturnValue(new Promise(resolve => { finish = resolve; }));
   vi.mocked(api.listProjectFiles).mockResolvedValue({entries:[], next_cursor:null});
   render(<ProjectDetail projectId="p1" fileRootId="wp-linked" navigate={navigate} />);
-  await screen.findByText("空目录");
+  const tree = await screen.findByText("空目录");
+  await act(async () => { finish(detail); });
+  expect(screen.getByText("空目录")).toBe(tree);
+  expect(api.getProjectDetail).toHaveBeenCalledOnce();
+  expect(listItemWorktrees).not.toHaveBeenCalled();
+  expect(api.refreshProjectPaths).not.toHaveBeenCalled();
   expect(vi.mocked(api.listProjectFiles).mock.calls.map(call => call[1])).toEqual(["wp-linked"]);
   fireEvent.click(screen.getByRole("button", { name:"资料" }));
+  await waitFor(() => expect(listItemWorktrees).toHaveBeenCalledOnce());
+  expect(api.refreshProjectPaths).toHaveBeenCalledWith("p1",false);
   fireEvent.click(screen.getByRole("button", {name:"在文件面板查看 /z/main/worktree"}));
   await waitFor(() => expect(api.listProjectFiles).toHaveBeenLastCalledWith("p1","wp-main",[],null));
 });

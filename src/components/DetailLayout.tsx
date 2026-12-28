@@ -51,7 +51,8 @@ const BadgeContext = createContext<HTMLElement | null>(null);
 const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
 const mainMinimum = 388;
 
-export function DetailPanelProvider({ kind, children, hint, enabled = true, temporaryDrawer = false, forceDrawer = false, fileContext, fileRequest, connectingSessionId }: {
+export function DetailPanelProvider({ kind, children, hint, enabled = true, temporaryDrawer = false, forceDrawer = false, fileContext, fileRequest, connectingSessionId, onShowDetails }: {
+  onShowDetails?: () => void;
   temporaryDrawer?: boolean;
   forceDrawer?: boolean;
   connectingSessionId?: string;
@@ -123,6 +124,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const details = () => {
     setFocusScope(null);
     setShowFiles(false);
+    onShowDetails?.();
   };
   const close = () => {
     if (focused) {
