@@ -4076,6 +4076,9 @@ mod tests {
         assert_eq!(counts(), (1, 0));
         notify(Completed, "1");
         assert_eq!(counts(), (1, 0));
+        // Exercise the PTY's own queue while working. A send to an idle
+        // Codex requires a verified native worker and its turn receipt.
+        notify(Working, "busy");
         let identity = registry.notification_state(&id).unwrap().identity_revision;
         for _ in 0..2 {
             registry

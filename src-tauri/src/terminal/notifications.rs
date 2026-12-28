@@ -147,6 +147,24 @@ pub(super) enum ReminderKind<'a> {
     Pending(&'a super::chat_queue::Entry, messaging::MessageDelivery),
 }
 impl ReminderKind<'_> {
+    // An idle Codex worker can acknowledge a real user turn. A PTY write
+    // (notably Tab through ConPTY) does not prove the worker consumed it.
+    fn needs_chat_receipt(self, summary: &super::TerminalSummary) -> bool {
+        use messaging::MessageDelivery::Queue;
+        summary.agent == crate::domain::AgentTool::Codex
+            && match self {
+                Self::CodexChat(..) | Self::Pending(_, Queue) => true,
+                Self::Direct(_, _, Queue) => matches!(
+                    summary.activity.state,
+                    ActivityState::Idle
+                        | ActivityState::Completed
+                        | ActivityState::Interrupted
+                        | ActivityState::Failed
+                ),
+                _ => false,
+            }
+    }
+
     fn user_initiated(self) -> bool {
         matches!(self, Self::Manual | Self::Direct(..))
     }
@@ -1249,12 +1267,11 @@ impl TerminalRegistry {
         #[cfg(any(target_os = "macos", windows))]
         let route = events::Route::prepare(db, &record, &summary, session, kind)?;
         #[cfg(any(target_os = "macos", windows))]
-        if matches!(kind, ReminderKind::CodexChat(..)) && !matches!(route, events::Route::Codex(_))
-        {
+        if kind.needs_chat_receipt(&summary) && !matches!(route, events::Route::Codex(_)) {
             return Ok(None);
         }
         #[cfg(not(any(target_os = "macos", windows)))]
-        if matches!(kind, ReminderKind::CodexChat(..)) {
+        if kind.needs_chat_receipt(&summary) {
             return Err(other("当前平台不支持 Codex 会话接续"));
         }
         // Unknown is not an idle signal. Only a verified native channel may
@@ -1326,6 +1343,8 @@ impl TerminalRegistry {
                 || (mailbox && r.session_access.is_empty())
                 || r.summary.identity_revision != summary.identity_revision
                 || r.notification.input_revision != input_revision
+                || (kind.needs_chat_receipt(&summary)
+                    && r.summary.activity.revision != summary.activity.revision)
                 || matches!(kind, ReminderKind::AgyStartup(target,..) if !untouched_agy(&r,target))
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)

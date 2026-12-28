@@ -147,7 +147,7 @@ impl ChatQueue {
         Ok((row.phase == Phase::Sending).then(|| row.clone()))
     }
 
-    fn perform(
+    pub(super) fn perform(
         &self,
         registry: &TerminalRegistry,
         db: &Db,
@@ -358,8 +358,36 @@ mod tests {
     }
 
     #[test]
-    fn drain_one_at_a_time_and_never_reuse_a_prior_revision() {
+    fn codex_cannot_remove_a_queued_message_on_a_keyboard_write_alone() {
         let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Codex);
+        let queue = ChatQueue::default();
+        let record = registry.records.lock().unwrap()[&id].clone();
+        {
+            let mut r = record.lock().unwrap();
+            r.notification.managed = true;
+            r.summary.activity.state = ActivityState::Working;
+        }
+        queue
+            .perform(
+                &registry,
+                &db,
+                &session,
+                enqueue(&registry, &id, "keep this"),
+            )
+            .unwrap();
+        record.lock().unwrap().summary.activity.state = ActivityState::Completed;
+        queue.drain(&registry, &db);
+        queue.drain(&registry, &db);
+        let rows = queue.list(&session);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, Phase::Held);
+        assert_eq!(rows[0].body, "keep this");
+        assert!(bytes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn drain_one_at_a_time_and_never_reuse_a_prior_revision() {
+        let (registry, db, id, session, bytes) = mailbox_terminal(AgentTool::Pi);
         let queue = ChatQueue::default();
         let record = registry.records.lock().unwrap()[&id].clone();
         let set = |state| {

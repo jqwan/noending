@@ -131,7 +131,6 @@ fn reserved_codex_work_ready(record: &Mutex<TerminalRecord>, kind: ReminderKind<
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool) -> bool {
     match kind {
-        ReminderKind::CodexChat(..) => agent == AgentTool::Codex,
         ReminderKind::Automatic | ReminderKind::Work(..) => {
             matches!(agent, AgentTool::Codex | AgentTool::Pi)
         }
@@ -177,7 +176,7 @@ impl Route {
         session: &str,
         kind: ReminderKind<'_>,
     ) -> Result<Self> {
-        if !uses_events(kind, summary.agent) {
+        if !uses_events(kind, summary.agent) && !kind.needs_chat_receipt(summary) {
             return Ok(Self::Keyboard);
         }
         Self::native(db, record, summary, session, None)
@@ -301,7 +300,7 @@ impl Route {
                 identity::submit_pi_event(inbox, &native).map(|ok| Receipt::pi(kind, ok))
             }
             Self::Codex(client) => {
-                let turn_id = if matches!(kind, ReminderKind::CodexChat(..)) {
+                let turn_id = if kind.needs_chat_receipt(summary) {
                     client.submit_chat(prompt)
                 } else {
                     client.submit()
