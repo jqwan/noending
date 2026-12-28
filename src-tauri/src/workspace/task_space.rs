@@ -220,9 +220,14 @@ pub(crate) fn write(
         if let Err(e) = super::task_development::prepare_pending(db, Some(&task)) {
             eprintln!("[task worktree] pending: {e}");
         }
-        let rows = super::task_development::describe(&db.read(), &task, true)?;
-        if !rows.is_empty() {
-            result["development"] = json!(rows);
+        let snapshots = super::task_development::snapshot(&db.read(), &task, true)?;
+        if !snapshots.is_empty() {
+            result["development"] = Value::Array(
+                snapshots
+                    .into_iter()
+                    .map(|row| row.resolve(false))
+                    .collect(),
+            );
             result["hint"] = json!("仅在 development 已就绪的目录开发。");
             db.write().execute("UPDATE cli_requests SET result=? WHERE actor=? AND request_id=? AND digest=? AND subject=?",
                 params![serde_json::to_string(&json!({"Ok":result}))?,actor,request_id,digest.as_slice(),task])?;

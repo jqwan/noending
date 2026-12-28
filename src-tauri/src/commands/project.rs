@@ -233,16 +233,20 @@ pub fn list_projects(state: State<AppState>) -> Result<Vec<Project>> {
 /// Nothing here is read from a cached membership column: paths, Workstreams and
 /// Sessions all come through the registry.
 #[tauri::command]
-pub fn get_project_detail(
-    home: State<NoEndingHome>,
-    state: State<AppState>,
+pub async fn get_project_detail(
+    home: State<'_, NoEndingHome>,
+    state: State<'_, AppState>,
     layer: State<'_, Arc<WorkspaceLayer>>,
     project_id: String,
 ) -> Result<ProjectDetail> {
-    with_db(&state, |db| {
-        project_detail(db, &project_id, layer.projection().policy(), &home)?
+    let db = state.db.clone();
+    let home = home.inner().clone();
+    let layer = layer.inner().clone();
+    run_on_blocking_worker(move || {
+        project_detail(&db, &project_id, layer.projection().policy(), &home)?
             .ok_or_else(|| other(format!("Project {project_id} 不存在")))
     })
+    .await?
 }
 
 #[tauri::command]

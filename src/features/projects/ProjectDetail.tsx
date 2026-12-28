@@ -28,6 +28,7 @@ import { cleanupItemWorktree, listItemWorktrees, type ItemWorktree } from "./ite
 import {
   type ProjectAgent,
   type ProjectDetailData,
+  type ProjectFileRoots,
 } from "../../types";
 import type { Route } from "../../app/routes";
 
@@ -47,7 +48,25 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
   navigate: (r: Route) => void;
   fromAgents?: boolean;
 }) {
-  const [data, setData] = useState<ProjectDetailData | null>(() => projectDetailCache.get(projectId) ?? null);
+  const [data, setData] = useState<ProjectDetailData | null>(() => {
+    const cached = projectDetailCache.get(projectId);
+    if (fileRootId && !cached?.workspace_paths.some(path => path.id === fileRootId)) return null;
+    return cached ?? null;
+  });
+  const [earlyRoots, setEarlyRoots] = useState<ProjectFileRoots>();
+  const [inspect, setInspect] = useState(!fileRootId);
+  const scopeKey = `project:${projectId}`;
+  // Cold branch jumps only need the registered roots. The full detail read
+  // below stays authoritative, even if this lighter read fails or finishes late.
+  useEffect(() => {
+    if (!fileRootId || data) return;
+    let active = true;
+    void api.getProjectFileRoots(projectId).then(roots => {
+      if (active && roots?.project.id === projectId && roots.workspace_paths.some(path => path.id === fileRootId)
+        && !removedTargets.projects.has(projectId)) setEarlyRoots(roots);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [fileRootId, projectId, data]);
   const [gone, setGone] = useState(false);
   const [failure, setFailure] = useState("");
   const showSkeleton = useLoadingDelay(data === null && failure === "" && !gone);
@@ -97,11 +116,15 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
       });
   }, [projectId]);
 
-  useEffect(refresh, [refresh]);
+  useEffect(() => {
+    refresh();
+    return () => { ++seqRef.current; };
+  }, [refresh]);
   useEffect(() => setConfirmCleanup(false), [projectId]);
   useRefreshSignal(refresh);
 
   const refreshItemWorktrees = useCallback(() => {
+    if (!inspect) return;
     const seq = ++worktreeReadSeq.current;
     listItemWorktrees(projectId)
       .then(rows => {
@@ -113,7 +136,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
         if (seq !== worktreeReadSeq.current) return;
         setItemWorktreeError(String(error));
       });
-  }, [projectId]);
+  }, [projectId, inspect]);
   useEffect(() => {
     setItemWorktrees([]);
     setItemWorktreeError("");
@@ -150,9 +173,9 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
   }, [projectId, fromAgents, navigate]);
 
   useEffect(() => {
-    void refreshPaths(false);
+    if (inspect) void refreshPaths(false);
     return () => { pathRefresh.current = null; };
-  }, [refreshPaths]);
+  }, [refreshPaths, inspect]);
 
   const detail = data;
   const project = detail?.project ?? null;
@@ -290,6 +313,17 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
 
   if (detail === null || project === null) {
     if (failure === "" && !gone) {
+      if (earlyRoots && earlyRoots.project.id === projectId) {
+        // Preserve this layout across the handoff so the file tree and its
+        // outstanding request survive the arrival of tasks and sessions.
+        return <DetailPanelProvider kind="project" fileRequest={fileRequest} onShowDetails={() => setInspect(true)}
+          fileContext={{project: earlyRoots, scopeKey}}>
+          <div className="main project-detail detail-page">
+            <PageHeader title={earlyRoots.project.name} icon={<Icon name={icon} />} />
+            <DetailLayout panel={null}>{showSkeleton && <p className="muted" role="status">正在读取项目资料…</p>}</DetailLayout>
+          </div>
+        </DetailPanelProvider>;
+      }
       return (
         <div className="main project-detail" role="status">
           <PageHeader
@@ -336,8 +370,8 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
   </button>;
 
   return (
-    <DetailPanelProvider kind="project" fileRequest={fileRequest} fileContext={project.id === projectId
-      ? { project: detail, scopeKey: `project:${projectId}` } : null}><div className="main project-detail detail-page">
+    <DetailPanelProvider kind="project" fileRequest={fileRequest} onShowDetails={() => setInspect(true)}
+      fileContext={project.id === projectId ? { project: detail, scopeKey } : null}><div className="main project-detail detail-page">
       <PageHeader
         title={project.name} icon={<Icon name={icon} />}
         actions={
@@ -354,7 +388,7 @@ export default function ProjectDetail({ projectId, initialTitle, navigate, fromA
         }
       />
 
-      <DetailLayout panel={<>
+      <DetailLayout panel={inspect && <>
         {agent && (
           <DetailSection sectionId="agent-archive" label="档案" title={<><Icon name="folder" /><span>档案</span></>}
             actions={sortedWorkspacePaths.length === 0 && refreshButton}>
