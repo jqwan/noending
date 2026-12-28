@@ -31,7 +31,8 @@ impl Client {
         let (client, initialized) = Self::connect(command);
         if let Some(guidance) = initialized["result"]["instructions"].as_str() {
             assert!(guidance.contains("inbox_receive") && guidance.contains("workspace_tools"));
-            assert!(guidance.contains("并行") && guidance.contains("持续跟进"));
+            assert!(guidance.contains("复杂工作") && guidance.contains("持续跟进"));
+            assert!(guidance.contains("并行") && guidance.contains("协作"));
             assert!(guidance.contains("📩") && guidance.contains("想法"));
             assert!(guidance.chars().count() <= 90);
             for term in [

@@ -209,6 +209,9 @@ fn embedded_terminal_mcp_routes_tools_and_wait_through_the_host() {
     for step in [
         "task_list",
         "task_create",
+        "task_update",
+        "item_create",
+        "item_update",
         "task_assign",
         "dispatch",
         "task_review",
@@ -1843,6 +1846,8 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
                 ("mailbox_list", "pending_reply"),
                 ("mailbox_send", "reply_required"),
                 ("mailbox_reply", "reply_required"),
+                ("workspace_tools", "复杂工作"),
+                ("workspace_tools", "接续原任务"),
                 ("workspace_tools", r#""guide":"tasks""#),
                 ("workspace_tools", r#""guide":"ideas""#),
             ] {

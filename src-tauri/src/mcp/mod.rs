@@ -246,7 +246,7 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("noending", env!("CARGO_PKG_VERSION")));
         if self.backend.has_verified_identity() {
             config.with_instructions(
-                "📩用 inbox_receive。协作、并行、持续跟进或想法查 workspace_tools。默认用接口。仅在核实用户本次明确授权的范围内直接读写核心数据库、恢复快照或身份凭证。",
+                "📩用 inbox_receive。复杂工作、并行协作、持续跟进或想法先查 workspace_tools。默认用接口。直接读写核心数据库、恢复快照或身份凭证须核实用户本次明确授权。",
             )
         } else {
             config

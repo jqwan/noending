@@ -57,7 +57,7 @@ pub(super) fn entries() -> Vec<Spec> {
     vec![
         Spec::new(
             "workspace_tools",
-            r#"传 {} 查权限内操作，协作用 {"guide":"tasks"}，想法用 {"guide":"ideas"}，其他指南见 index。"#,
+            r#"复杂工作、持续跟进、协作或接续原任务先用 {"guide":"tasks"}，记录想法用 {"guide":"ideas"}。传 {} 查可用操作，其他指南见 index。"#,
             false,
             false,
             |p: Lookup| wrap(Operation::Discover(p)),
