@@ -348,8 +348,8 @@ fn availability_reason(c: &Connection, tool: AgentTool, key: &str) -> Result<Opt
     if !tools::permits(c, tool)? {
         return Ok(Some("tool_not_allowed"));
     }
-    if !models::permits(c, tool, key)? {
-        return Ok(Some("model_not_allowed"));
+    if let Some(block) = models::policy_block(c, tool, key)? {
+        return Ok(Some(block));
     }
     if let Some(reason) = tool_block(c, tool)? {
         return Ok(Some(reason));
@@ -452,12 +452,14 @@ fn check_worker(
             .launch_runtime(&terminal.terminal_id)
             .ok_or("runtime_unknown")?
     } else {
-        model(db, s.agent).map_err(|_| "model_unavailable")?
+        let runtime = models::for_session(db, s.agent, &s.id, &s.root_native_session_id)
+            .map_err(|_| "model_unavailable")?;
+        models::key(s.agent, &runtime)
     };
     if let Some(reason) = models::reason(db, s.agent, &key).map_err(|_| "availability_unknown")? {
         return Err(reason);
     }
-    // A closed session would use today's launch settings. Avoid inspecting
+    // Resolve the saved model or its replacement before inspecting
     // writers, transcripts and installations until that runtime can run.
     if !live {
         check_resume(registry, s, writers)?;
@@ -527,14 +529,12 @@ fn select_worker(
             false
         }
     });
-    // Reuse before opening a terminal. SQL shuffled the candidates, so a
-    // stable ordering preserves random selection among equal choices.
+    // Existing sessions retain their usable model. Keep SQL’s random order within each tool.
     let (live, closed): (Vec<_>, Vec<_>) = candidates
         .into_iter()
         .partition(|(id, _)| registry.has_live(id));
     for group in [live, closed] {
         for &tool in &tools {
-            let mut ready = vec![];
             for (id, _) in group.iter().filter(|(_, a)| *a == tool) {
                 let Some(s) = db.get_session(id)? else {
                     skipped.insert(id.clone(), "session_missing".into());
@@ -550,14 +550,6 @@ fn select_worker(
                 if models::refreshing(&client.db, tool) {
                     return Ok(None);
                 }
-                ready.push((models::rank(db, tool, &key)?, id, key));
-                // All closed sessions of one tool would use the same override.
-                if !registry.has_live(id) {
-                    break;
-                }
-            }
-            ready.sort_by_key(|r| r.0);
-            for (_, id, key) in ready {
                 if let Err(error) = db.tx(|c| order.bind(c, id, None, &key)) {
                     if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
                         skipped.insert(id.clone(), "runtime_unavailable".into());
@@ -691,6 +683,9 @@ fn choose_launch(
         };
         let block = models::reason(db, agent, &k)?;
         if let Some(reason) = block {
+            if matches!(reason, "model_disabled" | "model_unverified") {
+                failure = issue::MODEL_DISABLED;
+            }
             if matches!(
                 reason,
                 "model_blocked" | "provider_auth_blocked" | "network_cooldown"

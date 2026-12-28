@@ -442,7 +442,7 @@ impl SessionLauncher {
             )?;
             embedded
                 .registry
-                .remember_runtime(&outcome.terminal_id, &prepared.runtime);
+                .remember_runtime(db, &outcome.terminal_id, &prepared.runtime);
             if let Some(file) = initial.and_then(|m| m.file) {
                 embedded
                     .registry
@@ -582,7 +582,7 @@ impl SessionLauncher {
             reservation.finish_reconnect();
             embedded
                 .registry
-                .remember_runtime(&outcome.terminal_id, &prepared.runtime);
+                .remember_runtime(db, &outcome.terminal_id, &prepared.runtime);
             if let Some(file) = initial.and_then(|m| m.file) {
                 embedded
                     .registry

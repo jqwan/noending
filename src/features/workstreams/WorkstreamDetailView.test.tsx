@@ -3,6 +3,7 @@ import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import WorkstreamDetailView from "./WorkstreamDetailView";
+import { taskOverview } from "./taskSpace";
 import { api } from "../../api";
 import { viewState } from "../../hooks/useViewState";
 import type { ProjectCardData } from "../../types";
@@ -220,6 +221,35 @@ it("keeps the list and both panel scroll positions while switching items, hiding
   expect(await within(scroll).findByText("负责人自办")).toBeTruthy();
   expect(within(scroll).getByText("检查配置")).toBeTruthy();
   expect(list.scrollTop).toBe(39);
+});
+
+it.each(["before", "after"])("respects manual selection %s the missing overview target arrives", async timing => {
+  const fresh = twoItems();
+  vi.mocked(api.taskRead).mockResolvedValueOnce({ ...fresh, items: fresh.items.slice(0, 1) });
+  await taskOverview.ensure("w1");
+  let release!: (snapshot: typeof fresh) => void;
+  vi.mocked(api.taskRead).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} itemId="item-1" />);
+  const list = within(screen.getByRole("region", { name: "任务事项列表" }));
+  list.getByRole("button", { name: /检查配置/, pressed: true });
+  expect(list.queryByRole("button", { name: /复测同步/ })).toBeNull();
+
+  const selectFirst = () => fireEvent.click(list.getByRole("button", { name: /检查配置/ }));
+  if (timing === "before") selectFirst();
+  await act(async () => { release(fresh); });
+  list.getByRole("button", { name: /复测同步/, pressed: timing === "after" });
+  const detail = () => within(screen.getByRole("region", { name: "事项详情" }));
+  if (timing === "after") {
+    detail().getByText("复测同步");
+    selectFirst();
+  }
+  detail().getByText("检查配置");
+  const updated = twoItems();
+  updated.items[1].title = "复测同步已更新";
+  vi.mocked(api.taskRead).mockResolvedValue(updated);
+  fireEvent(window, new Event("focus"));
+  await list.findByText("复测同步已更新");
+  detail().getByText("检查配置");
 });
 
 it("opens a narrow deep link as a standalone item and returns without changing the split preference", async () => {

@@ -263,6 +263,57 @@ fn task_reactivation_or_reassignment_cannot_requeue_previous_scope() {
     }
 }
 #[test]
+fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
+    let (_dir, db, args) = dispatch::tests::fixture();
+    db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+        .unwrap();
+    let d = dispatch::next(&db).unwrap().unwrap();
+    dispatch::claim(&db, &d, false).unwrap();
+    dispatch::finish(&db, &d.id, "delivered", "test").unwrap();
+    write(
+        &db,
+        Some("s"),
+        "task_update",
+        &json!({"task_id":"t","version":1,"status":"cancelled"}),
+        &new_id(),
+    )
+    .unwrap();
+    db.tx(|c|{
+        for n in 1..=7 {
+            c.execute(
+                "INSERT INTO workstreams(id,title,description,conclusion,status,created_at,updated_at)
+                 VALUES (?1,?1,'hidden','hidden','completed',?2,?2)",
+                 params![format!("old{n}"), format!("2026-12-0{n}T08:00:00Z")])?;
+        }
+        Ok(())
+    }).unwrap();
+    let list =
+        || read(&db, None, "task_list", &json!({"scope":"overview"})).unwrap()["items"].clone();
+    let rows = list();
+    let resume = || read(&db, Some("s"), "task_context", &json!({})).unwrap()["items"].clone();
+    assert_eq!(resume()[0]["status"], "cancelled");
+    assert_eq!(resume()[0]["counts"]["checks"], 1);
+    assert_eq!(rows.as_array().unwrap().len(), 6);
+    assert!(!rows.to_string().contains("hidden"));
+    assert!(!rows.to_string().contains("old2"));
+    assert!(rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["id"] == "t" && x["counts"]["checks"] == 1));
+    write(
+        &db,
+        Some("s"),
+        "task_stop",
+        &json!({"task_id":"t","dispatch_id":d.id,"verified_stop":"已核实停止"}),
+        &new_id(),
+    )
+    .unwrap();
+    assert_eq!(list().as_array().unwrap().len(), 5);
+    assert_eq!(resume(), json!([]));
+}
+
+#[test]
 fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
     let f = Space::new();
     let (lead, peer, task, a) = start(&f);
@@ -318,6 +369,29 @@ fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
     assert_eq!(t["status"], "completed");
     assert_eq!(t["counts"]["completed"], 1);
     assert_eq!(t["conclusion"], "已验收");
+    let closed = t["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "task_close")
+        .unwrap()["created_at"]
+        .clone();
+    f.db.write()
+        .execute(
+            "UPDATE workstreams SET updated_at='later' WHERE id=?",
+            [&task],
+        )
+        .unwrap();
+    let desk = read(&f.db, None, "task_list", &json!({"scope":"overview"})).unwrap();
+    let row = desk["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == task)
+        .unwrap();
+    assert!(row.get("description").is_none() && row.get("conclusion").is_none());
+    assert_eq!(row["closed_at"], closed);
+    assert_ne!(row["closed_at"], row["updated_at"]);
     assert!(t["items"][0].get("conclusion").is_none());
     assert!(t["items"][0].get("description").is_none());
 }
@@ -902,12 +976,27 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     let d = dispatch::next(db).unwrap().unwrap();
     let mid = &d.message_id;
     let s = "technical";
+    let recover = |actor: &str| {
+        read(
+            db,
+            Some(actor),
+            "task_context",
+            &json!({"dispatch_id":d.id}),
+        )
+    };
+    let index = |actor: &str| read(db, Some(actor), "task_context", &json!({})).unwrap();
     let args = json!({"task_id":t,"dispatch_id":d.id,"instruction":"追加一项"});
     let append = |who: &str, key: &str| write(db, Some(who), "task_append", &args, key);
     dispatch::claim(db, &d, false).unwrap();
     dispatch::finish(db, &d.id, "delivered", "test").unwrap();
     assert!(append("planning", &new_id()).is_err());
+    assert!(recover(s).is_err());
+    assert_eq!(index(s)["items"], json!([]));
     assert_eq!(batch(db, s, "accept").unwrap()["items"][0]["id"], *mid);
+    assert_eq!(index(s)["items"][0]["dispatch_id"], d.id);
+    assert_eq!(index("planning")["items"][0]["task_id"], *t);
+    assert!(recover("design").is_err());
+    assert!(read(db, None, "task_context", &json!({"dispatch_id":d.id})).is_err());
     assert!(append(s, &new_id()).is_err());
     assert!(db.mailbox_reply_local(s, mid, "正在检查").is_err());
     let key = new_id();
@@ -929,6 +1018,16 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     db.reply_feedback(s, mid, "还缺资料", Some(Feedback::Blocked))
         .unwrap();
     let next = append("planning", &new_id()).unwrap();
+    let before = recover(s).unwrap();
+    assert_eq!(
+        before["letters"],
+        json!([{"type":"assignment","body":"检查"}])
+    );
+    assert!(before["hint"].as_str().unwrap().contains("inbox_receive"));
+    assert!(!recover("planning")
+        .unwrap()
+        .to_string()
+        .contains("还缺资料"));
     let incoming = batch(db, s, "more").unwrap();
     assert_eq!(incoming, batch(db, s, "more").unwrap());
     let letters = incoming["items"].as_array().unwrap();
@@ -941,9 +1040,46 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
         assert!(letter.get("dispatch_id").is_none());
     }
     db.mailbox_send(s, Some("planning"), "普通信").unwrap();
+    let restored = recover(s).unwrap();
+    assert_eq!(restored["letters"].as_array().unwrap().len(), 3);
+    assert!(!restored.to_string().contains("普通信"));
+    for text in ["补充三", "补充四"] {
+        run(
+            "task_append",
+            json!({"task_id":t,"dispatch_id":d.id,"instruction":text}),
+        )
+        .unwrap();
+    }
+    batch(db, s, "last").unwrap();
+    let first = recover(s).unwrap();
+    assert_eq!(first["letters"][3]["body"], "补充三");
+    let second = read(
+        db,
+        Some(s),
+        "task_context",
+        &json!({"dispatch_id":d.id,"after":first["next_cursor"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        second["letters"],
+        json!([{"type":"supplement","body":"补充四"}])
+    );
+    assert!(second["next_cursor"].is_null());
     let review = submit().unwrap();
+    assert!(recover(s).is_err());
+    assert_eq!(index(s)["items"], json!([]));
+    assert!(recover("planning").unwrap()["letter"].is_null());
+    batch(db, "planning", "review").unwrap();
+    let lead = recover("planning").unwrap();
+    assert_eq!(
+        lead["letter"],
+        json!({"type":"submission","body":"已验证","id":review.id})
+    );
+    assert_eq!(recover("planning").unwrap(), lead);
+    assert!(recover("design").is_err());
     assert!(append("planning", &new_id()).is_err());
     approve(&review.id).unwrap();
+    assert!(recover("planning").is_err());
     assert!(append("planning", &new_id()).is_err());
     let next = run("item_create", json!({"task_id":t,"title":"下一项"})).unwrap();
     run("task_assign",json!({"task_id":t,"assignments":[{"item_id":next["item_id"],"instruction":"检查","session_id":s}]})).unwrap();

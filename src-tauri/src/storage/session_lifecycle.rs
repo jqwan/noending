@@ -56,6 +56,10 @@ impl PermanentDeletionCounts {
 pub fn purge_session_data_conn(tx: &Transaction, session_id: &str) -> Result<()> {
     // Cascades remove the facts, order and session document. FTS triggers
     // retire each posting from its own old text within this transaction.
+    tx.execute(
+        "DELETE FROM settings WHERE key=?",
+        [crate::agent_runtime::store::launch_setting(session_id)],
+    )?;
     tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())
 }

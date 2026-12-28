@@ -73,6 +73,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
   const [intent,setIntent] = useState<Intent>();
   const [history,setHistory] = useState(false);
   const focus = useRef<FocusTarget>();
+  const pendingItem = useRef<string>();
   const rows = itemRows(task.items, task.dispatches);
   const {shown, filters} = filterItems(rows, filter, true);
   const current = shown.find(row => row.item.id === selected.itemId) ?? shown[0];
@@ -89,6 +90,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     task.items.every(i=>i.status==="completed" || i.status==="cancelled") && !task.dispatches.some(unresolved);
   const checks = task.dispatches.filter(requiresCheck);
   const select = (itemId: string, dispatchId?: string) => {
+    pendingItem.current = undefined;
     // An explicit link to an old round takes precedence over a remembered filter.
     if (!shown.some(row => row.item.id === itemId)) {
       setFilter(rows.find(row => row.item.id === itemId)?.item.status === "cancelled" ? "cancelled" : "all");
@@ -105,10 +107,14 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
     if (scroller) scroller.scrollTop = 0;
   }, [current?.item.id, panel.element]);
 
-  // A route may point at a historical round. Only follow it on navigation, never on a polling refresh.
+  // 旧快照可能还没有目标事项。每次导航只等待一次，手动选择也会结束等待。
   useLayoutEffect(() => {
-    if (initialItem && task.items.some(i => i.id === initialItem)) select(initialItem, initialDispatch);
+    pendingItem.current = initialItem;
   }, [initialItem, initialDispatch, task.id]);
+  useLayoutEffect(() => {
+    const id = pendingItem.current;
+    if (id && task.items.some(item => item.id === id)) select(id, initialDispatch);
+  });
   useLayoutEffect(() => {
     if (focus.current !== selected || !showing) return;
     if (!panel.open) {
@@ -177,7 +183,7 @@ export default function TaskFlow({task,navigate,initialItem,initialDispatch,info
           {rows.length > 0 && filter !== "all" && <button className="link" onClick={() => setFilter("all")}>清除筛选</button>}
         </div>}
         {shown.length > 0 && <DetailList label="任务事项列表">{shown.map(({item:i, states, active, check}) => {
-          const issue = active && dispatchIssue(active, i);
+          const issue = i.issue || (active && dispatchIssue(active, i));
           const hint = check ? "请先核实原会话" :
             issue || (active?.feedback === "none" && !active.accepted_at && dispatchStatus(active))
             || itemCompletion(i);

@@ -68,6 +68,10 @@ export const api = {
   // Project membership derives from paths; archive state is independent.
   listProjects: () => invoke<Project[]>("list_projects"),
   listIdeas: () => invoke<Idea[]>("list_ideas"),
+  recentIdeas: () => invoke<{
+    items: Pick<Idea, "id" | "title" | "project_id" | "project_name" | "updated_at">[];
+    next_cursor: number | null;
+  }>("recent_ideas"),
   saveIdea: (input: IdeaInput) => invoke<Idea>("save_idea", { input }),
   deleteIdea: (id: string, revision: number) => invoke<void>("delete_idea", { id, revision }),
   /** 一次拿完整 Board 数据，替代 1 + N 的 getProjectDetail。 */
@@ -116,6 +120,10 @@ export const api = {
     invoke<T>("task_read", {name, args}),
   taskWrite: (name: TaskWrite, args: Record<string, unknown>, requestId: string) =>
     invoke<{id?: string; task_id?: string; version?: number; handoff_sent?: boolean}>("task_write", {name, args, requestId}),
+  async listOverviewTasks() {
+    const page = await api.taskRead<{items: import("./types").OverviewTask[]}>("task_list", {scope:"overview"});
+    return page.items;
+  },
   async listWorkstreamCards(scope?: "all"): Promise<WorkstreamCardData[]> {
     const rows: WorkstreamCardData[] = [];
     let after: string | number | undefined;
@@ -168,8 +176,8 @@ export const api = {
   setDispatchTools: (tools: AgentTool[]) => invoke<AgentTool[]>("set_dispatch_tools", { tools }),
   getModelAvailability: (agent: AgentTool, refresh = false) =>
     invoke<import("./types").ModelAvailability>("get_model_availability", { agent, refresh }),
-  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[]) =>
-    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models }),
+  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[], disabled: import("./types").DispatchModel[]) =>
+    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models, disabled }),
   getSessionDispatchStatus: (sessionId: string) => invoke<import("./types").SessionDispatchStatus>("get_session_dispatch_status", { sessionId }),
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),

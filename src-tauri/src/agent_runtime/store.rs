@@ -66,3 +66,41 @@ pub fn set_launch_enabled(db: &Db, agent: AgentTool, enabled: bool) -> Result<()
         db.set_setting(&key, "false")
     }
 }
+
+// Only an explicitly selected launch model is reusable. Scope the hint to
+// both session IDs so a replaced native source cannot inherit the old model.
+pub(crate) fn launch_setting(session: &str) -> String {
+    format!("dispatch.last_model.{session}")
+}
+
+pub(crate) fn remember_launch(db: &Db, session: &str, native: &str, agent: AgentTool, key: &str) {
+    let name = launch_setting(session);
+    let result = if key.ends_with(':') {
+        db.write().execute(
+            "DELETE FROM settings WHERE key=?1 AND EXISTS
+         (SELECT 1 FROM sessions WHERE id=?2 AND root_native_session_id=?3 AND agent_tool=?4)",
+            rusqlite::params![name, session, native, agent.as_str()],
+        )
+    } else {
+        db.write().execute("INSERT INTO settings(key,value)
+         SELECT ?1,json_array(?3,?5) FROM sessions WHERE id=?2 AND root_native_session_id=?3 AND agent_tool=?4
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+         rusqlite::params![name,session,native,agent.as_str(),key])
+    };
+    // An already-started terminal must never be retried due to a failed hint write.
+    if let Err(e) = result {
+        eprintln!("[dispatch] could not remember launch model: {e}");
+    }
+}
+
+pub(crate) fn last_launch(
+    db: &Db,
+    session: &str,
+    native: &str,
+    agent: AgentTool,
+) -> Result<Option<String>> {
+    Ok(db.get_setting(&launch_setting(session))?.and_then(|raw| {
+        let (source, key): (String, String) = serde_json::from_str(&raw).ok()?;
+        (source == native && key.split(':').next() == Some(agent.as_str())).then_some(key)
+    }))
+}

@@ -21,6 +21,7 @@ export type LinkedRoute = { view: "linked"; origin: string; target: import("../f
 
 export type Route =
   | LinkedRoute
+  | { view: "overview" }
   | { view: "new-session"; agent?: AgentTool; projectId?: string; preferArchive?: boolean }
   | { view: "workstreams"; action?: ViewAction; scope?: WorkstreamScope }
   | { view: "workstream"; workstreamId: string; itemId?: string; dispatchId?: string; initialTitle?: string }

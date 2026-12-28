@@ -1,4 +1,4 @@
-//! Coalesce dispatch exceptions into ordinary inbox arrivals for the current lead.
+//! Coalesce current dispatch issues and unattended reviews for the verified lead.
 //! Never submit terminal input or turn a reminder into another work order.
 use crate::{
     error::Result,
@@ -12,8 +12,6 @@ use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Use a non-routable address, never the lead or the worker's identity.
-
 struct Alert {
     task: String,
     dispatch: String,
@@ -25,13 +23,11 @@ struct Alert {
     summary: String,
 }
 
-fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
-    // A failed delivery retires its round, so active=1 alone would miss it.
-    // A newer round, outstanding help or a submission wins.
-    let mut stmt = c.prepare(
-        "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,d.issue,d.notified,
+// The board and inbox use the same eligibility rules. Notification history
+// controls wake-ups, never the visibility of an unresolved problem.
+const CURRENT: &str = "SELECT d.sender_session_id,d.task_id,d.id,d.delivery,d.issue,d.notified,
                 d.delivery='delivered' AND d.accepted_at IS NULL
-                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason,d.feedback
+                  AND julianday(d.confirmed_at)<=julianday('now','-5 minutes') AS overdue,w.title,i.title,d.reason,d.feedback,d.item_id
          FROM dispatch_state d
          JOIN workstreams w ON w.id=d.task_id AND w.lead_session_id=d.sender_session_id
          JOIN task_items i ON i.id=d.item_id AND i.task_id=w.id
@@ -40,13 +36,47 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
            AND d.stop_verified=0 AND d.delivery!='revoked'
            AND (d.active=1 OR d.delivery='failed')
            AND (d.delivery IN ('failed','uncertain') OR overdue OR trim(d.issue)!='')
-           AND NOT EXISTS(SELECT 1 FROM dispatches n WHERE n.item_id=d.item_id AND n.round>d.round)
-         ORDER BY d.sender_session_id,d.task_id,d.id",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut by_lead = BTreeMap::<String, Vec<Alert>>::new();
+           AND NOT EXISTS(SELECT 1 FROM dispatches n WHERE n.item_id=d.item_id AND n.round>d.round)";
+
+fn current(c: &Connection, row: &rusqlite::Row<'_>) -> Result<bool> {
+    super::should_monitor(c, &row.get::<_, String>(2)?, &row.get::<_, String>(10)?)
+}
+
+// Uncertain deliveries already have their own mandatory stop check.
+pub(in crate::workspace) fn issues(c: &Connection, task: &str) -> Result<BTreeMap<String, String>> {
+    let mut stmt = c.prepare_cached(&format!(
+        "{CURRENT} AND d.task_id=? AND d.delivery!='uncertain'"
+    ))?;
+    let mut rows = stmt.query([task])?;
+    let mut result = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        if !super::should_monitor(c, &row.get::<_, String>(2)?, &row.get::<_, String>(10)?)? {
+        if !current(c, row)? {
+            continue;
+        }
+        let delivery: String = row.get(3)?;
+        let issue: String = row.get(4)?;
+        let reason: String = row.get(9)?;
+        let cause = super::issue::cause(&delivery, &issue, &reason);
+        let message = if row.get::<_, Option<bool>>(6)? == Some(true) {
+            "送达 5 分钟未接单"
+        } else if cause.is_empty() {
+            "派工异常"
+        } else {
+            cause
+        };
+        result.insert(row.get(11)?, message.to_string());
+    }
+    Ok(result)
+}
+
+fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
+    let mut stmt = c.prepare_cached(&format!(
+        "{CURRENT} ORDER BY d.sender_session_id,d.task_id,d.id"
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut by_lead = BTreeMap::<(String, bool), Vec<Alert>>::new();
+    while let Some(row) = rows.next()? {
+        if !current(c, row)? {
             continue;
         }
         let lead: String = row.get(0)?;
@@ -83,7 +113,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
             format!("{label} · {cause}")
         };
         if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
-            by_lead.entry(lead).or_default().push(Alert {
+            by_lead.entry((lead, false)).or_default().push(Alert {
                 task,
                 title: super::subject(&row.get::<_, String>(7)?, &row.get::<_, String>(8)?),
                 dispatch: row.get(2)?,
@@ -93,15 +123,50 @@ fn collect(c: &Connection) -> Result<BTreeMap<String, Vec<Alert>>> {
             });
         }
     }
+    // An unread submission already has an inbox reminder. If the lead read
+    // it but never reviewed it, send at most one nudge on this exact round.
+    let mut reviews = c.prepare_cached(
+        "SELECT d.sender_session_id,d.task_id,d.id,w.title,i.title,d.notified
+         FROM dispatch_review_candidate candidate
+         JOIN dispatches d ON d.id=candidate.id
+         JOIN mailbox_messages m ON m.id=candidate.reply_id
+         JOIN workstreams w ON w.id=d.task_id JOIN task_items i ON i.id=d.item_id
+         WHERE m.feedback='review' AND m.read_at IS NOT NULL
+           AND julianday(m.read_at)<=julianday('now','-30 minutes')
+           AND w.change_seq>w.reviewed_through
+           AND NOT EXISTS(SELECT 1 FROM json_each(d.notified) WHERE value='review')
+         ORDER BY d.sender_session_id,d.task_id,d.id",
+    )?;
+    let mut due = reviews.query([])?;
+    while let Some(row) = due.next()? {
+        let lead: String = row.get(0)?;
+        let task: String = row.get(1)?;
+        if !can_manage_task_conn(c, &lead, &task)? {
+            continue;
+        }
+        by_lead.entry((lead, true)).or_default().push(Alert {
+            task,
+            dispatch: row.get(2)?,
+            title: super::subject(&row.get::<_, String>(3)?, &row.get::<_, String>(4)?),
+            notified: serde_json::from_str(&row.get::<_, String>(5)?)?,
+            pending: vec!["review".into()],
+            summary: "已送验，待验收".into(),
+        });
+    }
     Ok(by_lead)
 }
 
 pub(crate) fn sweep(db: &Db) -> Result<bool> {
     db.tx(|c| {
         let mut sent = false;
-        for (lead, alerts) in collect(c)? {
+        for ((lead, review), alerts) in collect(c)? {
             let mut lines = Vec::new();
-            let mut fields = LetterFields::titled("派工异常");
+            let mut fields = LetterFields::titled(if review {
+                "任务跟进"
+            } else {
+                "派工异常"
+            });
+            fields.task_notice = review;
             let mut digest = Sha256::new();
             for alert in &alerts {
                 for key in &alert.pending {
@@ -140,6 +205,76 @@ mod tests {
     fn order(db: &Db, args: &Value) -> String {
         let result = db.tx(|c| change(c, "s", "dispatch_create", args)).unwrap();
         result["dispatch_id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn read_submissions_get_one_batched_followup_without_unread_or_stale_work() {
+        use crate::mailbox::{receive::batch, Feedback};
+        use crate::workspace::{dispatch, task_space};
+        use serde_json::json;
+        let (_dir, db, mut args) = fixture();
+        let mut ids = Vec::new();
+        for item in ["i", "j"] {
+            args["item_id"] = item.into();
+            let id = order(&db, &args);
+            let d = dispatch::next(&db).unwrap().unwrap();
+            dispatch::claim(&db, &d, false).unwrap();
+            dispatch::finish(&db, &id, "delivered", "native").unwrap();
+            batch(&db, "x", item).unwrap();
+            db.reply_feedback("x", &d.message_id, "private proof", Some(Feedback::Review))
+                .unwrap();
+            ids.push(id);
+        }
+        db.write().execute("UPDATE mailbox_messages SET created_at=datetime('now','-2 hours') WHERE feedback='review'",[]).unwrap();
+        assert!(!sweep(&db).unwrap());
+        let received = batch(&db, "s", "opened").unwrap();
+        assert_eq!(received["items"].as_array().unwrap().len(), 2);
+        assert!(!sweep(&db).unwrap());
+        db.write().execute("UPDATE mailbox_messages SET read_at=datetime('now','-31 minutes') WHERE feedback='review'",[]).unwrap();
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=change_seq", [])
+            .unwrap();
+        assert!(!sweep(&db).unwrap());
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=0", [])
+            .unwrap();
+        assert!(sweep(&db).unwrap());
+        assert!(!sweep(&db).unwrap());
+        let approve = |id: &str| {
+            let recovered =
+                task_space::read(&db, Some("s"), "task_context", &json!({"dispatch_id":id}))
+                    .unwrap();
+            assert_eq!(recovered["letter"]["body"], "private proof");
+            task_space::write(&db,Some("s"),"task_review",&json!({"task_id":"t","item_id":recovered["item_id"],"reply_id":recovered["letter"]["id"],"approved":true}),&crate::storage::new_id()).unwrap();
+        };
+        assert_eq!(db.mailbox_unread_ids("s").unwrap().len(), 1);
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=change_seq", [])
+            .unwrap();
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
+        assert!(batch(&db, "s", "no-longer-pending").unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        db.write()
+            .execute("UPDATE workstreams SET reviewed_through=0", [])
+            .unwrap();
+        approve(&ids[0]);
+        let notices = batch(&db, "s", "followup").unwrap();
+        assert_eq!(notices["items"].as_array().unwrap().len(), 1);
+        let notice = &notices["items"][0];
+        assert_eq!(notice["type"], "task_notice");
+        assert_eq!(notice["dispatch_refs"].as_array().unwrap().len(), 1);
+        assert_eq!(notice["dispatch_refs"][0]["dispatch_id"], ids[1]);
+        assert!(!notice.to_string().contains(&ids[0]));
+        assert_eq!(notice["body"].as_str().unwrap().lines().count(), 1);
+        assert!(!notice.to_string().contains("private proof"));
+        assert!(notices["hint"].as_str().unwrap().contains("task_context"));
+        approve(&ids[1]);
+        assert!(!sweep(&db).unwrap());
+        assert_eq!(notices, batch(&db, "s", "followup").unwrap());
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
+        assert!(dispatch::next(&db).unwrap().is_none());
     }
 
     #[test]
@@ -243,6 +378,34 @@ mod tests {
             .mailbox_read("s", &db.mailbox_unread_ids("s").unwrap()[0])
             .unwrap();
         assert!(mail.body.contains("未接单"));
+        let read = || {
+            crate::workspace::task_space::read(
+                &db,
+                Some("s"),
+                "task_get",
+                &serde_json::json!({"task_id":"t"}),
+            )
+            .unwrap()
+        };
+        let view = read();
+        assert_eq!(view["counts"]["issues"], 1);
+        let desktop = || {
+            crate::workspace::task_space::read(
+                &db,
+                None,
+                "task_list",
+                &serde_json::json!({"scope":"overview"}),
+            )
+            .unwrap()
+        };
+        let incident = desktop()["items"][0]["incident"].clone();
+        assert_eq!(incident["item_id"], "i");
+        assert_eq!(incident["cause"], "送达 5 分钟未接单");
+        assert!(view["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "i" && item["issue"] == "送达 5 分钟未接单"));
         assert_eq!(mail.fields.dispatch_refs.len(), 1);
         assert_eq!(mail.fields.dispatch_refs[0].dispatch_id, waiting);
 
@@ -259,7 +422,12 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(sweep(&db).unwrap(), fresh);
+            assert_eq!(
+                read()["counts"]["issues"],
+                if issue.is_empty() { 1 } else { 2 }
+            );
         }
+        assert!(desktop()["items"][0]["incident"].is_null());
         assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 3);
         let reports: Vec<_> = db
             .mailbox_unread_ids("s")

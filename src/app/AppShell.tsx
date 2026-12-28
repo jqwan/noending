@@ -81,7 +81,7 @@ function LocalShell({ picker, connection }: {
   const [preparing, setPreparing] = useState(false);
   const showNavigationProgress = useLoadingDelay(preparing);
   const [navigation, setNavigation] = useState<NavigationState>({
-    entries: [{ view: "new-session" }],
+    entries: [{ view: "overview" }],
     index: 0,
   });
 
@@ -106,7 +106,8 @@ function LocalShell({ picker, connection }: {
   useEffect(() => () => { ++navigationRequest.current; }, []);
   const route = navigation.entries[navigation.index];
   const sessionSection = isSessionRoute(route);
-  const lastSessionRoute = useRef<Route>(route);
+  // Only keep a session page alive after the first visit.
+  const lastSessionRoute = useRef<Route | null>(null);
   const currentRoute = useRef(route);
   const sessionRoute = sessionSection ? route : lastSessionRoute.current;
   useLayoutEffect(() => {
@@ -223,7 +224,7 @@ function LocalShell({ picker, connection }: {
       if (targets.workstreamIds?.length) { clearWorkstreamCardsCache(); }
       const replacement: Route = targets.replacement && !isRemovedRoute(targets.replacement)
         ? targets.replacement : { view: "sessions" };
-      if (isRemovedRoute(lastSessionRoute.current)) lastSessionRoute.current = isSessionRoute(replacement)
+      if (lastSessionRoute.current && isRemovedRoute(lastSessionRoute.current)) lastSessionRoute.current = isSessionRoute(replacement)
         ? replacement : { view: "sessions" };
       setNavigation(current => {
         const entries: Route[] = [];
@@ -385,7 +386,7 @@ function LocalShell({ picker, connection }: {
           <ErrorBoundary resetKey={JSON.stringify(other)}>
             <Router route={other} navigate={open} goBack={goBack} actionSeq={actionSeq} />
           </ErrorBoundary>}>
-          {(sessionSection || sessionRoute.view !== "linked") && <ErrorBoundary resetKey={JSON.stringify(withoutAction(sessionRoute))}>
+          {sessionRoute && (sessionSection || sessionRoute.view !== "linked") && <ErrorBoundary resetKey={JSON.stringify(withoutAction(sessionRoute))}>
             <Router route={sessionRoute} navigate={navigateSession} goBack={goBack} actionSeq={actionSeq} />
           </ErrorBoundary>}
         </ConversationPages>

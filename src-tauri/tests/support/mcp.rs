@@ -140,6 +140,7 @@ impl Client {
             | "schedule_list"
             | "mailbox_peers"
             | "task_get"
+            | "task_context"
             | "task_targets"
             | "task_projects"
             | "task_list" => "workspace_read",

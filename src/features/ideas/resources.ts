@@ -6,6 +6,7 @@ export const ideaProjects = createReadResource(() => api.listProjectCards());
 export const sourceLabel = (idea: Idea) => idea.source_missing ? "会话已移除"
   : idea.source_name?.trim() || (idea.source_session_id ? "会话" : "用户");
 export const ideasResource = createReadResource(() => api.listIdeas());
+export const recentIdeas = createReadResource(() => api.recentIdeas());
 
 export function updateIdeaCatalog(saved: Idea) {
   const rows = ideasResource.get("catalog") ?? [];

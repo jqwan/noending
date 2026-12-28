@@ -33,6 +33,12 @@
 - 后端在 `src-tauri` 运行 `cargo fmt --all -- --check`、`cargo check --locked --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
 - 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
+多个工作树并行构建时，依赖当前测试程序路径、签名或升级快照的套件应分开使用 `CARGO_TARGET_DIR`，或串行执行。Cargo 释放构建锁后，测试进程可能仍在读取原文件。
+
+## 工作接续
+
+在隔离 Home 下用 `cargo test --locked --lib -- workspace::task_space workspace::dispatch remote::peers::personal::tests::work background::recovery` 验证投递、接单、已读追加、送验与恢复。用 `cargo test --locked --test mcp_test task_item_contract` 核对实际 MCP 参数和本人范围。未读信不能由接续查询代收，旧轮次或其他会话不能取回私信。长编译接续只在确认更换终端时重新计时。前端用 `pnpm test WorkOverview NavigationRail readResource` 检查概览跳转、空错态与连续刷新。变更快于读取时仍要能看到进展，变更停下后应追到最后一条，清除的对象不能被迟到的响应恢复。
+
 ## 跨平台开发与候选包
 
 日常任务按本地验证结果交付。合并、远程验证、构建候选包和安装可分别安排。提前考虑两端的路径、进程、终端和资源差异，负责人按风险决定是否在合并前跑双平台 CI。涉及真实桌面、联机、升级或系统策略时，在相应设备补验，注明未覆盖场景。
@@ -69,7 +75,7 @@
 
 ## 内嵌模型与派工
 
-在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖工具顺序与限定、Pi 目录和认证、额度过期、同一工具的模型优先级与未投递重选。验证切换工具时工作信和轮次保持不变、失败工具不影响其他事项，已写入或结果不明时不重发。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。
+在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch::automatic launcher::reconnect_tests`。覆盖工具顺序与限定、Pi 目录和认证、额度过期、模型顺序、续接保留启动模型、禁用后换模型和写入前的重选。验证切换工具时工作信和轮次保持不变、失败工具不影响其他事项，已写入或结果不明时不重发。前端运行 `pnpm test ModelAvailability AgentToolsView HistoryComposer SessionDetailView`。检查禁用项从排序和添加列表消失，恢复不改顺序，刷新保留未保存的设置。
 
 如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。Pi 已配置可用的默认模型时可运行 `cargo test --locked --lib installed_pi_preflight_without_a_turn -- --ignored`，核对默认模型就绪及不存在的模型不误报。常规测试使用合成数据。
 

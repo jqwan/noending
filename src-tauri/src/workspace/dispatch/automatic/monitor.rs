@@ -80,35 +80,38 @@ pub(crate) fn observe_runtime<'a>(
 // Only a verified resume can move the observer. Never claim or resubmit work.
 // A plan written by the first updater has no previous terminal ID.
 pub(crate) fn follow_recovery(
-    db: &Db,
+    c: &rusqlite::Transaction<'_>,
     session: &str,
     previous: Option<&str>,
     terminal: &str,
     runtime: Option<&str>,
+    original_orders: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     // A restart can use different overrides. Never attribute its failure to
     // the old model if the replacement launch has no trustworthy identity.
-    db.tx(|c| {
-        let mut q = c.prepare(
-            "SELECT id,message_id FROM dispatches
-            WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
-            AND target_session_id=?1 AND active=1 AND attempted_at IS NOT NULL",
-        )?;
-        let orders = q
-            .query_map(params![session, previous], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, mid) in orders {
-            if !submitted(c, &mid)? {
-                c.execute(
-                    "UPDATE dispatches SET terminal_id=?,model=? WHERE id=?",
-                    params![terminal, runtime.unwrap_or_default(), id],
-                )?;
-            }
+    let mut q = c.prepare(
+        "SELECT id,message_id FROM dispatches
+        WHERE terminal_id IS NOT NULL AND (?2 IS NULL OR terminal_id=?2)
+        AND target_session_id=?1 AND active=1 AND attempted_at IS NOT NULL",
+    )?;
+    let orders = q
+        .query_map(params![session, previous], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, mid) in orders {
+        if original_orders.is_none_or(|ids| ids.contains(&id)) && !submitted(c, &mid)? {
+            // A replacement has no activity signal yet. Start its stale
+            // timer once, preserving acceptance and alert history.
+            c.execute(
+                "UPDATE dispatches SET terminal_id=?1,model=?2,
+                 last_progress=CASE WHEN accepted_at IS NOT NULL AND terminal_id<>?1
+                                    THEN ?3 ELSE last_progress END WHERE id=?4",
+                params![terminal, runtime.unwrap_or_default(), now(), id],
+            )?;
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 // Both peers invalidate the directory on restart. Keep its authority check
@@ -408,6 +411,11 @@ mod tests {
         assert!(dispatch::alerts::sweep(&db).unwrap());
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         assert!(!poll(&mut monitor, ActivityState::Waiting));
+        assert!(poll(&mut monitor, ActivityState::Working));
+        assert_eq!(issue(), "");
+        assert!(poll(&mut monitor, ActivityState::Waiting));
+        assert_eq!(issue(), WAIT);
+        assert!(!dispatch::alerts::sweep(&db).unwrap());
 
         assert!(poll(&mut monitor, ActivityState::Failed));
         assert_eq!(issue(), FAILED);
@@ -443,14 +451,15 @@ mod tests {
             &new_id(),
         )
         .unwrap();
+        db.tx(|tx| follow_recovery(tx, "x", Some("old"), "resumed", Some("codex:p:m"), None))
+            .unwrap();
         db.write()
             .execute(
-                "UPDATE dispatches SET last_progress=datetime('now','-1 hour'),model='codex:p:m'",
+                "UPDATE dispatches SET last_progress=datetime('now','-1 hour')",
                 [],
             )
             .unwrap();
         assert!(!poll(ActivityState::Waiting), "answer has not been read");
-        follow_recovery(&db, "x", Some("old"), "resumed", Some("codex:p:m")).unwrap();
         crate::mailbox::receive::batch(&db, "x", "read-answer").unwrap();
         assert!(
             !poll(ActivityState::Idle),
@@ -550,16 +559,32 @@ mod tests {
                     .unwrap();
                 dispatch::alerts::sweep(&db).unwrap()
             };
+            db.write()
+                .execute(
+                    "UPDATE dispatches SET model='codex:provider:old',
+                     accepted_at=datetime('now','-31 minutes'),last_progress=datetime('now','-31 minutes')",
+                    [],
+                )
+                .unwrap();
+            assert!(!check(&[live_terminal(ActivityState::Working)], &[]));
             assert!(
                 !check(&[], &["x"]),
                 "do not alert before the replacement PTY exists"
             );
             let runtime = previous.map(|_| "codex:provider:new");
-            db.write()
-                .execute("UPDATE dispatches SET model='codex:provider:old'", [])
+            db.tx(|tx| follow_recovery(tx, "x", previous, "new", runtime, None))
                 .unwrap();
-            follow_recovery(&db, "x", previous, "new", runtime).unwrap();
-            follow_recovery(&db, "x", Some("old"), "stale", Some("codex:provider:stale")).unwrap();
+            db.tx(|tx| {
+                follow_recovery(
+                    tx,
+                    "x",
+                    Some("old"),
+                    "stale",
+                    Some("codex:provider:stale"),
+                    None,
+                )
+            })
+            .unwrap();
             assert_eq!(
                 db.read()
                     .query_row("SELECT model FROM dispatches", [], |r| r
@@ -579,7 +604,16 @@ mod tests {
                 exit_code: None,
                 session_title: None,
             };
-            assert!(!check(&[resumed], &[]));
+            assert!(
+                !check(std::slice::from_ref(&resumed), &[]),
+                "the replacement PTY has not emitted its first activity signal yet"
+            );
+            db.write()
+                .execute("UPDATE dispatches SET last_progress=accepted_at", [])
+                .unwrap();
+            db.tx(|tx| follow_recovery(tx, "x", None, "new", runtime, None))
+                .unwrap();
+            assert!(check(&[resumed], &[]), "a replay must not postpone a stall");
             assert!(dispatch::next(&db).unwrap().is_none());
             assert!(check(&[], &["unrelated"]), "a real exit still alerts");
             assert!(!check(&[], &[]));

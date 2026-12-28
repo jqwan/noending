@@ -232,7 +232,7 @@ fn notice_for(reason: &Reason, build: &str) -> Option<(LetterFields, &'static st
         Reason::Waiting => None,
         Reason::Working => Some((
             LetterFields::titled("工作接续"),
-            "后台已重启，核对已有结果后继续未完成的工作。",
+            "后台已重启，先核对已有结果。任务接续用 task_context 找回在途工作。",
         )),
         Reason::Upgrade { expected, previous } => {
             let (status, text) = if expected == build {
@@ -351,19 +351,44 @@ fn native_upgrade(e: &Entry) -> bool {
         && matches!(e.reason, Reason::Upgrade { .. })
 }
 
-fn current_notice(db: &Db, session: &str, e: &Entry) -> Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    Ok(db
-        .read()
-        .query_row(
-            "SELECT m.id FROM session_recovery r JOIN mailbox_messages m
+// Capture the exact unread notice and its original dispatch rounds in one
+// snapshot. Never hold a database lock across terminal startup.
+struct LaunchNotice {
+    id: String,
+    orders: BTreeSet<String>,
+}
+
+fn current_notice(db: &Db, session: &str, e: &Entry) -> Result<Option<LaunchNotice>> {
+    let conn = db.read();
+    let mut q = conn.prepare(
+        "SELECT m.id,d.id FROM session_recovery r JOIN mailbox_messages m
            ON m.recipient_session_id=r.session_id AND m.event_key='recovery:' || r.operation_id
-         WHERE r.session_id=? AND r.operation_id=? AND r.attempt=?
+         LEFT JOIN dispatches d ON d.target_session_id=r.session_id AND d.terminal_id=r.previous_terminal
+           AND d.native_id=r.native_id AND d.tool=r.tool AND d.active=1 AND d.attempted_at IS NOT NULL
+         WHERE r.session_id=? AND r.operation_id=? AND r.attempt=? AND r.attempt>0
+           AND r.error IS NULL AND r.previous_terminal IS ? AND r.native_id=? AND r.tool=?
            AND m.sender_session_id='system' AND m.read_at IS NULL",
-            params![session, e.id, e.attempt],
-            |row| row.get(0),
-        )
-        .optional()?)
+    )?;
+    let mut rows = q.query(params![
+        session,
+        e.id,
+        e.attempt,
+        e.previous_terminal,
+        e.native,
+        e.tool
+    ])?;
+    let mut notice = None;
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        let launch = notice.get_or_insert_with(|| LaunchNotice {
+            id,
+            orders: BTreeSet::new(),
+        });
+        if let Some(order) = row.get::<_, Option<String>>(1)? {
+            launch.orders.insert(order);
+        }
+    }
+    Ok(notice)
 }
 
 fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
@@ -388,34 +413,127 @@ fn launch(app: &AppHandle, session: &str, e: &Entry) -> Result<()> {
     } else {
         Vec::new()
     };
-    let notice = if e.reason == Reason::Waiting {
-        None
-    } else {
-        let Some(id) = current_notice(db, session, e)? else {
-            // Read or superseded while we were preparing the launch.
-            return Ok(());
-        };
-        Some(id)
-    };
-    let terminal = crate::commands::resume_in_background(
-        app,
-        session,
-        prompt.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
-    )?;
     let registry = app.state::<TerminalRegistry>();
+    let Some((terminal, notice)) = resume_and_follow(db, session, e, || {
+        let terminal = crate::commands::resume_in_background(
+            app,
+            session,
+            prompt.then_some(crate::terminal::notifications::INCOMING_MAIL_REMINDER),
+        )?;
+        if !registry
+            .for_session(session)
+            .is_some_and(|t| t.terminal_id == terminal && t.agent.as_str() == e.tool)
+        {
+            return Err(other("恢复终端已退出或切换会话。"));
+        }
+        let runtime = registry.launch_runtime(&terminal);
+        Ok((terminal, runtime))
+    })?
+    else {
+        return Ok(());
+    };
     if prompt {
         registry.record_initial_reminder(&terminal, session, &batch);
         registry.finish_mail(db, session, &batch)?;
     } else if let Some(id) = notice {
         registry.queue_upgrade_notice(&terminal, session, id)?;
     }
-    crate::workspace::dispatch::automatic::follow_recovery(
+    Ok(())
+}
+
+fn resume_and_follow(
+    db: &Db,
+    session: &str,
+    e: &Entry,
+    resume: impl FnOnce() -> Result<(String, Option<String>)>,
+) -> Result<Option<(String, Option<String>)>> {
+    let notice = if e.reason == Reason::Waiting {
+        None
+    } else {
+        let Some(notice) = current_notice(db, session, e)? else {
+            // Read or superseded while we were preparing the launch.
+            return Ok(None);
+        };
+        Some(notice)
+    };
+    // The restore worker and terminal permit exclude retries and restarts
+    // across this synchronous launch. A failed launch carries no proof.
+    let (terminal, runtime) = resume()?;
+    follow_launch(
         db,
         session,
-        e.previous_terminal.as_deref(),
+        e,
         &terminal,
-        registry.launch_runtime(&terminal).as_deref(),
-    )
+        runtime.as_deref(),
+        notice.as_ref(),
+    )?;
+    Ok(Some((terminal, notice.map(|n| n.id))))
+}
+
+fn follow_launch(
+    db: &Db,
+    session: &str,
+    e: &Entry,
+    terminal: &str,
+    runtime: Option<&str>,
+    launch: Option<&LaunchNotice>,
+) -> Result<()> {
+    // Until the notice is read, a retry must start at the last verified
+    // terminal. Move both references together, once per claimed attempt.
+    db.tx(|tx| {
+        let changed = tx.execute(
+            "UPDATE session_recovery SET previous_terminal=?1
+             WHERE session_id=?2 AND operation_id=?3 AND attempt=?4 AND attempt>0
+               AND error IS NULL AND previous_terminal IS ?5 AND previous_terminal IS NOT ?1
+               AND native_id=?6 AND tool=?7
+               AND EXISTS (SELECT 1 FROM sessions WHERE id=?2 AND root_native_session_id=?6
+                           AND agent_tool=?7 AND archived_at IS NULL)",
+            params![
+                terminal,
+                session,
+                e.id,
+                e.attempt,
+                e.previous_terminal,
+                e.native,
+                e.tool
+            ],
+        )?;
+        if changed == 0 {
+            // Reading the exact notice deletes the plan. Never recreate it
+            // or let a detached callback infer a launch from a read receipt.
+            let Some(LaunchNotice { id, orders }) = launch else {
+                return Ok(());
+            };
+            if orders.is_empty() || e.previous_terminal.as_deref().is_none_or(|old| old == terminal) {
+                return Ok(());
+            }
+            let read: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mailbox_messages m JOIN sessions s ON s.id=m.recipient_session_id
+                 WHERE m.id=?1 AND s.id=?2 AND m.sender_session_id='system'
+                   AND m.event_key='recovery:'||?3 AND m.read_at IS NOT NULL
+                   AND s.root_native_session_id=?4 AND s.agent_tool=?5 AND s.archived_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM session_recovery WHERE session_id=?2)
+                   AND NOT EXISTS (SELECT 1 FROM mailbox_messages newer
+                       WHERE newer.recipient_session_id=?2 AND newer.seq>m.seq
+                       AND newer.sender_session_id='system' AND newer.event_key LIKE 'recovery:%'))",
+                params![id, session, e.id, e.native, e.tool],
+                |row| row.get(0),
+            )?;
+            if !read {
+                return Ok(());
+            }
+        }
+        // Legacy plans have no terminal against which to snapshot the orders.
+        let original = launch.filter(|_| e.previous_terminal.is_some()).map(|n| &n.orders);
+        crate::workspace::dispatch::automatic::follow_recovery(
+            tx,
+            session,
+            e.previous_terminal.as_deref(),
+            terminal,
+            runtime,
+            original,
+        )
+    })
 }
 
 pub(super) fn start(app: &AppHandle, retry: Option<String>) -> Result<()> {
@@ -506,6 +624,155 @@ pub(crate) fn background_retry_recovery(app: AppHandle, session: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::dispatch;
+
+    fn recovery_order() -> (tempfile::TempDir, Db, String, Entry) {
+        let (_dir, db, args) = dispatch::tests::fixture();
+        db.tx(|c| dispatch::change(c, "s", "dispatch_create", &args))
+            .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::verify_submission(&db, &d).unwrap();
+        dispatch::finish(&db, &d.id, "delivered", "native").unwrap();
+        db.write()
+            .execute(
+                "UPDATE dispatches SET terminal_id='A',accepted_at=? WHERE id=?",
+                params![crate::storage::now(), d.id],
+            )
+            .unwrap();
+        let first = Entry {
+            id: crate::storage::new_id(),
+            native: "nx".into(),
+            previous_terminal: Some("A".into()),
+            tool: "codex".into(),
+            managed: true,
+            reason: Reason::Working,
+            attempt: 0,
+        };
+        save_plan(&db, Plan::from([("x".into(), first.clone())])).unwrap();
+        (_dir, db, d.id, first)
+    }
+
+    #[test]
+    fn reading_the_notice_during_launch_still_follows_the_verified_terminal() {
+        let (_dir, db, id, mut first) = recovery_order();
+        assert!(claim(&db, "x", &mut first).unwrap());
+        resume_and_follow(&db, "x", &first, || {
+            let notice = current_notice(&db, "x", &first)?.unwrap().id;
+            db.mailbox_mark("x", &notice, 1, true)?;
+            assert!(current_notice(&db, "x", &first)?.is_none());
+            Ok(("B".into(), Some("model-b".into())))
+        })
+        .unwrap()
+        .unwrap();
+        let observed: (String, String) = db
+            .read()
+            .query_row(
+                "SELECT terminal_id,model FROM dispatches WHERE id=?",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(observed, ("B".into(), "model-b".into()));
+        assert!(
+            resume_and_follow(&db, "x", &first, || panic!("already read"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(dispatch::next(&db).unwrap().is_none());
+    }
+
+    #[test]
+    fn early_read_cannot_move_a_replaced_operation_session_or_order() {
+        for change in [
+            "INSERT INTO session_recovery(session_id,operation_id,native_id,previous_terminal,tool,managed,reason)
+             VALUES('x','other','nx','A','codex',1,'working')",
+            "UPDATE sessions SET archived_at='closed' WHERE id='x'",
+            "UPDATE dispatches SET id='replacement',round=round+1",
+            "UPDATE dispatches SET terminal_id='other'",
+        ] {
+            let (_dir, db, _, mut first) = recovery_order();
+            assert!(claim(&db, "x", &mut first).unwrap());
+            let notice = current_notice(&db, "x", &first).unwrap().unwrap().id;
+            resume_and_follow(&db, "x", &first, || {
+                db.mailbox_mark("x", &notice, 1, true)?;
+                db.write().execute(change, [])?;
+                Ok(("B".into(), Some("model-b".into())))
+            }).unwrap().unwrap();
+            let moved: bool = db.read().query_row(
+                "SELECT terminal_id='B' OR model='model-b' FROM dispatches", [], |r| r.get(0)
+            ).unwrap();
+            assert!(!moved, "{change}");
+        }
+    }
+
+    #[test]
+    fn retry_follows_the_last_verified_terminal_of_the_same_operation() {
+        let (_dir, db, id, mut first) = recovery_order();
+        let observed = || {
+            db.read()
+                .query_row(
+                    "SELECT terminal_id,model FROM dispatches WHERE id=?",
+                    [&id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        };
+        assert!(claim(&db, "x", &mut first).unwrap());
+        let notice = current_notice(&db, "x", &first).unwrap().unwrap().id;
+        resume_and_follow(&db, "x", &first, || {
+            Ok(("B".into(), Some("model-b".into())))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(observed(), ("B".into(), "model-b".into()));
+        update(&db, "x", &first, Some("timeout".into())).unwrap();
+        let mut retry = load_plan(&db, Some("x")).unwrap().pop().unwrap().1;
+        assert_eq!(retry.previous_terminal.as_deref(), Some("B"));
+        assert!(claim(&db, "x", &mut retry).unwrap());
+        assert_eq!(
+            current_notice(&db, "x", &retry).unwrap().map(|n| n.id),
+            Some(notice.clone())
+        );
+
+        // Even a callback that names the right predecessor must own this attempt.
+        for invalid in [
+            Entry {
+                id: "other".into(),
+                ..retry.clone()
+            },
+            Entry {
+                attempt: first.attempt,
+                ..retry.clone()
+            },
+            Entry {
+                native: "ny".into(),
+                ..retry.clone()
+            },
+            Entry {
+                previous_terminal: None,
+                ..retry.clone()
+            },
+        ] {
+            follow_launch(&db, "x", &invalid, "wrong", None, None).unwrap();
+            assert_eq!(observed(), ("B".into(), "model-b".into()));
+        }
+        follow_launch(&db, "x", &retry, "C", Some("model-c"), None).unwrap();
+        follow_launch(&db, "x", &first, "late", None, None).unwrap();
+        follow_launch(&db, "x", &retry, "duplicate", None, None).unwrap();
+        assert_eq!(observed(), ("C".into(), "model-c".into()));
+
+        update(&db, "x", &retry, Some("timeout".into())).unwrap();
+        let mut last = load_plan(&db, Some("x")).unwrap().pop().unwrap().1;
+        assert_eq!(last.previous_terminal.as_deref(), Some("C"));
+        follow_launch(&db, "x", &last, "expired", None, None).unwrap();
+        assert!(claim(&db, "x", &mut last).unwrap());
+        db.mailbox_mark("x", &notice, 1, true).unwrap();
+        follow_launch(&db, "x", &last, "retired", None, None).unwrap();
+        assert_eq!(observed(), ("C".into(), "model-c".into()));
+        assert!(dispatch::next(&db).unwrap().is_none());
+    }
+
     #[test]
     fn recovery_letter_is_session_bound_and_consumed_once_even_after_a_lost_reply() {
         let (_dir, db, _) = crate::workspace::dispatch::tests::fixture();
@@ -714,7 +981,7 @@ mod tests {
         assert!(claim(&db, "s", &mut entry).unwrap());
         assert_eq!(native_upgrade(&entry), cfg!(target_os = "macos"));
         assert!(current_notice(&db, "s", &stale).unwrap().is_none());
-        let id = current_notice(&db, "s", &entry).unwrap().unwrap();
+        let id = current_notice(&db, "s", &entry).unwrap().unwrap().id;
         assert_eq!(db.mailbox_unread_ids("s").unwrap(), [id]);
         crate::mailbox::receive::batch(&db, "s", "resume").unwrap();
         assert!(current_notice(&db, "s", &entry).unwrap().is_none());
@@ -778,7 +1045,7 @@ mod tests {
         assert_eq!(notice_for(&select(Waiting, None).unwrap(), "b"), None);
         let (fields, text) = notice_for(&Reason::Working, "b").unwrap();
         assert_eq!(fields.subject.as_deref(), Some("工作接续"));
-        assert_eq!(text, "后台已重启，核对已有结果后继续未完成的工作。");
+        assert!(text.contains("task_context"));
         let r = Reason::Upgrade {
             expected: "new".into(),
             previous: "old".into(),

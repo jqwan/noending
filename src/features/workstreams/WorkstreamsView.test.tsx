@@ -139,8 +139,11 @@ it("removes deleted tasks from the real board data source even when an old reque
   const { useWorkstreamCards, clearWorkstreamCardsCache } = await vi.importActual<typeof import("./useWorkstreamCards")>("./useWorkstreamCards");
   clearWorkstreamCardsCache();
   vi.mocked(api.listWorkstreamCards).mockResolvedValue([card("gone"), card("kept")]);
-  const { result } = renderHook(() => useWorkstreamCards());
+  const { result, rerender } = renderHook(() => useWorkstreamCards());
   await waitFor(() => expect(result.current.cards?.map(w => w.id)).toEqual(["gone", "kept"]));
+  const revision = result.current.cards;
+  rerender();
+  expect(result.current.cards).toBe(revision);
   act(() => invalidateTargets({ workstreamIds: ["gone"] }));
   expect(result.current.cards?.map(w => w.id)).toEqual(["kept"]);
   await act(async () => {});
@@ -153,7 +156,7 @@ it("shows attention badges in both views without hiding other tasks", () => {
     { ...card("等待执行"), pending_count: 1, counts },
     { ...card("核对旧轮"), counts: { ...counts, checks: 1 } },
     { ...card("查看反馈"), counts: { ...counts, replies: 1 } },
-    { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1 } },
+    { ...card("验收文档"), counts: { ...counts, review: 1, blocked: 1, replies: 2 } },
   ];
   render(<WorkstreamsView navigate={vi.fn()} actionSeq={0} />);
   expect(screen.getByText("等待执行")).toBeTruthy();
@@ -164,6 +167,7 @@ it("shows attention badges in both views without hiding other tasks", () => {
   expect(screen.getByRole("button", { name: /查看反馈.*有回信/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /验收文档.*待验收/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /等待执行.*有回信/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /验收文档.*有回信/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "筛选" }));
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "待验收" }));
   expect(screen.getAllByRole("article")).toHaveLength(1);

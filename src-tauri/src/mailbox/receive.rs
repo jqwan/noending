@@ -57,6 +57,7 @@ impl Batch {
                 item["reply_to"] = json!(parent);
             }
             let hint=match kind {
+                "task_notice" if !letter.fields.dispatch_refs.is_empty() => "按 dispatch_refs 核对当前轮次。已读送验用 task_context {dispatch_id} 回看。",
                 "task_notice" => "用 task_get 核对关联任务的 development 和保留原因。",
                 "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
                 "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
@@ -232,6 +233,34 @@ struct Letter {
 }
 
 impl Letter {
+    // Each line corresponds to one immutable reference. Narrow the *unread*
+    // system notice before saving the receipt, so replay stays byte-stable.
+    fn retain_pending_reviews(&mut self, c: &Connection) -> Result<()> {
+        let indices = c
+            .prepare_cached(crate::storage::mailbox::REVIEW_LINES)?
+            .query_map([&self.id], |r| r.get::<_, usize>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        if indices.len() == self.fields.dispatch_refs.len() {
+            return Ok(());
+        }
+        if indices.is_empty() || self.body.lines().count() != self.fields.dispatch_refs.len() {
+            return Err(crate::error::other("送验提醒与当前轮次不匹配"));
+        }
+        let refs = std::mem::take(&mut self.fields.dispatch_refs);
+        let mut lines = Vec::with_capacity(indices.len());
+        for (n, (line, reference)) in self.body.lines().zip(refs).enumerate() {
+            if indices.contains(&n) {
+                self.fields.dispatch_refs.push(reference);
+                lines.push(line);
+            }
+        }
+        self.body = lines.join("\n");
+        c.execute("UPDATE mailbox_messages SET body=?2,headers=json_set(headers,'$.dispatch_refs',json(?3))
+                   WHERE id=?1 AND sender_session_id='system' AND read_at IS NULL",
+            params![self.id,self.body,serde_json::to_string(&self.fields.dispatch_refs)?])?;
+        Ok(())
+    }
+
     // Only verified relations and host-written headers carry task authority.
     fn kind(&self) -> &'static str {
         crate::storage::mailbox::refs_kind(
@@ -300,7 +329,10 @@ fn collect(c: &Connection, session: &str, at: i64) -> Result<Batch> {
     }
     drop(stmt);
     let stamp = now();
-    for item in &items {
+    for item in &mut items {
+        if item.from == "system" && item.fields.task_notice && item.fields.dispatch_refs.len() > 1 {
+            item.retain_pending_reviews(c)?;
+        }
         let id = &item.id;
         if item.dispatch_id.is_some() && !dispatch::automatic::acknowledge_in(c, session, id)? {
             return Err(crate::error::other("工作指令已变更，请重新收信"));
@@ -538,6 +570,26 @@ mod tests {
         ] {
             task_space::write(&db, Some("s"), "task_append", &append, &new_id()).unwrap();
         }
+        let resume = || {
+            task_space::read(&db, Some("x"), "task_context", &json!({"dispatch_id":d.id})).unwrap()
+        };
+        assert_eq!(resume()["worktree"]["path"], path);
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='pending' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
+        let missing = resume();
+        assert!(missing["worktree"]["path"].is_null());
+        assert!(missing["hint"].as_str().unwrap().contains("help"));
+        assert!(!missing.to_string().contains("inbox_receive"));
+        db.write()
+            .execute(
+                "UPDATE item_worktrees SET state='ready' WHERE item_id='i'",
+                [],
+            )
+            .unwrap();
         let follow = batch(&db, "x", "follow").unwrap();
         assert_eq!(follow["items"][0]["type"], "supplement");
         assert_eq!(follow["items"][1]["type"], "answer");

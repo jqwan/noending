@@ -17,6 +17,7 @@ export function dispatchTarget(address: string) {
 
 export type TaskItem = {
   id: string; title: string; status?: keyof typeof itemStatus;
+  issue?: string;
   blocked?: boolean; resumed_after_help?: boolean; self_completed: boolean;
 };
 
@@ -109,7 +110,7 @@ function itemRank(item: TaskItem) {
 }
 
 export type AttentionCounts = {
-  blocked?: number; review?: number; checks?: number; replies?: number;
+  blocked?: number; review?: number; checks?: number; replies?: number; issues?: number;
 };
 
 export type TaskCounts = AttentionCounts & {
@@ -123,9 +124,11 @@ export function progressTotal(counts: Pick<TaskCounts, "total" | "cancelled">) {
 export function attention(counts?: AttentionCounts) {
   return [
     counts?.checks && "待核实",
+    counts?.issues && "派工异常",
     counts?.blocked && "受阻",
     counts?.review && "待验收",
-    counts?.replies && "有回信",
+    // A submission and a request for help are already counted as replies.
+    (counts?.replies ?? 0) > (counts?.review ?? 0) + (counts?.blocked ?? 0) && "有回信",
   ].filter((label): label is string => !!label);
 }
 
@@ -150,7 +153,7 @@ export function itemRows<I extends TaskItem, D extends Round>(
     const active = history.find(d => d.active);
     const check = history.find(requiresCheck);
     const flags = attention({
-      checks: Number(!!check),
+      checks: Number(!!check), issues: Number(!!item.issue),
       replies: Number(active?.feedback === "replied" && !resumedAfterHelp(active, item) && !item.blocked && item.status !== "review"),
       blocked: Number(!!item.blocked), review: Number(item.status === "review"),
     });

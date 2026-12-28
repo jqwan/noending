@@ -1,6 +1,6 @@
 import { scheduleTemplates, sessionSchedules } from "../features/schedules/resources";
 import { agentTemplateCatalog } from "../features/agents/agentTemplates";
-import { ideasResource } from "../features/ideas/resources";
+import { ideasResource, recentIdeas } from "../features/ideas/resources";
 import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import { prepareSessionFiles } from "../features/sessions/useSessionFiles";
@@ -12,7 +12,7 @@ import type { Route } from "./routes";
 import { isRemovedRoute, removedTargets } from "./removedTargets";
 import { preloadAgentToolsCache, toolSessions, desktopAuthorization } from "../features/agent-tools/agentToolsCache";
 import { agentBoardProfilesResource, projectCardsCache } from "../features/projects/projectCardsCache";
-import { workstreamCardsCache } from "../features/workstreams/useWorkstreamCards";
+import { overviewTasks, taskCards } from "../features/workstreams/resources";
 import { sessionsCache } from "../features/sessions/sessionsCache";
 import { skillDetailCache, skillProjectsCache, setSkillProjectsCache } from "../features/skills/skillDetailCache";
 import { packageDetailCache } from "../features/packages/packageDetailCache";
@@ -56,11 +56,9 @@ export function prepareNavigationData(route: Route): Route | Promise<Route> {
     const pending = scheduleTemplates.ensure("catalog");
     return pending ? pending.then(() => route) : route;
   }
-  if (route.view === "workstreams" && workstreamCardsCache.cards === null) {
-    return api.listWorkstreamCards().then(cards => {
-      workstreamCardsCache.cards = cards.filter(card => !removedTargets.workstreams.has(card.id));
-      return route;
-    });
+  if (route.view === "workstreams") {
+    const pending = taskCards.ensure("board");
+    return pending ? pending.then(() => route) : route;
   }
   if (route.view === "sessions" && (route.scope === "archived" ? sessionsCache.archivedSessions : sessionsCache.normalSessions) === null) {
     return Promise.all([
@@ -140,6 +138,10 @@ export function prepareSupportingData(route: Route): Promise<void> | undefined {
   if (route.view === "agent-tools" && route.agent) {
     add(desktopAuthorization.ensure(route.agent));
     if (sectionExpanded("agent", "sessions")) add(toolSessions.ensure(route.agent));
+  }
+  if (route.view === "overview") {
+    add(overviewTasks.ensure("overview"));
+    add(recentIdeas.ensure("overview"));
   }
   if (route.view === "session" && route.entry !== "conversation") {
     add(mailboxes.all.ensure(route.sessionId));

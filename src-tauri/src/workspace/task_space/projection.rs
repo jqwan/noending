@@ -1,6 +1,7 @@
 //! One read transaction for the object and the grants used to render it.
 use super::*;
 use rusqlite::Params;
+use std::collections::BTreeMap;
 #[derive(serde::Serialize)]
 pub struct Card {
     status: String,
@@ -8,7 +9,13 @@ pub struct Card {
     due_at: Option<String>,
     counts: Value,
 }
-fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
+pub(super) struct Summary {
+    pub counts: Value,
+    pub pending: i64,
+    issues: BTreeMap<String, String>,
+}
+
+pub(super) fn summary(c: &Connection, id: &str) -> Result<Summary> {
     let mut counts = json!({"total":0,"pending":0,"active":0,"blocked":0,"review":0,"completed":0,"cancelled":0});
     let mut total = 0;
     let mut blocked = 0;
@@ -39,14 +46,26 @@ fn counts(c: &Connection, id: &str) -> Result<(Value, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     counts["checks"] = checks.into();
+    let issues = if counts["pending"] != 0 || counts["active"] != 0 {
+        dispatch::alerts::issues(c, id)?
+    } else {
+        BTreeMap::new()
+    };
+    if !issues.is_empty() {
+        counts["issues"] = issues.len().into();
+    }
     // Read answers remain in round history but need no further attention.
     let resumed = help - blocked;
     counts["replies"] = (replies - resumed).into();
-    Ok((counts, pending))
+    Ok(Summary {
+        counts,
+        pending,
+        issues,
+    })
 }
 
 pub(crate) fn card(c: &Connection, id: &str) -> Result<(Card, Option<String>)> {
-    let (counts, _) = counts(c, id)?;
+    let counts = summary(c, id)?.counts;
     Ok(c.query_row("SELECT status,priority,due_at,CASE WHEN change_seq>1 THEN updated_at END FROM workstreams WHERE id=?1",[id],|r|Ok((Card{status:r.get(0)?,priority:r.get(1)?,due_at:r.get(2)?,counts},r.get(3)?)))?)
 }
 // Only explicit projections may cross this boundary. Never serialize a table wholesale.
@@ -85,6 +104,10 @@ fn rows(c: &Connection, sql: &str, p: impl Params) -> Result<Vec<Value>> {
     Ok(out)
 }
 pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
+    Ok(snapshot(c, id)?.0)
+}
+
+fn snapshot(c: &Connection, id: &str) -> Result<(Value, BTreeMap<String, String>)> {
     let mut t=rows(c,"SELECT w.id,w.title,w.description,w.conclusion,w.status,w.visibility,w.priority,w.due_at,w.created_at,w.updated_at,w.lead_session_id,w.version,p.name AS owner_name,
  w.change_seq AS activity_cursor,w.reviewed_through
  FROM workstreams w LEFT JOIN sessions s ON s.id=w.lead_session_id LEFT JOIN workspace_paths wp ON wp.id=s.workspace_path_id LEFT JOIN project_agents a ON a.project_id=wp.project_id LEFT JOIN projects p ON p.id=a.project_id WHERE w.id=?",[id])?.pop().ok_or_else(denied)?;
@@ -100,7 +123,11 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
                 .is_some_and(|due| due < chrono::Utc::now())
     );
     // The board needs actionable rounds separately from normal in-flight work.
-    let (counts, pending) = counts(c, id)?;
+    let Summary {
+        counts,
+        pending,
+        issues,
+    } = summary(c, id)?;
     t["pending_count"] = pending.into();
     t["counts"] = counts;
     let lead = t["lead_session_id"].as_str().map(str::to_owned);
@@ -117,7 +144,7 @@ pub(crate) fn overview(c: &Connection, id: &str) -> Result<Value> {
         };
         t["owner_name"] = format!("{label} · {}", lead.chars().take(8).collect::<String>()).into();
     }
-    Ok(t)
+    Ok((t, issues))
 }
 // Only letters explicitly attached to this round may enter its private history.
 // Ordinary correspondence between the same sessions remains private mailbox data.
@@ -236,7 +263,7 @@ fn rounds(c: &Connection, id: &str, only: Option<&str>, user: bool) -> Result<Ve
     Ok(rounds)
 }
 fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
-    let mut t = overview(c, id)?;
+    let (mut t, mut issues) = snapshot(c, id)?;
     t["items"] = Value::Array(rows(
         c,
         &format!(
@@ -247,6 +274,13 @@ fn detail(c: &Connection, id: &str, user: bool) -> Result<Value> {
         ),
         [id],
     )?);
+    if !issues.is_empty() {
+        for item in t["items"].as_array_mut().ok_or_else(invalid)? {
+            if let Some(issue) = issues.remove(field(item, "id")?) {
+                item["issue"] = issue.into();
+            }
+        }
+    }
     let rounds = rounds(c, id, None, user)?;
     let current: std::collections::HashMap<_, _> = rounds
         .iter()
@@ -314,6 +348,57 @@ fn attach_worktrees(c: &Connection, task: &mut Value, session: Option<&str>) -> 
     Ok(())
 }
 
+// Cancellation or pausing does not prove that the previous writer stopped.
+// Keep these checks visible in both the desktop and the lead's recovery list.
+pub(super) const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
+    AND (w.status='active' OR EXISTS(
+        SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
+        (d.delivery='uncertain' OR (d.delivery='delivered' AND d.active=0))))";
+
+// Select the small desktop landing page before resolving projects and
+// dispatch state. Closed tasks must not displace outstanding stop checks.
+fn desktop_overview(c: &Connection) -> Result<Value> {
+    let mut stmt = c.prepare(&format!(
+        "WITH recent AS (
+          SELECT w.id, (SELECT created_at FROM task_events e
+             WHERE e.task_id=w.id AND e.kind='task_close' ORDER BY e.id DESC LIMIT 1) AS closed_at
+          FROM workstreams w WHERE w.status='completed' AND w.visibility='normal'
+          ORDER BY COALESCE(closed_at,w.updated_at) DESC,w.id LIMIT 5
+        )
+        SELECT id,closed_at FROM recent UNION ALL
+        SELECT w.id,NULL FROM workstreams w WHERE {IN_FLIGHT}"
+    ))?;
+    let mut selected = stmt.query([])?;
+    let mut items = Vec::new();
+    while let Some(row) = selected.next()? {
+        let id: String = row.get(0)?;
+        let (mut t, issues) = snapshot(c, &id)?;
+        t.as_object_mut().ok_or_else(invalid)?.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "id" | "title"
+                    | "status"
+                    | "visibility"
+                    | "updated_at"
+                    | "projects"
+                    | "lead_session_id"
+                    | "pending_count"
+                    | "counts"
+                    | "needs_takeover"
+            )
+        });
+        if let Some(at) = row.get::<_, Option<String>>(1)? {
+            t["closed_at"] = at.into();
+        }
+        if issues.len() == 1 && t["counts"]["checks"] == 0 {
+            if let Some((item_id, cause)) = issues.first_key_value() {
+                t["incident"] = json!({"item_id":item_id,"cause":cause});
+            }
+        }
+        items.push(t);
+    }
+    Ok(json!({"items":items}))
+}
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let default_project = if let Some(who) = session {
         if !valid_lead(c, who)? {
@@ -379,6 +464,13 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let c = &tx;
+    if name == "task_context" {
+        let who = session.ok_or_else(denied)?;
+        if !valid_lead(c, who)? {
+            return Err(denied());
+        }
+        return super::context::read(c, who, args);
+    }
     if name == "task_projects" {
         if let Some(who) = session {
             if !valid_lead(c, who)? {
@@ -390,6 +482,9 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         );
     }
     if name == "task_list" {
+        if session.is_none() && args["scope"] == "overview" {
+            return desktop_overview(c);
+        }
         let mut page = list(c, session, args)?;
         // The desktop board reads the paged task_list projection. Keep discovery
         // calls lightweight and release the reader before examining Git.

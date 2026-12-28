@@ -359,6 +359,7 @@ pub fn run() {
             commands::terminal_activity_seen,
             schedules::preview_schedule,
             workspace::ideas::list_ideas,
+            workspace::ideas::recent_ideas,
             workspace::ideas::save_idea,
             workspace::ideas::delete_idea,
             schedules::list_schedule_templates,

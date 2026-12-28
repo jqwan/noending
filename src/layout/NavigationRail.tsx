@@ -4,7 +4,7 @@ import { withoutAction, type Route } from "../app/routes";
 import { isRemovedRoute } from "../app/removedTargets";
 import { preloadAgentToolsCache } from "../features/agent-tools/agentToolsCache";
 
-export type RailSection = "sessions" | "workstreams" | "projects" | "agents" | "agent-tools" | "skills" | "packages" | "templates" | "settings";
+export type RailSection = "overview" | "sessions" | "workstreams" | "projects" | "agents" | "agent-tools" | "skills" | "packages" | "templates" | "settings";
 
 export function isSessionRoute(route: Route): boolean {
   if (route.view === "linked") return route.target.kind === "session";
@@ -12,6 +12,7 @@ export function isSessionRoute(route: Route): boolean {
 }
 
 function getRouteSection(route: Route): RailSection | null {
+  if (route.view === "overview") return "overview";
   if (isSessionRoute(route)) return "sessions";
   if (route.view === "linked") return route.target.kind === "task" ? "workstreams" : route.target.kind === "agent" ? "agents" : "projects";
   if (route.view === "workstreams" || route.view === "workstream") return "workstreams";
@@ -27,6 +28,8 @@ function getRouteSection(route: Route): RailSection | null {
 
 function getSectionRootRoute(section: RailSection): Route {
   switch (section) {
+    case "overview":
+      return { view: "overview" };
     case "sessions":
       return { view: "sessions" };
     case "workstreams":
@@ -87,6 +90,7 @@ export default function NavigationRail({ route, navigate, workspacePicker }: {
     icon: IconName;
     active: boolean;
   }> = [
+    { section: "overview", label: "工作概览", icon: "home", active: currentSection === "overview" },
     { section: "sessions", label: "会话", icon: "chat", active: currentSection === "sessions" },
     { section: "workstreams", label: "任务", icon: "tasks", active: currentSection === "workstreams" },
     { section: "projects", label: "项目", icon: "project", active: currentSection === "projects" },

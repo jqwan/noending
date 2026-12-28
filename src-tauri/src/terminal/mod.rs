@@ -326,18 +326,28 @@ impl IdleReconnect {
 impl TerminalRegistry {
     pub(crate) fn remember_runtime(
         &self,
+        db: &crate::storage::Db,
         id: &str,
         options: &crate::agent_runtime::AgentRuntimeOverrides,
     ) {
-        if let Some(record) = self.records.lock().unwrap().get(id).cloned() {
-            let mut r = record.lock().unwrap();
-            r.launch_runtime = Some(crate::workspace::dispatch::automatic::availability::key(
-                r.summary.agent,
-                options.provider.as_deref(),
-                options.model.as_deref(),
-            ));
+        let Some(record) = self.records.lock().unwrap().get(id).cloned() else {
+            return;
+        };
+        let mut r = record.lock().unwrap();
+        let tool = r.summary.agent;
+        let key = crate::workspace::dispatch::automatic::models::key(tool, options);
+        r.launch_runtime = Some(key.clone());
+        let binding = r
+            .summary
+            .session_id
+            .clone()
+            .zip(r.root_native_session_id.clone());
+        drop(r);
+        if let Some((session, native)) = binding {
+            crate::agent_runtime::store::remember_launch(db, &session, &native, tool, &key);
         }
     }
+
     pub(crate) fn launch_runtime(&self, id: &str) -> Option<String> {
         let record = self.records.lock().ok()?.get(id)?.clone();
         let r = record.lock().ok()?;
@@ -898,6 +908,7 @@ impl TerminalRegistry {
             if identity_changed {
                 record.observed_inputs.clear();
                 if !first_binding {
+                    record.launch_runtime = None;
                     record.pending_session_id = None;
                     record.notification.reset();
                 }
@@ -1073,7 +1084,7 @@ impl TerminalRegistry {
                 _ => {}
             }
         }
-        let bound = {
+        let (bound, runtime) = {
             let Ok(records) = self.records.lock() else {
                 return;
             };
@@ -1120,9 +1131,18 @@ impl TerminalRegistry {
             record.summary.identity_revision += 1;
             let state = record.summary.activity.state;
             record.notification.observe(state);
-            record.summary.clone()
+            (record.summary.clone(), record.launch_runtime.clone())
         };
         drop(reservations);
+        if let Some(key) = runtime {
+            crate::agent_runtime::store::remember_launch(
+                db,
+                &session.id,
+                native_id,
+                session.agent,
+                &key,
+            );
+        }
         drop(identity_guard);
         self.emit_identity(&bound);
     }
@@ -2760,6 +2780,7 @@ mod tests {
         send("nx", "unknown", Failed, failure);
         assert_eq!(blocked(), None);
         registry.remember_runtime(
+            &db,
             &terminal,
             &crate::agent_runtime::AgentRuntimeOverrides {
                 provider: Some("provider".into()),

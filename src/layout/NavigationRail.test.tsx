@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 it("opens the existing primary pages", () => {
   const sections = [
-    ["会话", "sessions"], ["任务", "workstreams"], ["项目", "projects"],
+    ["工作概览", "overview"], ["会话", "sessions"], ["任务", "workstreams"], ["项目", "projects"],
     ["智能体", "projects"], ["运行工具", "agent-tools"], ["技能", "skills"], ["设置", "settings"],
   ] as const;
 
@@ -66,7 +66,9 @@ it("restores the last visited sub-interface when clicking other section icons", 
   fireEvent.click(screen.getByRole("button", { name: "会话" }));
   expect(navigate).toHaveBeenLastCalledWith(sessionRoute);
 
-  // Switch to project section
+  // Visiting the overview must preserve both section destinations.
+  rerender(<NavigationRail route={{ view: "overview" }} navigate={navigate} />);
+  expect(screen.getByRole("button", { name: "工作概览" }).getAttribute("aria-current")).toBe("page");
   rerender(<NavigationRail route={projectRoute} navigate={navigate} />);
 
   // Clicking "任务" (other section) should restore the workstream subpage

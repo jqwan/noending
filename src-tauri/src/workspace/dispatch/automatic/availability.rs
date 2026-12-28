@@ -64,7 +64,7 @@ pub(super) fn standalone(c: &Connection, session: &str, native: &str, key: &str)
     let Some(identity) = Key::parse(key) else {
         return Ok(false);
     };
-    if identity.provider.is_empty() && identity.model.is_empty() {
+    if identity.provider.is_empty() && !identity.tracks_model() {
         return Ok(false);
     }
     Ok(c.query_row(
@@ -102,9 +102,19 @@ impl<'a> Key<'a> {
         (parts.next().is_none() && AgentTool::parse(key.tool).is_some()).then_some(key)
     }
 
+    // AGY's shared quota and verified terminal feedback use the same
+    // default launch key. Never transfer that evidence to a named model.
+    fn tracks_model(&self) -> bool {
+        !self.model.is_empty()
+            || (self.tool == AgentTool::Antigravity.as_str() && self.provider.is_empty())
+    }
+
     fn subject(&self, raw: &str, fault: Fault) -> Option<String> {
         match fault {
-            Fault::Limit => (!self.model.is_empty()).then(|| raw.to_owned()),
+            Fault::Limit => self.tracks_model().then(|| raw.to_owned()),
+            Fault::Auth if self.model.is_empty() && self.tracks_model() => {
+                Some(format!("availability:auth:{raw}"))
+            }
             Fault::Auth => (!self.provider.is_empty()).then(|| {
                 format!(
                     "availability:auth:{}",

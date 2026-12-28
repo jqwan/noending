@@ -37,6 +37,7 @@ const paths = {
   adopt: "M9 2v8M5.5 6.5L9 10l3.5-3.5M3 12v3h12v-3",
   arrowLeft: "M15 9H3m6-6L3 9l6 6",
   arrowRight: "M3 9h12M9 3l6 6-6 6",
+  arrowUpRight: "M4 14 14 4M5 4h9v9",
   arrowUp: "M9 15V3m-5 5 5-5 5 5",
   arrowDown: "M9 3v12m-5-5 5 5 5-5",
   home: "M2 8l7-6 7 6v8h-5v-5H7v5H2Z",

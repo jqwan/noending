@@ -145,6 +145,18 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     assert_eq!(work[0]["id"], d.message_id);
     assert_eq!(work[0]["subject"], "owner · check");
     assert_eq!(work[0]["body"], "verify-build");
+    let worker_context = || {
+        task_space::read(
+            &b.db,
+            Some(&b.session),
+            "task_context",
+            &json!({"dispatch_id":d.id}),
+        )
+    };
+    assert_eq!(
+        worker_context().unwrap()["letters"][0]["body"],
+        "verify-build"
+    );
     assert_eq!(work[0]["reply_required"], true);
     assert!(work[0]["from"].as_str().unwrap().starts_with("peer:"));
     assert_eq!(receive(&b, "first"), work);
@@ -226,6 +238,11 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
     let answers = receive(&b, "answer");
     assert_eq!(answers[0]["type"], "answer");
     assert_eq!(answers[0]["body"], "continue");
+    let resumed_letters = worker_context().unwrap();
+    assert_eq!(
+        resumed_letters["letters"][1],
+        json!({"type":"answer","body":"continue"})
+    );
     assert_eq!(answers[0]["supplement_to"], d.message_id);
     assert_eq!(
         b.db.mailbox_list(&b.session, "all", None, 10)
@@ -248,6 +265,7 @@ fn explicit_peer_order_needs_no_project_link_and_rework_keeps_the_exact_recipien
         "执行终端已退出"
     );
     b.report(&d.message_id, "ready", "submit").unwrap();
+    assert!(worker_context().is_err());
     assert!(b.report(&d.message_id, "duplicate", "submit").is_err());
     a.work(&b);
     let submitted = receive(&a, "submission");
@@ -367,10 +385,36 @@ fn explicit_orders_target_unbound_and_agent_sessions_without_requiring_a_project
         assert_eq!(b.receive_work()["type"], "assignment");
         b.report(&delivery.message_id, "verified", "submit")
             .unwrap();
-        a.work(&b);
+        // A large device snapshot may omit work while delivering the letter.
+        let mut packet = outbox(
+            &b.db,
+            &b.home,
+            &b.device.id,
+            Some(&a.device.id),
+            None,
+            Some((
+                "w1:auto.subject.append.progress1.answer1.agent1.isolation1.:",
+                vec![],
+                true,
+                "",
+            )),
+        )
+        .unwrap();
+        packet.as_object_mut().unwrap().remove("work");
+        accept(
+            &a.db,
+            &a.home,
+            &a.device,
+            serde_json::from_value(packet).unwrap(),
+        )
+        .unwrap();
         let feedback = a.receive_work();
         assert!(feedback["reply_to"].is_string());
         assert_eq!(feedback["feedback"], "review");
+        let observed = read("task_get", json!({"task_id":task["id"]})).unwrap();
+        assert!(observed["dispatches"][0]["accepted_at"].is_null());
+        let recovered = read("task_context", json!({"dispatch_id":order["dispatch_id"]})).unwrap();
+        assert_eq!(recovered["letter"]["id"], feedback["id"]);
         let accepted = a.change(
             "task_review",
             json!({"task_id":task["id"],"item_id":item,"reply_id":feedback["id"],"approved":true}),

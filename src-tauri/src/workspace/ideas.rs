@@ -144,6 +144,22 @@ pub(crate) fn list_ideas(state: State<AppState>) -> Result<Vec<DesktopIdea>> {
     catalog(&state.db.read())
 }
 
+// The landing page only needs five headings. Reuse the paged public
+// projection rather than sending the full editable catalog to this view.
+#[tauri::command]
+pub(crate) fn recent_ideas(state: State<AppState>) -> Result<Value> {
+    list(
+        &state.db,
+        List {
+            query: None,
+            project_id: None,
+            after: None,
+            limit: Some(5),
+        },
+    )
+    .map_err(|err| other(err.message))
+}
+
 #[tauri::command]
 pub(crate) fn save_idea(state: State<AppState>, input: Input) -> Result<Idea> {
     state

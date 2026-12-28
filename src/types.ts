@@ -311,6 +311,13 @@ export interface Workstream {
   updated_at: string;
 }
 
+export type OverviewTask = Pick<WorkstreamCardData,
+  "id" | "title" | "status" | "visibility" | "updated_at" | "projects" | "lead_session_id" |
+  "pending_count" | "counts" | "needs_takeover"> & {
+  incident?: { item_id: string; cause: string };
+  closed_at?: string;
+};
+
 export interface WorkstreamCardData extends Workstream {
   counts?: import("./taskLabels").TaskCounts;
   projects: WorkstreamProject[];
@@ -482,6 +489,7 @@ export type DispatchModel = { model: string; provider: string | null };
 export interface ModelAvailability {
   agent: AgentTool;
   models: DispatchModel[];
+  disabled: DispatchModel[];
   choices: { model: string | null; provider: string | null; state: "available" | "ready" | "unknown" | "unavailable"; reason: string | null }[];
   quotas: { group: string; window: string; remaining_percent: number | null; remaining_count: number | null;
     reset_at: number | null; model: string | null; allowed: boolean | null }[];

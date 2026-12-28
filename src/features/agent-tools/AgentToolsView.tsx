@@ -561,9 +561,10 @@ export default function AgentToolsView({
               </button>
             </div>}
         actions={<>
-            {surface === "tui" && <button type="button" className="btn ghost small" aria-haspopup="dialog"
+            {surface === "tui" && <button type="button" className="btn ghost icon-button" aria-haspopup="dialog"
+              aria-label="派工顺序" title="派工顺序"
               disabled={!surfaceCandidates.length} onClick={() => setDispatchToolsOpen(true)}>
-              <Icon name="sliders" />派工顺序
+              <Icon name="sliders" />
             </button>}
             <button
               className="btn ghost icon-button"

@@ -2,6 +2,7 @@
 
 `task_list {mine:true,pending_changes:true}` 查待跟进任务。`task_get` 的 `items[].progress` 仅含最新临时进度。标记已核对时单独用 `task_update`，`reviewed_through` 填已核实的 `activity_cursor`。
 
+- 执行过程中按需调整分工，发现可独立推进且并行收益明显的工作时，及时拆分派发。
 - 答复求助用 `task_append {reply_to:求助信id,instruction:答复}`。只验收本轮正式送验信，核对成果与验证范围。
 - 核对 `items[].worktree`。本机隔离事项获准合并时，验收加 `merge:true,head,target_head`。打回复用原工作树，跨端成果单独核对和集成。
 - `task_review {task_id,item_id,reply_id,approved}` 的 `reply_id` 填送验信 id。通过省略 `text`。打回只写差距和可独立执行的补做要求，原会话收到新一轮工作信，不附旧正文。目标失效会回滚。
