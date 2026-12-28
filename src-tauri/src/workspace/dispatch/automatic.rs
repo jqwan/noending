@@ -547,7 +547,7 @@ fn select_worker(
                         continue;
                     }
                 };
-                if models::refreshing(&client.db, tool) {
+                if models::refreshing(app, &client.db, tool) {
                     return Ok(None);
                 }
                 if let Err(error) = db.tx(|c| order.bind(c, id, None, &key)) {
@@ -673,8 +673,13 @@ fn choose_launch(
     let mut waiting = None;
     let mut failure = issue::TOOL;
     let allowed = tools::order(db, &o.selection.tool, o.failed_tool)?;
-    if allowed.is_empty() && !o.selection.tool.is_empty() {
-        return Ok(Launch::Failed(issue::NOT_ALLOWED));
+    if allowed.is_empty() {
+        if !o.selection.tool.is_empty() {
+            return Ok(Launch::Failed(issue::NOT_ALLOWED));
+        }
+        if o.failed_tool.is_none() {
+            return Ok(Launch::Failed(issue::NO_TOOLS));
+        }
     }
     for agent in allowed {
         let Ok(k) = model(db, agent) else {
@@ -1019,7 +1024,7 @@ pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bo
                 let agent = match choose_launch(
                     db,
                     &o,
-                    |a| models::refreshing(&client.db, a),
+                    |a| models::refreshing(app, &client.db, a),
                     |a| installed(db, a),
                 )? {
                     Launch::Ready(agent) => agent,
@@ -1795,6 +1800,10 @@ mod tests {
         let item = send(&db, "i");
         let order = Order::load(&db.read(), item["dispatch_id"].as_str().unwrap()).unwrap();
         let choose = |missing| choose_launch(&db, &order, |_| false, |a| Ok(a != missing)).unwrap();
+        db.set_setting("dispatch.tools", "[]").unwrap();
+        assert!(matches!(choose(Dsh), Launch::Failed(issue::NO_TOOLS)));
+        db.set_setting("dispatch.tools", r#"["codex","pi"]"#)
+            .unwrap();
         assert!(matches!(choose(Codex), Launch::Ready(Pi)));
         assert!(matches!(choose(Dsh), Launch::Ready(Codex)));
         availability::record(&db.write(), "codex::", availability::Fault::Network).unwrap();

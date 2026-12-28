@@ -988,13 +988,19 @@ impl TerminalRegistry {
         if let (Some(session), Some((signal, launch))) =
             (summary.session_id.as_deref(), observation)
         {
-            if let Err(err) = crate::workspace::dispatch::automatic::observe_runtime(
+            match crate::workspace::dispatch::automatic::observe_runtime(
                 db,
                 session,
                 terminal_id,
                 signal.with_launch(Some(&event.native_id), launch.as_deref()),
             ) {
-                eprintln!("[dispatch] runtime observation: {err}");
+                Ok(Some(agent)) => {
+                    if let Some(app) = &self.app {
+                        crate::workspace::dispatch::automatic::models::notify(app, agent);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => eprintln!("[dispatch] runtime observation: {err}"),
             }
         }
         if changed.0 {

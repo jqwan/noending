@@ -9,16 +9,12 @@ beforeEach(() => {
   Object.values(removedTargets).forEach(ids => ids.clear());
 });
 
-it("reads and saves the ordered dispatch tools, including an empty reset", async () => {
-  vi.mocked(invoke).mockResolvedValueOnce(["pi"]).mockResolvedValueOnce(["pi", "codex"]).mockResolvedValueOnce([]);
-  await expect(api.getDispatchTools()).resolves.toEqual(["pi"]);
-  await expect(api.setDispatchTools(["pi", "codex"])).resolves.toEqual(["pi", "codex"]);
-  await expect(api.setDispatchTools([])).resolves.toEqual([]);
-  expect(vi.mocked(invoke).mock.calls).toEqual([
-    ["get_dispatch_tools"],
-    ["set_dispatch_tools", { tools: ["pi", "codex"] }],
-    ["set_dispatch_tools", { tools: [] }],
-  ]);
+it("sends tool and model order together in one write", async () => {
+  const settings = [{agent:"pi" as const,enabled:true,models:[{provider:"sandbox",model:"m"}],preserve_exclusions:false}];
+  vi.mocked(invoke).mockResolvedValueOnce(settings);
+  await expect(api.getDispatchSettings()).resolves.toEqual(settings);
+  await api.setDispatchSettings(settings);
+  expect(vi.mocked(invoke).mock.calls).toEqual([["get_dispatch_settings"], ["set_dispatch_settings", { settings }]]);
 });
 
 const impact = { revision: "v1", delete_tasks: [{id:"one",title:"随项目删除"}], unlink_tasks: [{id:"two",title:"解除关联"}] };

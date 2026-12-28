@@ -18,8 +18,8 @@ pub(crate) struct Status {
 pub(super) fn reason(code: &str) -> &'static str {
     match code {
         "tool_not_allowed" => "此工具未参与自动派工",
-        "model_disabled" => "此模型已禁用自动派工",
-        "model_unverified" => "有禁用模型，需指定可用的派工模型",
+        "model_disabled" => "此模型未获准自动派工",
+        "model_unverified" => "无法确认当前型号符合派工设置",
         "active_order" => "已有派工",
         "unverified_stop" => "上一轮尚未确认结束",
         "temporary_worktree" => "临时工作树会话",

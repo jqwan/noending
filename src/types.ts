@@ -486,10 +486,16 @@ export interface SessionTask {
 }
 
 export type DispatchModel = { model: string; provider: string | null };
+export interface DispatchToolSettings {
+  agent: AgentTool;
+  enabled: boolean;
+  models: DispatchModel[];
+  preserve_exclusions: boolean;
+}
 export interface ModelAvailability {
   agent: AgentTool;
-  models: DispatchModel[];
-  disabled: DispatchModel[];
+  enabled: boolean;
+  refreshing: boolean;
   choices: { model: string | null; provider: string | null; state: "available" | "ready" | "unknown" | "unavailable"; reason: string | null }[];
   quotas: { group: string; window: string; remaining_percent: number | null; remaining_count: number | null;
     reset_at: number | null; model: string | null; allowed: boolean | null }[];

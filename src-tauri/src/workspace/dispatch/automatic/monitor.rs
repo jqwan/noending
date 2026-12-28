@@ -16,7 +16,7 @@ pub(crate) fn observe_runtime<'a>(
     session: &str,
     terminal: &str,
     event: impl Into<availability::RuntimeEvent<'a>>,
-) -> Result<()> {
+) -> Result<Option<AgentTool>> {
     let availability::RuntimeEvent {
         observation,
         launch,
@@ -73,8 +73,11 @@ pub(crate) fn observe_runtime<'a>(
     if let Some(key) = observed {
         db.model_cache
             .observed(&key, matches!(observation, Observation::Success));
+        return Ok(key
+            .split_once(':')
+            .and_then(|(name, _)| AgentTool::parse(name)));
     }
-    Ok(())
+    Ok(None)
 }
 
 // Only a verified resume can move the observer. Never claim or resubmit work.

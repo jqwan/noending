@@ -172,12 +172,10 @@ export const api = {
       replacement: { view: "sessions", scope: "archived" } });
     return result;
   },
-  getDispatchTools: () => invoke<AgentTool[]>("get_dispatch_tools"),
-  setDispatchTools: (tools: AgentTool[]) => invoke<AgentTool[]>("set_dispatch_tools", { tools }),
+  getDispatchSettings: () => invoke<import("./types").DispatchToolSettings[]>("get_dispatch_settings"),
+  setDispatchSettings: (settings: import("./types").DispatchToolSettings[]) => invoke<void>("set_dispatch_settings", { settings }),
   getModelAvailability: (agent: AgentTool, refresh = false) =>
     invoke<import("./types").ModelAvailability>("get_model_availability", { agent, refresh }),
-  setDispatchModels: (agent: AgentTool, models: import("./types").DispatchModel[], disabled: import("./types").DispatchModel[]) =>
-    invoke<import("./types").ModelAvailability>("set_dispatch_models", { agent, models, disabled }),
   getSessionDispatchStatus: (sessionId: string) => invoke<import("./types").SessionDispatchStatus>("get_session_dispatch_status", { sessionId }),
   getSessionDetail: (sessionId: string) => invoke<SessionDetail>("get_session_detail", { sessionId }),
   desktopLaunchStatus: (tool: AgentTool) => invoke<{ supported: boolean; enabled: boolean; connected: boolean }>("desktop_launch_status", { tool }),

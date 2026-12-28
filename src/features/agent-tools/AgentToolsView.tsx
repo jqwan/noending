@@ -562,7 +562,7 @@ export default function AgentToolsView({
             </div>}
         actions={<>
             {surface === "tui" && <button type="button" className="btn ghost icon-button" aria-haspopup="dialog"
-              aria-label="派工顺序" title="派工顺序"
+              aria-label="自动派工设置" title="自动派工设置"
               disabled={!surfaceCandidates.length} onClick={() => setDispatchToolsOpen(true)}>
               <Icon name="sliders" />
             </button>}
@@ -770,7 +770,7 @@ export default function AgentToolsView({
       </div>
 
       {dispatchToolsOpen && surface === "tui" &&
-        <DispatchToolsDialog tools={surfaceCandidates} onClose={() => setDispatchToolsOpen(false)} />}
+        <DispatchToolsDialog onClose={() => setDispatchToolsOpen(false)} />}
 
       {/* 全量同步确认 Modal */}
       {reingestTarget && (

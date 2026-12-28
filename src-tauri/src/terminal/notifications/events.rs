@@ -445,13 +445,17 @@ fn watch_completion(
                         }
                         (r.root_native_session_id.clone(), r.launch_runtime.clone())
                     };
-                    if let Err(e) = observe_runtime(
+                    match observe_runtime(
                         &state.db,
                         &session,
                         &expected.terminal_id,
                         signal.with_launch(native.as_deref(), launch.as_deref()),
                     ) {
-                        eprintln!("[dispatch] runtime observation: {e}");
+                        Ok(Some(agent)) => {
+                            crate::workspace::dispatch::automatic::models::notify(&app, agent)
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("[dispatch] runtime observation: {e}"),
                     }
                 }
                 let mut r = record.lock().unwrap();
