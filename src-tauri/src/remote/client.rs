@@ -130,6 +130,15 @@ pub(super) fn request(
         return Err(OFFLINE.into());
     }
     let handshake = matches!(path, "/discover" | "/status");
+    // A cold terminal start waits for the original thread to load and
+    // acknowledge its first turn. A timeout must never cause a replay.
+    let timeout = if body.is_some() && path.ends_with("/terminal-message") {
+        30
+    } else if handshake {
+        15
+    } else {
+        10
+    };
     let client = Client::builder()
         .https_only(true)
         .no_proxy()
@@ -137,7 +146,7 @@ pub(super) fn request(
         .retry(reqwest::retry::never())
         .resolve_to_addrs(host(origin)?, &addresses)
         .connect_timeout(Duration::from_secs(if handshake { 12 } else { 4 }))
-        .timeout(Duration::from_secs(if handshake { 15 } else { 10 }))
+        .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|_| OFFLINE)?;
     let url = format!("{origin}{API_PREFIX}{}", &path[1..]);

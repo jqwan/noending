@@ -437,12 +437,23 @@ impl Turn {
     }
 
     // Past this boundary even a timeout can mean the turn already ran.
-    pub(crate) fn submit(mut self) -> Result<String> {
+    pub(crate) fn submit(self) -> Result<String> {
+        let input = event(self.thread);
+        self.start(input)
+    }
+
+    /// A user's chat is part of the native thread, unlike a wake notification.
+    pub(crate) fn submit_chat(self, text: &str) -> Result<String> {
+        let input = json!({"threadId": self.thread, "input": [{"type":"text","text":text}]});
+        self.start(input)
+    }
+
+    fn start(mut self, input: Value) -> Result<String> {
         if self.interrupt_target.is_some() {
             return Err(other("不能通过中止请求提交新轮次"));
         }
         let result = self
-            .rpc(3, "turn/start", event(self.thread))
+            .rpc(3, "turn/start", input)
             .map_err(|_| other("Codex 事件投递结果未确认，请检查原会话，勿重复投递"))?;
         if !matches!(
             result["turn"]["status"].as_str(),

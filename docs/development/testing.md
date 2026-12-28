@@ -68,6 +68,8 @@
 
 ## 会话聊天
 
+从已关闭的 Codex 历史会话首发 A，运行中排队 B。逐条核对原始会话 ID、正文、回复次序和条数。在互联会话重复，断线时核对回执。覆盖启动失败、原会话尚未加载、终端被接管或绑定变化，确认不会自动改用键盘补发。
+
 - 用隔离的 `NOENDING_HOME`。在 `src-tauri` 下执行 `cargo test --locked --lib -- terminal::chat chat_switch reconnect remote::history_search` 和 `cargo test --locked --test search_test`。覆盖终端换绑、轮次过期、待发编辑与插队、只读投影分页、检查命令的真实结果、正文片段和未完成的原生记录。
 - 前端执行 `pnpm exec vitest run src/features/sessions src/features/workspaces src/app/ConversationDesk.test.tsx src/mobile/intentPanes.test.tsx src/features/git`。对照窄窗和宽窗、深浅主题、中文输入法、长草稿、切换授权、转录改写、网络断开、单次提交和滚动锚点。
 - 桌面交互验收时，同时打开两条有草稿的会话，分别查找、引用、发消息和查看文件。缩至页签再展开，核对隐藏页未标成已看。切换模型前让终端状态发生变化，确认重启被拒绝。工作中的停止操作只能作用于当前原生轮次。

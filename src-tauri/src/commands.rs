@@ -579,8 +579,8 @@ pub(crate) fn resume_in_background(
     resume_if_eligible(app, session, prompt, None, None)?.ok_or_else(|| other("未获得会话终端"))
 }
 
-/// History chat's stopped-session send: the launch carries the message once.
-/// A live terminal must use terminal_send_message with its identity revision.
+/// History chat and linked chat share a single cold-send operation.
+/// Opening the terminal alone is not a message receipt.
 #[tauri::command]
 pub async fn history_send_message(
     app: AppHandle,
@@ -588,34 +588,61 @@ pub async fn history_send_message(
     session_id: String,
     body: String,
 ) -> Result<String> {
-    run_on_blocking_worker(move || {
-        if body.trim().is_empty() || body.len() > 16 * 1024 {
-            return Err(other("消息不能为空且不得超过 16 KiB"));
-        }
-        if app
-            .state::<crate::terminal::TerminalRegistry>()
-            .has_live(&session_id)
-        {
-            return Err(other("会话已有运行中的终端，请刷新后重试"));
-        }
-        let state = app.state::<AppState>();
-        let prepared = crate::launcher::SessionLauncher.prepare_resume_with_runtime(
-            &state.db,
-            &session_id,
-            &launch_workspace(&app),
-            runtime.as_ref(),
-        )?;
-        if prepared.desktop_open.is_some()
-            || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
-        {
-            return Err(other("此会话不支持在内嵌终端继续"));
-        }
-        #[cfg(any(target_os = "macos", windows))]
-        crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
-        resume_prepared_in_background(&app, &session_id, Some(&body), prepared, true, None, None)?
-            .ok_or_else(|| other("未获得会话终端"))
-    })
-    .await?
+    run_on_blocking_worker(move || resume_chat(&app, &session_id, &body, runtime.as_ref(), true))
+        .await?
+}
+
+pub(crate) fn resume_chat(
+    app: &AppHandle,
+    session_id: &str,
+    body: &str,
+    runtime: Option<&crate::agent_runtime::AgentRuntimeOverrides>,
+    local: bool,
+) -> Result<String> {
+    if body.trim().is_empty()
+        || body.len() > 16 * 1024
+        || body
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(other("消息需非空且不超过 16 KiB，不可包含终端控制字符"));
+    }
+    let _permit = crate::background::begin_terminal(Some(app))?;
+    let terminal = app.state::<crate::terminal::TerminalRegistry>();
+    if terminal.has_live(session_id) {
+        return Err(other("会话已有运行中的终端，请刷新后重试"));
+    }
+    let state = app.state::<AppState>();
+    let prepared = crate::launcher::SessionLauncher.prepare_resume_with_runtime(
+        &state.db,
+        session_id,
+        &launch_workspace(app),
+        runtime,
+    )?;
+    if prepared.desktop_open.is_some()
+        || !crate::adapters::adapter_for(prepared.agent).has_terminal_cli()
+    {
+        return Err(other("此会话不支持在内嵌终端继续"));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if local {
+        crate::terminal::directory_confirmation::confirm_desktop(app, &state.db, &prepared)?;
+    }
+    let codex = prepared.agent == AgentTool::Codex;
+    let id = resume_prepared_in_background(
+        app,
+        session_id,
+        (!codex).then_some(body),
+        prepared,
+        local,
+        None,
+        None,
+    )?
+    .ok_or_else(|| other("未获得会话终端"))?;
+    if codex {
+        terminal.submit_codex_chat(&state.db, &id, session_id, body)?;
+    }
+    Ok(id)
 }
 
 pub(crate) fn resume_work(

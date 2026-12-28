@@ -130,8 +130,13 @@ fn reserved_codex_work_ready(record: &Mutex<TerminalRecord>, kind: ReminderKind<
 }
 
 fn uses_events(kind: ReminderKind<'_>, agent: AgentTool) -> bool {
-    matches!(agent, AgentTool::Codex | AgentTool::Pi)
-        && matches!(kind, ReminderKind::Automatic | ReminderKind::Work(..))
+    match kind {
+        ReminderKind::CodexChat(..) => agent == AgentTool::Codex,
+        ReminderKind::Automatic | ReminderKind::Work(..) => {
+            matches!(agent, AgentTool::Codex | AgentTool::Pi)
+        }
+        _ => false,
+    }
 }
 
 pub(super) enum Receipt {
@@ -285,7 +290,7 @@ impl Route {
 
     pub(super) fn submit(
         self,
-        _prompt: &str,
+        prompt: &str,
         kind: ReminderKind<'_>,
         record: &Arc<Mutex<TerminalRecord>>,
         summary: &TerminalSummary,
@@ -296,7 +301,12 @@ impl Route {
                 identity::submit_pi_event(inbox, &native).map(|ok| Receipt::pi(kind, ok))
             }
             Self::Codex(client) => {
-                let turn_id = client.submit().map_err(std::io::Error::other)?;
+                let turn_id = if matches!(kind, ReminderKind::CodexChat(..)) {
+                    client.submit_chat(prompt)
+                } else {
+                    client.submit()
+                }
+                .map_err(std::io::Error::other)?;
                 // Tool-output turns skip UserPromptSubmit. Correlate their
                 // later Stop hook without overwriting a faster callback.
                 let mut r = record.lock().unwrap();
