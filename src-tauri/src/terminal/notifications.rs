@@ -373,6 +373,30 @@ fn untouched_resume(
         && !r.notification.writing
 }
 
+// The native stop hook can precede the worker's transition to idle.
+// Only a preflight with no turn/start returns Ok(false) for a pinned
+// Codex queue item. Success and uncertain I/O both end this operation.
+// Never hold a database, writer, terminal or input lock between checks.
+#[cfg(any(target_os = "macos", windows))]
+fn wait_for_idle_worker(
+    mut attempt: impl FnMut() -> Result<bool>,
+    current: impl Fn() -> bool,
+    mut pause: impl FnMut(std::time::Duration),
+) -> Result<bool> {
+    for delay in [0, 80, 160, 320, 640, 800] {
+        if delay != 0 {
+            pause(std::time::Duration::from_millis(delay));
+        }
+        if !current() {
+            return Ok(false);
+        }
+        if attempt()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl TerminalRegistry {
     pub fn notification_state(&self, id: &str) -> Result<NotificationSnapshot> {
         let records = self.records.lock().map_err(|_| other("终端不可用"))?;
@@ -1102,8 +1126,39 @@ impl TerminalRegistry {
         item: &super::chat_queue::Entry,
         delivery: messaging::MessageDelivery,
     ) -> Result<bool> {
-        self.write_reminder(db, &item.terminal_id, ReminderKind::Pending(item, delivery))
-            .map(|s| s.is_some())
+        let kind = ReminderKind::Pending(item, delivery);
+        let send = || {
+            self.write_reminder(db, &item.terminal_id, kind)
+                .map(|s| s.is_some())
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        if delivery == messaging::MessageDelivery::Queue {
+            let record = self.records.lock().unwrap().get(&item.terminal_id).cloned();
+            if let Some(record) = record {
+                let snapshot = {
+                    let r = record.lock().unwrap();
+                    (kind.needs_chat_receipt(&r.summary) && events::bound_worker(&r))
+                        .then(|| (r.summary.activity.clone(), r.notification.input_revision))
+                };
+                if let Some((turn, input)) = snapshot {
+                    return wait_for_idle_worker(
+                        send,
+                        || {
+                            let r = record.lock().unwrap();
+                            item.matches(&r.summary)
+                                && r.summary.activity.same_signal_as(&turn)
+                                && r.notification.input_revision == input
+                                && !r.notification.writing
+                                && kind.input_available(&r.notification)
+                                && !r.session_access.is_empty()
+                                && events::bound_worker(&r)
+                        },
+                        std::thread::sleep,
+                    );
+                }
+            }
+        }
+        send()
     }
 
     fn write_reminder(
@@ -1344,7 +1399,7 @@ impl TerminalRegistry {
                 || r.summary.identity_revision != summary.identity_revision
                 || r.notification.input_revision != input_revision
                 || (kind.needs_chat_receipt(&summary)
-                    && r.summary.activity.revision != summary.activity.revision)
+                    && !r.summary.activity.same_signal_as(&summary.activity))
                 || matches!(kind, ReminderKind::AgyStartup(target,..) if !untouched_agy(&r,target))
                 || !kind.eligible(r.summary.activity.state)
                 || !kind.input_available(&r.notification)
@@ -1885,6 +1940,37 @@ mod dispatch_startup_tests {
 mod startup_tests {
     use super::*;
     use crate::domain::AgentTool;
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn queue_waits_for_native_idle_but_never_replays_or_follows_a_new_turn() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            Ok(calls.get() == 3)
+        };
+        assert!(wait_for_idle_worker(probe, || true, |_| {}).unwrap());
+        assert_eq!(calls.get(), 3);
+        calls.set(0);
+        let current = Cell::new(true);
+        assert!(!wait_for_idle_worker(probe, || current.get(), |_| current.set(false)).unwrap());
+        assert_eq!(calls.get(), 1);
+        assert!(wait_for_idle_worker(
+            || Err(crate::error::AppError::Io(std::io::Error::other(
+                "lost ACK"
+            ))),
+            || true,
+            |_| panic!("must not retry a write")
+        )
+        .is_err());
+        let elapsed = Cell::new(std::time::Duration::ZERO);
+        assert!(
+            !wait_for_idle_worker(|| Ok(false), || true, |d| elapsed.set(elapsed.get() + d))
+                .unwrap()
+        );
+        assert_eq!(elapsed.get(), std::time::Duration::from_secs(2));
+    }
 
     #[test]
     fn codex_chat_requires_an_untouched_matching_worker_and_never_falls_back_to_input() {
