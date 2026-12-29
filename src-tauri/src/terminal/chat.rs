@@ -47,6 +47,20 @@ pub(super) struct Runtime {
     pub(super) compacted: bool,
 }
 
+impl TerminalSummary {
+    // The current turn can be ahead of ingestion. Provider is a launch
+    // dimension only for Pi, where a bare model ID can be ambiguous.
+    pub(crate) fn turn_model(&self) -> Option<(&str, Option<&str>)> {
+        let runtime = self.activity.runtime.as_ref()?;
+        let provider = if self.agent == AgentTool::Pi {
+            Some(runtime.provider.as_deref()?)
+        } else {
+            None
+        };
+        Some((runtime.model.as_deref()?, provider))
+    }
+}
+
 impl TerminalRecord {
     fn can_interrupt(&self) -> bool {
         #[cfg(any(target_os = "macos", windows))]
@@ -426,6 +440,7 @@ mod tests {
                 },
             };
             assert!(r.apply_pi_chat("mailbox-native", start).unwrap().activity);
+            assert_eq!(r.summary.turn_model(), None, "unverified Pi provider");
             let preview = r
                 .apply_pi_chat("mailbox-native", frame(3, "live"))
                 .unwrap()

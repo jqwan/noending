@@ -24,6 +24,17 @@ use crate::platform::exec_resolver::{self, AgentToolInstallation};
 
 pub struct ClaudeAdapter;
 
+/// Only an identified main transcript may supply live or historical model hints.
+pub(crate) fn root_runtime_row(row: &Value, native: &str) -> bool {
+    row["sessionId"] == native
+        && row["isSidechain"] == false
+        && row["agentId"].is_null()
+        && row["isMeta"] != true
+        && row["isCompactSummary"] != true
+        && row["isVisibleInTranscriptOnly"] != true
+        && row["isApiErrorMessage"] != true
+}
+
 /// Conversation text: `text` blocks only. `tool_use` / `tool_result` blocks
 /// are machine traffic, never folded into the message.
 fn content_text(content: &Value) -> String {
@@ -54,7 +65,7 @@ fn content_text(content: &Value) -> String {
 /// can decide — the official layout does. Qoder uses the same `subagents/`
 /// layout for its own children, but each adapter only ever scans its own
 /// root, so the path routing never crosses the two.
-fn subagent_member_identity(path: &Path) -> Option<(String, String)> {
+pub(super) fn subagent_member_identity(path: &Path) -> Option<(String, String)> {
     let name = path.file_name()?.to_str()?;
     let agent_id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
     if agent_id.is_empty() {

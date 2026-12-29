@@ -335,7 +335,8 @@ impl Order {
 fn blocked(c: &Connection, kind: &str, subject: &str) -> Result<bool> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM dispatch_exclusions WHERE kind=? AND subject=? AND scope='' AND expires>unixepoch())",params![kind,subject],|r|r.get(0))?)
 }
-pub(crate) fn model(db: &Db, tool: AgentTool) -> Result<String> {
+#[cfg(test)]
+fn model(db: &Db, tool: AgentTool) -> Result<String> {
     Ok(models::key(tool, &models::preferred(db, tool)?))
 }
 
@@ -438,34 +439,79 @@ fn check_resume(
     Ok(())
 }
 
+fn worker_model(
+    db: &Db,
+    registry: &TerminalRegistry,
+    s: &crate::domain::Session,
+) -> Check<(String, bool, bool)> {
+    let (key, replace, live) = if let Some(terminal) = registry.for_session(&s.id) {
+        registry.automatic_readiness(&s.id)?;
+        (
+            models::live_key(db, registry, &terminal)
+                .map_err(|_| "runtime_unknown")?
+                .ok_or("runtime_unknown")?,
+            false,
+            true,
+        )
+    } else {
+        let (runtime, replace) = models::resume_choice(db, s).map_err(|_| "model_unavailable")?;
+        (models::key(s.agent, &runtime), replace, false)
+    };
+    if let Some(reason) = models::reason(db, s.agent, &key).map_err(|_| "availability_unknown")? {
+        return Err(reason);
+    }
+    Ok((key, replace, live))
+}
+
+fn verify_worker(
+    db: &Db,
+    registry: &TerminalRegistry,
+    s: &crate::domain::Session,
+    live: bool,
+    writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
+) -> Check<()> {
+    if registry.has_live(&s.id) != live {
+        return Err("runtime_identity_changed");
+    }
+    if live {
+        registry.automatic_readiness(&s.id)
+    } else {
+        check_resume(registry, s, writers)?;
+        crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")
+    }
+}
+
 fn check_worker(
     db: &Db,
     registry: &TerminalRegistry,
     s: &crate::domain::Session,
     writers: &mut Option<Option<crate::platform::work_presence::Writers>>,
 ) -> Check<String> {
-    let live = registry.has_live(&s.id);
-    let key = if live {
-        registry.automatic_readiness(&s.id)?;
-        let terminal = registry.for_session(&s.id).ok_or("runtime_unknown")?;
-        registry
-            .launch_runtime(&terminal.terminal_id)
-            .ok_or("runtime_unknown")?
-    } else {
-        let runtime = models::for_session(db, s.agent, &s.id, &s.root_native_session_id)
-            .map_err(|_| "model_unavailable")?;
-        models::key(s.agent, &runtime)
-    };
-    if let Some(reason) = models::reason(db, s.agent, &key).map_err(|_| "availability_unknown")? {
-        return Err(reason);
-    }
-    // Resolve the saved model or its replacement before inspecting
-    // writers, transcripts and installations until that runtime can run.
-    if !live {
-        check_resume(registry, s, writers)?;
-        crate::schedules::require_terminal(db, &s.id).map_err(|_| "resume_unavailable")?;
-    }
+    let (key, _, live) = worker_model(db, registry, s)?;
+    verify_worker(db, registry, s, live, writers)?;
     Ok(key)
+}
+
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Rank {
+    replacement: bool,
+    priority: usize,
+    closed: bool,
+}
+
+fn rank(
+    rows: &[tools::Choice],
+    tool: AgentTool,
+    key: &str,
+    replacement: bool,
+    live: bool,
+) -> Option<Rank> {
+    let priority = rows.iter().position(|r| r.matches(tool, key))?;
+    Some(Rank {
+        replacement,
+        priority,
+        closed: !live,
+    })
 }
 
 type Skipped = std::collections::BTreeMap<String, String>;
@@ -511,56 +557,59 @@ fn select_worker(
     skipped: &mut Skipped,
 ) -> Result<Option<bool>> {
     let registry = app.state::<TerminalRegistry>();
-    let mut candidates = {
+    let candidates = {
         let c = db.read();
         order.valid(&c)?;
         order.scan(&c, |id, reason| {
             skipped.insert(id, reason);
         })?
     };
-    let tools = tools::order(db, &order.selection.tool, order.failed_tool)?;
+    let rows = tools::priority(db, &order.selection.tool, order.failed_tool)?;
     let client = app.state::<crate::commands::AppState>();
-    let mut writers = None;
-    candidates.retain(|(id, agent)| {
-        if tools.contains(agent) {
-            true
-        } else {
-            skipped.insert(id.clone(), "tool_not_allowed".into());
-            false
+    let mut ranked = Vec::new();
+    for (id, agent) in candidates {
+        if !rows.iter().any(|r| r.agent == agent) {
+            skipped.insert(id, "tool_not_allowed".into());
+            continue;
         }
-    });
-    // Existing sessions retain their usable model. Keep SQL’s random order within each tool.
-    let (live, closed): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .partition(|(id, _)| registry.has_live(id));
-    for group in [live, closed] {
-        for &tool in &tools {
-            for (id, _) in group.iter().filter(|(_, a)| *a == tool) {
-                let Some(s) = db.get_session(id)? else {
-                    skipped.insert(id.clone(), "session_missing".into());
-                    continue;
-                };
-                let key = match check_worker(db, &registry, &s, &mut writers) {
-                    Ok(key) => key,
-                    Err(reason) => {
-                        skipped.insert(id.clone(), reason.into());
-                        continue;
-                    }
-                };
-                if models::refreshing(app, &client.db, tool) {
-                    return Ok(None);
+        let Some(s) = db.get_session(&id)? else {
+            skipped.insert(id, "session_missing".into());
+            continue;
+        };
+        match worker_model(db, &registry, &s) {
+            Ok((key, replace, live)) => {
+                if let Some(rank) = rank(&rows, agent, &key, replace, live) {
+                    ranked.push((rank, s, key));
+                } else {
+                    skipped.insert(id, "model_disabled".into());
                 }
-                if let Err(error) = db.tx(|c| order.bind(c, id, None, &key)) {
-                    if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
-                        skipped.insert(id.clone(), "runtime_unavailable".into());
-                        continue;
-                    }
-                    skipped.insert(id.clone(), "binding_failed".into());
-                    return Err(error);
-                }
-                return Ok(Some(true));
+            }
+            Err(reason) => {
+                skipped.insert(id, reason.into());
             }
         }
+    }
+    // Stable sort preserves the random order from SQL for exact ties. Defer
+    // external process and installation checks until a candidate can win.
+    ranked.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut writers = None;
+    for (rank, s, key) in ranked {
+        if let Err(reason) = verify_worker(db, &registry, &s, !rank.closed, &mut writers) {
+            skipped.insert(s.id, reason.into());
+            continue;
+        }
+        if models::refreshing(app, &client.db, s.agent) {
+            return Ok(None);
+        }
+        if let Err(error) = db.tx(|c| order.bind(c, &s.id, None, &key)) {
+            if matches!(error, crate::error::AppError::ToolUnavailable(_)) {
+                skipped.insert(s.id, "runtime_unavailable".into());
+                continue;
+            }
+            skipped.insert(s.id, "binding_failed".into());
+            return Err(error);
+        }
+        return Ok(Some(true));
     }
     Ok(Some(false))
 }
@@ -660,7 +709,7 @@ fn reserve_launch(
 // Do not enter the sending state until a launchable tool is found. Remember
 // a temporary model block only if no other permitted tool can run.
 enum Launch {
-    Ready(AgentTool),
+    Ready(AgentTool, crate::agent_runtime::AgentRuntimeOverrides),
     Pending(bool),
     Failed(&'static str),
 }
@@ -672,7 +721,7 @@ fn choose_launch(
 ) -> Result<Launch> {
     let mut waiting = None;
     let mut failure = issue::TOOL;
-    let allowed = tools::order(db, &o.selection.tool, o.failed_tool)?;
+    let allowed = tools::priority(db, &o.selection.tool, o.failed_tool)?;
     if allowed.is_empty() {
         if !o.selection.tool.is_empty() {
             return Ok(Launch::Failed(issue::NOT_ALLOWED));
@@ -681,11 +730,19 @@ fn choose_launch(
             return Ok(Launch::Failed(issue::NO_TOOLS));
         }
     }
-    for agent in allowed {
-        let Ok(k) = model(db, agent) else {
-            failure = issue::CONFIG;
-            continue;
+    for row in allowed {
+        let agent = row.agent;
+        let runtime = match row.selected() {
+            Some(m) => m.runtime(),
+            None => match crate::agent_runtime::runtime_overrides_for_launch(db, agent) {
+                Ok(runtime) => runtime,
+                Err(_) => {
+                    failure = issue::CONFIG;
+                    continue;
+                }
+            },
         };
+        let k = models::key(agent, &runtime);
         let block = models::reason(db, agent, &k)?;
         if let Some(reason) = block {
             if matches!(reason, "model_disabled" | "model_unverified") {
@@ -705,7 +762,7 @@ fn choose_launch(
         if probe(agent) {
             return Ok(Launch::Pending(false));
         }
-        return Ok(Launch::Ready(agent));
+        return Ok(Launch::Ready(agent, runtime));
     }
     if let Some((agent, k)) = waiting {
         return Ok(Launch::Pending(
@@ -760,8 +817,13 @@ fn wait_for_cooldown(db: &Db, o: &Order, agent: AgentTool, key: &str) -> Result<
     })
 }
 
-fn start(app: &AppHandle, db: &Db, o: &Order, agent: AgentTool) -> Result<()> {
-    let runtime = models::preferred(db, agent)?;
+fn start(
+    app: &AppHandle,
+    db: &Db,
+    o: &Order,
+    agent: AgentTool,
+    runtime: crate::agent_runtime::AgentRuntimeOverrides,
+) -> Result<()> {
     let key = models::key(agent, &runtime);
     let tool = agent.as_str();
     let home = crate::commands::noending_home(app).ok_or_else(denied)?;
@@ -1021,13 +1083,13 @@ pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bo
             }
             Ok(Some(false)) => {
                 let client = app.state::<crate::commands::AppState>();
-                let agent = match choose_launch(
+                let (agent, runtime) = match choose_launch(
                     db,
                     &o,
                     |a| models::refreshing(app, &client.db, a),
                     |a| installed(db, a),
                 )? {
-                    Launch::Ready(agent) => agent,
+                    Launch::Ready(agent, runtime) => (agent, runtime),
                     Launch::Pending(updated) => {
                         changed |= updated;
                         continue;
@@ -1041,7 +1103,7 @@ pub(crate) fn plan(app: &AppHandle, db: &Db, monitor: &mut Monitor) -> Result<bo
                 if launches >= 4 {
                     continue;
                 }
-                fallback(db, &o, || start(app, db, &o, agent))?;
+                fallback(db, &o, || start(app, db, &o, agent, runtime))?;
                 launches += 1;
                 changed = true;
             }
@@ -1140,7 +1202,7 @@ pub(crate) fn test_bind(db: &Db, mid: &str, to: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::workspace::{dispatch, task_space};
-    fn send(db: &Db, item: &str) -> Value {
+    pub(super) fn send(db: &Db, item: &str) -> Value {
         let args = json!({"task_id":"t","assignments":[{"instruction":"check","item_id":item,"project_id":"p"}]});
         let r = task_space::write(db, Some("s"), "task_assign", &args, &new_id()).unwrap();
         let order = r["assignments"][0].clone();
@@ -1804,16 +1866,16 @@ mod tests {
         assert!(matches!(choose(Dsh), Launch::Failed(issue::NO_TOOLS)));
         db.set_setting("dispatch.tools", r#"["codex","pi"]"#)
             .unwrap();
-        assert!(matches!(choose(Codex), Launch::Ready(Pi)));
-        assert!(matches!(choose(Dsh), Launch::Ready(Codex)));
+        assert!(matches!(choose(Codex), Launch::Ready(Pi, _)));
+        assert!(matches!(choose(Dsh), Launch::Ready(Codex, _)));
         availability::record(&db.write(), "codex::", availability::Fault::Network).unwrap();
-        assert!(matches!(choose(Dsh), Launch::Ready(Pi)));
+        assert!(matches!(choose(Dsh), Launch::Ready(Pi, _)));
         availability::record(&db.write(), "pi::", availability::Fault::Network).unwrap();
         assert!(matches!(choose(Dsh), Launch::Pending(true)));
         assert!(matches!(choose(Dsh), Launch::Pending(false)));
         assert_eq!(mails(&db, &item), 0);
         availability::clear(&db.write(), "pi::").unwrap();
-        assert!(matches!(choose(Dsh), Launch::Ready(Pi)));
+        assert!(matches!(choose(Dsh), Launch::Ready(Pi, _)));
         assert!(db
             .read()
             .query_row(
@@ -1841,7 +1903,7 @@ mod tests {
         assert!(order.candidates(&db.read()).unwrap().is_empty());
         assert!(matches!(
             choose_launch(&db, &order, |_| false, |_| Ok(true)).unwrap(),
-            Launch::Ready(AgentTool::Pi)
+            Launch::Ready(AgentTool::Pi, _)
         ));
         db.write().execute("INSERT INTO sessions(id,agent_tool,root_native_session_id,workspace_path_id,source_kind,source_path) VALUES('other','pi','np','p','test','/np')",[]).unwrap();
         db.tx(|c| order.bind(c, "other", None, "pi::")).unwrap();

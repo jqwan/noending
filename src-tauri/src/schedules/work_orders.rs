@@ -243,10 +243,18 @@ fn stopped_unwritten(app: &AppHandle, db: &Db, d: &Delivery) -> Result<bool> {
     dispatch::automatic::stopped_unsubmitted(db, &d.id, &d.target_session_id)
 }
 
-// Use the intent frozen at the actual launch, including for explicitly
-// addressed workers. A settings edit must not relabel a running terminal.
+// Only a newer native turn may supersede the launch model. A preference
+// edit must never relabel an existing terminal.
 fn observe_terminal(db: &Db, registry: &TerminalRegistry, id: &str, terminal: &str) -> Result<()> {
-    let key = registry.launch_runtime(terminal).unwrap_or_default();
+    let key = match registry
+        .list()
+        .into_iter()
+        .find(|t| t.terminal_id == terminal && t.live)
+    {
+        Some(t) => dispatch::automatic::models::live_key(db, registry, &t)?,
+        None => registry.launch_runtime(terminal),
+    }
+    .unwrap_or_default();
     db.write().execute(
         "UPDATE dispatches SET terminal_id=?2,model=?3 WHERE id=?1 AND active=1",
         rusqlite::params![id, terminal, key],

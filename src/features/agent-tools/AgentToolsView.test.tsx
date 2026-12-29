@@ -1,7 +1,7 @@
 import { clearReadResources } from "../../hooks/readResource";
 import { viewState } from "../../hooks/useViewState";
 import { clearRuntimeCatalog } from "./useAgentRuntime";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFixture, toolStatus } from "./runtimeFixtures";
 import AgentToolsView, { clearAgentToolsCache } from "./AgentToolsView";
@@ -89,11 +89,33 @@ const mockIngestStatus: IngestTaskStatus = {
   error: null,
 };
 
+const priorities = () => (["pi", "codex", "claude_code", "antigravity"] as const).map((agent, index) =>
+  ({ agent, enabled: index < 2, model: null, provider: null, preserve_exclusions: false }));
+
+async function dispatchDialog() {
+  render(<AgentToolsView navigate={vi.fn()} />);
+  const openDialog = await screen.findByRole("button", { name: "自动派工设置" });
+  await act(async () => { fireEvent.click(openDialog); });
+  return within(screen.getByRole("dialog", { name: "自动派工设置" }));
+}
+
+async function addModel(tool = "Codex") {
+  const settings = within(screen.getByRole("dialog", { name: "自动派工设置" }));
+  const trigger = settings.getByRole("button", { name: "添加模型" });
+  trigger.focus();
+  await act(async () => { fireEvent.click(trigger); });
+  const picker = within(screen.getByRole("dialog", { name: "添加模型" }));
+  if (!picker.queryByRole("button", { name: "运行工具：" + tool })) {
+    fireEvent.click(picker.getByRole("button", { name: /^运行工具：/ }));
+    const option = await screen.findByRole("option", { name: tool });
+    await act(async () => { fireEvent.click(option); });
+  }
+  return picker;
+}
+
 beforeEach(() => {
   clearReadResources();
-  vi.mocked(api.getDispatchSettings).mockReset().mockResolvedValue(
-    (["pi","codex","claude_code","antigravity"] as const).map((agent,index) =>
-      ({agent,enabled:index < 2,models:[],preserve_exclusions:false})));
+  vi.mocked(api.getDispatchSettings).mockReset().mockResolvedValue(priorities());
   vi.mocked(api.setDispatchSettings).mockReset().mockResolvedValue(undefined);
   vi.mocked(api.getModelAvailability).mockReset().mockImplementation(async agent => ({
     agent, enabled: true, refreshing: false, choices: [{ model: agent + "-model", provider: null, state: "unknown", reason: null }],
@@ -342,7 +364,7 @@ describe("AgentToolsView", () => {
     expect(api.reconcileAll).not.toHaveBeenCalled();
   });
 
-  it("saves selected tools and models in priority order, without widening an empty selection", async () => {
+  it("interleaves catalog and manual models with other tools and preserves disabled entries", async () => {
     render(<AgentToolsView navigate={vi.fn()} />);
     await screen.findByText("codex-model");
     const open = screen.getByRole("button", { name: "自动派工设置" });
@@ -354,26 +376,160 @@ describe("AgentToolsView", () => {
     const dialog = within(screen.getByRole("dialog", { name: "自动派工设置" }));
     const boxes = await dialog.findAllByRole("checkbox");
     expect(boxes.map(box => box.getAttribute("aria-label"))).toEqual(["Pi", "Codex", "Claude Code", "Antigravity"]);
-    expect(dialog.getByRole("button", { name: "上移 Pi" })).toHaveProperty("disabled", true);
-    fireEvent.click(dialog.getByRole("checkbox", { name: "Pi" }));
-    fireEvent.click(dialog.getByRole("button", { name: "上移 Codex" }));
-    fireEvent.click(dialog.getByRole("button", { name: "Codex 模型" }));
-    fireEvent.click(await dialog.findByRole("checkbox", { name: "listed-model" }));
-    fireEvent.click(dialog.getByRole("checkbox", { name: "listed-model" }));
-    expect(dialog.getByRole("button", { name: "保存" })).toHaveProperty("disabled", true);
-    fireEvent.click(dialog.getByRole("checkbox", { name: "listed-model" }));
-    fireEvent.click(dialog.getByRole("button", {name:"手动添加"}));
-    fireEvent.change(dialog.getByRole("textbox", {name:"模型标识"}),{ target:{value:"custom"} });
-    fireEvent.click(dialog.getByRole("button", {name:"添加"}));
-    fireEvent.click(dialog.getByRole("button", {name:"上移 custom"}));
+    expect(dialog.queryByRole("button", { name: /上移|下移|全部停用/ })).toBeNull();
+    const catalog = await addModel();
+    expect(dialog.queryByRole("searchbox")).toBeNull();
+    fireEvent.click(await catalog.findByRole("button", { name: "listed-model" }));
+    expect(document.activeElement).toBe(dialog.getByRole("button", {name:"添加模型"}));
+    expect(dialog.queryByRole("checkbox", { name: "Codex" })).toBeNull();
+    fireEvent.click(dialog.getByRole("checkbox", { name:"Codex · listed-model" }));
+    const picker = await addModel();
+    fireEvent.click(picker.getByRole("button", { name:"手动输入" }));
+    const input = picker.getByRole("textbox", { name:"模型标识" });
+    fireEvent.change(input, { target:{value:"listed-model"} });
+    expect(picker.getByRole("button", {name:"添加"})).toHaveProperty("disabled",true);
+    fireEvent.change(input, { target:{value:" custom "} });
+    fireEvent.keyDown(input, {key:"Enter", isComposing:true});
+    expect(dialog.queryByRole("checkbox", {name:"Codex · custom"})).toBeNull();
+    fireEvent.keyDown(input, {key:"Enter"});
+    fireEvent.click(dialog.getByRole("checkbox", {name:"Codex · custom"}));
+    const grip = dialog.getByRole("button", { name:"拖动 Codex · listed-model" });
+    grip.focus();
+    fireEvent.keyDown(grip, {key:"ArrowUp"});
+    expect(document.activeElement).toBe(grip);
+    fireEvent.keyDown(grip, {key:"ArrowUp"});
+    dialog.getByText("Codex · listed-model 已移至第 1 位");
     expect(api.setDispatchSettings).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(vi.mocked(api.setDispatchSettings).mock.calls[0][0].filter(row => row.enabled)).toEqual([
-      {agent:"codex",enabled:true,models:[{model:"custom",provider:null},{model:"listed-model",provider:null}],preserve_exclusions:false}
+    expect(vi.mocked(api.setDispatchSettings).mock.calls[0][0]).toEqual([
+      {agent:"codex",model:"listed-model",provider:null,enabled:false,preserve_exclusions:false},
+      {agent:"pi",model:null,provider:null,enabled:true,preserve_exclusions:false},
+      {agent:"codex",model:"custom",provider:null,enabled:true,preserve_exclusions:false},
+      {agent:"claude_code",model:null,provider:null,enabled:false,preserve_exclusions:false},
+      {agent:"antigravity",model:null,provider:null,enabled:false,preserve_exclusions:false},
     ]);
     fireEvent.click(screen.getByRole("button", { name: "桌面端" }));
     expect(screen.queryByRole("button", { name: "自动派工设置" })).toBeNull();
+  });
+
+  it("closes only the model picker on Escape and keeps pending settings when the catalog fails", async () => {
+    vi.mocked(api.refreshToolRuntimeOptions).mockRejectedValueOnce(new Error("目录暂不可用"));
+    const dialog = await dispatchDialog();
+    fireEvent.click(dialog.getByRole("checkbox", {name:"Codex"}));
+    const picker = await addModel();
+    await picker.findByText(/目录暂不可用/);
+    fireEvent.click(picker.getByRole("button", {name:"手动输入"}));
+    fireEvent.click(picker.getByRole("button", {name:"运行工具：Codex"}));
+    fireEvent.click(await screen.findByRole("option", {name:"Pi"}));
+    picker.getByRole("textbox", {name:"供应商"});
+    expect(api.getToolRuntimeSettings).not.toHaveBeenCalledWith("pi");
+    const input = picker.getByRole("textbox", {name:"模型标识"});
+    fireEvent.change(input, {target:{value:"unsaved"}});
+    fireEvent.keyDown(input, {key:"Escape"});
+    expect(screen.queryByRole("dialog", {name:"添加模型"})).toBeNull();
+    expect(dialog.getByRole("checkbox", {name:"Codex"})).toHaveProperty("checked",false);
+    expect(document.activeElement).toBe(dialog.getByRole("button", {name:"添加模型"}));
+    expect(api.setDispatchSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps Pi providers distinct and checks duplicates even when a row is off", async () => {
+    vi.mocked(api.refreshToolRuntimeOptions).mockImplementation(async agent => ({
+      ...runtimeFixture(agent), model_source:"dynamic",
+      models: agent === "pi" ? ["a", "b"].map(provider => ({id:"same",provider,display_name:null,supported_efforts:[]})) : [],
+    }));
+    const dialog = await dispatchDialog();
+    const catalog = await addModel("Pi");
+    const search = catalog.getByRole("searchbox", {name:"筛选模型"});
+    await catalog.findByRole("button", {name:"b / same"});
+    fireEvent.change(search, {target:{value:"a /"}});
+    expect(catalog.queryByRole("button", {name:"b / same"})).toBeNull();
+    fireEvent.click(catalog.getByRole("button", {name:"a / same"}));
+    fireEvent.click(dialog.getByRole("checkbox", {name:"Pi · a / same"}));
+    const picker = await addModel("Pi");
+    fireEvent.click(picker.getByRole("button", {name:"手动输入"}));
+    const input = picker.getByRole("textbox", {name:"模型标识"});
+    fireEvent.change(input, {target:{value:"-invalid"}});
+    expect(picker.getByRole("button", {name:"添加"})).toHaveProperty("disabled", true);
+    fireEvent.change(input, {target:{value:"a/same"}});
+    expect(picker.getByRole("button", {name:"添加"})).toHaveProperty("disabled", true);
+    fireEvent.change(input, {target:{value:"same"}});
+    fireEvent.change(picker.getByRole("textbox", {name:"供应商"}), {target:{value:" b "}});
+    fireEvent.click(picker.getByRole("button", {name:"添加"}));
+    fireEvent.click(dialog.getByRole("checkbox", {name:"Pi · b / same"}));
+    fireEvent.keyDown(dialog.getByRole("button", {name:"拖动 Pi · b / same"}), {key:"ArrowDown"});
+    fireEvent.click(dialog.getByRole("button", {name:"保存"}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const settings = vi.mocked(api.setDispatchSettings).mock.calls[0][0];
+    expect(settings.filter(row => row.agent === "pi")).toEqual([
+      {agent:"pi", model:"same", provider:"a", enabled:false, preserve_exclusions:false},
+      {agent:"pi", model:"same", provider:"b", enabled:true, preserve_exclusions:false},
+    ]);
+    expect(settings.map(row => row.agent)).toEqual(["pi","codex","pi","claude_code","antigravity"]);
+  });
+
+  it("removes individual models, explicitly restores the default and saves all off with legacy limits", async () => {
+    const initial = priorities();
+    initial[1].preserve_exclusions = true;
+    initial[2].preserve_exclusions = true;
+    vi.mocked(api.getDispatchSettings).mockResolvedValueOnce(initial);
+    const dialog = await dispatchDialog();
+    const catalog = await addModel();
+    fireEvent.click(await catalog.findByRole("button", {name:"listed-model"}));
+    const picker = await addModel();
+    fireEvent.click(picker.getByRole("button", {name:"手动输入"}));
+    fireEvent.change(picker.getByRole("textbox", {name:"模型标识"}), {target:{value:"extra"}});
+    fireEvent.click(picker.getByRole("button", {name:"添加"}));
+    expect(dialog.queryByRole("button", {name:"Codex 改为沿用原模型"})).toBeNull();
+    fireEvent.click(dialog.getByRole("button", {name:"移除 Codex · listed-model"}));
+    fireEvent.click(dialog.getByRole("button", {name:"清除旧限制"}));
+    fireEvent.click(dialog.getByRole("button", {name:"Codex 改为沿用原模型"}));
+    dialog.getByText(/仍按旧设置排除/);
+    for (const box of dialog.getAllByRole("checkbox", {checked:true})) fireEvent.click(box);
+    dialog.getByText(/关闭本机自动派工/);
+    fireEvent.click(dialog.getByRole("button", {name:"保存"}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.setDispatchSettings).toHaveBeenCalledWith(priorities().map(row =>
+      ({...row,enabled:false,preserve_exclusions:row.agent === "codex"})));
+  });
+
+  it("cancels an interrupted drag and then moves a model across tools", async () => {
+    const [pi, codex, claude, antigravity] = priorities();
+    vi.mocked(api.getDispatchSettings).mockResolvedValueOnce([
+      pi, {...codex, model:"first"}, claude, antigravity, {...codex, model:"last", enabled:false},
+    ]);
+    const dialog = await dispatchDialog();
+    const grip = await dialog.findByRole("button", {name:"拖动 Codex · last"});
+    const order = () => dialog.getAllByRole("checkbox").map(box => box.getAttribute("aria-label"));
+    const target = dialog.getByRole("checkbox", {name:"Pi"}).closest<HTMLElement>("[data-order-row]")!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 10, 300, 40));
+    grip.setPointerCapture = vi.fn();
+    vi.stubGlobal("PointerEvent", class extends MouseEvent { pointerId = 1; isPrimary = true; });
+    try {
+      const drag = () => {
+        fireEvent.pointerDown(grip, {button:0});
+        fireEvent.pointerMove(grip, {clientY:25});
+      };
+      drag();
+      fireEvent.pointerCancel(grip);
+      expect(order()[0]).toBe("Pi");
+      expect(dialog.getByRole("button", {name:"保存"})).toHaveProperty("disabled", true);
+      drag();
+      fireEvent.pointerUp(grip);
+      expect(order()).toEqual(["Codex · last","Pi","Codex · first","Claude Code","Antigravity"]);
+      expect(dialog.getByRole("checkbox", {name:"Codex · last"})).toHaveProperty("checked",false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects a default and a disabled model of the same tool rather than silently widening the selection", async () => {
+    const initial = priorities();
+    vi.mocked(api.getDispatchSettings).mockResolvedValueOnce([...initial, {...initial[1], model:"old", enabled:false}]);
+    const dialog = await dispatchDialog();
+    await dialog.findByRole("button", {name:"重试读取"});
+    expect(dialog.queryByRole("button", {name:"保存"})).toBeNull();
+    expect(api.setDispatchSettings).not.toHaveBeenCalled();
   });
 
   it("prevents saving after a failed read and keeps dispatch edits for retry or cancellation", async () => {
@@ -388,11 +544,11 @@ describe("AgentToolsView", () => {
     fireEvent.click(dialog.getByRole("button", { name: "重试读取" }));
     fireEvent.click(await dialog.findByRole("checkbox", { name: "Claude Code" }));
     fireEvent.click(dialog.getByRole("checkbox", { name: "Pi" }));
-    fireEvent.click(dialog.getByRole("button", { name: "下移 Claude Code" }));
+    fireEvent.keyDown(dialog.getByRole("button", { name: "拖动 Claude Code" }), {key:"ArrowDown"});
     fireEvent.click(dialog.getByRole("button", { name: "保存" }));
     await dialog.findByText("写入失败");
     expect(vi.mocked(api.setDispatchSettings).mock.calls[0][0].filter(row => row.enabled).map(row=>row.agent)).toEqual(["codex", "claude_code"]);
-    expect(dialog.getByRole("button", { name: "上移 Pi" })).toHaveProperty("disabled", true);
+    expect(dialog.getAllByRole("checkbox").map(box => box.getAttribute("aria-label"))).toEqual(["Pi", "Codex", "Antigravity", "Claude Code"]);
     fireEvent.click(dialog.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.setDispatchSettings).toHaveBeenCalledOnce();

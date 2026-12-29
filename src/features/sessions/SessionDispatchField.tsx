@@ -41,7 +41,7 @@ export default function SessionDispatchField({ id, remote, online = true, revisi
   return <Field label="运行状态">
     <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
       <span>{text}</span>
-      {online && status?.launch_model && <span className="muted small" title="启动模型">{status.launch_model}</span>}
+      {online && status?.launch_model && <span className="muted small" title={status.state === "stopped" ? "上次使用的模型" : "最近识别的模型"}>{status.launch_model}</span>}
       <button className="btn ghost icon-button small" title="刷新运行状态" aria-label="刷新运行状态"
         disabled={!online} onClick={() => setRefresh(n => n + 1)}><Icon name="refresh" /></button>
     </span>

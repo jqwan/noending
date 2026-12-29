@@ -11,8 +11,18 @@ use std::{
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DispatchModel {
-    model: String,
-    provider: Option<String>,
+    pub(super) model: String,
+    pub(super) provider: Option<String>,
+}
+
+impl DispatchModel {
+    pub(super) fn runtime(&self) -> Runtime {
+        Runtime {
+            model: Some(self.model.clone()),
+            provider: self.provider.clone(),
+            effort: None,
+        }
+    }
 }
 
 fn setting(tool: AgentTool) -> String {
@@ -27,29 +37,23 @@ fn supported(tool: AgentTool) -> Result<()> {
     }
 }
 
-fn normalize(tool: AgentTool, mut models: Vec<DispatchModel>) -> Result<Vec<DispatchModel>> {
+pub(super) fn normalize(tool: AgentTool, item: &mut DispatchModel) -> Result<()> {
     supported(tool)?;
-    let mut seen = BTreeSet::new();
-    for item in &mut models {
-        item.model = item.model.trim().to_owned();
-        item.provider = item
-            .provider
-            .take()
-            .map(|v| v.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        if item.provider.is_some() && tool != AgentTool::Pi {
-            return Err(other("只有 Pi 支持指定供应商"));
-        }
-        for id in std::iter::once(&item.model).chain(item.provider.iter()) {
-            if id.is_empty() || id.starts_with('-') || id.chars().any(char::is_control) {
-                return Err(other("请输入有效的模型或供应商标识"));
-            }
-        }
-        if !seen.insert((item.provider.clone(), item.model.clone())) {
-            return Err(other("请移除重复的候选模型"));
+    item.model = item.model.trim().to_owned();
+    item.provider = item
+        .provider
+        .take()
+        .map(|v| v.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if item.provider.is_some() && tool != AgentTool::Pi {
+        return Err(other("只有 Pi 支持指定供应商"));
+    }
+    for id in std::iter::once(&item.model).chain(item.provider.iter()) {
+        if id.is_empty() || id.starts_with('-') || id.chars().any(char::is_control) {
+            return Err(other("请输入有效的模型或供应商标识"));
         }
     }
-    Ok(models)
+    Ok(())
 }
 
 fn disabled_setting(tool: AgentTool) -> String {
@@ -63,12 +67,29 @@ fn read_list(c: &Connection, tool: AgentTool, name: String) -> Result<Vec<Dispat
         })
         .optional()?;
     match raw {
-        Some(raw) => normalize(tool, serde_json::from_str(&raw)?),
+        Some(raw) => {
+            let mut models: Vec<DispatchModel> = serde_json::from_str(&raw)?;
+            for model in &mut models {
+                normalize(tool, model)?;
+            }
+            Ok(models)
+        }
         None => Ok(vec![]),
     }
 }
 
 pub(super) fn list(c: &Connection, tool: AgentTool) -> Result<Vec<DispatchModel>> {
+    if let Some(rows) = tools::saved(c)? {
+        return Ok(rows
+            .iter()
+            .filter(|r| r.agent == tool && r.enabled)
+            .filter_map(|r| r.selected())
+            .collect());
+    }
+    legacy_list(c, tool)
+}
+
+pub(super) fn legacy_list(c: &Connection, tool: AgentTool) -> Result<Vec<DispatchModel>> {
     read_list(c, tool, setting(tool))
 }
 
@@ -107,6 +128,21 @@ fn disabled_reason(disabled: &[DispatchModel], tool: AgentTool, raw: &str) -> Op
         .then_some("model_disabled")
 }
 
+pub(super) fn matches(tool: AgentTool, item: &DispatchModel, key: &str) -> bool {
+    decode_model(key).is_some_and(|id| same_model(tool, item, &id))
+}
+
+fn same_model(tool: AgentTool, item: &DispatchModel, id: &DispatchModel) -> bool {
+    let qualified = |full: &DispatchModel, parts: &DispatchModel| {
+        full.provider.is_none()
+            && parts
+                .provider
+                .as_ref()
+                .is_some_and(|provider| full.model == format!("{provider}/{}", parts.model))
+    };
+    item == id || (tool == AgentTool::Pi && (qualified(item, id) || qualified(id, item)))
+}
+
 pub(super) fn policy_block(
     c: &Connection,
     tool: AgentTool,
@@ -119,16 +155,7 @@ pub(super) fn policy_block(
         };
         // A provider-qualified selection must not admit the same Pi model
         // from another provider or a launch without a verifiable provider.
-        let qualified = |full: &DispatchModel, parts: &DispatchModel| {
-            full.provider.is_none()
-                && parts
-                    .provider
-                    .as_ref()
-                    .is_some_and(|provider| full.model == format!("{provider}/{}", parts.model))
-        };
-        let allowed = selected.iter().any(|item| {
-            *item == id || (tool == AgentTool::Pi && (qualified(item, &id) || qualified(&id, item)))
-        });
+        let allowed = selected.iter().any(|item| same_model(tool, item, &id));
         return Ok((!allowed).then_some("model_disabled"));
     }
     Ok(disabled_reason(
@@ -153,23 +180,10 @@ pub(super) fn has_exclusions(c: &Connection, tool: AgentTool) -> Result<bool> {
     Ok(!read_list(c, tool, disabled_setting(tool))?.is_empty())
 }
 
-pub(super) fn save(
-    c: &Connection,
-    tool: AgentTool,
-    models: Vec<DispatchModel>,
-    preserve_exclusions: bool,
-) -> Result<()> {
-    let models = normalize(tool, models)?;
-    if !models.is_empty() || !preserve_exclusions {
+pub(super) fn retire_legacy(c: &Connection, tool: AgentTool, preserve: bool) -> Result<()> {
+    c.execute("DELETE FROM settings WHERE key=?", [setting(tool)])?;
+    if !preserve {
         c.execute("DELETE FROM settings WHERE key=?", [disabled_setting(tool)])?;
-    }
-    if models.is_empty() {
-        c.execute("DELETE FROM settings WHERE key=?", [setting(tool)])?;
-    } else {
-        c.execute(
-            "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![setting(tool), serde_json::to_string(&models)?],
-        )?;
     }
     Ok(())
 }
@@ -192,14 +206,7 @@ fn options(db: &Db, tool: AgentTool, models: &[DispatchModel]) -> Result<Vec<Run
     if models.is_empty() {
         return Ok(vec![agent_runtime::runtime_overrides_for_launch(db, tool)?]);
     }
-    Ok(models
-        .iter()
-        .map(|m| Runtime {
-            model: Some(m.model.clone()),
-            provider: m.provider.clone(),
-            effort: None,
-        })
-        .collect())
+    Ok(models.iter().map(DispatchModel::runtime).collect())
 }
 
 #[derive(Clone, Default)]
@@ -214,6 +221,7 @@ struct Sample {
 
 #[derive(Default)]
 pub(crate) struct Cache {
+    history: Mutex<BTreeMap<String, History>>,
     samples: Mutex<BTreeMap<&'static str, Sample>>,
     success: Mutex<BTreeMap<String, i64>>,
 }
@@ -509,9 +517,7 @@ pub(crate) fn reselect_if_needed(
     }
     let tool = AgentTool::parse(&d.tool).ok_or_else(denied)?;
     let current = if let Some(live) = registry.for_session(&d.target_session_id) {
-        registry
-            .launch_runtime(&live.terminal_id)
-            .unwrap_or_default()
+        live_key(db, registry, &live)?.unwrap_or_default()
     } else if d.resumed {
         // The existing readiness path owns an unbound or stopped process.
         return Ok(false);
@@ -528,7 +534,7 @@ pub(crate) fn reselect_if_needed(
         if tools::permits(&c, tool)? && policy_block(&c, tool, &current)?.is_none() {
             return Ok(false);
         }
-    } else if reason(db, tool, &current)?.is_none() {
+    } else if still_selected(db, d, &current)? && reason(db, tool, &current)?.is_none() {
         return Ok(false);
     }
     release_unattempted(db, d)
@@ -548,16 +554,25 @@ pub(crate) fn release_unattempted(db: &Db, d: &Delivery) -> Result<bool> {
     })
 }
 
+// If a model changed after selection, rank the whole project again. The
+// next allowed model for this tool may be behind another tool or session.
+fn still_selected(db: &Db, d: &Delivery, key: &str) -> Result<bool> {
+    Ok(db.read().query_row(
+        "SELECT EXISTS(SELECT 1 FROM dispatches WHERE id=?1 AND target_session_id=?2
+         AND message_id=?3 AND model=?4 AND active=1 AND delivery='queued' AND selection IS NOT NULL
+         AND attempted_at IS NULL AND resumed=0)",
+        params![d.id, d.target_session_id, d.message_id, key],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn resume(db: &Db, d: &Delivery) -> Result<Runtime> {
     let tool = AgentTool::parse(&d.tool).ok_or_else(denied)?;
     let runtime = for_session(db, tool, &d.target_session_id, &d.native_id)?;
     let chosen = key(tool, &runtime);
-    if reason(db, tool, &chosen)?.is_some() {
+    if !still_selected(db, d, &chosen)? || reason(db, tool, &chosen)?.is_some() {
         return Err(crate::error::AppError::DispatchModelChanged);
     }
-    if db.write().execute("UPDATE dispatches SET model=?1 WHERE id=?2 AND target_session_id=?3 AND message_id=?4
-        AND selection IS NOT NULL AND delivery='queued' AND attempted_at IS NULL AND active=1 AND resumed=0",
-        params![chosen,d.id,d.target_session_id,d.message_id])?!=1{return Err(denied());}
     Ok(runtime)
 }
 
@@ -587,26 +602,156 @@ pub(crate) fn label(raw: &str) -> Option<String> {
     })
 }
 
-/// A launch is only a hint for the same native session. Never infer a model
-/// from conversation text or force an unknown default over an explicit choice.
-pub(super) fn for_session(
+// History is advisory. Cache only the model and source version, never the
+// transcript. Ingestion advances the cursor even on model-only changes.
+struct History {
+    agent: AgentTool,
+    native: String,
+    path: String,
+    cursor: crate::domain::SourceCursor,
+    key: Option<String>,
+}
+
+impl Cache {
+    // Refresh on an actual history change, outside the ingestion transaction.
+    // Older sessions not yet touched by ingestion are filled on first use.
+    pub(crate) fn synced(
+        &self,
+        s: &crate::domain::Session,
+        src: &crate::domain::SourceCursorUpdate,
+    ) {
+        if !tools::SUPPORTED.contains(&s.agent)
+            || (s.source_file_identity == src.file_identity
+                && s.source_generation == src.generation
+                && s.source_byte_offset == src.byte_offset
+                && s.source_prefix_hash == src.prefix_hash
+                && s.source_mtime == src.mtime
+                && s.source_last_seen_size == src.last_seen_size)
+        {
+            return;
+        }
+        self.read_history(
+            s,
+            crate::domain::SourceCursor {
+                source_file_identity: src.file_identity.clone(),
+                generation: src.generation,
+                byte_offset: src.byte_offset,
+                last_seen_size: src.last_seen_size,
+                mtime: src.mtime,
+                prefix_hash: src.prefix_hash.clone(),
+                identity_tail_hash: String::new(),
+            },
+        );
+    }
+
+    fn read_history(
+        &self,
+        s: &crate::domain::Session,
+        mut cursor: crate::domain::SourceCursor,
+    ) -> Option<String> {
+        cursor.identity_tail_hash.clear();
+        let cache = &self.history;
+        if let Some(entry) = cache.lock().unwrap().get(&s.id) {
+            if entry.agent == s.agent
+                && entry.native == s.root_native_session_id
+                && entry.path == s.source_path
+                && entry.cursor == cursor
+            {
+                return entry.key.clone();
+            }
+        }
+        let value = crate::adapters::session_model(
+            s.agent,
+            std::path::Path::new(&s.source_path),
+            &s.root_native_session_id,
+        )
+        .filter(|r| r.model.is_some())
+        .map(|r| key(s.agent, &r));
+        let mut entries = cache.lock().unwrap();
+        if entries.len() >= 4096 {
+            entries.clear();
+        }
+        entries.insert(
+            s.id.clone(),
+            History {
+                agent: s.agent,
+                native: s.root_native_session_id.clone(),
+                path: s.source_path.clone(),
+                cursor,
+                key: value.clone(),
+            },
+        );
+        value
+    }
+}
+
+pub(super) fn history(db: &Db, s: &crate::domain::Session) -> Option<String> {
+    db.model_cache.read_history(s, s.source_cursor())
+}
+
+pub(crate) fn live_key(
     db: &Db,
-    tool: AgentTool,
-    session: &str,
-    native: &str,
-) -> Result<Runtime> {
-    if let Some(raw) = agent_runtime::store::last_launch(db, session, native, tool)? {
-        if let Some(m) = decode_model(&raw) {
-            if reason(db, tool, &raw)?.is_none() && normalize(tool, vec![m.clone()]).is_ok() {
-                return Ok(Runtime {
-                    model: Some(m.model),
-                    provider: m.provider,
-                    effort: None,
-                });
+    registry: &TerminalRegistry,
+    t: &crate::terminal::TerminalSummary,
+) -> Result<Option<String>> {
+    let launched = registry.launch_runtime(&t.terminal_id);
+    let Some(id) = &t.session_id else {
+        return Ok(launched);
+    };
+    if let Some(s) = db.get_session(id)? {
+        // An old turn must not undo an explicit model override at resume.
+        let after_launch = s
+            .last_activity_at
+            .as_deref()
+            .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
+            .zip(chrono::DateTime::parse_from_rfc3339(&t.created_at).ok())
+            .is_some_and(|(a, b)| a >= b);
+        if s.agent == t.agent && after_launch {
+            if let Some(k) = history(db, &s) {
+                return Ok(Some(k));
             }
         }
     }
-    preferred(db, tool)
+    Ok(t.turn_model()
+        .map(|(model, provider)| availability::key(t.agent, provider, Some(model)))
+        .or(launched))
+}
+
+pub(super) fn resume_choice(db: &Db, s: &crate::domain::Session) -> Result<(Runtime, bool)> {
+    let tool = s.agent;
+    let native = &s.root_native_session_id;
+    let selected = list(&db.read(), tool)?;
+    let last = agent_runtime::store::last_launch(db, &s.id, native, tool)?;
+    let observed = history(db, s);
+    let original = observed.as_ref().or(last.as_ref());
+    if let Some(raw) = original {
+        // Never turn an arbitrary string in a transcript into a launch flag.
+        // Explicit choices use the configured spelling (including Pi provider).
+        if let Some(m) = selected.iter().find(|m| matches(tool, m, raw)) {
+            let runtime = m.runtime();
+            let explicit = key(tool, &runtime);
+            if reason(db, tool, &explicit)?.is_none()
+                && (explicit == *raw || reason(db, tool, raw)?.is_none())
+            {
+                return Ok((runtime, false));
+            }
+        } else if selected.is_empty() && last.as_ref() == Some(raw) {
+            if let Some(mut m) = decode_model(raw) {
+                if normalize(tool, &mut m).is_ok() && reason(db, tool, raw)?.is_none() {
+                    return Ok((m.runtime(), false));
+                }
+            }
+        }
+    }
+    Ok((preferred(db, tool)?, !selected.is_empty()))
+}
+
+fn for_session(db: &Db, tool: AgentTool, session: &str, native: &str) -> Result<Runtime> {
+    let row = db
+        .get_session(session)?
+        .filter(|s| s.agent == tool && s.root_native_session_id == native)
+        .ok_or_else(denied)?;
+    Ok(resume_choice(db, &row)?.0)
 }
 
 #[cfg(test)]
@@ -622,7 +767,8 @@ mod tests {
         }
     }
     fn configure(db: &Db, models: &[DispatchModel]) {
-        db.tx(|c| save(c, TOOL, models.to_vec(), false)).unwrap();
+        db.set_setting(&setting(TOOL), &serde_json::to_string(models).unwrap())
+            .unwrap();
     }
 
     #[test]
@@ -762,6 +908,50 @@ mod tests {
     }
 
     #[test]
+    fn synced_native_selection_supersedes_launch_and_never_crosses_sources() {
+        let (dir, db, _) = dispatch::tests::fixture();
+        let path = dir.path().join("rollout.jsonl");
+        let write = |m: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "{}\n{}\n",
+                    json!({"type":"session_meta","payload":{"id":"nx"}}),
+                    json!({"type":"turn_context","payload":{"model":m}})
+                ),
+            )
+            .unwrap()
+        };
+        write("second");
+        db.write()
+            .execute(
+                "UPDATE sessions SET source_path=? WHERE id='x'",
+                [path.to_str().unwrap()],
+            )
+            .unwrap();
+        agent_runtime::store::remember_launch(&db, "x", "nx", TOOL, "codex::first");
+        configure(&db, &[candidate("first"), candidate("second")]);
+        let mut s = db.get_session("x").unwrap().unwrap();
+        let (runtime, changed) = resume_choice(&db, &s).unwrap();
+        assert_eq!(runtime.model.as_deref(), Some("second"));
+        assert!(!changed);
+        write("retired");
+        let source = crate::domain::SourceCursorUpdate {
+            byte_offset: 42,
+            ..Default::default()
+        };
+        db.model_cache.synced(&s, &source);
+        s.source_byte_offset = 42;
+        assert_eq!(history(&db, &s).as_deref(), Some("codex::retired"));
+        let (runtime, changed) = resume_choice(&db, &s).unwrap();
+        assert!(changed);
+        assert_eq!(runtime.model.as_deref(), Some("first"));
+        s.root_native_session_id = "replaced".into();
+        assert_eq!(history(&db, &s), None);
+        assert!(resume_choice(&db, &s).unwrap().1);
+    }
+
+    #[test]
     fn pi_selection_respects_provider_and_retains_existing_default_exclusions_until_replaced() {
         let (_dir, db, _) = dispatch::tests::fixture();
         let pi = AgentTool::Pi;
@@ -771,17 +961,17 @@ mod tests {
         };
         let a = named("a");
         let b = named("b");
-        assert!(normalize(TOOL, vec![a.clone()]).is_err());
-        assert!(normalize(pi, vec![a.clone(), named(" a ")]).is_err());
+        assert!(normalize(TOOL, &mut a.clone()).is_err());
         let blocked = availability::key(pi, Some("a"), Some("vendor:x"));
         let chosen = availability::key(pi, Some("b"), Some("vendor:x"));
         assert_eq!(label(&blocked).as_deref(), Some("a/vendor:x"));
         db.set_setting(&disabled_setting(pi), &serde_json::to_string(&[a]).unwrap())
             .unwrap();
-        db.tx(|c| save(c, pi, vec![], true)).unwrap();
         assert_eq!(reason(&db, pi, "pi::").unwrap(), Some("model_unverified"));
         assert_eq!(reason(&db, pi, &blocked).unwrap(), Some("model_disabled"));
-        db.tx(|c| save(c, pi, vec![b], false)).unwrap();
+        db.tx(|c| retire_legacy(c, pi, false)).unwrap();
+        db.set_setting(&setting(pi), &serde_json::to_string(&[b]).unwrap())
+            .unwrap();
         assert!(!has_exclusions(&db.read(), pi).unwrap());
         assert_eq!(model(&db, pi).unwrap(), chosen);
         assert_eq!(reason(&db, pi, &blocked).unwrap(), Some("model_disabled"));
@@ -799,8 +989,11 @@ mod tests {
     fn pi_readiness_stays_with_the_model_and_tool_preference_is_separate() {
         let (_dir, db, _) = dispatch::tests::fixture();
         let tool = AgentTool::Pi;
-        db.tx(|c| save(c, tool, vec![candidate("one"), candidate("two")], false))
-            .unwrap();
+        db.set_setting(
+            &setting(tool),
+            &serde_json::to_string(&[candidate("one"), candidate("two")]).unwrap(),
+        )
+        .unwrap();
         db.model_cache.samples.lock().unwrap().insert(
             "pi",
             Sample {
@@ -835,8 +1028,16 @@ mod tests {
         let d = dispatch::next(&db).unwrap().unwrap();
         configure(&db, &[candidate("first"), candidate("second")]);
         availability::record(&db.write(), "codex::first", availability::Fault::Limit).unwrap();
-        assert_eq!(resume(&db, &d).unwrap().model.as_deref(), Some("second"));
         let registry = TerminalRegistry::new(None);
+        assert!(matches!(
+            resume(&db, &d),
+            Err(crate::error::AppError::DispatchModelChanged)
+        ));
+        assert!(reselect_if_needed(&db, &d, &registry).unwrap());
+        db.tx(|c| Order::load(c, &d.id)?.bind(c, "x", None, "codex::second"))
+            .unwrap();
+        assert!(!reselect_if_needed(&db, &d, &registry).unwrap());
+        assert_eq!(resume(&db, &d).unwrap().model.as_deref(), Some("second"));
         availability::record(&db.write(), "codex::second", availability::Fault::Limit).unwrap();
         assert!(reselect_if_needed(&db, &d, &registry).unwrap());
         assert!(!reselect_if_needed(&db, &d, &registry).unwrap());

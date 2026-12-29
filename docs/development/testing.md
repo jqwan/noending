@@ -99,9 +99,9 @@
 
 ## 内嵌模型与派工
 
-在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota workspace::dispatch launcher::reconnect_tests`。覆盖工具和模型一次保存、Pi 供应商、额度过期与合并检测、运行中跳过未勾选型号、续接保留合适模型或换模型、写入前重选。换工具时保留工作信和轮次，失败工具不影响其他事项，已写入或结果不明时不重发。
+在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota adapters::model adapters::antigravity workspace::dispatch launcher::reconnect_tests`。验证旧设置展开、四种工具的原生模型识别、缓存更新、Pi 供应商、额度过期与合并检测。用跨工具交错顺序检查高优先级已关闭会话先于低优先级空闲会话，同一型号优先空闲，匹配耗尽后才换模型续接。验证运行中跳过未勾选型号、新建遇限流按全局顺序回退、写入前重选。换工具时保留工作信和轮次，失败工具不影响其他事项，已写入或结果不明时不重发。
 
-前端运行 `pnpm test ModelAvailability AgentToolsView src/api.test.ts HistoryComposer SessionDetailView`。验证两级排序、保存失败保留草稿、页面可见时的刷新、后台反馈和迟到响应。手动确认拖动与箭头排序一致，工具卡片的模型详情只读。
+前端运行 `pnpm test ModelAvailability AgentToolsView src/api.test.ts HistoryComposer SessionDetailView`。验证跨工具混排、逐行启停、恢复默认、保存失败保留草稿、页面可见时的刷新、后台反馈和迟到响应。确认添加浮层不会拆开列表，关闭后焦点回到添加入口，拖动手柄与键盘上下键排序一致，工具卡片的模型详情只读。
 
 如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。Pi 已配置可用的默认模型时可运行 `cargo test --locked --lib installed_pi_preflight_without_a_turn -- --ignored`，核对默认模型就绪及不存在的模型不误报。常规测试使用合成数据。
 

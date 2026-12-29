@@ -48,8 +48,8 @@
 //! keyed on that mtime, an open would read as activity. A WAL-only step append
 //! still moves both facts, so `last_activity_at` keeps advancing.
 //!
-//! The `gen_metadata` table (model served, usage) is NOT read: it carried only
-//! per-generation provenance and usage, both retired.
+//! Conversation ingestion ignores `gen_metadata`. Only CLI model lookup
+//! reads the latest generation for its launch identifier.
 
 use std::path::{Path, PathBuf};
 
@@ -178,62 +178,45 @@ enum PbVal<'a> {
     Bytes(&'a [u8]),
 }
 
+fn read_varint(buf: &[u8], offset: &mut usize) -> Option<u64> {
+    let mut value = 0;
+    for shift in (0..64).step_by(7) {
+        let byte = *buf.get(*offset)?;
+        *offset += 1;
+        if shift == 63 && byte > 1 {
+            return None;
+        }
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn pb_fields(buf: &[u8]) -> Vec<(u32, PbVal<'_>)> {
     let mut out = Vec::new();
     let (mut i, n) = (0usize, buf.len());
     while i < n {
-        let mut tag = 0u64;
-        let mut shift = 0u32;
-        loop {
-            if i >= n {
-                return out;
-            }
-            let b = buf[i];
-            i += 1;
-            tag |= ((b & 0x7f) as u64) << shift;
-            shift += 7;
-            if b & 0x80 == 0 {
-                break;
-            }
-        }
+        let Some(tag) = read_varint(buf, &mut i) else {
+            return out;
+        };
         let fnum = (tag >> 3) as u32;
         match tag & 7 {
             0 => {
-                let mut v = 0u64;
-                let mut shift = 0u32;
-                loop {
-                    if i >= n {
-                        return out;
-                    }
-                    let b = buf[i];
-                    i += 1;
-                    v |= ((b & 0x7f) as u64) << shift;
-                    shift += 7;
-                    if b & 0x80 == 0 {
-                        break;
-                    }
-                }
+                let Some(v) = read_varint(buf, &mut i) else {
+                    return out;
+                };
                 out.push((fnum, PbVal::Varint(v)));
             }
             2 => {
-                let mut ln = 0u64;
-                let mut shift = 0u32;
-                loop {
-                    if i >= n {
-                        return out;
-                    }
-                    let b = buf[i];
-                    i += 1;
-                    ln |= ((b & 0x7f) as u64) << shift;
-                    shift += 7;
-                    if b & 0x80 == 0 {
-                        break;
-                    }
-                }
-                let end = i + ln as usize;
-                if end > n {
+                let Some(ln) = read_varint(buf, &mut i) else {
+                    return out;
+                };
+                if ln > (n - i) as u64 {
                     return out;
                 }
+                let end = i + ln as usize;
                 out.push((fnum, PbVal::Bytes(&buf[i..end])));
                 i = end;
             }
@@ -354,6 +337,29 @@ pub(crate) fn is_root_conversation(store_root: &Path, conversation_id: &str) -> 
             .ok()
         })
         .is_some_and(|parent| parent.is_none_or(|id| id.trim().is_empty()))
+}
+
+pub(super) fn cli_model(path: &Path, native: &str) -> Option<String> {
+    let dir = path.parent()?;
+    let root = dir.parent()?;
+    if root.file_name()? != "antigravity-cli"
+        || dir.file_name()? != "conversations"
+        || path.extension()? != "db"
+        || path.file_stem()? != native
+        || !is_root_conversation(root, native)
+    {
+        return None;
+    }
+    let db = open_read_only(path).ok()?;
+    let data: Vec<u8> = db
+        .query_row(
+            "SELECT CASE WHEN length(data)<=?1 THEN data END FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+            [8 * 1024 * 1024],
+            |row| row.get(0),
+        )
+        .ok()?;
+    // 3.28 is the CLI selection. 1.19 names the serving backend.
+    pb_str(pb_sub(&data, 3)?, 28)
 }
 
 /// Last user input already present in the trajectory seen by this invocation.
@@ -1119,6 +1125,63 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn session_model_uses_only_the_latest_cli_root_launch_id() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("antigravity-cli");
+        let id = "11111111-2222-4333-8444-555555555555";
+        let path = store(&root, id, &[]);
+        let conn = Connection::open(&path).unwrap();
+        let insert = |idx: i64, data: Vec<u8>| {
+            conn.execute(
+                "INSERT INTO gen_metadata(idx,data) VALUES(?,?)",
+                rusqlite::params![idx, data],
+            )
+            .unwrap();
+        };
+        let model = |native| crate::adapters::session_model(AgentTool::Antigravity, &path, native);
+        insert(
+            8,
+            [msg(1, &str(19, "backend")), msg(3, &str(28, "launch-id"))].concat(),
+        );
+        insert(1, msg(3, &str(28, "old")));
+        assert!(model(id).is_none());
+        summaries(&root, &[(id, "root", "", "")]);
+        let selected = model(id).unwrap();
+        assert_eq!(selected.model.as_deref(), Some("launch-id"));
+        assert!(selected.provider.is_none());
+        assert!(model("other").is_none());
+        let index = Connection::open(root.join("conversation_summaries.db")).unwrap();
+        index
+            .execute(
+                "UPDATE conversation_summaries SET parent_conversation_id='parent'",
+                [],
+            )
+            .unwrap();
+        assert!(model(id).is_none());
+        index
+            .execute(
+                "UPDATE conversation_summaries SET parent_conversation_id=NULL",
+                [],
+            )
+            .unwrap();
+        insert(9, msg(1, &str(19, "backend-only")));
+        assert!(model(id).is_none());
+        insert(10, vec![0xff; 20]);
+        assert!(model(id).is_none());
+        let ide = base.path().join("antigravity");
+        let ide_path = store(&ide, id, &[]);
+        summaries(&ide, &[(id, "root", "", "")]);
+        Connection::open(&ide_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO gen_metadata(idx,data) VALUES(1,?)",
+                [msg(3, &str(28, "ide"))],
+            )
+            .unwrap();
+        assert!(crate::adapters::session_model(AgentTool::Antigravity, &ide_path, id).is_none());
     }
 
     #[cfg(windows)]

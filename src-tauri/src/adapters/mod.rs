@@ -13,6 +13,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod dsh;
+mod model;
 pub mod pi;
 pub mod qoder;
 pub mod workbuddy;
@@ -26,6 +27,24 @@ use crate::domain::{
 };
 use crate::error::{other, Result};
 use crate::platform::exec_resolver::AgentToolInstallation;
+
+/// Recover only a launchable choice from the matching native root.
+pub(crate) fn session_model(
+    agent: AgentTool,
+    source: &Path,
+    native: &str,
+) -> Option<crate::agent_runtime::AgentRuntimeOverrides> {
+    if native.trim().is_empty() {
+        return None;
+    }
+    match agent {
+        AgentTool::Codex | AgentTool::Pi | AgentTool::ClaudeCode => {
+            model::transcript(agent, source, native)
+        }
+        AgentTool::Antigravity => model::selection(&antigravity::cli_model(source, native)?, None),
+        _ => None,
+    }
+}
 
 /// Declarative command produced by an adapter; execution is delegated to
 /// the PlatformLauncher so OS differences stay out of adapters.

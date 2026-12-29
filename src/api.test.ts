@@ -10,7 +10,13 @@ beforeEach(() => {
 });
 
 it("sends tool and model order together in one write", async () => {
-  const settings = [{agent:"pi" as const,enabled:true,models:[{provider:"sandbox",model:"m"}],preserve_exclusions:false}];
+  const settings = [
+    { agent:"pi", model:"m", provider:"a", enabled:true, preserve_exclusions:false },
+    { agent:"codex", model:null, provider:null, enabled:true, preserve_exclusions:true },
+    { agent:"pi", model:"m", provider:"b", enabled:false, preserve_exclusions:false },
+    { agent:"antigravity", model:null, provider:null, enabled:false, preserve_exclusions:false },
+    { agent:"claude_code", model:null, provider:null, enabled:false, preserve_exclusions:false },
+  ] satisfies import("./types").DispatchToolSettings[];
   vi.mocked(invoke).mockResolvedValueOnce(settings);
   await expect(api.getDispatchSettings()).resolves.toEqual(settings);
   await api.setDispatchSettings(settings);

@@ -17,7 +17,7 @@
 //! role user / assistant. Everything else — `agent_message` envelopes, tool
 //! traffic, reasoning, compaction markers, session meta, and the per-turn
 //! model state events (`turn_context`, `thread_settings_applied`) — is not
-//! conversation and contributes nothing since the provenance retirement.
+//! conversation. Dispatch reads model events independently of message text.
 
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod events;

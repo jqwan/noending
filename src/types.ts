@@ -492,7 +492,8 @@ export type DispatchModel = { model: string; provider: string | null };
 export interface DispatchToolSettings {
   agent: AgentTool;
   enabled: boolean;
-  models: DispatchModel[];
+  model: string | null;
+  provider: string | null;
   preserve_exclusions: boolean;
 }
 export interface ModelAvailability {

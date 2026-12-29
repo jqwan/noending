@@ -35,7 +35,7 @@ export function RoundEntry({ round, item, executor, action, reveal, defaultOpen 
     <DetailListRow
       title={<span className="round-heading"><span>{label}</span><span className="round-state">{state}</span></span>}
       description={<span className="round-meta">{executor}
-        {round.launch_model && <span title="启动模型">{round.launch_model}</span>}
+        {round.launch_model && <span title="派工模型">{round.launch_model}</span>}
         {time && <time dateTime={round.created_at} title={time}>{time.replace(/^\d{4}-/, "")}</time>}
       </span>}
       openLabel={`${label}，${state}，执行详情`} disclosure={{ expanded: open, controls: id }}

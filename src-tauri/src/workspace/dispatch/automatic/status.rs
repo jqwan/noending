@@ -86,10 +86,15 @@ fn eligibility(
 
 pub(crate) fn session(db: &Db, registry: &TerminalRegistry, s: &crate::domain::Session) -> Status {
     let live = registry.for_session(&s.id);
-    let launch_model = live
-        .as_ref()
-        .and_then(|t| registry.launch_runtime(&t.terminal_id))
-        .and_then(|key| models::label(&key));
+    let launch_model = match &live {
+        Some(t) => models::live_key(db, registry, t).ok().flatten(),
+        None => models::history(db, s).or_else(|| {
+            crate::agent_runtime::store::last_launch(db, &s.id, &s.root_native_session_id, s.agent)
+                .ok()
+                .flatten()
+        }),
+    }
+    .and_then(|key| models::label(&key));
     let check = eligibility(db, registry, s);
     let blocked = check.as_ref().err().map(String::as_str);
     // An acknowledgement only dismisses the UI badge. Keep an active

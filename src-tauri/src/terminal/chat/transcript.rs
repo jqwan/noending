@@ -265,13 +265,7 @@ impl RuntimeTail {
     }
 
     fn claude(&mut self, row: &serde_json::Value, session: &str) {
-        if row["sessionId"] != session
-            || row["isSidechain"] != false
-            || row["isMeta"] == true
-            || row["isVisibleInTranscriptOnly"] == true
-            || row["isCompactSummary"] == true
-            || !row["agentId"].is_null()
-        {
+        if !crate::adapters::claude::root_runtime_row(row, session) {
             return;
         }
         let message = &row["message"];
@@ -336,6 +330,9 @@ impl RuntimeTail {
             }
             ("event_msg", "thread_settings_applied") if p["thread_id"] == thread => {
                 let settings = &p["thread_settings"];
+                if let Some(model) = settings["model"].as_str().and_then(identifier) {
+                    self.runtime.model = Some(model);
+                }
                 self.runtime.provider = settings["model_provider_id"].as_str().and_then(identifier);
             }
             ("event_msg", "token_count") => {

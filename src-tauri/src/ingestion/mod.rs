@@ -456,6 +456,7 @@ fn ingest_session_inner(
             failures.join("; ")
         )));
     }
+    db.model_cache.synced(session, &source);
     Ok(stored.len() as i64)
 }
 
