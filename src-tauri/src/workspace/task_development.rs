@@ -519,33 +519,109 @@ pub(super) fn merge_task(c: &Connection, task: &str, a: &Value) -> Result<Value>
     Ok(response)
 }
 
-pub(super) fn merge_item(
+/// Preflight every owned project before publishing anything. A Git ref is
+/// outside SQLite: on retry a published index is clean and needs no commit.
+pub(super) fn deliver(c: &Connection, task: &str) -> Result<Vec<Value>> {
+    let bindings = for_task(c, task)?;
+    if !bindings.iter().any(|b| b.owned) {
+        return Ok(vec![]);
+    }
+    let _guard = crate::commands::git::mutation_guard()?;
+    let mut plans = Vec::new();
+    for b in bindings.iter().filter(|b| b.owned) {
+        let (_, path) = b.checked(c)?;
+        if let Some(plan) = git::Delivery::prepare(&path, &b.branch, b.checkout_id.as_deref())? {
+            if b.tasks(c)?.len() != 1 {
+                return Err(other("多个任务共用分支，请先核对归属并单独提交"));
+            }
+            plans.push((b, plan));
+        }
+    }
+    let title: String = c.query_row("SELECT title FROM workstreams WHERE id=?", [task], |r| {
+        r.get(0)
+    })?;
+    let mut commits = Vec::new();
+    for (b, plan) in plans {
+        let oid = plan
+            .publish(&title)
+            .map_err(|e| other(format!("任务交付未完成，已提交的成果保留在原分支。{e}")))?;
+        commits.push(json!({"project_id":b.project,"branch":b.branch,"head":oid}));
+    }
+    Ok(commits)
+}
+
+/// A positive review is sufficient only for the item's original, managed
+/// task branch. Shared work is committed at close, peer work on its own host.
+pub(super) fn accept_item(
     c: &Connection,
     task: &str,
     dispatch: &str,
     a: &Value,
-) -> Result<git::MergeResult> {
-    let (project,repo_id,root,branch,base,target):(String,String,String,String,String,String)=c.query_row(
-        "SELECT i.project_id,i.repo_id,i.root_id,i.branch,i.base_commit,i.target FROM item_worktrees i
-        JOIN dispatches d ON d.message_id=i.message_id AND d.item_id=i.item_id
-        WHERE d.task_id=? AND d.id=? AND i.origin='' AND i.state='ready'",params![task,dispatch],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?.ok_or_else(||other("仅本机隔离事项支持验收并合并"))?;
-    let _guard = crate::commands::git::mutation_guard()?;
-    let repo = items::repo_path(c, &project, &repo_id)?;
-    let path = paths::get_workspace_path_conn(c, &root)?
-        .filter(|p| p.project_id == project)
-        .ok_or_else(|| other("事项工作目录已失效"))?;
-    git::verify(&repo, Path::new(&path.canonical_path), &branch, &base)?;
-    if git::dirty(Path::new(&path.canonical_path))? {
-        return Err(other("事项工作树存在未提交修改"));
-    }
-    let destination = match get(c, task, &project)? {
-        Some(b) if b.branch == target => b.checked(c)?.1,
-        Some(_) => return Err(other("原事项的目标分支已变化")),
-        None => repo,
+    reviewed: &mut Value,
+) -> Result<()> {
+    let isolated = c.query_row(
+        "SELECT i.message_id,i.project_id,i.branch,i.target,i.checkout_id,t.title
+         FROM item_worktrees i JOIN dispatches d ON d.message_id=i.message_id AND d.item_id=i.item_id
+         JOIN task_items t ON t.id=d.item_id AND t.task_id=d.task_id
+         WHERE d.task_id=? AND d.id=? AND i.origin='' AND i.state!='remote'",
+        params![task,dispatch],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+            r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,String>(5)?)),
+    ).optional()?;
+    let explicit = a["merge"] == true;
+    let Some((mid, project, branch, target, identity, title)) = isolated else {
+        return if explicit {
+            Err(other("仅本机隔离事项支持验收并合并"))
+        } else {
+            Ok(())
+        };
     };
-    let (head, tip) = heads(a)?;
-    git::merge(&destination, &branch, &target, head, tip)
+    let _guard = crate::commands::git::mutation_guard()?;
+    let checkout = items::checked_path(c, &mid)?.ok_or_else(|| other("事项工作目录已失效"))?;
+    let path = checkout.as_path();
+    let parent = get(c, task, &project)?;
+    let auto = parent.as_ref().is_some_and(|b| b.owned);
+    if auto && a["merge"] == false {
+        return Err(other("验收通过将合入托管任务分支，请核对后提交验收"));
+    }
+    let destination = match parent {
+        Some(b) if b.branch != target => return Err(other("原事项的目标分支已变化")),
+        Some(b) if auto || explicit => Some(b.checked(c)?.1),
+        None if explicit => Some(path.to_owned()),
+        _ => None,
+    };
+    let before = git::branch_tip(path, &branch)?;
+    let tip = git::branch_tip(path, &target)?;
+    if explicit || !a["head"].is_null() || !a["target_head"].is_null() {
+        let (head, expected) = heads(a)?;
+        if head != before || expected != tip {
+            return Err(other("分支或目标提交已变化，请刷新后重新确认"));
+        }
+    }
+    if let Some(dest) = destination.as_ref().filter(|_| auto) {
+        if git::dirty(dest)? {
+            return Err(other("任务工作树有未提交改动，无法安全合入事项，请先核对"));
+        }
+    }
+    let head = if let Some(plan) = git::Delivery::prepare(path, &branch, identity.as_deref())? {
+        let head = plan.publish(&title)?;
+        reviewed["committed_head"] = json!(head);
+        head
+    } else {
+        before
+    };
+    if let Some(dest) = destination {
+        let result = git::merge(&dest, &branch, &target, &head, &tip).map_err(|e| {
+            other(format!(
+                "事项验收未完成，已保留事项分支 {branch}（{head}）。{e}"
+            ))
+        })?;
+        reviewed["merged_commit"] = json!(result.merged_commit);
+        if let Some(warning) = result.cleanup_warning {
+            reviewed["cleanup_warning"] = warning.into();
+        }
+    }
+    Ok(())
 }
 
 // Only local callers with access to the execution directory get live Git details.

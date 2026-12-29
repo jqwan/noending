@@ -34,7 +34,7 @@ function groupTasks(tasks: OverviewTask[]) {
     // Cancellation does not prove that an earlier execution stopped.
     if (task.status === "cancelled" && !task.counts?.checks && !task.cleanup_issue) continue;
     const flags = attention(task.counts);
-    if (task.cleanup_issue) flags.push("清理受阻");
+    if (task.cleanup_issue) flags.push(task.delivery_incomplete ? "交付不完整" : "清理受阻");
     if (task.status === "active") {
       if (task.needs_takeover) flags.push(task.lead_session_id ? "待交接" : "待指定负责人");
       else if (task.counts?.completed && task.counts.completed === progressTotal(task.counts) && task.pending_count === 0) {

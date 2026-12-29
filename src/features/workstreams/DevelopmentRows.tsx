@@ -64,7 +64,7 @@ export default function DevelopmentRows({ task, navigate }: { task: WorkstreamCa
   const issue = task.cleanup_issue && !task.development?.some(b => b.cleanup_status && b.cleanup_status !== "pending_merge");
   if (!task.development?.length && !issue) return null;
   return <DetailList label="开发分支">
-    {issue && <DetailListRow icon={<Icon name="git" />} title="工作树清理受阻"
+    {issue && <DetailListRow icon={<Icon name="git" />} title={task.delivery_incomplete ? "交付不完整" : "工作树清理受阻"}
       description={task.cleanup_issue} />}
     {task.development?.map(branch =>
       // Keep a manual check across identical polling results, discard it when the source changes.

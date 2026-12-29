@@ -17,6 +17,7 @@ pub(super) fn actionable(reason: &str) -> bool {
 
 fn description(reason: &str) -> &'static str {
     match git::category(reason) {
+        "incomplete" => git::INCOMPLETE,
         "modified" => "有未提交修改",
         "residual" => "有未跟踪或忽略的文件",
         "occupied" => "目录被占用",
@@ -35,9 +36,13 @@ pub(crate) fn changed(
     item: Option<&str>,
     reason: Option<&str>,
 ) -> Result<()> {
-    let text = reason
-        .filter(|s| actionable(s))
-        .map(|s| format!("工作树清理受阻，{}。请核对原任务。", description(s)));
+    let text = reason.filter(|s| actionable(s)).map(|s| {
+        if s == git::INCOMPLETE {
+            format!("{s}。请核对原任务。")
+        } else {
+            format!("工作树清理受阻，{}。请核对原任务。", description(s))
+        }
+    });
     notify(c, tasks, item, text.as_deref())
 }
 pub(crate) fn unverified(c: &Connection, tasks: &[String], item: Option<&str>) -> Result<()> {
@@ -107,7 +112,17 @@ pub(super) fn task_reason(c: &Connection, root: &str, reason: Option<&str>) -> R
 
 // Select a single representative per shared root. No filesystem reads or
 // absolute paths on the overview / session discovery path.
-pub(crate) fn pending(c: &Connection, who: Option<&str>) -> Result<BTreeMap<String, String>> {
+#[derive(serde::Serialize)]
+pub(crate) struct Issue(&'static str);
+impl Issue {
+    pub(crate) fn project(&self, task: &mut Value) {
+        if self.0 == git::INCOMPLETE {
+            task["delivery_incomplete"] = true.into();
+        }
+        task["cleanup_issue"] = self.0.into();
+    }
+}
+pub(crate) fn pending(c: &Connection, who: Option<&str>) -> Result<BTreeMap<String, Issue>> {
     let mut q=c.prepare(
         "WITH affected AS (
          SELECT b.root_id,b.task_id,b.reason FROM task_worktrees b
@@ -130,7 +145,7 @@ pub(crate) fn pending(c: &Connection, who: Option<&str>) -> Result<BTreeMap<Stri
         if actionable(&reason) && roots.insert(row.get::<_, String>(0)?) {
             tasks
                 .entry(row.get::<_, String>(1)?)
-                .or_insert_with(|| description(&reason).to_owned());
+                .or_insert_with(|| Issue(description(&reason)));
         }
     }
     Ok(tasks)

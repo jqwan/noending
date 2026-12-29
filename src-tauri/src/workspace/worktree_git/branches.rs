@@ -45,14 +45,18 @@ impl Git {
         }
     }
 
-    fn changed(&self, path: &Path) -> Result<bool> {
+    fn changed(&self, path: &Path, untracked: bool) -> Result<bool> {
         let out = self.bytes(
             path,
             &[
                 "status",
                 "--porcelain=v1",
                 "-z",
-                "--untracked-files=normal",
+                if untracked {
+                    "--untracked-files=normal"
+                } else {
+                    "--untracked-files=no"
+                },
                 "--ignore-submodules=none",
             ],
             "无法检查工作目录变更",
@@ -131,7 +135,22 @@ impl Git {
         if !valid_oid(&tree) {
             return Err(other(MERGE_TREE));
         }
-        let reason = "无法创建合并提交，请核对 Git 用户名和邮箱";
+        self.create_commit(
+            repo,
+            &tree,
+            &[&c.target_head, &c.head],
+            &format!("Merge branch '{branch}' into {target}"),
+        )
+    }
+
+    pub(super) fn create_commit(
+        &self,
+        repo: &Path,
+        tree: &str,
+        parents: &[&str],
+        title: &str,
+    ) -> Result<String> {
+        let reason = "无法创建本地提交，请核对 Git 用户名和邮箱";
         let mut cmd = self.command(repo);
         // Carry over just the configured user identity. Never enable global
         // commands, external merge drivers or signing helpers for the merge.
@@ -157,21 +176,11 @@ impl Git {
             }
             cmd.args(["-c", &format!("{key}={value}")]);
         }
-        let (code, data, _) = run(
-            cmd.args([
-                "commit-tree",
-                "--no-gpg-sign",
-                &tree,
-                "-p",
-                &c.target_head,
-                "-p",
-                &c.head,
-                "-m",
-                &format!("Merge branch '{branch}' into {target}"),
-            ]),
-            60,
-            reason,
-        )?;
+        cmd.args(["commit-tree", "--no-gpg-sign", tree]);
+        for parent in parents {
+            cmd.args(["-p", *parent]);
+        }
+        let (code, data, _) = run(cmd.args(["-m", title]), 60, reason)?;
         let oid = std::str::from_utf8(&data)
             .map_err(|_| other(reason))?
             .trim();
@@ -193,7 +202,14 @@ pub(crate) fn dirty(path: &Path) -> Result<bool> {
     let git = Git::locate()?;
     let path = physical_dir(path)?;
     git.repository(&path)?;
-    git.changed(&path)
+    git.changed(&path, true)
+}
+
+pub(in crate::workspace) fn tracked_changes(path: &Path) -> Result<bool> {
+    let git = Git::locate()?;
+    let path = physical_dir(path)?;
+    git.repository(&path)?;
+    git.changed(&path, false)
 }
 
 pub(crate) fn compare(
@@ -373,7 +389,7 @@ fn merge_at(
         {
             return Err(other(MOVED));
         }
-        if git.changed(repo)? {
+        if git.changed(repo, true)? {
             return Err(other("目标工作目录有未提交的变更或未跟踪文件"));
         }
         Ok(())

@@ -36,6 +36,7 @@ it("separates decisions from routine in-flight work and opens the right objects 
       projects: [{ id: "p", name: "客户端" }, { id: "peer:other:id", name: "服务端", workspace: "远端" }] }),
     task("交接", { needs_takeover: true, lead_session_id: "old" }),
     task("待收尾", { pending_count: 0, counts: { ...counts, completed: 3 } }),
+    task("未交付成果", { status: "completed", cleanup_issue: "有未提交成果", delivery_incomplete: true }),
     task("历史清理", { status: "completed", cleanup_issue: "有未跟踪或忽略的文件" }),
     task("已交付", { status: "completed", closed_at: date }),
     task("旧任务刚更新", { status: "completed", updated_at: "2026-12-21T06:00:00Z", closed_at: "2026-12-10T06:00:00Z" }),
@@ -48,7 +49,8 @@ it("separates decisions from routine in-flight work and opens the right objects 
   await prepareNavigation({ view: "overview" });
   render(<WorkOverview navigate={navigate} />);
   const pending = within(screen.getByRole("region", { name: "待处理列表" }));
-  expect(pending.getAllByRole("button")).toHaveLength(6);
+  expect(pending.getAllByRole("button")).toHaveLength(7);
+  pending.getByRole("button", { name: /未交付成果.*交付不完整/ });
   fireEvent.click(pending.getByText("有未跟踪或忽略的文件"));
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ workstreamId: "历史清理" }));
   pending.getByRole("button", { name: /历史清理.*清理受阻/ });

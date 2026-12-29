@@ -14,6 +14,8 @@ use std::{
 };
 
 mod branches;
+mod delivery;
+pub(super) use delivery::Delivery;
 mod reconcile;
 pub(crate) use reconcile::{
     checkout_identity, contains_receipt, externally_removed, verify_identity,
@@ -24,7 +26,10 @@ pub(super) const WAITING: &str = "等待复查目录占用";
 pub(super) fn category(reason: &str) -> &'static str {
     reconcile::category(reason).unwrap_or_else(|| cleanup_status(reason))
 }
-pub(crate) use branches::{branch_tip, compare, dirty, merge, MergeResult};
+pub(super) use branches::tracked_changes;
+#[cfg(test)]
+use branches::MergeResult;
+pub(crate) use branches::{branch_tip, compare, dirty, merge};
 
 // One wake-up flag for local merges. External merges are found by the
 // periodic pass even when the default branch is updated outside NoEnding.
@@ -39,6 +44,7 @@ pub(crate) fn take_recheck() -> bool {
 const RESERVED: &str = ".noending-worktrees";
 const LIMIT: usize = 8 * 1024 * 1024;
 const FOREIGN: &str = "工作树目录或 Git 归属已变更，已停止操作";
+pub(super) const INCOMPLETE: &str = "交付不完整，开发目录仍有未提交修改";
 pub(super) const DIRTY: &str = "工作树有未提交修改，请先核对文件";
 const RESIDUAL: &str = "工作树有未跟踪或忽略的文件，已保留目录";
 pub(super) const PENDING: &str = "尚未确认提交已合入原目标或仓库默认分支";
@@ -51,6 +57,7 @@ const BUSY: &str = "工作树仍被进程占用或无法核实占用，请关闭
 pub(super) fn cleanup_status(reason: &str) -> &'static str {
     match reason {
         PENDING => "pending_merge",
+        INCOMPLETE => "incomplete",
         DIRTY => "modified",
         RESIDUAL => "residual",
         BUSY | IN_USE | CHILD => "occupied",
@@ -649,20 +656,33 @@ fn status_clean(git: &Git, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn checked_index(git: &Git, path: &Path) -> Result<Vec<u8>> {
+    let index = git.bytes(path, &["ls-files", "-v", "--stage", "-z"], DIRTY)?;
+    for entry in index.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        if !entry.starts_with(b"H ")
+            || entry.starts_with(b"H 160000 ")
+            || !entry
+                .split(|b| *b == b'\t')
+                .next()
+                .is_some_and(|h| h.ends_with(b" 0"))
+        {
+            return Err(other("工作树含子模块、冲突或跳过检查的文件，请手动核实"));
+        }
+    }
+    Ok(index)
+}
+
 fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
     status_clean(git, path)?;
     // A clean porcelain result alone misses assume-unchanged, skip-worktree,
     // empty directories and special files. Match the entire physical tree.
-    let index = git.bytes(path, &["ls-files", "-v", "--stage", "-z"], DIRTY)?;
+    let index = checked_index(git, path)?;
     let mut expected = HashSet::from([PathBuf::from(".git")]);
     for entry in index.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        let (info, name) = std::str::from_utf8(entry)
+        let (_, name) = std::str::from_utf8(entry)
             .map_err(other)?
             .split_once('\t')
             .ok_or_else(|| other(DIRTY))?;
-        if !info.starts_with("H ") || info.starts_with("H 160000 ") || !info.ends_with(" 0") {
-            return Err(other("工作树含子模块、冲突或跳过检查的文件，请手动核实"));
-        }
         let file = Path::new(name);
         for p in file.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
             if !expected.insert(p.to_owned()) {
@@ -1018,6 +1038,27 @@ mod tests {
             assert!(self.tree.join(".git").is_file());
             assert_eq!(inspect(&self.tree).unwrap().1, BRANCH);
         }
+    }
+
+    #[test]
+    fn delivery_rejects_late_staging_and_never_publishes_a_changed_snapshot() {
+        let f = Fixture::new();
+        f.create();
+        let (base, branch) = inspect(&f.tree).unwrap();
+        let identity = checkout_identity(&f.tree).unwrap();
+        git(&f.repo, &["config", "user.name", "Test"]);
+        git(&f.repo, &["config", "user.email", "test@example.invalid"]);
+        fs::write(f.tree.join("reviewed"), "ready").unwrap();
+        git(&f.tree, &["add", "reviewed"]);
+        let plan = Delivery::prepare(&f.tree, &branch, Some(&identity))
+            .unwrap()
+            .unwrap();
+        fs::write(f.tree.join("late"), "keep").unwrap();
+        git(&f.tree, &["add", "late"]);
+        assert!(plan.publish("delivery").is_err());
+        assert_eq!(inspect(&f.tree).unwrap().0, base);
+        assert_eq!(fs::read(f.tree.join("late")).unwrap(), b"keep");
+        assert!(Delivery::prepare(&f.tree, &branch, None).is_err());
     }
 
     #[test]

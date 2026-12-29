@@ -34,6 +34,8 @@ pub(in crate::workspace) fn setup() -> (tempfile::TempDir, Db, PathBuf) {
         .unwrap();
     let p = PathBuf::from(repo);
     git_at(&p, &["init", "-b", "main"]);
+    git_at(&p, &["config", "user.name", "Test"]);
+    git_at(&p, &["config", "user.email", "test@example.invalid"]);
     git_at(&p, &["commit", "--allow-empty", "-m", "start"]);
     (dir, db, p)
 }

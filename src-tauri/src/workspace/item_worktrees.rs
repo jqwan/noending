@@ -252,8 +252,15 @@ impl Tree {
 }
 
 pub(super) fn check(c: &Connection, mid: &str) -> Result<()> {
+    if checked_path(c, mid)?.is_none() {
+        super::task_development::check_inherited(c, mid)?;
+    }
+    Ok(())
+}
+
+pub(super) fn checked_path(c: &Connection, mid: &str) -> Result<Option<PathBuf>> {
     let Some(t) = tree(c, mid)? else {
-        return super::task_development::check_inherited(c, mid);
+        return Ok(None);
     };
     if t.state != "ready" || t.root.is_none() {
         return Err(AppError::WorktreeUnavailable("隔离工作树未就绪".into()));
@@ -261,7 +268,8 @@ pub(super) fn check(c: &Connection, mid: &str) -> Result<()> {
     t.paths(c)
         .and_then(|(repo, path)| {
             git::verify_identity(&path, t.checkout_id.as_deref())?;
-            git::verify(&repo, &path, &t.branch, &t.base)
+            git::verify(&repo, &path, &t.branch, &t.base)?;
+            Ok(Some(path))
         })
         .map_err(|err| match err {
             AppError::Db(_) => err,
@@ -537,11 +545,15 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
     let result = (|| -> Result<()> {
         let (repo, path) = t.paths(&db.read())?;
         let name = path.to_str().ok_or_else(|| other("工作树路径无效"))?;
-        let live = registry.list();
-        check_idle(&db.read(), &live, root, name)?;
         let removed = git::externally_removed(&repo, &path, &t.branch, &t.base)?;
         if !removed {
             git::verify_identity(&path, t.checkout_id.as_deref())?;
+            git::verify(&repo, &path, &t.branch, &t.base)?;
+            let head = git::branch_tip(&repo, &t.branch)?;
+            if git::merged_into(&repo, &t.branch, &t.target, &head)?.is_none() {
+                return Err(other(git::PENDING));
+            }
+            check_idle(&db.read(), &registry.list(), root, name)?;
             git::cleanup_checked(
                 &repo,
                 &path,
