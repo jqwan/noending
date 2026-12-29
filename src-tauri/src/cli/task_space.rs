@@ -93,7 +93,7 @@ operations! {
     "task_transfer","交给另一有效本地会话，简述进展和待办。",true,true,TaskTransfer {
         task_id:String,version:i64,lead_session_id:String,text:String
     };
-    "task_close","处理完所有派工并验收后交付。概括成果、未验项和风险。",true,true,TaskClose {
+    "task_close","整体验收后交付。托管任务分支自动提交已核对的暂存成果，不推送。",true,true,TaskClose {
         task_id:String,version:i64,conclusion:String
     };
     "item_create","添加事项标题，执行要求留到派工时写。",true,true,ItemCreate {
@@ -108,7 +108,7 @@ operations! {
     "task_append","instruction 写答复或变化。答复只传求助信 id 作 reply_to，主动追加传 task_id 和 dispatch_id。",true,true,TaskAppend {
         task_id:Option<String>,dispatch_id:Option<String>,reply_to:Option<String>,instruction:String
     };
-    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本地隔离可加 merge:true 和双方提交号。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
+    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本机隔离事项自动提交暂存成果并合入托管任务分支。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
         task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>,merge:Option<bool>,head:Option<String>,target_head:Option<String>
     };
     "task_merge","负责人获准后合并本机已交付任务。核对共享任务和双方提交。自动定位或临时检出目标，不推送。",true,true,TaskMerge {

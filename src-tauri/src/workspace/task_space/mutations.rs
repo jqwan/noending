@@ -408,6 +408,12 @@ pub(super) fn apply(
             return Err(invalid());
         }
     };
+    if name == "task_close" {
+        let commits = super::super::task_development::deliver(c, id)?;
+        if !commits.is_empty() {
+            out["commits"] = Value::Array(commits);
+        }
+    }
     if matches!(
         event,
         "task_archive" | "task_cancel" | "task_pause" | "task_transfer"

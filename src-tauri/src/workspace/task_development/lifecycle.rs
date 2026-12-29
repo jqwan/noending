@@ -240,12 +240,19 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
             }
             b.verify(&repo, &path)?;
             if head == b.base && has_completed_task(&db.read(), root)? {
-                if git::dirty(&path)? {
-                    return Err(other(git::DIRTY));
-                }
-                return Ok(true);
+                return if git::dirty(&path)? {
+                    Err(other(git::INCOMPLETE))
+                } else {
+                    Ok(true)
+                };
             }
-            Ok(git::merged_into(&repo, &b.branch, &b.target, &head)?.is_none())
+            let awaiting = git::merged_into(&repo, &b.branch, &b.target, &head)?.is_none();
+            // Before landing, incidental files or a build in progress do not
+            // constitute a cleanup failure. Tracked edits still need delivery.
+            if awaiting && git::tracked_changes(&path)? {
+                return Err(other(git::INCOMPLETE));
+            }
+            Ok(awaiting)
         })();
         let failed = match preliminary {
             Ok(true) => {
@@ -254,7 +261,7 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
                 }
                 continue;
             }
-            Err(err) if err.to_string() == git::DIRTY => err,
+            Err(err) if err.to_string() == git::INCOMPLETE => err,
             _ => match cleanup(db, registry, &b.project, root) {
                 Ok(()) => {
                     changed = true;

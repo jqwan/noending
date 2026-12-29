@@ -74,6 +74,9 @@ pub(super) fn next(task: &Value) -> &'static str {
             .as_array()
             .is_some_and(|v| v.iter().any(|b| b["state"] == state))
     };
+    if task["delivery_incomplete"] == true {
+        return "交付不完整。核对未提交成果，需要继续修改时重开原任务。";
+    }
     if task["cleanup_issue"].is_string()
         || task["development"]
             .as_array()
@@ -129,7 +132,14 @@ pub(super) fn next(task: &Value) -> &'static str {
         return REOPENED;
     }
     if count("completed") > 0 {
-        return "整体验收后用 task_close 交付。";
+        return if task["development"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|b| b["owned"] == true))
+        {
+            "只暂存本轮成果。整体验收后用 task_close 自动提交到任务分支并交付。"
+        } else {
+            "整体验收后用 task_close 交付。"
+        };
     }
     "事项已全部取消，请核对是否用 task_update 取消任务。"
 }

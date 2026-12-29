@@ -12,6 +12,7 @@ export const developmentLabels = {
 
 export const cleanupLabels = {
   pending_merge: "待合并",
+  incomplete: "交付不完整",
   modified: "未提交修改",
   occupied: "目录被占用",
   residual: "残留文件",

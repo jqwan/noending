@@ -150,8 +150,12 @@ fn default_inherits_isolated_review_merges_only_into_task() {
         let page = crate::mailbox::receive::batch(&db, "x", &d.id).unwrap();
         let here = &page["items"][0]["worktree"];
         assert_eq!(here["path"] == tree["path"], !isolated, "{page}");
+        let current = Path::new(here["path"].as_str().unwrap());
         if isolated {
-            commit(Path::new(here["path"].as_str().unwrap()));
+            std::fs::write(current.join("result"), "new").unwrap();
+            git_at(current, &["add", "result"]);
+        } else {
+            std::fs::write(current.join("shared"), "draft").unwrap();
         }
         let reply = db
             .report_for_test("x", &d.message_id, "done", crate::mailbox::Feedback::Review)
@@ -167,15 +171,97 @@ fn default_inherits_isolated_review_merges_only_into_task() {
                 .unwrap()["worktree"];
             verdict["merge"] = true.into();
             verdict["head"] = child["head"].clone();
-            verdict["target_head"] = child["head"].clone();
+            verdict["target_head"] = json!("0".repeat(40));
             assert!(task_space::write(&db, Some("s"), "task_review", &verdict, &new_id()).is_err());
             assert!(!path.join("result").exists());
-            verdict["target_head"] = child["target_head"].clone();
+            assert_eq!(git::inspect(current).unwrap().0, child["head"]);
+            // No explicit merge or revision arguments are needed on the managed route.
+            verdict = json!({"task_id":"t","item_id":item,"reply_id":reply.id,"approved":true});
         }
-        write(&db, "task_review", verdict);
+        let rid = new_id();
+        let accept = || task_space::write(&db, Some("s"), "task_review", &verdict, &rid).unwrap();
+        let accepted = accept();
+        assert_eq!(accepted, accept());
+        if isolated {
+            assert!(accepted["committed_head"].is_string(), "{accepted}");
+            assert_eq!(accepted["committed_head"], accepted["merged_commit"]);
+        } else {
+            assert!(git::dirty(current).unwrap());
+            assert_eq!(git::inspect(current).unwrap().0, tree["head"]);
+            std::fs::remove_file(current.join("shared")).unwrap();
+        }
     }
     assert!(path.join("result").exists());
     assert!(!repo.join("result").exists());
+}
+
+#[test]
+fn delivery_commits_only_reviewed_changes_before_closing_and_stays_quiet_until_merged() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, repo) = setup();
+    let registry = TerminalRegistry::new(None);
+    let task = write(
+        &db,
+        "task_update",
+        json!({"task_id":"t","version":1,"development":true}),
+    );
+    let dev = &task["development"][0];
+    let path = Path::new(dev["path"].as_str().unwrap());
+    let base = git::inspect(&repo).unwrap().0;
+    let args = json!({"task_id":"t","version":task["version"],"conclusion":"verified"});
+    let id = new_id();
+    let deliver = || task_space::write(&db, Some("s"), "task_close", &args, &id);
+    std::fs::write(path.join("feature"), "one").unwrap();
+    git_at(path, &["add", "feature"]);
+    assert!(deliver().is_err(), "unfinished items");
+    assert_eq!(git::inspect(path).unwrap().0, base);
+    for item in ["i", "j"] {
+        write(
+            &db,
+            "item_update",
+            json!({"task_id":"t","item_id":item,"status":"completed","revision":1}),
+        );
+    }
+    std::fs::write(path.join("draft"), "private").unwrap();
+    assert!(deliver().unwrap_err().to_string().contains("未跟踪"));
+    assert_eq!(read(&db, "t")["status"], "active");
+    assert!(!tick(&db, &registry).unwrap());
+    assert_eq!(std::fs::read(path.join("draft")).unwrap(), b"private");
+    std::fs::remove_file(path.join("draft")).unwrap();
+    std::fs::write(path.join("feature"), "two").unwrap();
+    assert!(deliver().is_err(), "partially staged");
+    assert_eq!(git::inspect(path).unwrap().0, base);
+    git_at(path, &["add", "feature"]);
+    let done = deliver().unwrap();
+    assert_eq!(done, deliver().unwrap());
+    let head = git::inspect(path).unwrap().0;
+    assert_ne!(head, base);
+    assert_eq!(done["commits"][0]["head"], head);
+    assert!(!git::dirty(path).unwrap());
+    assert_eq!(git::inspect(&repo).unwrap().0, base);
+    assert!(!tick(&db, &registry).unwrap());
+    assert!(read(&db, "t")["cleanup_issue"].is_null());
+    assert!(
+        crate::mailbox::receive::batch(&db, "s", "pending").unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    std::fs::write(path.join("scratch"), "not part of the delivery").unwrap();
+    assert!(!tick(&db, &registry).unwrap());
+    assert!(read(&db, "t")["cleanup_issue"].is_null());
+    std::fs::remove_file(path.join("scratch")).unwrap();
+    // A late edit or a legacy close without a commit needs delivery, not cleanup.
+    std::fs::write(path.join("feature"), "later").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    let note = crate::mailbox::receive::batch(&db, "s", "late").unwrap();
+    let body = note["items"][0]["body"].as_str().unwrap();
+    assert!(body.contains("交付不完整") && !body.contains("清理受阻"));
+    assert_eq!(read(&db, "t")["delivery_incomplete"], true);
+    assert!(!tick(&db, &registry).unwrap());
+    std::fs::write(path.join("feature"), "two").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert!(read(&db, "t")["cleanup_issue"].is_null());
 }
 
 #[test]

@@ -401,7 +401,7 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
             )
         });
         if let Some(reason) = cleanups.get(&id) {
-            t["cleanup_issue"] = json!(reason);
+            reason.project(&mut t);
         }
         if let Some(at) = row.get::<_, Option<String>>(1)? {
             t["closed_at"] = at.into();
@@ -478,7 +478,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
         }
         let mut t = overview(c, &id)?;
         if let Some(reason) = cleanups.get(&id) {
-            t["cleanup_issue"] = json!(reason);
+            reason.project(&mut t);
         }
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
@@ -638,7 +638,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 if let Some(reason) =
                     super::super::task_development::incidents::pending(c, session)?.get(id)
                 {
-                    t["cleanup_issue"] = json!(reason);
+                    reason.project(&mut t);
                 }
                 // Only the desktop or the actual lead may see its own timers.
                 // Never project the prompt into task lists or shared history.

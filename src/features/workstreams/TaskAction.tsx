@@ -107,6 +107,8 @@ export default function TaskAction({intent, onClose}: {intent:Intent; onClose:()
           <label className="field">截止日期<input type={due && !due.includes("T") ? "date" : "datetime-local"}
             value={due} onChange={e => setDue(e.target.value)}/></label>
         </>}
+        {type === "close" && task.development?.some(row => row.owned) &&
+          <p className="dialog-confirm-copy">已暂存的成果将提交到本地任务分支。合并和推送需另行操作。</p>}
         {decision && <label className="field"><span>{type==="transfer" ? "交接说明" : "交付结论与未覆盖范围"}</span>
           <textarea rows={type==="transfer" ? 3 : 4} value={text} required onChange={e=>setText(e.target.value)}
             placeholder={type === "transfer" ? "写明进展与待办。说明将同步到任务记录和交接信。" : undefined} /></label>}
