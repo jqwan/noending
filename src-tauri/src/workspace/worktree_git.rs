@@ -14,6 +14,16 @@ use std::{
 };
 
 mod branches;
+mod reconcile;
+pub(crate) use reconcile::{
+    checkout_identity, contains_receipt, externally_removed, verify_identity,
+};
+
+// First observation of a transient lock, not yet an actionable incident.
+pub(super) const WAITING: &str = "等待复查目录占用";
+pub(super) fn category(reason: &str) -> &'static str {
+    reconcile::category(reason).unwrap_or_else(|| cleanup_status(reason))
+}
 pub(crate) use branches::{branch_tip, compare, dirty, merge, MergeResult};
 
 // One wake-up flag for local merges. External merges are found by the
@@ -29,7 +39,7 @@ pub(crate) fn take_recheck() -> bool {
 const RESERVED: &str = ".noending-worktrees";
 const LIMIT: usize = 8 * 1024 * 1024;
 const FOREIGN: &str = "工作树目录或 Git 归属已变更，已停止操作";
-const DIRTY: &str = "工作树有未提交修改，请先核对文件";
+pub(super) const DIRTY: &str = "工作树有未提交修改，请先核对文件";
 const RESIDUAL: &str = "工作树有未跟踪或忽略的文件，已保留目录";
 pub(super) const PENDING: &str = "尚未确认提交已合入原目标或仓库默认分支";
 pub(super) const IN_USE: &str = "目录仍有关联会话、终端或子目录";
@@ -395,6 +405,7 @@ pub(crate) fn create(repo: &Path, path: &Path, branch: &str, base: &str) -> Resu
     add(repo, path, branch, base, false)
 }
 
+#[cfg(test)]
 pub(crate) fn attach(repo: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
     add(repo, path, branch, base, true)
 }
@@ -870,12 +881,17 @@ fn check_operation(admin: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn cleanup(
+#[cfg(test)]
+fn cleanup(repo: &Path, path: &Path, branch: &str, base: &str, target: &str) -> Result<String> {
+    cleanup_checked(repo, path, branch, base, target, None)
+}
+pub(crate) fn cleanup_checked(
     repo: &Path,
     path: &Path,
     branch: &str,
     base: &str,
     target: &str,
+    identity: Option<&str>,
 ) -> Result<String> {
     let git = Git::locate()?;
     let repo = physical_dir(repo)?;
@@ -900,6 +916,7 @@ pub(crate) fn cleanup(
     // Checking open handles and history can take time. Recheck ignored
     // files too, since Git's own removal check omits them.
     status_clean(&git, &path)?;
+    verify_identity(&path, identity)?;
     git.bytes(
         &repo,
         &["worktree", "remove", "--", utf8(&path)?],

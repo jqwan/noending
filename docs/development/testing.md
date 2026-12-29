@@ -33,7 +33,10 @@
 - 后端在 `src-tauri` 运行 `cargo fmt --all -- --check`、`cargo check --locked --all-targets`、`cargo test --locked --all-targets --no-fail-fast`。
 - 前端在仓库根目录运行 `pnpm test` 和 `pnpm build`。依赖、锁文件变化或依赖缺失时运行 `pnpm install --frozen-lockfile`。
 
-多个工作树并行构建时，依赖当前测试程序路径、签名或升级快照的套件应分开使用 `CARGO_TARGET_DIR`，或串行执行。Cargo 释放构建锁后，测试进程可能仍在读取原文件。
+### 构建产物归属
+
+- 构建前用 `git status --short --ignored` 核对原有文件。优先在工作树外为本轮创建独立临时目录，分开放置 `CARGO_TARGET_DIR`、测试用 `NOENDING_HOME` 和临时包。依赖当前测试程序路径、签名或升级快照的套件须独立构建或串行执行，Cargo 释放锁后测试可能仍在读取原文件。
+- 送验和交接前再核对一次。创建者确认产物可丢弃且无人使用后自行清理。仅凭忽略规则或 `node_modules`、`dist`、`target` 等目录名无法确定归属。保留来源不明、混有其他改动或仍需使用的内容，说明路径及原因，禁止整树清扫。
 
 ## 工作接续
 
@@ -50,7 +53,24 @@
 - 提前验证时，在 Actions → CI 选择已推送的分支并手动运行。也可在该分支运行 `gh workflow run ci.yml --ref "$(git branch --show-current)" -f packages=false`。核实远端提交与待验收版本一致。
 - 用 `gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)"` 核对运行。需要等待验收时用 `gh run watch <运行编号> --exit-status`。失败时查 `gh run view <运行编号> --log-failed`。报告实际通过、失败、跳过和未验范围。
 
-获准合并后核对双方提交。目标变化时复核集成结果，按影响补验。确认远端主干已包含成果后，按授权删除远端任务分支。本地托管工作树由 NoEnding 复查。
+### 合入后回查
+
+获准合并后核对双方提交。目标变化时复核集成结果，按影响补验。负责人在事项合入或任务合并后核对 `merged_commit`、实际目标和 `task_get` 返回的 `development`，检查 `cleanup_warning`、`cleanup_status` 及关联工作树。合入成功但回收受阻时只跟进回收，避免重复合并。
+
+本地托管工作树与对应分支只由 NoEnding 回收，勿手动删除目录、清除 Git 登记或删分支。逐封处理回执和异常，已读或任务完成都不能证明回收成功。解除占用、清理自己的产物后复查。仍受阻时留下受影响的对象、原因和再次检查的条件。
+
+### 远端临时分支清理
+
+1. 只处理本次为交付、联测或 CI 创建的临时分支。推送时记下短分支名和该次推送的完整提交号。执行者先核实归属和删除授权，确认没有开放的 PR、在途联测、分支保护或其他使用者。脚本只核对 Git 记录，无法确认时保留并说明原因。
+2. 主干推送成功后，执行 `git fetch --no-tags origin main`，再运行[清理脚本](../../scripts/cleanup-remote-branch.py)。将 `branch` 和 `pushed` 设为上一步记录的值。不要用事后查询到的新提交号替换原记录。
+
+   ```sh
+   python3 scripts/cleanup-remote-branch.py "$branch" "$pushed" --delete
+   ```
+
+3. 省略 `--delete` 只检查。脚本核对远端分支、提交号和主干包含关系，删除时再校验提交号，随后从远端回读。遇到变更、无法核实或压缩合并后原提交不可达时，停止并报告。不得按前缀批量删除或改用无条件删除。
+
+运行 `python3 -B scripts/test_cleanup_remote_branch.py` 在本地临时仓库验证预览、删除、重复执行、未合入、目标异常及并发更新保护。无需访问真实远端。
 
 ### 按需构建
 
@@ -94,7 +114,7 @@
 
 ## 数据库升级验收
 
-按[格式与发布](storage.md#格式与发布)选择验证范围。使用隔离的 `NOENDING_HOME` 和合成数据，禁止用真实工作区试验。人工演练放在 `.tmp/`，自动化用例可使用自行清理的临时目录。只清理确认可丢弃的样本。
+按[格式与发布](storage.md#格式与发布)选择验证范围。使用隔离的 `NOENDING_HOME` 和合成数据，禁止用真实工作区试验。演练和自动化样本按[构建产物归属](#构建产物归属)管理。
 
 | 验收场景 | 通过条件 |
 | --- | --- |

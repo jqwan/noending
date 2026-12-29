@@ -107,7 +107,7 @@ fn reopen_share_merge_reclaim_and_restart() {
     );
     assert!(!tick(&db, &registry).unwrap());
     let alerts = crate::mailbox::receive::batch(&db, "s", "cleanup").unwrap();
-    assert_eq!(alerts["items"].as_array().unwrap().len(), 2, "{alerts}");
+    assert_eq!(alerts["items"].as_array().unwrap().len(), 1, "{alerts}");
     std::fs::remove_file(path.join("scratch")).unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(!path.exists());
@@ -295,4 +295,225 @@ fn finished_task_can_land_on_a_different_default_without_overwriting_the_origina
             .join("result")
             .exists()
     );
+}
+
+fn ready_to_collect(db: &Db, via_app: bool) -> Value {
+    let work = write(
+        db,
+        "task_update",
+        json!({"task_id":"t","version":1,"development":true}),
+    );
+    commit(Path::new(work["development"][0]["path"].as_str().unwrap()));
+    close(db, "t");
+    let t = read(db, "t");
+    let row = &t["development"][0];
+    if via_app {
+        write(
+            db,
+            "task_merge",
+            json!({"task_id":"t","version":t["version"],"head":row["head"],"target_head":row["target_head"]}),
+        );
+    }
+    row.clone()
+}
+
+#[test]
+fn externally_removed_is_not_a_merge_without_this_rounds_receipt() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for verified in [true, false] {
+        let (_dir, db, repo) = setup();
+        let registry = TerminalRegistry::new(None);
+        let row = ready_to_collect(&db, verified);
+        let path = row["path"].as_str().unwrap();
+        let branch = row["branch"].as_str().unwrap();
+        git_at(&repo, &["worktree", "remove", path]);
+        assert!(tick(&db, &registry).unwrap());
+        assert_eq!(
+            read(&db, "t")["development"][0]["cleanup_status"],
+            "blocked"
+        );
+        assert!(git::branch_tip(&repo, branch).is_ok());
+        git_at(&repo, &["branch", "-D", branch]);
+        assert!(tick(&db, &registry).unwrap());
+        assert!(!tick(&db, &registry).unwrap());
+        let t = read(&db, "t");
+        let released = &t["development"][0];
+        assert_eq!(released["external_removed"], true, "{released}");
+        assert_eq!(
+            released["state"],
+            if verified { "merged" } else { "removed" }
+        );
+        if verified {
+            assert_eq!(released["merged_head"], row["head"]);
+        }
+        assert!(released["root_id"].is_null() && t["cleanup_issue"].is_null());
+        assert!(!Path::new(path).exists());
+        let next = write(
+            &db,
+            "task_update",
+            json!({"task_id":"t","version":t["version"],"status":"active"}),
+        );
+        assert_ne!(next["development"][0]["branch"], branch);
+        assert!(next["development"][0]["merged_head"].is_null());
+    }
+}
+
+#[test]
+fn a_later_tip_invalidates_the_previous_merge_receipt() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, repo) = setup();
+    let registry = TerminalRegistry::new(None);
+    let row = ready_to_collect(&db, true);
+    let path = row["path"].as_str().unwrap();
+    let branch = row["branch"].as_str().unwrap();
+    git_at(
+        Path::new(path),
+        &["commit", "--allow-empty", "-m", "another change"],
+    );
+    git_at(&repo, &["worktree", "remove", path]);
+    assert!(tick(&db, &registry).unwrap());
+    git_at(&repo, &["branch", "-D", branch]);
+    assert!(tick(&db, &registry).unwrap());
+    let t = read(&db, "t");
+    assert_eq!(t["development"][0]["state"], "removed");
+    assert!(t["development"][0]["merged_head"].is_null());
+}
+
+#[test]
+fn cleanup_survives_read_review_and_overview_limit_and_renotifies_transitions() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, repo) = setup();
+    let registry = TerminalRegistry::new(None);
+    let row = ready_to_collect(&db, true);
+    let path = Path::new(row["path"].as_str().unwrap());
+    std::fs::write(path.join("scratch"), "preserve").unwrap();
+    for _ in 0..6 {
+        let new = write(
+            &db,
+            "task_create",
+            json!({"title":"later","project_ids":["p"],"items":[{"title":"later"}]}),
+        );
+        close(&db, new["id"].as_str().unwrap());
+    }
+    let notice = |id| {
+        crate::mailbox::receive::batch(&db, "s", id).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(notice("first"), 1);
+    assert!(!tick(&db, &registry).unwrap());
+    assert_eq!(notice("quiet"), 0);
+    db.write()
+        .execute(
+            "UPDATE workstreams SET reviewed_through=change_seq WHERE id='t'",
+            [],
+        )
+        .unwrap();
+    let pending = || {
+        task_space::read(
+            &db,
+            Some("s"),
+            "task_list",
+            &json!({"mine":true,"pending_changes":true}),
+        )
+        .unwrap()
+    };
+    let overview =
+        || task_space::read(&db, None, "task_list", &json!({"scope":"overview"})).unwrap();
+    let has = |p: Value| {
+        p["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "t" && t["cleanup_issue"].is_string())
+    };
+    assert!(has(overview()) && has(pending()));
+    assert!(read(&db, "t")["hint"].as_str().unwrap().contains("清理"));
+    std::fs::write(path.join("result"), "changed").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(notice("changed"), 1);
+    std::fs::write(path.join("result"), "new").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(notice("back"), 1);
+    assert_eq!(std::fs::read(path.join("scratch")).unwrap(), b"preserve");
+    std::fs::remove_file(path.join("scratch")).unwrap();
+    git_at(path, &["commit", "--allow-empty", "-m", "followup"]);
+    assert!(tick(&db, &registry).unwrap());
+    assert!(!has(overview()) && !has(pending()));
+    let r = read(&db, "t");
+    assert_eq!(r["development"][0]["state"], "pending_merge");
+    assert!(r["development"][0]["cleanup_status"].is_null());
+    git_at(
+        &repo,
+        &["merge", "--ff-only", row["branch"].as_str().unwrap()],
+    );
+    assert!(tick(&db, &registry).unwrap());
+    assert!(!path.exists());
+    assert_eq!(notice("done"), 0);
+}
+
+#[test]
+fn stale_registration_and_recreated_checkout_do_not_authorize_deletion() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (_dir, db, repo) = setup();
+    let registry = TerminalRegistry::new(None);
+    let row = ready_to_collect(&db, true);
+    let path = Path::new(row["path"].as_str().unwrap());
+    let moved = repo.parent().unwrap().join("old");
+    std::fs::rename(path, &moved).unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(
+        read(&db, "t")["development"][0]["cleanup_status"],
+        "blocked"
+    );
+    git_at(&repo, &["worktree", "prune", "--expire=now"]);
+    git_at(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            path.to_str().unwrap(),
+            row["branch"].as_str().unwrap(),
+        ],
+    );
+    tick(&db, &registry).unwrap();
+    assert!(path.exists() && moved.exists());
+    assert_eq!(
+        read(&db, "t")["development"][0]["cleanup_status"],
+        "blocked"
+    );
+}
+
+#[test]
+fn transient_occupation_is_quiet_and_a_persistent_one_escalates_once() {
+    let (_dir, db, _repo) = setup();
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let row = ready_to_collect(&db, true);
+    let root = row["root_id"].as_str().unwrap();
+    let observe = |reason| db.tx(|c| incidents::task_reason(c, root, reason)).unwrap();
+    let pending = || {
+        !incidents::pending(&db.read(), Some("s"))
+            .unwrap()
+            .is_empty()
+    };
+    let count = |key| {
+        crate::mailbox::receive::batch(&db, "s", key).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    observe(Some(git::IN_USE));
+    assert!(!pending());
+    observe(None);
+    assert_eq!(count("short"), 0);
+    observe(Some(git::IN_USE));
+    observe(Some(git::IN_USE));
+    assert!(pending());
+    assert_eq!(count("long"), 1);
+    observe(Some(git::IN_USE));
+    assert_eq!(count("again"), 0);
+    observe(None);
+    assert!(!pending());
 }

@@ -140,6 +140,10 @@ fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(retry_retained(&db, &terminals).unwrap());
     assert_eq!(list(&db, "p").unwrap()[0]["cleanup_status"], "residual");
+    assert!(incidents::pending(&db.read(), Some("s"))
+        .unwrap()
+        .contains_key("t"));
+    assert!(!retry_retained(&db, &terminals).unwrap());
     assert_eq!(
         std::fs::read_to_string(path.join("scratch")).unwrap(),
         "keep"
@@ -147,6 +151,9 @@ fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
     std::fs::remove_file(path.join("scratch")).unwrap();
     assert!(retry_retained(&db, &terminals).unwrap());
     assert!(!path.exists());
+    assert!(incidents::pending(&db.read(), Some("s"))
+        .unwrap()
+        .is_empty());
     assert_eq!(git::inspect(&p).unwrap().1, "original");
     assert!(git::branch_tip(&p, branch).is_err());
     git_at(&p, &["switch", "main"]);

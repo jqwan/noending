@@ -383,7 +383,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("session_start_status", "用本人 session_start 的请求号作 id 查会话绑定。",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::SessionStartStatus{id:p.id}}),
         Spec::new("session_permissions", "Check leadership, dispatch, wake and launch support, optionally by project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
 
-        Spec::new("inbox_receive", "统一查收普通信、任务和通知，按 type 和 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),
+        Spec::new("inbox_receive", "统一查收普通信、任务和通知，逐封按 type 和 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),
         Spec::new("mailbox_peers", "contacts 提供完整远程地址 address，sent 为本会话远程发信记录。",false,false,|_: Empty| Command::MailboxPeers),
         Spec::new("mailbox_list", "只查信头，默认未读。pending_reply 查已读待回复。",false,false,Command::MailboxList),
         mailbox_read_spec(),

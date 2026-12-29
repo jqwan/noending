@@ -341,6 +341,26 @@ it("allows editing agent associations and opens the linked agent project", async
     {task_id:"w1",version:3,title:"新题目"},expect.any(String)));
 });
 
+it("shows unresolved item cleanup without a task branch", async () => {
+  vi.mocked(api.taskRead).mockResolvedValue({...context(), cleanup_issue:"有未跟踪或忽略的文件"});
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  const area = within(await screen.findByRole("region", { name:"开发分支" }));
+  area.getByText("工作树清理受阻");
+  area.getByText("有未跟踪或忽略的文件");
+});
+
+it("keeps externally removed branches visible without offering stale actions", async () => {
+  vi.mocked(api.taskRead).mockResolvedValue({...context(), development:[
+    {project_id:"pr", branch:"feature", target:"main", state:"removed", external_removed:true},
+    {project_id:"pr", branch:"previous", target:"main", state:"merged", external_removed:true, merged_head:"abcd12345678"},
+  ]});
+  render(<WorkstreamDetailView workstreamId="w1" navigate={vi.fn()} goBack={vi.fn()} />);
+  const area = within(await screen.findByRole("region", {name:"开发分支"}));
+  area.getByText("合入未核实");
+  area.getByText(/已核实提交 abcd1234 合入/);
+  expect(area.queryByRole("button")).toBeNull();
+});
+
 it("checks merge conflicts on demand, retries an error and opens only the registered local root", async () => {
   const branch = { project_id:"pr", branch:"feature/api", target:"main", root_id:"wp", path:"/dev/api",
     state:"pending_merge", cleanup_status:"occupied", ahead:2, behind:1, dirty:true };

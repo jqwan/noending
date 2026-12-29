@@ -1,6 +1,6 @@
 //! The dispatch owns the instruction. Its optional worktree is keyed by
 //! originating workspace and item, so a returned round keeps its changes.
-use super::{dispatch, linked_tasks, worktree_git as git};
+use super::{dispatch, linked_tasks, task_development::incidents, worktree_git as git};
 use crate::{
     commands::{run_on_blocking_worker, AppState},
     error::{other, AppError, Result},
@@ -199,6 +199,7 @@ pub(crate) fn info(c: &Connection, mid: &str) -> Result<Option<Value>> {
 
 struct Tree {
     mid: String,
+    item: String,
     project: String,
     repo: String,
     branch: String,
@@ -206,10 +207,12 @@ struct Tree {
     target: String,
     root: Option<String>,
     state: String,
+    reason: Option<String>,
+    checkout_id: Option<String>,
 }
 fn tree(c: &Connection, mid: &str) -> Result<Option<Tree>> {
     Ok(c.query_row(
-        "SELECT message_id,project_id,repo_id,branch,base_commit,target,root_id,state
+        "SELECT message_id,project_id,repo_id,branch,base_commit,target,root_id,state,checkout_id,reason,item_id
          FROM item_worktrees WHERE message_id=?",
         [mid],
         |r| {
@@ -222,6 +225,8 @@ fn tree(c: &Connection, mid: &str) -> Result<Option<Tree>> {
                 target: r.get(5)?,
                 root: r.get(6)?,
                 state: r.get(7)?,
+                checkout_id: r.get(8)?,
+                reason:r.get(9)?,item:r.get(10)?,
             })
         },
     )
@@ -254,7 +259,10 @@ pub(super) fn check(c: &Connection, mid: &str) -> Result<()> {
         return Err(AppError::WorktreeUnavailable("隔离工作树未就绪".into()));
     }
     t.paths(c)
-        .and_then(|(repo, path)| git::verify(&repo, &path, &t.branch, &t.base))
+        .and_then(|(repo, path)| {
+            git::verify_identity(&path, t.checkout_id.as_deref())?;
+            git::verify(&repo, &path, &t.branch, &t.base)
+        })
         .map_err(|err| match err {
             AppError::Db(_) => err,
             _ => AppError::WorktreeUnavailable(err.to_string()),
@@ -300,6 +308,9 @@ fn list(db: &Db, project: &str) -> Result<Vec<Value>> {
     let rows=q.query_map([project],|r|Ok(json!({"root_id":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"branch":r.get::<_,String>(2)?,"base_commit":r.get::<_,String>(3)?,"item_id":r.get::<_,String>(4)?,"session_id":r.get::<_,Option<String>>(5)?,"active":r.get::<_,bool>(6)?,"reason":r.get::<_,Option<String>>(7)?})))?;
     let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     for entry in &mut result {
+        if entry["reason"] == git::WAITING {
+            entry["reason"] = Value::Null;
+        }
         if let Some(reason) = entry["reason"].as_str() {
             entry["cleanup_status"] = json!(git::cleanup_status(reason));
         }
@@ -339,6 +350,7 @@ fn prepare(db: &Db, mut t: Tree) -> Result<()> {
     }
     let (repo, path) = t.paths(&db.read())?;
     if t.root.is_some() {
+        git::verify_identity(&path, t.checkout_id.as_deref())?;
         git::verify(&repo, &path, &t.branch, &t.base)?;
     } else {
         git::create(&repo, &path, &t.branch, &t.base)?;
@@ -362,9 +374,9 @@ fn prepare(db: &Db, mut t: Tree) -> Result<()> {
             Some("linked"),
         )?;
         let changed = c.execute(
-            "UPDATE item_worktrees SET root_id=?,state='ready',repo_id=?,target=?,reason=NULL
+            "UPDATE item_worktrees SET root_id=?,state='ready',repo_id=?,target=?,reason=NULL,checkout_id=?
              WHERE message_id=? AND state='pending'",
-            params![id, t.repo, t.target, t.mid],
+            params![id, t.repo, t.target, git::checkout_identity(&path)?, t.mid],
         )?;
         if changed != 1 {
             return Err(other("隔离派工已变化，保留原目录"));
@@ -436,8 +448,9 @@ pub(super) fn retry_retained(db: &Db, registry: &TerminalRegistry) -> Result<boo
         if previous.as_deref() == Some(git::PENDING) {
             let prior = tree(&db.read(), &mid)?;
             if let Some(t) = prior {
-                let repo = repo_path(&db.read(), &t.project, &t.repo);
-                let status = repo.and_then(|repo| {
+                let status = t.paths(&db.read()).and_then(|(repo, path)| {
+                    git::verify_identity(&path, t.checkout_id.as_deref())?;
+                    git::verify(&repo, &path, &t.branch, &t.base)?;
                     let head = git::branch_tip(&repo, &t.branch)?;
                     git::merged_into(&repo, &t.branch, &t.target, &head)
                 });
@@ -487,6 +500,16 @@ pub(super) fn check_idle(
     Ok(())
 }
 
+fn local_task(c: &Connection, mid: &str) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT task_id FROM dispatches WHERE message_id=?",
+        [mid],
+        |r| r.get(0),
+    )
+    .optional()?
+    .flatten())
+}
+
 fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> Result<()> {
     if db.read().query_row(
         "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE project_id=? AND root_id=?)",
@@ -516,9 +539,30 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
         let name = path.to_str().ok_or_else(|| other("工作树路径无效"))?;
         let live = registry.list();
         check_idle(&db.read(), &live, root, name)?;
-        git::cleanup(&repo, &path, &t.branch, &t.base, &t.target)?;
+        let removed = git::externally_removed(&repo, &path, &t.branch, &t.base)?;
+        if !removed {
+            git::verify_identity(&path, t.checkout_id.as_deref())?;
+            git::cleanup_checked(
+                &repo,
+                &path,
+                &t.branch,
+                &t.base,
+                &t.target,
+                t.checkout_id.as_deref(),
+            )?;
+        }
         db.tx(|c| {
-            unoccupied(c, root, name)?;
+            check_idle(c, &registry.list(), root, name)?;
+            if removed && !git::externally_removed(&repo, &path, &t.branch, &t.base)? {
+                return Err(other("清理时工作树路径重新出现"));
+            }
+            if let Some(task) = local_task(c, &t.mid)? {
+                if removed {
+                    incidents::unverified(c, &[task], Some(&t.item))?;
+                } else if t.reason.is_some() {
+                    super::task_flow::touch(c, &task)?;
+                }
+            }
             if c.execute(
                 "DELETE FROM workspace_paths WHERE id=? AND canonical_path=? AND project_id=?",
                 params![root, name, project],
@@ -534,7 +578,16 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
         })
     })();
     if let Err(ref e) = result {
-        db.write().execute("UPDATE item_worktrees SET state='retained',reason=? WHERE message_id=? AND state='removing'",params![e.to_string(),t.mid])?;
+        db.tx(|c|{
+            let next=incidents::next_reason(t.reason.as_deref(),&e.to_string());
+            let updated=c.execute("UPDATE item_worktrees SET state='retained',reason=? WHERE message_id=? AND state='removing'",params![next,t.mid])?;
+            if updated==1 && incidents::transition(t.reason.as_deref(),Some(&next)) {
+                if let Some(task)=local_task(c,&t.mid)? {
+                    incidents::changed(c,&[task],Some(&t.item),Some(&next))?;
+                }
+            }
+            Ok(())
+        })?;
     }
     result
 }

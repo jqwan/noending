@@ -32,9 +32,7 @@ fn prepare(db: &Db, b: &Binding) -> Result<()> {
         if b.path(&db.read())? != path {
             return Err(other("任务工作目录登记不符"));
         }
-        if !path.try_exists()? {
-            git::attach(&repo, &path, &b.branch, &b.base)?;
-        }
+        git::verify_identity(&path, b.checkout_id.as_deref())?;
         git::verify(&repo, &path, &b.branch, &b.base)?;
     } else {
         git::create(&repo, &path, &b.branch, &b.base)?;
@@ -50,8 +48,8 @@ fn prepare(db: &Db, b: &Binding) -> Result<()> {
             return Err(other("开发目录已由其他项目使用"))
         }
         paths::update_workspace_path_observation_conn(c,&root,true,crate::domain::git_state::DETECTED,Some("linked"))?;
-        if c.execute("UPDATE task_worktrees SET phase='ready',root_id=?,reason=NULL WHERE task_id=? AND project_id=? AND phase='pending' AND branch=?",
-            params![root,b.task,b.project,b.branch])?!=1{return Err(other("开发绑定已变化，保留原工作目录"))}
+        if c.execute("UPDATE task_worktrees SET phase='ready',root_id=?,reason=NULL,checkout_id=? WHERE task_id=? AND project_id=? AND phase='pending' AND branch=?",
+            params![root,git::checkout_identity(&path)?,b.task,b.project,b.branch])?!=1{return Err(other("开发绑定已变化，保留原工作目录"))}
         task_flow::touch(c,&b.task)
     })
 }
@@ -89,20 +87,24 @@ pub(crate) fn prepare_pending(db: &Db, task: Option<&str>) -> Result<bool> {
     Ok(true)
 }
 
+fn has_child(c: &Connection, b: &Binding) -> Result<bool> {
+    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM item_worktrees w WHERE w.repo_id=? AND w.target=? AND w.origin='' AND w.state!='remote')",
+        params![b.repo,b.branch],|r|r.get::<_,bool>(0))?)
+}
+
 fn in_use(c: &Connection, b: &Binding) -> Result<()> {
     if !b.idle(c)? {
         return Err(other("共享分支仍有关联任务或派工未结束"));
     }
-    if c.query_row("SELECT EXISTS(SELECT 1 FROM item_worktrees w WHERE w.repo_id=? AND w.target=? AND w.origin='' AND w.state!='remote')",
-        params![b.repo,b.branch],|r|r.get::<_,bool>(0))?{
-        return Err(other(git::CHILD))
+    if has_child(c, b)? {
+        return Err(other(git::CHILD));
     }
     Ok(())
 }
 pub(super) fn ensure_mergeable(c: &Connection, b: &Binding) -> Result<()> {
     in_use(c, b)?;
     if c.query_row("SELECT count(DISTINCT w.lead_session_id)>1 OR count(w.lead_session_id)!=count(*)
-        FROM task_worktrees t JOIN workstreams w ON t.task_id=w.id WHERE t.project_id=? AND t.repo_id=? AND t.branch=? AND t.phase!='merged'",
+        FROM task_worktrees t JOIN workstreams w ON t.task_id=w.id WHERE t.project_id=? AND t.repo_id=? AND t.branch=? AND t.external_removed=0 AND t.phase!='merged'",
         params![b.project,b.repo,b.branch],|r|r.get::<_,bool>(0))?{
         return Err(other("共享分支关联不同负责人，请先协调合并"))
     }
@@ -120,7 +122,8 @@ fn has_completed_task(c: &Connection, root: &str) -> Result<bool> {
 
 fn reclaim(c: &Connection, live: &[crate::terminal::TerminalSummary], b: &Binding) -> Result<()> {
     in_use(c, b)?;
-    let (repo, path) = b.checked(c)?;
+    let repo = b.repo(c)?;
+    let path = b.path(c)?;
     let root = b
         .root
         .as_deref()
@@ -129,21 +132,53 @@ fn reclaim(c: &Connection, live: &[crate::terminal::TerminalSummary], b: &Bindin
     if !b.owned {
         return Err(other("用户登记的目录不会自动回收"));
     }
-    if git::branch_tip(&repo, &b.branch)? == b.base && has_completed_task(c, root)? {
-        return Err(other("分支尚无新提交，保留开发目录"));
-    }
     items::check_idle(c, live, root, name)?;
     let tasks = b.tasks(c)?;
-    let landing = git::cleanup(&repo, &path, &b.branch, &b.base, &b.target)?;
-    c.execute(
+    let removed = git::externally_removed(&repo, &path, &b.branch, &b.base)?;
+    let (landing, verified) = if removed {
+        let verified = match b.merge_head.as_deref() {
+            Some(head) if head != b.base => git::contains_receipt(&repo, &b.target, head)?,
+            _ => false,
+        };
+        if !git::externally_removed(&repo, &path, &b.branch, &b.base)? {
+            return Err(other("复查期间工作目录重新出现，已停止解除登记"));
+        }
+        (b.target.clone(), verified)
+    } else {
+        b.verify(&repo, &path)?;
+        if git::branch_tip(&repo, &b.branch)? == b.base && has_completed_task(c, root)? {
+            return Err(other("分支尚无新提交，保留开发目录"));
+        }
+        (
+            git::cleanup_checked(
+                &repo,
+                &path,
+                &b.branch,
+                &b.base,
+                &b.target,
+                b.checkout_id.as_deref(),
+            )?,
+            true,
+        )
+    };
+    if c.execute(
         "DELETE FROM workspace_paths WHERE id=? AND project_id=? AND canonical_path=?",
         params![root, b.project, name],
-    )?;
+    )? != 1
+    {
+        return Err(other("工作树登记发生变化"));
+    }
     // Reopen from the branch containing the delivered work, even when the
     // original integration branch has since been retired.
-    c.execute("UPDATE task_worktrees SET phase='merged',target=?,root_id=NULL,reason=NULL WHERE root_id=? AND owned=1",params![landing,root])?;
-    for task in tasks {
-        task_flow::touch(c, &task)?;
+    // An externally removed tree with no proof must never acquire a merged state.
+    c.execute("UPDATE task_worktrees SET phase=?,target=?,root_id=NULL,reason=NULL,checkout_id=NULL,external_removed=? WHERE root_id=? AND owned=1",
+        params![if verified {"merged"} else {"blocked"},landing,removed,root])?;
+    if removed && !verified {
+        incidents::unverified(c, &tasks, None)?;
+    } else {
+        for task in tasks {
+            task_flow::touch(c, &task)?;
+        }
     }
     Ok(())
 }
@@ -170,7 +205,7 @@ pub(crate) fn cleanup(
 pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
     let groups = {
         let c = db.read();
-        let mut q=c.prepare(&format!("{COLUMNS} WHERE phase='ready' AND owned=1 AND task_id IN (SELECT id FROM workstreams WHERE status IN ('completed','cancelled')) GROUP BY root_id"))?;
+        let mut q=c.prepare(&format!("{COLUMNS} WHERE phase='ready' AND owned=1 AND root_id IS NOT NULL AND task_id IN (SELECT id FROM workstreams WHERE status IN ('completed','cancelled')) GROUP BY root_id"))?;
         let rows = q.query_map([], row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -180,43 +215,66 @@ pub(crate) fn tick(db: &Db, registry: &TerminalRegistry) -> Result<bool> {
         let Some(root) = b.root.as_deref() else {
             continue;
         };
-        if !b.idle(&db.read())? {
+        let clear = || db.tx(|c| incidents::task_reason(c, root, None));
+        if !b.idle(&db.read())? || has_child(&db.read(), &b)? {
+            if b.reason.is_some() {
+                changed |= clear()?;
+            }
             continue;
         }
-        // Avoid the writer lock and notices for ordinary pending merges.
-        let repo = b.repo(&db.read());
-        if let Ok(repo) = repo {
-            if let Ok(head) = git::branch_tip(&repo, &b.branch) {
-                if head == b.base && has_completed_task(&db.read(), root)? {
-                    continue;
-                }
-                if matches!(
-                    git::merged_into(&repo, &b.branch, &b.target, &head),
-                    Ok(None)
-                ) {
-                    continue;
-                }
+        // A pending merge is normal, but a missing or replaced checkout
+        // must still be inspected even when its branch has not advanced.
+        let preliminary = (|| -> Result<bool> {
+            let (repo, path) = {
+                let c = db.read();
+                (b.repo(&c)?, b.path(&c)?)
+            };
+            let head = git::branch_tip(&repo, &b.branch)?;
+            // A new tip supersedes the old receipt even if the checkout
+            // has already gone away and only its local ref remains.
+            if let Some(receipt) = b.merge_head.as_deref().filter(|&s| s != head) {
+                changed |= db.tx(|c| Ok(c.execute(
+                    "UPDATE task_worktrees SET merge_head=NULL WHERE root_id=? AND merge_head=? AND phase='ready'",
+                    params![root, receipt],
+                )? != 0))?;
             }
-        }
-        match cleanup(db, registry, &b.project, root) {
-            Ok(()) => changed = true,
-            Err(e) => {
-                if mutation_guard().is_err() {
+            b.verify(&repo, &path)?;
+            if head == b.base && has_completed_task(&db.read(), root)? {
+                if git::dirty(&path)? {
+                    return Err(other(git::DIRTY));
+                }
+                return Ok(true);
+            }
+            Ok(git::merged_into(&repo, &b.branch, &b.target, &head)?.is_none())
+        })();
+        let failed = match preliminary {
+            Ok(true) => {
+                if b.reason.is_some() {
+                    changed |= clear()?;
+                }
+                continue;
+            }
+            Err(err) if err.to_string() == git::DIRTY => err,
+            _ => match cleanup(db, registry, &b.project, root) {
+                Ok(()) => {
+                    changed = true;
                     continue;
                 }
-                let reason = e.to_string();
-                changed|=db.tx(|c|{
-                    if c.execute("UPDATE task_worktrees SET reason=?1 WHERE root_id=?2 AND phase='ready' AND reason IS NOT ?1",params![reason,root])?==0{return Ok(false)}
-                    for task in b.tasks(c)?{
-                        if let Some(binding)=get(c,&task,&b.project)?{
-                            notice(c,&binding,"cleanup","任务工作树无法安全回收，已保留目录和分支。")?;
-                            task_flow::touch(c,&task)?;
-                        }
-                    }
-                    Ok(true)
-                })?;
+                Err(err) => err,
+            },
+        };
+        let Ok(_guard) = mutation_guard() else {
+            continue;
+        };
+        changed |= db.tx(|c| {
+            let Some(current) = get(c, &b.task, &b.project)? else {
+                return Ok(false);
+            };
+            if current.root.as_deref() != Some(root) || !current.idle(c)? {
+                return Ok(false);
             }
-        }
+            incidents::task_reason(c, root, Some(&failed.to_string()))
+        })?;
     }
     Ok(changed)
 }

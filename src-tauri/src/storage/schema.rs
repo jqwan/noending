@@ -332,6 +332,9 @@ fn validate(conn: &Connection) -> Result<()> {
                 "owned",
                 "phase",
                 "reason",
+                "merge_head",
+                "checkout_id",
+                "external_removed",
             ][..],
         ),
         (
@@ -349,6 +352,7 @@ fn validate(conn: &Connection) -> Result<()> {
                 "state",
                 "reason",
                 "finished",
+                "checkout_id",
             ][..],
         ),
         (
@@ -588,7 +592,7 @@ const CURRENT_SCHEMA: &str = r#"
       root_id TEXT,
       owned INTEGER NOT NULL CHECK(owned IN (0,1)),
       phase TEXT NOT NULL CHECK(phase IN ('pending','ready','blocked','merged')),
-      reason TEXT,
+      reason TEXT, merge_head TEXT, checkout_id TEXT, external_removed INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(task_id, project_id)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS item_worktrees (
@@ -603,7 +607,7 @@ const CURRENT_SCHEMA: &str = r#"
       root_id TEXT UNIQUE,
       state TEXT NOT NULL CHECK(state IN ('pending','ready','remote','retained','removing')),
       reason TEXT,
-      finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
+      finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)), checkout_id TEXT,
       PRIMARY KEY(origin,item_id)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS task_items (

@@ -32,8 +32,9 @@ function groupTasks(tasks: OverviewTask[]) {
   const completed: TaskEntry[] = [];
   for (const task of tasks.filter(t => t.visibility === "normal" && !removedTargets.workstreams.has(t.id)).sort(recentFirst)) {
     // Cancellation does not prove that an earlier execution stopped.
-    if (task.status === "cancelled" && !task.counts?.checks) continue;
+    if (task.status === "cancelled" && !task.counts?.checks && !task.cleanup_issue) continue;
     const flags = attention(task.counts);
+    if (task.cleanup_issue) flags.push("清理受阻");
     if (task.status === "active") {
       if (task.needs_takeover) flags.push(task.lead_session_id ? "待交接" : "待指定负责人");
       else if (task.counts?.completed && task.counts.completed === progressTotal(task.counts) && task.pending_count === 0) {
@@ -93,6 +94,7 @@ export default function WorkOverview({ navigate }: { navigate: (route: Route) =>
     }
       description={<>
         {incident && <span className="overview-cause truncate" title={incident.cause}>{incident.cause}</span>}
+        {task.cleanup_issue && <span className="overview-cause truncate" title={task.cleanup_issue}>{task.cleanup_issue}</span>}
         {metadata(projects, task.closed_at || task.updated_at, !!task.closed_at)}
         {!flags.length && task.status === "active" && <TaskProgress counts={task.counts} />}
       </>}

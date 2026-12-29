@@ -17,6 +17,17 @@
 
 开发期只维护一份从上一正式格式到当前目标的迁移草案。正式发布后保留已冻结的定义和迁移步骤，跨版本升级按顺序逐步执行。每步在事务内验证来源、转换数据、校验目标，全部成功才提交新格式号。不得改写已发布的迁移步骤，也不得通过删库重建来升级。重置基线或一次性清理须取得用户对对象和范围的明确授权，先保留所需数据和恢复点。
 
+## 工作树回收记录
+
+从尚无回收凭据的开发构建转换时，按顺序向下节脚本传入以下四项，两个平台使用相同定义。旧记录的空值不构成合入证明。清理受阻依据当前绑定及原因查询，不依赖通知是否已读。
+
+```text
+"task_worktrees ADD COLUMN merge_head TEXT"
+"task_worktrees ADD COLUMN checkout_id TEXT"
+"task_worktrees ADD COLUMN external_removed INTEGER NOT NULL DEFAULT 0"
+"item_worktrees ADD COLUMN checkout_id TEXT"
+```
+
 ## 开发构建间的转换
 
 普通打开只在空库初始化结构。已有库先检查应用标识、格式号、基线、指纹和必要对象，再启用 WAL 和运行期默认值。遇到未知结构、不同基线、外来文件或不支持的格式时拒绝写入，不得只改版本号或指纹。

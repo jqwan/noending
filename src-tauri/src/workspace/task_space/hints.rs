@@ -74,6 +74,16 @@ pub(super) fn next(task: &Value) -> &'static str {
             .as_array()
             .is_some_and(|v| v.iter().any(|b| b["state"] == state))
     };
+    if task["cleanup_issue"].is_string()
+        || task["development"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["cleanup_status"].is_string()))
+    {
+        return "核对工作树清理原因，清理本人已确认的临时产物后等 NoEnding 复查。勿手动删除托管工作树或分支。";
+    }
+    if has("removed") {
+        return "工作树已在外部移除，合入未核实。请核对交付提交和目标分支。";
+    }
     if has("blocked") {
         return "先核对 development 的受阻原因，保留原工作目录。";
     }

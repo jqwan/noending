@@ -369,6 +369,7 @@ const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
 // Select the small desktop landing page before resolving projects and
 // dispatch state. Closed tasks must not displace outstanding stop checks.
 fn desktop_overview(c: &Connection) -> Result<Value> {
+    let cleanups = super::super::task_development::incidents::pending(c, None)?;
     let mut stmt = c.prepare(&format!(
         "WITH recent AS (
           SELECT w.id, (SELECT created_at FROM task_events e
@@ -377,9 +378,10 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
           ORDER BY COALESCE(closed_at,w.updated_at) DESC,w.id LIMIT 5
         )
         SELECT id,closed_at FROM recent UNION ALL
-        SELECT w.id,NULL FROM workstreams w WHERE {IN_FLIGHT}"
+        SELECT w.id,NULL FROM workstreams w
+        WHERE ({IN_FLIGHT}) OR (w.id IN (SELECT key FROM json_each(?1)) AND w.id NOT IN (SELECT id FROM recent))"
     ))?;
-    let mut selected = stmt.query([])?;
+    let mut selected = stmt.query([serde_json::to_string(&cleanups)?])?;
     let mut items = Vec::new();
     while let Some(row) = selected.next()? {
         let id: String = row.get(0)?;
@@ -398,6 +400,9 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
                     | "needs_takeover"
             )
         });
+        if let Some(reason) = cleanups.get(&id) {
+            t["cleanup_issue"] = json!(reason);
+        }
         if let Some(at) = row.get::<_, Option<String>>(1)? {
             t["closed_at"] = at.into();
         }
@@ -436,11 +441,12 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     } else {
         None
     };
+    let cleanups = super::super::task_development::incidents::pending(c, session)?;
     let mut stmt=c.prepare("SELECT w.id FROM workstreams w WHERE (?1 IS NULL OR status=?1)
  AND (?2 IS NULL OR EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=w.id AND l.project_id=?2) OR EXISTS(SELECT 1 FROM task_peer_projects l WHERE l.workstream_id=w.id AND l.project_id=?2))
  AND (?3=0 OR lead_session_id=?4) AND (?5 IS NULL OR visibility=?5)
  AND (?6 IS NULL OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.id=?6)) AND (?7=0 OR
-  w.change_seq > w.reviewed_through
+  w.change_seq > w.reviewed_through OR w.id IN (SELECT key FROM json_each(?8))
 )
  ORDER BY CASE WHEN ?1='completed' THEN (SELECT created_at FROM task_events
   WHERE task_id=w.id AND kind='task_close' ORDER BY id DESC LIMIT 1) END DESC,w.updated_at DESC,w.id")?;
@@ -453,6 +459,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             args["visibility"].as_str(),
             args["dispatch_id"].as_str(),
             args["pending_changes"] == true,
+            serde_json::to_string(&cleanups)?,
         ],
         |r| r.get::<_, String>(0),
     )?;
@@ -470,6 +477,9 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
             break;
         }
         let mut t = overview(c, &id)?;
+        if let Some(reason) = cleanups.get(&id) {
+            t["cleanup_issue"] = json!(reason);
+        }
         t["can_manage"] = json!(match session {
             Some(s) => can_manage_task_conn(c, s, &id)?,
             None => true,
@@ -625,6 +635,11 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
                 Some(s) => can_manage_task_conn(c, s, id)?,
             });
             if t["can_manage"] == true {
+                if let Some(reason) =
+                    super::super::task_development::incidents::pending(c, session)?.get(id)
+                {
+                    t["cleanup_issue"] = json!(reason);
+                }
                 // Only the desktop or the actual lead may see its own timers.
                 // Never project the prompt into task lists or shared history.
                 let plans = follow_ups(c, id, t["lead_session_id"].as_str())?;

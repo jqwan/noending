@@ -4,6 +4,7 @@ export const developmentLabels = {
   ready: "分支就绪",
   pending_merge: "待合并",
   merged: "已合并",
+  removed: "合入未核实",
   blocked: "合并受阻",
   pending: "准备中",
   conflict: "合并冲突",

@@ -36,6 +36,7 @@ it("separates decisions from routine in-flight work and opens the right objects 
       projects: [{ id: "p", name: "客户端" }, { id: "peer:other:id", name: "服务端", workspace: "远端" }] }),
     task("交接", { needs_takeover: true, lead_session_id: "old" }),
     task("待收尾", { pending_count: 0, counts: { ...counts, completed: 3 } }),
+    task("历史清理", { status: "completed", cleanup_issue: "有未跟踪或忽略的文件" }),
     task("已交付", { status: "completed", closed_at: date }),
     task("旧任务刚更新", { status: "completed", updated_at: "2026-12-21T06:00:00Z", closed_at: "2026-12-10T06:00:00Z" }),
     task("草稿", { status: "draft", needs_takeover: true }),
@@ -47,7 +48,10 @@ it("separates decisions from routine in-flight work and opens the right objects 
   await prepareNavigation({ view: "overview" });
   render(<WorkOverview navigate={navigate} />);
   const pending = within(screen.getByRole("region", { name: "待处理列表" }));
-  expect(pending.getAllByRole("button")).toHaveLength(5);
+  expect(pending.getAllByRole("button")).toHaveLength(6);
+  fireEvent.click(pending.getByText("有未跟踪或忽略的文件"));
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ workstreamId: "历史清理" }));
+  pending.getByRole("button", { name: /历史清理.*清理受阻/ });
   expect(pending.getByRole("button", { name: /撤销待核实.*待核实/ })).toBeTruthy();
   expect(pending.getByRole("button", { name: /编译中断.*派工异常/ })).toBeTruthy();
   fireEvent.click(pending.getByText("执行终端已退出"));

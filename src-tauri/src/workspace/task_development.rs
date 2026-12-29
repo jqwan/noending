@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tauri::State;
+pub(super) mod incidents;
 mod lifecycle;
 pub(crate) use lifecycle::{cleanup, prepare_pending, tick};
 #[cfg(test)]
@@ -28,9 +29,12 @@ struct Binding {
     owned: bool,
     phase: String,
     reason: Option<String>,
+    merge_head: Option<String>,
+    checkout_id: Option<String>,
+    external_removed: bool,
 }
 
-const COLUMNS: &str = "SELECT task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,reason FROM task_worktrees";
+const COLUMNS: &str = "SELECT task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,reason,merge_head,checkout_id,external_removed FROM task_worktrees";
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Binding> {
     Ok(Binding {
         task: r.get(0)?,
@@ -43,6 +47,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Binding> {
         owned: r.get(7)?,
         phase: r.get(8)?,
         reason: r.get(9)?,
+        merge_head: r.get(10)?,
+        checkout_id: r.get(11)?,
+        external_removed: r.get(12)?,
     })
 }
 fn get(c: &Connection, task: &str, project: &str) -> Result<Option<Binding>> {
@@ -86,19 +93,20 @@ impl Binding {
     }
     fn verify(&self, repo: &Path, path: &Path) -> Result<()> {
         if self.owned {
+            git::verify_identity(path, self.checkout_id.as_deref())?;
             git::verify(repo, path, &self.branch, &self.base)
         } else {
             git::verify_root(repo, path, &self.branch, &self.base)
         }
     }
     fn tasks(&self, c: &Connection) -> Result<Vec<String>> {
-        let mut q=c.prepare("SELECT task_id FROM task_worktrees WHERE project_id=? AND repo_id=? AND branch=? AND phase!='merged' ORDER BY task_id")?;
+        let mut q=c.prepare("SELECT task_id FROM task_worktrees WHERE project_id=? AND repo_id=? AND branch=? AND external_removed=0 AND phase!='merged' ORDER BY task_id")?;
         let rows = q.query_map(params![self.project, self.repo, self.branch], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn idle(&self, c: &Connection) -> Result<bool> {
         Ok(!c.query_row("SELECT EXISTS(SELECT 1 FROM task_worktrees b JOIN workstreams w ON w.id=b.task_id
-            WHERE b.project_id=? AND b.repo_id=? AND b.branch=? AND b.phase!='merged'
+            WHERE b.project_id=? AND b.repo_id=? AND b.branch=? AND b.external_removed=0 AND b.phase!='merged'
             AND (w.status NOT IN ('completed','cancelled') OR EXISTS(SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND (d.active=1 OR (d.stop_verified=0 AND d.delivery IN ('uncertain','delivered'))))))",
             params![self.project,self.repo,self.branch], |r|r.get::<_,bool>(0))?)
     }
@@ -106,12 +114,20 @@ impl Binding {
         let mut out = json!({"project_id":self.project,"branch":self.branch,"target":self.target,"base_commit":self.base,
             "owned":self.owned,"state":self.phase,"task_ids":self.tasks(c)?});
 
-        if private && self.phase != "merged" {
+        if self.external_removed {
+            out["external_removed"] = json!(true);
+            if self.phase != "merged" {
+                out["state"] = json!("removed");
+                out["reason"] = json!("已在外部移除，未核实合入。仅解除目录登记，任务历史已保留。");
+            } else {
+                out["merged_head"] = json!(self.merge_head);
+            }
+        } else if private && self.phase != "merged" {
             out["root_id"] = json!(self.root);
             if let Ok(path) = self.path(c) {
                 out["path"] = json!(path);
             }
-            if let Some(reason) = &self.reason {
+            if let Some(reason) = self.reason.as_deref().filter(|s| *s != git::WAITING) {
                 out["reason"] = json!(reason);
                 if self.phase == "ready" && self.idle(c)? {
                     out["cleanup_status"] = json!(git::cleanup_status(reason));
@@ -188,7 +204,9 @@ impl Snapshot {
         if let Err(e) = status {
             out["state"] = json!("blocked");
             if private {
-                out["reason"] = json!(e.to_string());
+                if out["cleanup_status"].is_null() {
+                    out["reason"] = json!(e.to_string());
+                }
             }
             out["path"] = Value::Null;
         }
@@ -222,7 +240,7 @@ pub(crate) async fn check_task_merge(
 
 pub(super) fn project_snapshots(c: &Connection, project: &str) -> Result<Vec<Snapshot>> {
     let mut q = c.prepare(&format!(
-        "{COLUMNS} WHERE project_id=? AND root_id IS NOT NULL AND phase!='merged' GROUP BY root_id"
+        "{COLUMNS} WHERE project_id=? AND root_id IS NOT NULL AND external_removed=0 AND phase!='merged' GROUP BY root_id"
     ))?;
     let mut result = Vec::new();
     for b in q.query_map([project], row)? {
@@ -288,7 +306,8 @@ fn configure(c: &Connection, task: &str, lead: &str, config: Config) -> Result<(
         return Err(other("开发目录须属于任务关联的本地项目"));
     }
     if let Some(old) = get(c, task, &project)? {
-        if old.phase == "blocked"
+        if !old.external_removed
+            && old.phase == "blocked"
             && branch.is_none()
             && root_id.is_none()
             && reuse_task_id.is_none()
@@ -307,7 +326,9 @@ fn configure(c: &Connection, task: &str, lead: &str, config: Config) -> Result<(
         }
         let old = get(c, &id, &project)?.ok_or_else(|| other("未找到可共享的开发目录"))?;
         old.checked(c)?;
-        c.execute("INSERT INTO task_worktrees SELECT ?1,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,NULL FROM task_worktrees WHERE task_id=?2 AND project_id=?3",params![task,id,project])?;
+        c.execute("INSERT INTO task_worktrees(task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,checkout_id)
+            SELECT ?1,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,checkout_id FROM task_worktrees WHERE task_id=?2 AND project_id=?3",params![task,id,project])?;
+        c.execute("UPDATE task_worktrees SET merge_head=NULL,reason=NULL WHERE root_id=? AND phase='ready'", [&old.root])?;
         return Ok(());
     }
     let (repo_id, repo) = items::source(c, &project, lead)?;
@@ -334,7 +355,7 @@ fn configure(c: &Connection, task: &str, lead: &str, config: Config) -> Result<(
         (name, tip)
     };
     if branch.eq_ignore_ascii_case(&target) || c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE phase!='merged' AND (root_id=? OR (project_id=? AND branch=?)))",
+        "SELECT EXISTS(SELECT 1 FROM task_worktrees WHERE external_removed=0 AND phase!='merged' AND (root_id=? OR (project_id=? AND branch=?)))",
         params![root_id,project,branch],|r|r.get::<_,bool>(0))? {return Err(other("开发分支与目标分支相同或已被使用"))}
     c.execute("INSERT INTO task_worktrees(task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase)
         VALUES(?,?,?,?,?,?,?,?,?)",params![task,project,repo_id,target,branch,base,root_id,owned,if owned{"pending"}else{"ready"}])?;
@@ -368,14 +389,19 @@ pub(super) fn configure_task(c: &Connection, task: &str, name: &str, args: &Valu
     }
     if args["status"] == "active" {
         for b in for_task(c, task)? {
-            if b.phase == "merged" {
+            if b.phase == "merged" || b.external_removed {
                 let base = git::branch_tip(&b.repo(c)?, &b.target)?;
-                c.execute("UPDATE task_worktrees SET phase='pending',root_id=NULL,owned=1,branch=?,base_commit=?,reason=NULL WHERE task_id=? AND project_id=?",
+                c.execute("UPDATE task_worktrees SET phase='pending',root_id=NULL,owned=1,branch=?,base_commit=?,reason=NULL,merge_head=NULL,checkout_id=NULL,external_removed=0 WHERE task_id=? AND project_id=?",
                     params![format!("noending/task-{}",new_id()),base,task,b.project])?;
-            } else if b.owned && (b.phase == "blocked" || b.checked(c).is_err()) {
-                retry(c, &b)?;
             } else {
-                b.checked(c)?;
+                if let Some(root) = &b.root {
+                    c.execute("UPDATE task_worktrees SET merge_head=NULL,reason=NULL WHERE root_id=? AND phase='ready'", [root])?;
+                }
+                if b.owned && b.phase == "blocked" {
+                    retry(c, &b)?;
+                } else {
+                    b.checked(c)?;
+                }
             }
         }
     }
@@ -407,7 +433,7 @@ pub(super) fn configure_task(c: &Connection, task: &str, name: &str, args: &Valu
 }
 
 fn by_message(c: &Connection, mid: &str) -> Result<Option<Binding>> {
-    Ok(c.query_row(&format!("{COLUMNS} WHERE phase!='merged' AND (task_id,project_id) IN (SELECT task_id,project_id FROM dispatches WHERE message_id=? AND active=1)"),[mid],row).optional()?)
+    Ok(c.query_row(&format!("{COLUMNS} WHERE external_removed=0 AND phase!='merged' AND (task_id,project_id) IN (SELECT task_id,project_id FROM dispatches WHERE message_id=? AND active=1)"),[mid],row).optional()?)
 }
 
 pub(super) fn inherited_info(c: &Connection, mid: &str) -> Result<Option<Value>> {
@@ -479,6 +505,10 @@ pub(super) fn merge_task(c: &Connection, task: &str, a: &Value) -> Result<Value>
     let (head, target_head) = heads(a)?;
     let _guard = crate::commands::git::mutation_guard()?;
     let result = git::merge(&repo, &b.branch, &b.target, head, target_head)?;
+    if b.owned {
+        c.execute("UPDATE task_worktrees SET merge_head=?1 WHERE root_id=?2 AND phase='ready' AND owned=1",
+            params![head, b.root])?;
+    }
     for id in b.tasks(c)? {
         task_flow::touch(c, &id)?;
     }

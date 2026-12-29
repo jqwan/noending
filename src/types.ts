@@ -276,6 +276,8 @@ export interface TaskProjectOption extends WorkstreamProject {
 }
 
 export interface TaskDevelopment {
+  external_removed?: boolean;
+  merged_head?: string;
   merged_into?: string;
   owned?: boolean;
   project_id: string;
@@ -283,7 +285,7 @@ export interface TaskDevelopment {
   target: string;
   root_id?: string | null;
   path?: string | null;
-  state: "ready" | "pending_merge" | "merged" | "blocked" | "pending" | "conflict";
+  state: "ready" | "pending_merge" | "merged" | "blocked" | "pending" | "conflict" | "removed";
   cleanup_status?: "pending_merge" | "modified" | "occupied" | "residual" | "blocked" | null;
   reason?: string | null;
   ahead?: number;
@@ -293,6 +295,7 @@ export interface TaskDevelopment {
 }
 
 export interface Workstream {
+  cleanup_issue?: string;
   development?: TaskDevelopment[];
   version?: number;
   owner_name?: string | null;
@@ -313,7 +316,7 @@ export interface Workstream {
 
 export type OverviewTask = Pick<WorkstreamCardData,
   "id" | "title" | "status" | "visibility" | "updated_at" | "projects" | "lead_session_id" |
-  "pending_count" | "counts" | "needs_takeover"> & {
+  "pending_count" | "counts" | "needs_takeover" | "cleanup_issue"> & {
   incident?: { item_id: string; cause: string };
   closed_at?: string;
 };

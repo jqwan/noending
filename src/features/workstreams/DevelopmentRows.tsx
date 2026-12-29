@@ -21,7 +21,7 @@ function BranchRow({ task, branch, navigate }: {
   const local = project && !project.workspace && !project.id.startsWith("peer:");
   const row = checked ?? branch;
   const status = developmentStatus(row);
-  const root = local && row.root_id;
+  const root = local && !row.external_removed && row.state !== "blocked" && row.root_id;
   const check = async () => {
     if (busy || !local) return;
     setBusy(true);
@@ -45,6 +45,9 @@ function BranchRow({ task, branch, navigate }: {
     description={<>
       {[project && task.projects.length > 1 && project.name, branchChanges(row)].filter(Boolean).join(" · ")}
       {local && row.path && <CompactPath path={row.path} />}
+      {row.external_removed && row.merged_head && <span className="development-reason" title={row.merged_head}>
+        工作树已在外部移除，已核实提交 {row.merged_head.slice(0, 8)} 合入
+      </span>}
       {row.reason && <span className="development-reason">{row.reason}</span>}
       {error && <span className="development-reason flow-warn" role="alert">{error}</span>}
     </>}
@@ -52,15 +55,18 @@ function BranchRow({ task, branch, navigate }: {
       fileRootId: root, ...(project.is_agent && { fromAgents: true }) }) : undefined}
     openLabel={root ? `在文件面板查看 ${row.branch}` : undefined}
     meta={<span role="status" className="task-state" data-state={status}>{status}</span>}
-    actions={local && row.state !== "merged" && row.state !== "pending" && <button type="button" className="btn small ghost" disabled={busy} onClick={check}
+    actions={local && !row.external_removed && row.state !== "blocked" && row.state !== "merged" && row.state !== "pending" && <button type="button" className="btn small ghost" disabled={busy} onClick={check}
       title={`检查 ${branch.branch} 合入 ${branch.target} 时的冲突`}>{busy ? "检查中…" : "检查冲突"}</button>}
   />;
 }
 
 export default function DevelopmentRows({ task, navigate }: { task: WorkstreamCardData; navigate: Navigate }) {
-  if (!task.development?.length) return null;
+  const issue = task.cleanup_issue && !task.development?.some(b => b.cleanup_status && b.cleanup_status !== "pending_merge");
+  if (!task.development?.length && !issue) return null;
   return <DetailList label="开发分支">
-    {task.development.map(branch =>
+    {issue && <DetailListRow icon={<Icon name="git" />} title="工作树清理受阻"
+      description={task.cleanup_issue} />}
+    {task.development?.map(branch =>
       // Keep a manual check across identical polling results, discard it when the source changes.
       <BranchRow key={JSON.stringify([task.id, branch])} task={task} branch={branch} navigate={navigate} />)}
   </DetailList>;
