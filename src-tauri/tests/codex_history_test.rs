@@ -4,16 +4,41 @@ mod support;
 use noending_lib::{
     domain::{AgentTool, IngestSource},
     ingestion,
-    storage::{new_id, Db},
+    storage::{
+        new_id,
+        workspace::{get_workspace_path_conn, insert_workspace_path_conn},
+        Db,
+    },
+    workspace::{
+        normalize_path, path_identity_of, session::register_workspace_attacher, WorkspaceAttaching,
+    },
 };
 use serde_json::{json, Value};
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Once},
 };
 const THREAD: &str = "01a13dc6-ff18-7700-b009-dc97c58f2c41";
 const VERSION: &str = "01a15eef-3bb5-75b2-a16a-07ac1d2b28e0";
 const THIRD: &str = "01a15eef-3bb5-75b2-a16a-07ac1d2b28e1";
+
+// Discovery shares one attacher across this test binary. Resolve only paths
+// explicitly registered in the calling fixture's database.
+struct RegisteredPaths;
+impl WorkspaceAttaching for RegisteredPaths {
+    fn ensure_path(
+        &self,
+        conn: &rusqlite::Connection,
+        raw: &str,
+    ) -> noending_lib::error::Result<Option<String>> {
+        let Some(id) = path_identity_of(raw) else {
+            return Ok(None);
+        };
+        Ok(get_workspace_path_conn(conn, &id)?.map(|path| path.id))
+    }
+}
+
 struct Fixture {
     root: PathBuf,
     db: Db,
@@ -21,6 +46,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        static REGISTER: Once = Once::new();
+        REGISTER.call_once(|| {
+            assert!(register_workspace_attacher(Arc::new(RegisteredPaths)).is_ok());
+        });
         let root = std::env::temp_dir().join(format!("noending-codex-history-{}", new_id()));
         std::fs::create_dir_all(&root).unwrap();
         let db = Db::open(&root.join("noending.db")).unwrap();
@@ -75,6 +104,16 @@ impl Fixture {
             .into_iter()
             .map(|m| m.content)
             .collect()
+    }
+    fn project_dir(&self, project: &str) -> String {
+        let path = self.root.join(project);
+        std::fs::create_dir_all(&path).unwrap();
+        let cwd = normalize_path(path.to_str().unwrap()).unwrap();
+        self.db
+            .upsert_project(&support::project(project.into(), project))
+            .unwrap();
+        insert_workspace_path_conn(&self.db.write(), &cwd, project).unwrap();
+        cwd
     }
     fn index(&self, thread: &str, path: &Path) {
         let c = rusqlite::Connection::open(self.root.join("state_5.sqlite")).unwrap();
@@ -272,6 +311,142 @@ fn nested_reverts_respect_earlier_cutoffs_and_missing_or_cyclic_dependencies_pre
     f.sync().unwrap();
     assert_eq!(f.texts(THREAD), ["祖先消息", "回到更早的位置"]);
 }
+#[test]
+fn index_only_cwd_moves_follow_the_same_thread_across_incremental_refresh_and_rescan() {
+    let f = Fixture::new();
+    let original = f.project_dir("original");
+    let first = f.project_dir("first");
+    let second = f.project_dir("second");
+    let mut header = meta(THREAD, 0, None);
+    header["payload"]["cwd"] = json!(original);
+    let path = f.write(
+        THREAD,
+        THREAD,
+        &[header, msg(1, "已有消息"), msg(2, "后续消息")],
+        false,
+    );
+    f.index(THREAD, &path);
+    let index = rusqlite::Connection::open(f.root.join("state_5.sqlite")).unwrap();
+    index
+        .execute("ALTER TABLE threads ADD COLUMN cwd TEXT", [])
+        .unwrap();
+    let move_to = |cwd: &str| {
+        assert_eq!(
+            index
+                .execute(
+                    "UPDATE threads SET cwd=?1 WHERE id=?2 AND rollout_path=?3",
+                    rusqlite::params![cwd, THREAD, path.to_str().unwrap()],
+                )
+                .unwrap(),
+            1
+        );
+    };
+
+    // The header stays at the original directory throughout, even on a full read.
+    move_to(&first);
+    assert_eq!(f.sync().unwrap().1, 2);
+    let before = f.session(THREAD);
+    let messages = || json!(f.db.get_messages(&before.id, None, 100).unwrap());
+    let initial = messages();
+    assert_eq!(f.texts(THREAD), ["已有消息", "后续消息"]);
+    let check = |cwd: &str, project: &str| {
+        let after = f.session(THREAD);
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.cwd.as_deref(), Some(cwd));
+        assert_eq!(after.workspace_path_id, path_identity_of(cwd));
+        assert_eq!(after.project_id.as_deref(), Some(project));
+        assert_eq!(after.fact_generation, before.fact_generation);
+        assert_eq!(messages(), initial);
+    };
+    check(&first, "first");
+
+    move_to(&second);
+    assert_eq!(f.sync().unwrap().1, 0);
+    check(&second, "second");
+    move_to(&first);
+    assert_eq!(ingestion::refresh_session(&f.db, &before.id).unwrap(), 0);
+    check(&first, "first");
+    move_to(&second);
+    assert_eq!(
+        ingestion::reingest_source(&f.db, &f.source, &|_| {})
+            .unwrap()
+            .1,
+        0
+    );
+    check(&second, "second");
+    assert_eq!(f.sync().unwrap(), (0, 0));
+    check(&second, "second");
+}
+
+#[test]
+fn unindexed_thread_settings_move_the_session_without_adding_a_message() {
+    let f = Fixture::new();
+    let original = f.project_dir("original");
+    let moved = f.project_dir("moved");
+    let mut header = meta(THREAD, 0, None);
+    header["payload"]["cwd"] = json!(original);
+    let path = f.write(THREAD, THREAD, &[header, msg(1, "原消息")], false);
+    f.sync().unwrap();
+    let before = f.session(THREAD);
+    assert_eq!(before.project_id.as_deref(), Some("original"));
+    let messages = f.db.get_messages(&before.id, None, 100).unwrap();
+    assert_eq!(messages.len(), 1);
+
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let settings = |thread: &str, cwd: &str| {
+            json!({
+                "type":"event_msg", "payload":{"type":"thread_settings_applied",
+                    "thread_id":thread, "thread_settings":{"cwd":cwd}}
+            })
+        };
+        // Commands, turn-local paths, invalid settings and inherited history
+        // must not displace the latest setting for this thread.
+        let events = [
+            settings(THREAD, &original),
+            settings(THREAD, &moved),
+            settings(VERSION, &original),
+            settings(THREAD, "../relative"),
+            json!({"type":"turn_context","payload":{"cwd":original}}),
+            json!({"type":"event_msg","payload":{"type":"exec_command_end",
+                  "command":["sh","-c",format!("cd {original}")],"cwd":original}}),
+        ];
+        for (i, mut event) in events.into_iter().enumerate() {
+            event["ordinal"] = json!(i + 2);
+            event["timestamp"] = json!("2026-10-23T12:00:02Z");
+            writeln!(file, "{event}").unwrap();
+        }
+    }
+    let check = || {
+        let after = f.session(THREAD);
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.cwd.as_deref(), Some(moved.as_str()));
+        assert_eq!(after.workspace_path_id, path_identity_of(&moved));
+        assert_eq!(after.project_id.as_deref(), Some("moved"));
+        assert_eq!(
+            json!(f.db.get_messages(&after.id, None, 100).unwrap()),
+            json!(messages)
+        );
+    };
+    assert_eq!(f.sync().unwrap().1, 0);
+    check();
+    // An older reader already consumed the settings as non-message
+    // events. Correct its saved directory once without touching the file.
+    f.db.write()
+        .execute(
+            "UPDATE sessions SET cwd=?1, workspace_path_id=?2,
+         metadata=json_remove(metadata,'$.cwd_checked') WHERE id=?3",
+            rusqlite::params![original, before.workspace_path_id, before.id],
+        )
+        .unwrap();
+    assert_eq!(f.session(THREAD).project_id.as_deref(), Some("original"));
+    assert_eq!(f.sync().unwrap(), (1, 0));
+    check();
+    assert_eq!(f.sync().unwrap(), (0, 0));
+    ingestion::reingest_source(&f.db, &f.source, &|_| {}).unwrap();
+    check();
+}
+
 #[test]
 fn native_index_selects_the_active_version_and_ambiguous_unindexed_versions_are_not_guessed() {
     let f = Fixture::new();

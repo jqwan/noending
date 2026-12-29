@@ -66,8 +66,9 @@ fn rollout_stem(path: &Path) -> Option<&str> {
 /// unambiguous rollout. Looking up a URI target never changes the native index.
 pub(crate) fn native_handoff_head(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     let roots = [root.join("sessions"), root.join("archived_sessions")];
-    let mut active = history::active_paths(&roots);
-    if let Some(path) = active.remove(id) {
+    let mut active = history::active_threads(&roots, Some(id));
+    if let Some(thread) = active.remove(id) {
+        let path = thread.path;
         // On Windows Codex can rewrite the index with a verbatim drive
         // prefix during resume. Compare components without following links.
         let inside = roots.iter().any(|root| {
@@ -194,6 +195,15 @@ fn member_kind_of(thread_source: Option<&str>, forked: bool) -> DiscoveredMember
     }
 }
 
+// Never resolve a relative tool path against the desktop process's cwd.
+// A missing directory remains a valid historical location.
+fn working_directory(raw: &str) -> Option<String> {
+    if !Path::new(raw).is_absolute() || raw.chars().any(char::is_control) {
+        return None;
+    }
+    crate::workspace::normalize_path(raw)
+}
+
 #[derive(Default)]
 struct RolloutFacts {
     format: Option<AgentTool>,
@@ -202,6 +212,7 @@ struct RolloutFacts {
     meta_id: Option<String>,
     legacy_session_id: Option<String>,
     cwd: Option<String>,
+    settings_cwd: Option<String>,
     started_at: Option<String>,
     parent: Option<String>,
     forked_from: Option<String>,
@@ -213,7 +224,7 @@ struct RolloutFacts {
 }
 
 impl RolloutFacts {
-    fn observe(&mut self, v: &Value) {
+    fn observe(&mut self, v: &Value, known: Option<&str>) {
         if self.format.is_none() && self.format_lines < 10 {
             self.format = crate::adapters::fingerprint_line(v);
             self.format_lines += 1;
@@ -224,6 +235,24 @@ impl RolloutFacts {
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         {
             self.last_activity = Some(self.last_activity.map_or(ts, |old| old.max(ts)));
+        }
+        // A resume can move the thread without adding a message. Only
+        // accept settings for this thread, never a command or inherited turn.
+        if v["type"] == "event_msg" {
+            let p = &v["payload"];
+            if p["type"] == "thread_settings_applied"
+                && known
+                    .or(self.meta_id.as_deref())
+                    .is_some_and(|id| p["thread_id"] == id)
+            {
+                if let Some(cwd) = p["thread_settings"]["cwd"]
+                    .as_str()
+                    .and_then(working_directory)
+                {
+                    self.settings_cwd = Some(cwd);
+                }
+            }
+            return;
         }
         let internal = is_internal_source(self.thread_source.as_deref());
         if self.meta_seen
@@ -299,6 +328,7 @@ impl RolloutFacts {
             meta_id,
             legacy_session_id,
             cwd,
+            settings_cwd,
             started_at,
             parent,
             forked_from,
@@ -330,7 +360,7 @@ impl RolloutFacts {
             root_hint: parent,
             source_kind: "codex_rollout".into(),
             source_path: path.to_path_buf(),
-            cwd,
+            cwd: settings_cwd.or(cwd),
             started_at,
             last_activity_at: last_activity,
             // Codex writes no title of its own anywhere in a rollout. Its name
@@ -354,7 +384,9 @@ impl CodexAdapter {
     ) -> Result<(Option<DiscoveredMember>, MemberReadDelta)> {
         let facts = std::cell::RefCell::new(RolloutFacts::default());
         let delta = read_jsonl_delta(path, cursor, &|_, value| {
-            facts.borrow_mut().observe(value);
+            facts
+                .borrow_mut()
+                .observe(value, Some(&session.root_native_session_id));
             parse_line(value, true)
         })?;
         let facts = facts.into_inner();
@@ -373,7 +405,7 @@ impl CodexAdapter {
                 root_hint: None,
                 source_kind: session.source_kind.clone(),
                 source_path: path.to_path_buf(),
-                cwd: session.cwd.clone(),
+                cwd: facts.settings_cwd.or_else(|| session.cwd.clone()),
                 started_at: session.started_at.clone(),
                 last_activity_at: facts.last_activity.map(|t| t.to_rfc3339()),
                 native_title: None,
@@ -402,7 +434,7 @@ impl CodexAdapter {
         let source = crate::adapters::StableFile::open(path)?;
         let mut facts = RolloutFacts::default();
         let mut parse = |_: usize, value: &Value| {
-            facts.observe(value);
+            facts.observe(value, None);
             if is_internal_source(facts.thread_source.as_deref()) {
                 None
             } else {
@@ -512,7 +544,10 @@ impl CodexAdapter {
             }
             if is_internal_source(head.metadata["thread_source"].as_str()) {
                 let mut facts = RolloutFacts::default();
-                facts.observe(&serde_json::json!({"type":"session_meta","payload":head.metadata}));
+                facts.observe(
+                    &serde_json::json!({"type":"session_meta","payload":head.metadata}),
+                    None,
+                );
                 if let Some(member) = facts.finish(&head.path)? {
                     batch.members.push(member);
                 }
@@ -524,18 +559,28 @@ impl CodexAdapter {
                     && s.title.is_some()
                     && !s.source_prefix_hash.is_empty()
             });
-            if head.base.is_none() && known.is_some() && unchanged(&head.path) {
+            let indexed = catalog.cwd(head);
+            // Older cursors predate settings-aware discovery. Read their
+            // settings once if the native index cannot supply a directory.
+            let recover =
+                known.is_some_and(|s| indexed.is_none() && s.metadata["cwd_checked"] != true);
+            if head.base.is_none()
+                && !recover
+                && known.is_some_and(|s| indexed.is_none() || s.cwd.as_deref() == indexed)
+                && unchanged(&head.path)
+            {
                 continue;
             }
             let base = known.map(Session::source_cursor);
             let original = base.clone().unwrap_or_default();
             let physical = catalog.physical_cursor(head, &original)?;
             let before = catalog.identity(head)?;
-            let discovered = if let Some(session) = known.filter(|_| !is_compressed(&head.path)) {
-                Self::read_known(&head.path, session, &physical)
-            } else {
-                Self::read_snapshot(&head.path, &physical)
-            };
+            let discovered =
+                if let Some(session) = known.filter(|_| !recover && !is_compressed(&head.path)) {
+                    Self::read_known(&head.path, session, &physical)
+                } else {
+                    Self::read_snapshot(&head.path, &physical)
+                };
             let (member, mut delta) = discovered?;
             let Some(mut member) = member else {
                 continue;
@@ -562,6 +607,10 @@ impl CodexAdapter {
                     .map(|m| truncate_text(&m.content, 400));
             }
             if member.kind.is_logical_root() {
+                if let Some(cwd) = indexed {
+                    member.cwd = Some(cwd.to_owned());
+                }
+                member.metadata["cwd_checked"] = Value::Bool(true);
                 member.native_title =
                     names.title_for(&member.source_member_id, member.first_user_text.as_deref());
                 if delta.complete_snapshot {
@@ -696,9 +745,13 @@ impl crate::adapters::AgentAdapter for CodexAdapter {
 
     fn session_source_path(&self, session: &Session) -> PathBuf {
         let path = Path::new(&session.source_path);
-        let active = history::active_paths(&history::roots_for(path))
-            .remove(&session.root_native_session_id)
-            .unwrap_or_else(|| resolve_rollout(path));
+        let active = history::active_threads(
+            &history::roots_for(path),
+            Some(&session.root_native_session_id),
+        )
+        .remove(&session.root_native_session_id)
+        .map(|thread| thread.path)
+        .unwrap_or_else(|| resolve_rollout(path));
         // Codex persists the current rollout in its Windows verbatim spelling.
         crate::platform::paths::normalize_external_path(&active)
     }
@@ -805,7 +858,7 @@ fn parse_line(v: &Value, is_root: bool) -> Option<ParsedLine> {
         .map(|s| s.to_string());
 
     match vtype {
-        // Provenance state events: not conversation, not tracked.
+        // Discovery handles thread settings. They never create messages.
         "turn_context" => None,
         "event_msg"
             if payload.get("type").and_then(|t| t.as_str()) == Some("thread_settings_applied") =>
