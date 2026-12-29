@@ -145,9 +145,18 @@ fn data_roots(roots: &[PathBuf]) -> HashSet<PathBuf> {
         })
         .collect()
 }
+
+pub(super) struct ActiveThread {
+    pub(super) path: PathBuf,
+    cwd: Option<String>,
+}
+
 /// Read the native index without opening or modifying Codex's database for writes.
 /// Missing indexes are supported for exported transcripts and older installations.
-pub(super) fn active_paths(roots: &[PathBuf]) -> HashMap<String, PathBuf> {
+pub(super) fn active_threads(
+    roots: &[PathBuf],
+    only: Option<&str>,
+) -> HashMap<String, ActiveThread> {
     let mut result = HashMap::new();
     for root in data_roots(roots) {
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -185,18 +194,30 @@ pub(super) fn active_paths(roots: &[PathBuf]) -> HashMap<String, PathBuf> {
             };
             let _ = conn.execute_batch("PRAGMA trusted_schema=OFF");
             let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
-            let Ok(mut stmt) = conn.prepare("SELECT id, rollout_path FROM threads") else {
+            // Keep the path and cwd from the same row. Older indexes only
+            // carry the rollout pointer, which still determines identity.
+            let filter = if only.is_some() { " WHERE id=?1" } else { "" };
+            let prepare = |column: &str| {
+                conn.prepare(&format!(
+                    "SELECT id, rollout_path, {column} FROM threads{filter}"
+                ))
+            };
+            let Ok(mut stmt) = prepare("cwd").or_else(|_| prepare("NULL")) else {
                 continue;
             };
-            let Ok(rows) = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(only), |row| {
+                let path = resolve_rollout(Path::new(&row.get::<_, String>(1)?));
+                let cwd = row
+                    .get::<_, String>(2)
+                    .ok()
+                    .as_deref()
+                    .and_then(working_directory);
+                Ok((row.get::<_, String>(0)?, ActiveThread { path, cwd }))
             }) else {
                 continue;
             };
-            for row in rows.flatten() {
-                result
-                    .entry(row.0)
-                    .or_insert_with(|| resolve_rollout(Path::new(&row.1)));
+            for (id, thread) in rows.flatten() {
+                result.entry(id).or_insert(thread);
             }
             break;
         }
@@ -206,7 +227,7 @@ pub(super) fn active_paths(roots: &[PathBuf]) -> HashMap<String, PathBuf> {
 
 pub(super) struct Catalog {
     pub rollouts: Vec<Rollout>,
-    active: HashMap<String, PathBuf>,
+    active: HashMap<String, ActiveThread>,
 }
 impl Catalog {
     pub fn load(roots: &[PathBuf]) -> Result<Self> {
@@ -280,7 +301,7 @@ impl Catalog {
         }
         Ok(Self {
             rollouts,
-            active: active_paths(roots),
+            active: active_threads(roots, thread),
         })
     }
     pub fn selected(&self, native: Option<&str>) -> Result<Vec<&Rollout>> {
@@ -293,7 +314,8 @@ impl Catalog {
         }
         let mut selected = Vec::new();
         for (id, group) in groups {
-            if let Some(path) = self.active.get(id) {
+            if let Some(active) = self.active.get(id) {
+                let path = &active.path;
                 let current = group
                     .iter()
                     .find(|r| same_path(&r.path, path))
@@ -323,6 +345,10 @@ impl Catalog {
         }
         selected.sort_by(|a, b| a.thread_id.cmp(&b.thread_id));
         Ok(selected)
+    }
+    // Only a head verified by selected() may inherit its thread's cwd.
+    pub(super) fn cwd(&self, head: &Rollout) -> Option<&str> {
+        self.active.get(&head.thread_id)?.cwd.as_deref()
     }
     fn referenced(&self, id: &str) -> Result<&Rollout> {
         let found: Vec<_> = self
