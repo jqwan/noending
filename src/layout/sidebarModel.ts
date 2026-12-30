@@ -127,7 +127,7 @@ function isSessionTerminalContinuable(
   return !terminalContinueState(session.id, session.terminals ?? [], resume, !!session.archived_at).disabled;
 }
 
-export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at" | "custom_title" | "current_item_title"> & {
+export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at" | "custom_title"> & {
   linked?: { origin: string; name: string; id: string; project: string; live: boolean; canResume: boolean; activity: LinkedSource["sessions"][number]["activity"] };
   source_kind?: string;
   sessionId: string | null;
@@ -144,7 +144,6 @@ export function linkedSidebarRows(sources: LinkedSource[]): SidebarSession[] {
     return source.sessions.map(row => ({
       id: linkedKey(origin, row.id), sessionId: null, terminals: [], cwd: null,
       agent: row.agent as AgentTool, title: row.title, archived_at: row.archived_at,
-      current_item_title: source.state === "online" ? row.current_item_title : null,
       project_id: linkedKey(origin, row.project_id ?? ""),
       started_at: row.started_at, last_activity_at: row.last_activity_at,
       last_conversation_at: row.last_conversation_at ?? row.last_activity_at,

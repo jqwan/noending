@@ -16,7 +16,6 @@ import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import TerminalActivityIndicator from "../features/sessions/TerminalActivityIndicator";
 import type { SidebarSession } from "./sidebarModel";
-import SessionCurrentItem from "../features/sessions/SessionCurrentItem";
 import { useSessionRename } from "../features/sessions/SessionRename";
 
 export default function SidebarSessionRow({
@@ -195,24 +194,21 @@ export default function SidebarSessionRow({
         }}
       >
         {showIcon && <AgentToolIcon agent={s.agent} size={14} />}
-        <span className="sidebar-session-copy">
-          <span
-            ref={titleRef}
-            className={`sidebar-session-title${isScrolling ? " scrolling" : ""}`}
-            style={
-              isScrolling
-                ? ({
-                    "--overflow-width": `${overflow}px`,
-                    "--scroll-duration": `${duration}s`,
-                  } as React.CSSProperties)
-                : undefined
-            }
-          >
-            <span ref={textRef} className="sidebar-session-title-text">
-              {title}
-            </span>
+        <span
+          ref={titleRef}
+          className={`sidebar-session-title${isScrolling ? " scrolling" : ""}`}
+          style={
+            isScrolling
+              ? ({
+                  "--overflow-width": `${overflow}px`,
+                  "--scroll-duration": `${duration}s`,
+                } as React.CSSProperties)
+              : undefined
+          }
+        >
+          <span ref={textRef} className="sidebar-session-title-text">
+            {title}
           </span>
-          <SessionCurrentItem title={s.current_item_title} />
         </span>
       </button>
       {showDevice && s.linked && <DeviceMark {...s.linked} compact />}

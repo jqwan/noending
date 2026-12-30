@@ -134,7 +134,7 @@ describe("Sidebar unified sessions", () => {
     const navigate = renderSidebar({ view: "terminal", terminalId: "t2" });
     await screen.findByRole("button", { name: "终端 · 已连接：共享会话" });
     expect(screen.getAllByText("共享会话")).toHaveLength(1);
-    expect(screen.getByText("核对会话归属").closest("button")).toBe(screen.getByText("共享会话").closest("button"));
+    expect(screen.queryByText("核对会话归属")).toBeNull();
     expect(screen.getByText("共享会话").closest(".sidebar-recent-item")?.className).toContain("active");
     fireEvent.click(screen.getByText("共享会话"));
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s1", entry: "conversation" }));

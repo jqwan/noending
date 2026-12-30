@@ -66,7 +66,7 @@ export function useTaskWrite(taskId: string) {
     const args = {...action, ...(taskId && {task_id:taskId})};
     const result = await send([kind,args], id=>api.taskWrite(kind,args,id));
     if (taskId) void taskOverview.refresh(taskId).catch(() => {});
-    notifyDataChanged(["sessions"]);
+    notifyDataChanged([]);
     return result;
   };
 }
