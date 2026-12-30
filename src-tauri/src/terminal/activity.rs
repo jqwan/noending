@@ -72,6 +72,10 @@ pub struct TerminalActivity {
     pub(super) progress: Option<super::chat::Progress>,
     #[serde(skip)]
     pub(super) runtime: Option<super::chat::Runtime>,
+    #[serde(skip)]
+    pub(super) selection: Option<super::selection::Selection>,
+    #[serde(skip)]
+    pub(super) turn_selection: Option<super::selection::Selection>,
     #[cfg(any(target_os = "macos", windows))]
     #[serde(skip)]
     pub(super) watch: std::sync::Weak<std::sync::Mutex<ChatWatch>>,
@@ -157,6 +161,7 @@ impl TerminalActivity {
             self.checks.clear();
             self.pi_control = false;
             self.preview_sequence = 0;
+            self.turn_selection = self.selection.clone();
             self.runtime = None;
         }
         if signal.starts_turn

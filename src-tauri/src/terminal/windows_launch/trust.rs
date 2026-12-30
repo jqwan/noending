@@ -176,8 +176,19 @@ impl Projection {
             }
             return Err(crate::error::AppError::DirectoryRefused);
         }
-        match native_trust(agent, roots, cwd)? {
-            Some(true) => return Ok(None),
+        let status = (agent == Antigravity)
+            .then(|| {
+                let saved = config(&roots.home.join(".gemini/antigravity-cli/settings.json"))?;
+                super::super::identity::antigravity::status_line(
+                    &crate::cli::executable().ok()?,
+                    &saved,
+                )
+            })
+            .flatten();
+        let trusted = native_trust(agent, roots, cwd)?;
+        match trusted {
+            Some(true) if status.is_none() => return Ok(None),
+            Some(true) => {}
             Some(false) => return Err(crate::error::AppError::DirectoryRefused),
             None => {}
         }
@@ -204,10 +215,14 @@ impl Projection {
                 // Windows PowerShell does not preserve inline JSON quotes.
                 let temp = tempfile::tempdir()?;
                 let path = temp.path().join("settings.json");
-                fs::write(
-                    &path,
-                    serde_json::to_vec(&json!({"trustedWorkspaces":[dir]}))?,
-                )?;
+                let mut settings = json!({});
+                if trusted.is_none() {
+                    settings["trustedWorkspaces"] = json!([dir]);
+                }
+                if let Some(status) = status {
+                    settings["statusLine"] = status;
+                }
+                fs::write(&path, serde_json::to_vec(&settings)?)?;
                 projection.temp = Some(temp);
                 vec!["--settings".into(), path.to_string_lossy().into_owned()]
             }

@@ -618,6 +618,7 @@ export interface TerminalCheck {
 }
 
 interface TerminalActivity {
+  selection?: { model: string; provider?: string };
   checks?: TerminalCheck[];
   can_interrupt?: boolean;
   progress?: { kind: string; label: string; detail?: string };

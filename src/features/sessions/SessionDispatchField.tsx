@@ -17,7 +17,7 @@ export default function SessionDispatchField({ id, remote, online = true, revisi
 }) {
   const { terminals } = useSessionTerminals(!remote);
   const live = !remote && terminals.find(t => t.live && t.session_id === id);
-  const signal = live ? live.terminal_id + "/" + live.activity?.revision : revision;
+  const signal = live ? JSON.stringify([live.terminal_id, live.activity?.revision, live.activity?.selection]) : revision;
   const [status, setStatus] = useState<SessionDispatchStatus>();
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {

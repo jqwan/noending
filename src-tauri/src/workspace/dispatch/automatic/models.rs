@@ -694,6 +694,9 @@ pub(crate) fn live_key(
     registry: &TerminalRegistry,
     t: &crate::terminal::TerminalSummary,
 ) -> Result<Option<String>> {
+    if let Some(selected) = t.selected_model_key() {
+        return Ok(Some(selected));
+    }
     let launched = registry.launch_runtime(&t.terminal_id);
     let Some(id) = &t.session_id else {
         return Ok(launched);

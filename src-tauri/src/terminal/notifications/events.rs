@@ -438,18 +438,24 @@ fn watch_completion(
                     Outcome::Interrupted | Outcome::Failed => None,
                 };
                 if let Some(signal) = observation {
-                    let (native, launch) = {
+                    let (native, launch, observed) = {
                         let r = record.lock().unwrap();
                         if !current(&r, &expected) {
                             return;
                         }
-                        (r.root_native_session_id.clone(), r.launch_runtime.clone())
+                        (
+                            r.root_native_session_id.clone(),
+                            r.launch_runtime.clone(),
+                            r.observed_key(),
+                        )
                     };
                     match observe_runtime(
                         &state.db,
                         &session,
                         &expected.terminal_id,
-                        signal.with_launch(native.as_deref(), launch.as_deref()),
+                        signal
+                            .with_launch(native.as_deref(), launch.as_deref())
+                            .for_turn(observed.as_deref()),
                     ) {
                         Ok(Some(agent)) => {
                             crate::workspace::dispatch::automatic::models::notify(&app, agent)

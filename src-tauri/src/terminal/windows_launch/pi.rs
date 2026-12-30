@@ -137,7 +137,7 @@ impl Admission {
         if let Some(app) = &app {
             prepared
                 .bridge
-                .activate_chat(app.clone(), terminal_id.clone());
+                .activate_runtime(app.clone(), terminal_id.clone());
         }
         let state = Arc::new(Mutex::new(State::Pending));
         let observed = state.clone();

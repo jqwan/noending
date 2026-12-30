@@ -146,6 +146,10 @@ impl Admission {
     }
 
     pub(super) fn activate(&self, binding: Weak<Binding>) {
+        if let Some(app) = &self.app {
+            self.bridge
+                .activate_runtime(app.clone(), self.terminal_id.clone());
+        }
         self.bridge.activate_with_mail(Arc::new(move |event, hint| {
             if let Some(binding) = binding.upgrade() {
                 if let Some(native) = &binding.native {

@@ -1,5 +1,5 @@
-//! Observe only an already running, admitted terminal while its chat is
-//! visible. Native writes wake the existing incremental ingester. Opening
+//! Observe model settings on bound Codex terminals, and turn details only
+//! while a chat is visible. Native writes wake the existing incremental ingester. Opening
 //! a second Codex thread/resume subscription could itself load a thread.
 use super::{identifier, Progress, Runtime, ToolPhase};
 use crate::{
@@ -90,16 +90,166 @@ impl TerminalRegistry {
     }
 }
 
-fn current(r: &TerminalRecord, expected: &TerminalSummary, session: &Session) -> bool {
+fn bound(r: &TerminalRecord, expected: &TerminalSummary, session: &Session) -> bool {
     r.summary.live
         && r.summary.session_id == expected.session_id
         && r.summary.identity_revision == expected.identity_revision
-        // A final hook can arrive before the native writer flushes usage.
-        // The lease survives completion but never the next turn or binding.
-        && r.summary.activity.watch.ptr_eq(&expected.activity.watch)
         && r.root_native_session_id.as_deref() == Some(&session.root_native_session_id)
         && !r.session_access.is_empty()
         && bound_worker(r)
+}
+
+fn current(r: &TerminalRecord, expected: &TerminalSummary, session: &Session) -> bool {
+    // The lease survives completion but never the next turn or binding.
+    bound(r, expected, session) && r.summary.activity.watch.ptr_eq(&expected.activity.watch)
+}
+
+// Codex writes settings even when idle, without a lifecycle hook. Watch
+// only this terminal's own rollout, without loading or resuming a thread.
+impl TerminalRegistry {
+    pub(in crate::terminal) fn watch_codex_selection(&self, expected: &TerminalSummary) {
+        if !expected.live || expected.agent != AgentTool::Codex || expected.session_id.is_none() {
+            return;
+        }
+        let Some(app) = self.app.clone() else { return };
+        let Some(record) = self
+            .records
+            .lock()
+            .ok()
+            .and_then(|r| r.get(&expected.terminal_id).map(Arc::downgrade))
+        else {
+            return;
+        };
+        let expected = expected.clone();
+        let _ = std::thread::Builder::new()
+            .name("codex-selection".into())
+            .spawn(move || {
+                follow_settings(&app, record, expected);
+            });
+    }
+}
+
+fn follow_settings(
+    app: &AppHandle,
+    weak: Weak<Mutex<TerminalRecord>>,
+    expected: TerminalSummary,
+) -> Option<()> {
+    let session = app
+        .state::<AppState>()
+        .db
+        .get_session(expected.session_id.as_ref()?)
+        .ok()??;
+    if session.is_archived() || session.agent != AgentTool::Codex {
+        return None;
+    }
+    let started = chrono::DateTime::parse_from_rfc3339(&expected.created_at).ok()?;
+    let (mut file, watch) = (0..=20).find_map(|attempt| {
+        // A cold resume may still be expanding the compressed rollout.
+        if attempt > 0 {
+            std::thread::sleep(COALESCE);
+        }
+        open_watch(&weak, &session, &expected, true)
+    })?;
+    let mut tail = RuntimeTail::default();
+    let mut inspect = true;
+    loop {
+        let record = weak.upgrade()?;
+        if !bound(&*record.lock().ok()?, &expected, &session) {
+            return None;
+        }
+        if inspect {
+            let size = file.metadata().ok()?.len();
+            tail.read(
+                &mut file,
+                size,
+                session.agent,
+                &session.root_native_session_id,
+                None,
+            )
+            .ok()?;
+            if let Some((_, value)) = tail.selection.take().filter(|(at, _)| *at >= started) {
+                let mut r = record.lock().ok()?;
+                if !bound(&r, &expected, &session) {
+                    return None;
+                }
+                if r.set_selection(&session.root_native_session_id, value) {
+                    drop(r);
+                    app.state::<TerminalRegistry>().emit_activity();
+                }
+            }
+        }
+        drop(record);
+        inspect = watch.changed()?;
+        if inspect {
+            std::thread::sleep(COALESCE);
+        }
+    }
+}
+
+fn open_watch(
+    weak: &Weak<Mutex<TerminalRecord>>,
+    session: &Session,
+    expected: &TerminalSummary,
+    settings_only: bool,
+) -> Option<(File, platform::Watch)> {
+    let registered = Path::new(&session.source_path);
+    let record = weak.upgrade()?;
+    {
+        let r = record.lock().ok()?;
+        if !bound(&r, expected, session) {
+            return None;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let (file, path) = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (admitted, store) = {
+            let r = record.lock().ok()?;
+            let launch = r.launch_identity.as_ref()?;
+            (launch.permits_binding(session), launch.event_store())
+        };
+        let id = &session.root_native_session_id;
+        let path = match store.as_ref() {
+            Some(s) if settings_only => s.event_source(id, registered)?,
+            _ if admitted => registered.to_owned(),
+            _ => return None,
+        };
+        if path.canonicalize().ok()? != path {
+            return None;
+        }
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        if !admitted && !store?.matches_resume_file(id, &path, &file) {
+            return None;
+        }
+        (file, path)
+    };
+    #[cfg(windows)]
+    let (file, path) = {
+        let binding = record.lock().ok()?.windows_binding.as_ref()?.upgrade()?;
+        let path = if settings_only && binding.may_remind() {
+            // Same pinned resume proof as the private Codex event channel.
+            binding.codex_event_source(registered)?
+        } else if binding.authorized() {
+            registered.to_owned()
+        } else {
+            return None;
+        };
+        (
+            crate::terminal::windows_launch::pin(&path, false).ok()?,
+            path,
+        )
+    };
+    drop(record);
+    let watch = platform::Watch::new(&file, &path)?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((file, watch))
 }
 
 fn observe(
@@ -109,39 +259,7 @@ fn observe(
     expected: TerminalSummary,
     lease: Arc<Mutex<ChatWatch>>,
 ) -> Option<()> {
-    let path = Path::new(&session.source_path);
-    let record = weak.upgrade()?;
-    #[cfg(target_os = "macos")]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        let r = record.lock().ok()?;
-        if !current(&r, &expected, session) || !r.launch_identity.as_ref()?.permits_binding(session)
-        {
-            return None;
-        }
-        drop(r);
-        if path.canonicalize().ok()? != path {
-            return None;
-        }
-        File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-            .ok()?
-    };
-    #[cfg(windows)]
-    let mut file = {
-        if !crate::terminal::notifications::events::authorized(&record) {
-            return None;
-        }
-        crate::terminal::windows_launch::pin(path, false).ok()?
-    };
-    drop(record);
-    let watch = platform::Watch::new(&file, path)?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
+    let (mut file, watch) = open_watch(&weak, session, &expected, false)?;
     lease.lock().ok()?.ready = true;
     let mut previous = session.source_byte_offset;
     let mut tail = RuntimeTail::default();
@@ -209,8 +327,37 @@ fn observe(
     }
 }
 
+fn codex_selection(
+    row: &serde_json::Value,
+    thread: &str,
+) -> Option<(
+    chrono::DateTime<chrono::FixedOffset>,
+    crate::terminal::selection::Selection,
+)> {
+    let p = &row["payload"];
+    if row["type"] != "event_msg"
+        || p["type"] != "thread_settings_applied"
+        || p["thread_id"] != thread
+    {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?).ok()?;
+    let model = identifier(p["thread_settings"]["model"].as_str()?)?;
+    Some((
+        at,
+        crate::terminal::selection::Selection {
+            model,
+            provider: None,
+        },
+    ))
+}
+
 #[derive(Default)]
 struct RuntimeTail {
+    selection: Option<(
+        chrono::DateTime<chrono::FixedOffset>,
+        crate::terminal::selection::Selection,
+    )>,
     offset: u64,
     active: bool,
     runtime: Runtime,
@@ -253,8 +400,19 @@ impl RuntimeTail {
             if std::mem::take(&mut skip) {
                 continue;
             }
+            if agent == AgentTool::Codex
+                && turn.is_none()
+                && !std::str::from_utf8(line).is_ok_and(|s| s.contains("thread_settings_applied"))
+            {
+                continue;
+            }
             if let Ok(row) = serde_json::from_slice(line) {
                 match (agent, turn) {
+                    (AgentTool::Codex, None) => {
+                        if let Some(settings) = codex_selection(&row, thread) {
+                            self.selection = Some(settings);
+                        }
+                    }
                     (AgentTool::Codex, Some(turn)) => self.codex(&row, thread, turn),
                     (AgentTool::ClaudeCode, _) => self.claude(&row, thread),
                     _ => (),
@@ -330,9 +488,8 @@ impl RuntimeTail {
             }
             ("event_msg", "thread_settings_applied") if p["thread_id"] == thread => {
                 let settings = &p["thread_settings"];
-                if let Some(model) = settings["model"].as_str().and_then(identifier) {
-                    self.runtime.model = Some(model);
-                }
+                // thread_settings_applied can already describe the next turn.
+                // Only turn_context establishes this turn's model.
                 self.runtime.provider = settings["model_provider_id"].as_str().and_then(identifier);
             }
             ("event_msg", "token_count") => {
@@ -509,6 +666,29 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn idle_codex_switch_requires_a_complete_matching_settings_record() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut tail = RuntimeTail::default();
+        let mut append = |tail: &mut RuntimeTail, bytes: &str| {
+            file.seek(SeekFrom::End(0)).unwrap();
+            file.write_all(bytes.as_bytes()).unwrap();
+            let size = file.metadata().unwrap().len();
+            tail.read(&mut file, size, AgentTool::Codex, "root", None)
+                .unwrap();
+        };
+        let line = r#"{"timestamp":"2026-12-30T16:30:58.529Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"root","thread_settings":{"model":"next"}}}"#;
+        append(
+            &mut tail,
+            &format!("{}\n{}", line.replace("root", "child"), line),
+        );
+        assert!(tail.selection.is_none());
+        append(&mut tail, "\n");
+        assert_eq!(tail.selection.unwrap().1.model, "next");
+        assert!(!tail.active);
+        assert!(tail.runtime.model.is_none());
+    }
+
+    #[test]
     fn claude_uses_only_the_latest_root_response_and_complete_input_buckets() {
         use serde_json::json;
         let mut tail = RuntimeTail::default();
@@ -584,7 +764,7 @@ mod tests {
                 "\n",
                 r#"{"type":"turn_context","payload":{"turn_id":"turn","model":"fixture","effort":"high"}}"#,
                 "\n",
-                r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"root","thread_settings":{"model_provider_id":"local"}}}"#,
+                r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"root","thread_settings":{"model_provider_id":"local","model":"next-turn"}}}"#,
                 "\n",
                 r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"private"#,
             ),

@@ -21,6 +21,8 @@ pub(super) struct Desktop {
     progress: Option<Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime: Option<Runtime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<super::selection::Selection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,6 +91,7 @@ impl TerminalRecord {
             checks: std::mem::take(&mut summary.activity.checks),
             progress: summary.activity.progress.take(),
             runtime: summary.activity.runtime.take(),
+            selection: summary.activity.selection.clone(),
         });
         summary
     }
@@ -226,7 +229,7 @@ enum ToolPhase {
     Failed,
 }
 
-fn identifier(value: &str) -> Option<String> {
+pub(super) fn identifier(value: &str) -> Option<String> {
     (!value.is_empty()
         && value.len() <= 128
         && value

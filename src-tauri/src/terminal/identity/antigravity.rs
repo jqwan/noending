@@ -39,7 +39,10 @@ pub(super) fn helper_arguments(source: &str) -> Option<Vec<String>> {
 }
 
 fn arguments(environment: &str, source: &str) -> Option<Vec<String>> {
-    if !matches!(source, "PreInvocation" | "Stop" | "PreToolUse") {
+    if !matches!(
+        source,
+        "PreInvocation" | "Stop" | "PreToolUse" | "StatusLine"
+    ) {
         return None;
     }
     let target: Target = serde_json::from_str(environment).ok()?;
@@ -55,6 +58,7 @@ fn arguments(environment: &str, source: &str) -> Option<Vec<String>> {
 
 pub(super) fn response(source: &str) -> &'static str {
     match source {
+        "StatusLine" => "",
         "Stop" => r#"{"decision":"stop"}"#,
         "PreToolUse" => r#"{"decision":"allow"}"#,
         _ => "{}",
@@ -273,6 +277,31 @@ fn replace_owned(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     result?;
     Ok(())
+}
+
+// Per-launch overlay only. The CLI has a single status command slot; leave
+// even a disabled user customization alone. Empty output keeps the native bar.
+pub(in crate::terminal) fn status_line(
+    executable: &Path,
+    saved: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if !saved.is_object() || saved.get("statusLine").is_some() {
+        return None;
+    }
+    #[cfg(unix)]
+    let command = format!(
+        "{} {HELPER_FLAG} StatusLine",
+        crate::platform::launcher::shell_quote(executable.to_str()?)
+    );
+    #[cfg(windows)]
+    let command = {
+        let exe = executable.to_str()?;
+        if exe.contains(['%', '!', '"', '\r', '\n']) {
+            return None;
+        }
+        format!(r#""{exe}" {HELPER_FLAG} StatusLine"#)
+    };
+    Some(serde_json::json!({"type":"command", "command":command, "stack_with_default":true}))
 }
 
 fn command(executable: &Path, source: &str) -> String {

@@ -5,7 +5,8 @@
 //! CLI resources. Antigravity uses private hooks in an isolated HOME or
 //! a dedicated plugin in a shared one. Both require the per-launch environment.
 
-mod antigravity;
+pub(super) mod antigravity;
+use super::selection::Selection;
 mod claude;
 
 use std::collections::VecDeque;
@@ -96,6 +97,7 @@ pub struct NativeInput {
 
 pub type IdentityCallback = Arc<dyn Fn(NativeIdentityEvent) + Send + Sync>;
 type HookCallback = Arc<dyn Fn(NativeIdentityEvent, &mut bool) + Send + Sync>;
+type SelectionCallback = Arc<dyn Fn(&str, Selection) + Send + Sync>;
 type ChatCallback = Arc<dyn Fn(&str, super::chat::PiFrame) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +107,8 @@ struct Envelope {
     event: NativeIdentityEvent,
     #[serde(default, skip_serializing)]
     chat: Option<super::chat::PiFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<Selection>,
     #[serde(default)]
     active_record: Option<PathBuf>,
 }
@@ -116,6 +120,7 @@ struct BridgeState {
     pending: VecDeque<PendingEvent>,
     callback: Option<HookCallback>,
     chat: Option<ChatCallback>,
+    select: Option<SelectionCallback>,
 }
 
 struct PendingEvent {
@@ -172,8 +177,16 @@ impl IdentityBridge {
         self.activate_with_mail(Arc::new(move |event, _| callback(event)));
     }
 
-    pub(super) fn activate_chat(&self, app: tauri::AppHandle, terminal: String) {
+    pub(super) fn activate_runtime(&self, app: tauri::AppHandle, terminal: String) {
         use tauri::Manager;
+        if let Ok(mut state) = self.state.lock() {
+            let app = app.clone();
+            let id = terminal.clone();
+            state.select = Some(Arc::new(move |native, value| {
+                app.state::<super::TerminalRegistry>()
+                    .select_model(&id, native, value);
+            }));
+        }
         self.set_chat_callback(Arc::new(move |native, frame| {
             app.state::<super::TerminalRegistry>()
                 .pi_chat(&terminal, native, frame);
@@ -384,6 +397,7 @@ fn prepare_with_hooks(
                 "PermissionRequest": [{ "hooks": [hook] }],
                 "PostToolUse": [{ "hooks": [hook] }],
                 "PostToolUseFailure": [{ "hooks": [hook] }],
+                "PostModelSwitch": [{ "hooks": [hook] }],
                 "StopFailure": [{ "hooks": [hook] }],
                 "Notification": [{ "matcher": "idle_prompt", "hooks": [hook] }]
             }});
@@ -745,7 +759,14 @@ export default function(pi) {{
     // A lifecycle ID alone says nothing about whether the editor can accept input.
     const ready = {empty_start} && event.reason === "startup" && turn === 0 && readyForEvent(ctx);
     listen(ctx);
-    return report(event.reason, ctx, ready ? {{state:"idle"}} : null);
+    const model = ctx.model?.id, provider = ctx.model?.provider;
+    const native_id = ctx.sessionManager.getSessionId();
+    return report(event.reason, ctx, ready ? {{state:"idle"}} : null).then(() => {{
+      if (model && provider && native_id === ctx.sessionManager.getSessionId() &&
+          model === ctx.model?.id && provider === ctx.model?.provider) {{
+        sendSelection({{event:{{native_id,source:"model_select"}}, selection:{{model,provider}}}});
+      }}
+    }});
   }});
   pi.on("agent_start", async (_event, ctx) => {{
     failed = false;
@@ -819,6 +840,18 @@ fn receive_events(
                         && envelope.terminal_id == terminal_id
                         && valid_native_id(&envelope.event.native_id)
                     {
+                        // A selection is metadata for an already bound session.
+                        // Never pass it to the identity, activity or mailbox handlers.
+                        if envelope.event.source.as_deref() == Some("model_select") {
+                            let callback = state.lock().ok().and_then(|s| s.select.clone());
+                            if let (Some(callback), Some(value)) = (callback, envelope.selection) {
+                                if value.valid(agent) {
+                                    callback(&envelope.event.native_id, value);
+                                }
+                            }
+                            acknowledge(&mut stream, false);
+                            continue;
+                        }
                         // A preview may only describe a turn whose identity
                         // was already verified. It must never bind a terminal,
                         // unblock an input, carry a mail hint or queue on startup.
@@ -1086,11 +1119,13 @@ pub fn run_hook_helper_if_requested() -> Option<i32> {
             // Always return the neutral protocol response, even for a stale
             // listener or a normal CLI launched outside NoEnding.
             let neutral = antigravity::response(&source);
-            fallback = Some(neutral);
+            fallback = (!neutral.is_empty()).then_some(neutral);
             match antigravity::helper_arguments(&source) {
                 Some(arguments) => arguments,
                 None => {
-                    println!("{neutral}");
+                    if !neutral.is_empty() {
+                        println!("{neutral}");
+                    }
                     return Some(0);
                 }
             }
@@ -1108,6 +1143,36 @@ pub fn run_hook_helper_if_requested() -> Option<i32> {
         println!("{neutral}");
     }
     Some(0)
+}
+
+fn hook_selection<'a>(
+    args: &[String],
+    input: &'a serde_json::Value,
+) -> Option<(&'a str, Selection)> {
+    let (id, model) = match args.get(3)?.as_str() {
+        "claude_code"
+            if input["hook_event_name"] == "PostModelSwitch"
+                && input["is_sidechain"] != true
+                && input["is_subagent"] != true
+                && input["agent_id"].as_str().is_none_or(str::is_empty) =>
+        {
+            (input["session_id"].as_str()?, input["to_model"].as_str()?)
+        }
+        "antigravity" if args.get(4)?.as_str() == "StatusLine" => (
+            input["conversation_id"].as_str()?,
+            input["model"]["id"].as_str()?,
+        ),
+        _ => return None,
+    };
+    valid_native_id(id).then(|| {
+        (
+            id,
+            Selection {
+                model: model.to_owned(),
+                provider: None,
+            },
+        )
+    })
 }
 
 fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<Option<serde_json::Value>> {
@@ -1132,6 +1197,19 @@ fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<Option<serde_j
     // UTF-8 BOM to child stdin. Strip it so serde_json parses cleanly.
     let payload = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let value: serde_json::Value = serde_json::from_slice(payload)?;
+    if let Some((native, selection)) = hook_selection(&args, &value) {
+        let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        serde_json::to_writer(
+            &mut stream,
+            &serde_json::json!({
+                "token": args[1], "terminal_id": args[2],
+                "event":{"native_id":native,"source":"model_select"}, "selection":selection
+            }),
+        )?;
+        stream.write_all(b"\n")?;
+        return Ok(None);
+    }
     let post_tool = value["hook_event_name"] == "PostToolUse";
     let event = if args[3] == "antigravity" {
         antigravity::hook_event(value, &args[4], Path::new(&args[5]))
@@ -1158,6 +1236,7 @@ fn run_hook_helper(args: Vec<String>, input: impl Read) -> Result<Option<serde_j
             terminal_id: args[2].clone(),
             event,
             chat: None,
+            selection: None,
             active_record,
         },
     )?;
@@ -1263,6 +1342,31 @@ mod tests {
     }
 
     #[test]
+    fn only_root_switches_and_bound_status_lines_supply_selections() {
+        use serde_json::json;
+        let mut args = vec!["".into(), "".into(), "".into(), "claude_code".into()];
+        let mut input = json!({"hook_event_name":"PostModelSwitch","session_id":"native","from_model":"old","to_model":"new","source":"command"});
+        assert_eq!(hook_selection(&args, &input).unwrap().1.model, "new");
+        input["agent_id"] = json!("child");
+        assert!(hook_selection(&args, &input).is_none());
+        args[3] = "antigravity".into();
+        args.push("StatusLine".into());
+        let mut status = json!({"conversation_id":"","model":{"id":"gemini-4-carbon-medium","display_name":"Carbon"}});
+        assert!(hook_selection(&args, &status).is_none());
+        status["conversation_id"] = json!("root");
+        assert_eq!(
+            hook_selection(&args, &status).unwrap().1.model,
+            "gemini-4-carbon-medium"
+        );
+        let exe = Path::new("no ending");
+        assert!(antigravity::status_line(exe, &json!({"statusLine":{"enabled":false}})).is_none());
+        assert_eq!(
+            antigravity::status_line(exe, &json!({})).unwrap()["stack_with_default"],
+            true
+        );
+    }
+
+    #[test]
     fn fragmented_identity_notification_waits_for_the_complete_payload() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1274,6 +1378,7 @@ mod tests {
         let payload = serde_json::to_vec(&Envelope {
             token: "token".into(),
             chat: None,
+            selection: None,
             terminal_id: "terminal".into(),
             event: NativeIdentityEvent {
                 runtime: None,
@@ -2329,6 +2434,7 @@ await run("message_start", {message:{role:"user", timestamp:42, content:[{type:"
                 &Envelope {
                     token: "token".into(),
                     chat: None,
+                    selection: None,
                     terminal_id: "terminal".into(),
                     event: NativeIdentityEvent {
                         runtime: None,

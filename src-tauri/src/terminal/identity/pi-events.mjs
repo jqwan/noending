@@ -24,23 +24,66 @@ function usage(ctx) {
   return {model:ctx.model?.id, provider:ctx.model?.provider, effort:ctx.thinkingLevel,
     context_tokens:context?.tokens, context_window:context?.contextWindow};
 }
-// Transient desktop previews are never history, notifications or prompt input.
-// Keep the model callback independent of the local listener's availability.
-function chat(ctx, update) {
-  if (!running || !inbox || inbox.destroyed || prompts
-      || running.session !== ctx.sessionManager.getSessionId()) return;
+// One short-lived connection per frame. Never wait on the listener in a
+// Pi callback or keep the process alive for a desktop update.
+function sendFrame(frame) {
   const packet = JSON.stringify({
-    token: connection.token, terminal_id: connection.terminal_id,
-    event:{native_id:running.session,source:"pi_chat"},
-    chat:{turn:turnId, sequence:++running.sequence, abortable:canInterrupt(ctx), ...update}
+    token: connection.token, terminal_id: connection.terminal_id, ...frame
   });
   if (Buffer.byteLength(packet) > 126 * 1024) return;
-  const socket = net.createConnection({host: connection.host, port: connection.port});
+  let socket;
+  try { socket = net.createConnection({host: connection.host, port: connection.port}); }
+  catch { return; }
   socket.unref();
   socket.setTimeout(400, () => socket.destroy());
   socket.on("error", () => socket.destroy());
   socket.on("connect", () => socket.end(packet+"\n"));
+  return socket;
 }
+// Transient desktop previews are never history, notifications or prompt input.
+function chat(ctx, update) {
+  if (!running || !inbox || inbox.destroyed || prompts
+      || running.session !== ctx.sessionManager.getSessionId()) return;
+  sendFrame({
+    event:{native_id:running.session,source:"pi_chat"},
+    chat:{turn:turnId, sequence:++running.sequence, abortable:canInterrupt(ctx), ...update}
+  });
+}
+
+// Selections can change while idle. Unlike chat frames they have no turn
+// sequence, so wait for the previous connection to close and keep only the
+// latest pending choice. Snapshot the identity and both IDs together.
+let selectionSocket, pendingSelection;
+function sendSelection(frame) {
+  if (selectionSocket) {
+    pendingSelection = frame;
+    return;
+  }
+  const socket = sendFrame(frame);
+  if (!socket) return;
+  selectionSocket = socket;
+  socket.once("close", () => {
+    if (selectionSocket !== socket) return;
+    selectionSocket = undefined;
+    const next = pendingSelection;
+    pendingSelection = undefined;
+    if (next) sendSelection(next);
+  });
+  socket.resume(); // Drain any acknowledgement.
+}
+function resetSelection() {
+  selectionSocket?.destroy();
+  selectionSocket = pendingSelection = undefined;
+}
+pi.on("model_select", (event, ctx) => {
+  const model = event.model?.id;
+  const provider = event.model?.provider;
+  if (![model, provider].every(id => typeof id === "string" && id && !/[\s\p{Cc}<>]/u.test(id))) return;
+  let native_id;
+  try { native_id = ctx.sessionManager.getSessionId(); } catch { return; }
+  if (typeof native_id !== "string" || !native_id || Buffer.byteLength(native_id) > 256 || /\p{Cc}/u.test(native_id)) return;
+  sendSelection({event:{native_id,source:"model_select"}, selection:{model,provider}});
+});
 function preview(event, ctx, final) {
   if (!running || event.message?.role !== "assistant" || !Array.isArray(event.message.content)) return;
   if (!final && (event.assistantMessageEvent?.type !== "text_delta" || Date.now() - running.last < 120)) return;
@@ -81,8 +124,15 @@ pi.on("tool_execution_end", (event, ctx) => {
   chat(ctx, {kind:"tool", name:event.toolName, phase:event.isError ? "failed" : "end",
     check:typeof event.isError === "boolean" ? check : undefined});
 });
-pi.on("turn_end", (_event, ctx) => {
-  chat(ctx, {kind:"committed", runtime:usage(ctx)});
+pi.on("turn_end", (event, ctx) => {
+  // ctx.model can already be the next selection. The native assistant
+  // message identifies which provider actually served this turn.
+  const runtime = usage(ctx);
+  if (event.message?.role === "assistant" && event.message.model && event.message.provider) {
+    runtime.model = event.message.model;
+    runtime.provider = event.message.provider;
+  }
+  chat(ctx, {kind:"committed", runtime});
   if (running) { running.last = 0; running.previewed = false; }
 });
 pi.on("session_compact", (_event, ctx) => chat(ctx, {kind:"compacted", runtime:usage(ctx)}));
@@ -105,6 +155,7 @@ function readyForEvent(ctx) {
   }
 }
 function listen(ctx) {
+  resetSelection();
   inbox?.destroy();
   active = undefined;
   running = undefined;
@@ -159,4 +210,4 @@ function listen(ctx) {
     }
   });
 }
-pi.on("session_shutdown", () => { inbox?.destroy(); active=running=undefined; });
+pi.on("session_shutdown", () => { resetSelection(); inbox?.destroy(); active=running=undefined; });

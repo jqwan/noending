@@ -14,6 +14,7 @@ mod chat;
 pub(crate) mod chat_queue;
 #[cfg(any(windows, test))]
 mod codex_startup;
+mod selection;
 #[cfg(windows)]
 mod windows_launch;
 #[cfg(windows)]
@@ -1005,18 +1006,20 @@ impl TerminalRegistry {
                 event
                     .observation(record.summary.agent)
                     .filter(|_| running && activity_changed)
-                    .map(|signal| (signal, record.launch_runtime.clone())),
+                    .map(|signal| (signal, record.launch_runtime.clone(), record.observed_key())),
             )
         };
         // No registry/record lock is held across database work.
-        if let (Some(session), Some((signal, launch))) =
+        if let (Some(session), Some((signal, launch, observed))) =
             (summary.session_id.as_deref(), observation)
         {
             match crate::workspace::dispatch::automatic::observe_runtime(
                 db,
                 session,
                 terminal_id,
-                signal.with_launch(Some(&event.native_id), launch.as_deref()),
+                signal
+                    .with_launch(Some(&event.native_id), launch.as_deref())
+                    .for_turn(observed.as_deref()),
             ) {
                 Ok(Some(agent)) => {
                     if let Some(app) = &self.app {
@@ -1029,6 +1032,8 @@ impl TerminalRegistry {
         }
         if changed.0 {
             self.emit_identity(&summary);
+            #[cfg(any(target_os = "macos", windows))]
+            self.watch_codex_selection(&summary);
         } else if changed.1 {
             self.emit_activity();
         }
@@ -1182,6 +1187,8 @@ impl TerminalRegistry {
         }
         drop(identity_guard);
         self.emit_identity(&bound);
+        #[cfg(any(target_os = "macos", windows))]
+        self.watch_codex_selection(&bound);
         // Naming is independent of admission and must not delay a work order.
         if let (true, Some(app)) = (name_codex, self.app.clone()) {
             let id = session.id.clone();
@@ -2213,11 +2220,11 @@ fn spawn_prepared(
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    target.registry.watch_codex_selection(&summary);
     if let (Some(bridge), Some(app)) = (bridge, target.registry.app.clone()) {
         let terminal_id = summary.terminal_id.clone();
-        if summary.agent == AgentTool::Pi {
-            bridge.activate_chat(app.clone(), terminal_id.clone());
-        }
+        bridge.activate_runtime(app.clone(), terminal_id.clone());
         bridge.activate_with_mail(std::sync::Arc::new(move |event, hint| {
             let registry = app.state::<TerminalRegistry>();
             let state = app.state::<crate::commands::AppState>();
@@ -2832,6 +2839,58 @@ mod tests {
     }
 
     #[test]
+    fn selection_is_scoped_to_the_binding_and_does_not_change_the_active_turn() {
+        use crate::workspace::dispatch::automatic::models;
+        let registry = registry();
+        let db = binding_db();
+        let id = identity_terminal(&registry, AgentTool::Pi, Some("native"), Some("session"));
+        let record = registry.records.lock().unwrap()[&id].clone();
+        let select = |native: &str, p: Option<&str>| {
+            registry.select_model(
+                &id,
+                native,
+                selection::Selection {
+                    model: "same".into(),
+                    provider: p.map(str::to_owned),
+                },
+            )
+        };
+        select("other", Some("wrong"));
+        select("native", None);
+        assert!(registry.list()[0].selected_model_key().is_none());
+        select("native", Some("first"));
+        let mut r = record.lock().unwrap();
+        r.summary.activity.apply(&activity::ActivitySignal {
+            state: activity::ActivityState::Working,
+            turn_id: Some("turn".into()),
+            starts_turn: true,
+        });
+        let revision = r.summary.activity.revision;
+        drop(r);
+        select("native", Some("second"));
+        let t = registry.for_session("session").unwrap();
+        assert_eq!(
+            models::live_key(&db, &registry, &t).unwrap().as_deref(),
+            Some("pi:second:same")
+        );
+        assert_eq!(t.activity.revision, revision);
+        assert_eq!(
+            record.lock().unwrap().observed_key().as_deref(),
+            Some("pi:first:same")
+        );
+        assert_eq!(
+            serde_json::to_value(registry.desktop_list()).unwrap()[0]["activity"]["selection"]
+                ["provider"],
+            "second"
+        );
+        assert!(serde_json::to_value(&t).unwrap()["activity"]
+            .get("selection")
+            .is_none());
+        record.lock().unwrap().summary.activity.reset();
+        assert!(registry.list()[0].selected_model_key().is_none());
+    }
+
+    #[test]
     fn native_runtime_observations_require_live_matching_turns_and_verified_binding() {
         use crate::workspace::dispatch::{
             self,
@@ -2910,6 +2969,29 @@ mod tests {
         assert_eq!(blocked(), Some(Fault::Limit));
         send("nx", "2", Completed, Some(Observation::Success));
         assert_eq!(blocked(), None);
+        let switch = |provider: &str| {
+            registry.select_model(
+                &terminal,
+                "nx",
+                selection::Selection {
+                    model: "model".into(),
+                    provider: Some(provider.into()),
+                },
+            )
+        };
+        switch("new");
+        send("nx", "3", Working, None);
+        switch("next");
+        send("nx", "3", Failed, failure);
+        assert_eq!(blocked(), None);
+        assert_eq!(
+            availability::blocked(&db.read(), "pi:new:model").unwrap(),
+            Some(Fault::Limit)
+        );
+        assert_eq!(
+            availability::blocked(&db.read(), "pi:next:model").unwrap(),
+            None
+        );
     }
 
     fn ingested_native(

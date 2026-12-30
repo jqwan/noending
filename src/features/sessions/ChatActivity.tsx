@@ -56,10 +56,16 @@ function Elapsed({ since }: { since: string | null }) {
   return <span className="chat-elapsed" aria-hidden="true">{elapsed}</span>;
 }
 
-function RuntimeInfo({ value, agent, change }: { value: TerminalRuntime; agent: TerminalSummary["agent"]; change?: () => void }) {
+function RuntimeInfo({ value, terminal, change }: { value?: TerminalRuntime; terminal: TerminalSummary; change?: () => void }) {
+  const { agent, activity } = terminal;
+  const selected = activity?.selection;
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const { model, context_tokens: used, context_window: capacity, effort, provider, compacted } = value;
+  const model = selected?.model ?? value?.model;
+  const provider = selected ? selected.provider : value?.provider;
+  const different = selected && value?.model && (model !== value.model || (agent === "pi" && provider !== value.provider));
+  const active = activity?.state === "working" || activity?.state === "waiting";
+  const { context_tokens: used, context_window: capacity, effort, compacted } = different ? {} : value ?? {};
   const data = (n: number | undefined) => n?.toLocaleString("zh-CN");
   const percent = capacity && used != null ? Math.round(100 * used / capacity) : null;
   const amount = used != null ? (agent === "pi" ? "约 " : "") + data(used) +
@@ -79,8 +85,10 @@ function RuntimeInfo({ value, agent, change }: { value: TerminalRuntime; agent: 
     {open && <PopupMenu anchorRef={anchor} placement="top" className="chat-metric-popup" role="dialog"
       aria-label="本轮运行信息" onDismiss={() => setOpen(false)}>
       <dl>
-        {model && <><dt>模型</dt><dd>{model}</dd></>}
+        {model && <><dt>{selected ? "当前选用" : "模型"}</dt><dd>{model}</dd></>}
         {provider && <><dt>服务商</dt><dd>{provider}</dd></>}
+        {different && <><dt>{active ? "本轮模型" : "上轮模型"}</dt>
+          <dd>{[value?.provider, value?.model].filter(Boolean).join(" / ")}</dd></>}
         {effort && <><dt>推理强度</dt><dd>{effort}</dd></>}
         {amount ? <><dt>{agent === "codex" ? "最近一次上下文" : agent === "claude_code" ? "最近一次输入（含缓存）" : "上下文"}</dt><dd>{amount}</dd></> :
           !!capacity && <><dt>上下文窗口</dt><dd>{data(capacity)} tokens</dd></>}
@@ -135,13 +143,13 @@ export function ChatActivity({ terminal, since, open, waiting, notification }: {
     ["codex", "pi", "claude_code", "antigravity"].includes(terminal.agent)
     ? { identity_revision: terminal.identity_revision, activity_revision: activity.revision, input_revision: notification.input_revision }
     : undefined;
-  if (!terminal.live || (idle && !runtime && !guard && !changing)) return null;
+  if (!terminal.live || (idle && !runtime && !activity?.selection && !guard && !changing)) return null;
   const label = state === "working" ? progress?.label || "正在处理" : state === "waiting" ? "等待确认"
     : !state || state === "unknown" ? "终端已连接，状态未知" : terminalActivityLabel(terminal);
   const current = since && Date.parse(since) >= Date.parse(terminal.created_at) ? since : null;
   const stop = state === "working" && activity?.can_interrupt && terminal.session_id;
   return <div className="chat-activity chat-native small muted" data-busy={!idle || undefined}>
-    {runtime ? <RuntimeInfo value={runtime} agent={terminal.agent} change={guard ? () => setChanging(true) : undefined} />
+    {runtime || activity?.selection ? <RuntimeInfo value={runtime} terminal={terminal} change={guard ? () => setChanging(true) : undefined} />
       : guard && <button type="button" className="btn ghost small chat-model-switch" onClick={() => setChanging(true)}
         title="切换模型与推理设置"><Icon name="spark" />切换模型</button>}
     {changing && <ChatModel terminal={terminal} guard={guard} close={() => setChanging(false)} />}

@@ -97,10 +97,21 @@ impl Store {
     ) -> Result<Option<Self>> {
         let args = match agent {
             AgentTool::Codex => workspace_trust::codex_flags(Some(home), roots, cwd)?,
-            AgentTool::Antigravity => vec![
-                "--settings".into(),
-                serde_json::json!({"trustedWorkspaces":[cwd]}).to_string(),
-            ],
+            AgentTool::Antigravity => {
+                let mut settings = serde_json::json!({"trustedWorkspaces":[cwd]});
+                if let (Ok(saved), Ok(exe)) = (
+                    workspace_trust::json_config(&original.join("settings.json")),
+                    std::env::current_exe(),
+                ) {
+                    if let Some(status) = crate::terminal::identity::antigravity::status_line(
+                        &exe,
+                        &serde_json::Value::Object(saved),
+                    ) {
+                        settings["statusLine"] = status;
+                    }
+                }
+                vec!["--settings".into(), settings.to_string()]
+            }
             _ => Vec::new(),
         };
         let mut root = physical_dir(original)?;
@@ -211,6 +222,27 @@ impl Store {
             archive,
             expanded: Default::default(),
         }))
+    }
+
+    // A resume is pinned before the first lifecycle hook. Match the open
+    // descriptor as well as the path; a copied rollout is not that resume.
+    pub(in crate::terminal) fn matches_resume_file(
+        &self,
+        id: &str,
+        path: &Path,
+        file: &fs::File,
+    ) -> bool {
+        let (Some((selected, dev, ino)), Ok(meta)) = (&self.resume, file.metadata()) else {
+            return false;
+        };
+        self.expected_id.as_deref() == Some(id)
+            && if self.archive.is_some() {
+                self.expanded_from(selected, path)
+                    && self.expanded.get() == Some(&(meta.dev(), meta.ino()))
+            } else {
+                (*dev, *ino) == (meta.dev(), meta.ino())
+                    && native_history::same_transcript(selected, path)
+            }
     }
 
     pub(super) fn selected(&self) -> Option<&Path> {

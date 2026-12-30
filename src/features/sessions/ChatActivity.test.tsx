@@ -51,6 +51,21 @@ it("renders only the current authenticated turn's ordered ephemeral preview, wit
   await waitFor(() => expect(events.size).toBe(0));
 });
 
+it("shows an idle selection without a reply and keeps the ongoing turn separate when the provider changes", () => {
+  const selection = { model: "demo-model", provider: "new" };
+  const fixture = (activity: TerminalSummary["activity"]) => <ChatActivity
+    terminal={{ ...terminal, activity }} since={null} open={() => {}} />;
+  const ui = render(fixture({ state: "idle", revision: 1, unread: false, selection }));
+  expect(screen.getByText("demo-model")).toBeTruthy();
+  ui.rerender(fixture({ ...terminal.activity!, selection, runtime: { ...terminal.activity!.runtime, provider: "old" } }));
+  fireEvent.click(screen.getByLabelText("查看模型与上下文"));
+  expect(screen.getByText("当前选用")).toBeTruthy();
+  expect(screen.getByText("new")).toBeTruthy();
+  expect(screen.getByText("本轮模型")).toBeTruthy();
+  expect(screen.getByText("old / demo-model")).toBeTruthy();
+  expect(screen.queryByText("25%")).toBeNull();
+});
+
 it("presents tool and context provenance, stops only the matching turn once, and goes to the terminal for confirmation", () => {
   const open = vi.fn();
   const ui = render(<ChatActivity terminal={terminal} since={null} open={open} />);

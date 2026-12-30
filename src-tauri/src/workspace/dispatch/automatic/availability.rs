@@ -26,7 +26,16 @@ pub(crate) enum Observation {
 // Only the registry supplies a launch identity. Never deserialize it from a hook.
 pub(crate) struct RuntimeEvent<'a> {
     pub(super) observation: Observation,
-    pub(super) launch: Option<(&'a str, &'a str)>,
+    pub(super) native: Option<&'a str>,
+    pub(super) launch: Option<&'a str>,
+    pub(super) turn: Option<&'a str>,
+}
+
+impl<'a> RuntimeEvent<'a> {
+    pub(crate) fn for_turn(mut self, observed: Option<&'a str>) -> Self {
+        self.turn = observed;
+        self
+    }
 }
 
 impl Observation {
@@ -37,7 +46,9 @@ impl Observation {
     ) -> RuntimeEvent<'a> {
         RuntimeEvent {
             observation: self,
-            launch: native.zip(key),
+            native,
+            launch: key,
+            turn: None,
         }
     }
 

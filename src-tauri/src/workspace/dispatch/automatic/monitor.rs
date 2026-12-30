@@ -19,7 +19,9 @@ pub(crate) fn observe_runtime<'a>(
 ) -> Result<Option<AgentTool>> {
     let availability::RuntimeEvent {
         observation,
+        native,
         launch,
+        turn,
     } = event.into();
     let mut observed = None;
     db.tx(|c| {
@@ -39,7 +41,7 @@ pub(crate) fn observe_runtime<'a>(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if orders.is_empty() {
-            if let Some((native, key)) = launch {
+            if let Some((native, key)) = native.zip(turn.or(launch)) {
                 if availability::standalone(c, session, native, key)? {
                     observation.apply(c, key)?;
                     observed = Some(key.to_owned());
@@ -51,8 +53,11 @@ pub(crate) fn observe_runtime<'a>(
             if !should_monitor(c, &id, &feedback)? {
                 continue;
             }
-            observation.apply(c, &key)?;
-            observed = Some(key);
+            // A later turn of the same assignment can use a different model.
+            // Keep the dispatch receipt untouched; charge only the observed turn.
+            let actual = turn.unwrap_or(&key);
+            observation.apply(c, actual)?;
+            observed = Some(actual.to_owned());
             let status = match observation {
                 Observation::LimitUntil(_) | Observation::Failure(Fault::Limit) => LIMIT,
                 Observation::Failure(Fault::Auth) => AUTH,

@@ -42,7 +42,11 @@ export default function ChatModel({ terminal, guard, close }: {
       setBusy(false);
     }
   };
-  const current = terminal.activity?.runtime;
+  const used = terminal.activity?.runtime;
+  const selected = terminal.activity?.selection;
+  const current = selected ? { ...selected,
+    effort: selected.model === used?.model && selected.provider === used.provider ? used.effort : null,
+  } : used;
   const value = choice ?? (current?.model ? {
     model: current.model, provider: terminal.agent === "pi" ? current.provider ?? null : null, effort: current.effort ?? null,
   } : runtime.settings?.overrides ?? { model: null, provider: null, effort: null });

@@ -103,6 +103,8 @@
 
 ## 内嵌模型与派工
 
+手动换模时，在仓库根目录运行 `node --test src-tauri/src/terminal/identity/pi-events-test.mjs` 和 `pnpm test ChatActivity SessionDetailView`。在 `src-tauri` 运行 `cargo test --locked --lib -- terminal:: workspace::dispatch::automatic --test-threads=1`。用隔离会话核对空闲换模、同名不同供应商、执行中换模和会话切换。确认无需新回复即可刷新选用模型，旧轮次反馈不会影响下一轮模型，也不改变托管状态。Antigravity 另测保留自定义状态栏。
+
 在隔离 Home 下运行 `cargo test --locked --lib -- agent_runtime::quota adapters::model adapters::antigravity workspace::dispatch launcher::reconnect_tests`。验证旧设置展开、四种工具的原生模型识别、缓存更新、Pi 供应商、额度过期与合并检测。用跨工具交错顺序检查高优先级已关闭会话先于低优先级空闲会话，同一型号优先空闲，匹配耗尽后才换模型续接。验证运行中跳过未勾选型号、新建遇限流按全局顺序回退、写入前重选。换工具时保留工作信和轮次，失败工具不影响其他事项，已写入或结果不明时不重发。
 
 前端运行 `pnpm test ModelAvailability AgentToolsView src/api.test.ts HistoryComposer SessionDetailView`。验证跨工具混排、逐行启停、恢复默认、保存失败保留草稿、页面可见时的刷新、后台反馈和迟到响应。确认添加浮层不会拆开列表，关闭后焦点回到添加入口，拖动手柄与键盘上下键排序一致，工具卡片的模型详情只读。

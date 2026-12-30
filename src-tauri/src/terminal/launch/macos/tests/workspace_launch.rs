@@ -1520,6 +1520,11 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
         || native::Store::select(&db, &home, &host, agent, Some(&session), &cwd, &host.codex);
     let store = select().unwrap().unwrap();
     assert_eq!(store.selected(), Some(original.as_path()));
+    // Before a first input, a verified alias can surface settings but an
+    // unrelated thread or a replacement at the same path must not.
+    let selected = fs::File::open(&old).unwrap();
+    assert!(store.matches_resume_file(&id, &old, &selected));
+    assert!(!store.matches_resume_file("other", &old, &selected));
     assert!(crate::terminal::native_history::same_transcript(
         &old, &original
     ));
@@ -1530,6 +1535,7 @@ fn native_store_checks_the_selected_head_and_preserves_private_history() {
     assert!(!identity.admit(&db, agent, None, &event).unwrap());
     fs::remove_file(&original).unwrap();
     fs::write(&original, format!("{body}{{}}\n")).unwrap();
+    assert!(!store.matches_resume_file(&id, &original, &fs::File::open(&original).unwrap()));
     assert!(store
         .source(agent, &stage.tool_home, &id, &original, &cwd, true)
         .is_none());
