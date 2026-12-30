@@ -173,7 +173,7 @@ pub fn run_with_env(
     }
 
     #[cfg(target_os = "macos")]
-    super::exec_resolver::use_nvm_node(&mut command, program);
+    super::exec_resolver::use_cli_node(&mut command);
     let mut child = ChildGuard(
         command
             .spawn()

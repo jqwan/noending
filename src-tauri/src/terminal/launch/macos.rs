@@ -1116,8 +1116,7 @@ impl Prepared {
             return Err(other("终端找不到运行工具的可执行文件。"));
         }
         let mut path = Vec::new();
-        let node_bin = crate::platform::exec_resolver::nvm_node_bin(Path::new(&cmd.program))
-            .map(Path::to_path_buf)
+        let node_bin = crate::platform::exec_resolver::cli_node_bin(Path::new(&cmd.program))
             .or_else(|| {
                 std::env::var_os("PATH").and_then(|path| {
                     std::env::split_paths(&path).find(|bin| {
@@ -1125,17 +1124,7 @@ impl Prepared {
                     })
                 })
             });
-        if state.agent == AgentTool::Pi && node_bin.is_none() {
-            if let Some(node) = crate::platform::exec_resolver::pi_node_executable() {
-                let node = node.canonicalize()?;
-                if let Some(bin) = node.parent() {
-                    path.push(bin.to_path_buf());
-                }
-            }
-        }
-        if let Some(bin) = &node_bin {
-            path.push(bin.clone());
-        }
+        path.extend(node_bin);
         if let Some(existing) = std::env::var_os("PATH") {
             path.extend(std::env::split_paths(&existing));
         }

@@ -111,7 +111,7 @@ pub(super) fn pi_probe(db: &Db, args: &[&str], timeout_secs: u64) -> Option<(Str
 pub(super) fn pi_default_model(db: &Db, timeout: Duration) -> Option<(String, String)> {
     let (program, prefix) = pi_program(db)?;
     let cwd = tempfile::tempdir().ok()?;
-    let mut cmd = Command::new(program);
+    let mut cmd = command(&program, cwd.path());
     if let Some(script) = prefix {
         cmd.arg(script);
     }
@@ -125,19 +125,7 @@ pub(super) fn pi_default_model(db: &Db, timeout: Duration) -> Option<(String, St
         "--no-approve",
         "--mode",
         "rpc",
-    ])
-    .current_dir(cwd.path())
-    .env_remove("NOENDING_SESSION_ACCESS")
-    .env_remove("NOENDING_TERMINAL_ID")
-    .env_remove("NODE_OPTIONS")
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    #[cfg(target_os = "macos")]
-    {
-        let executable = PathBuf::from(cmd.get_program());
-        exec_resolver::use_nvm_node(&mut cmd, &executable);
-    }
+    ]);
     let model = run(&mut cmd, AgentTool::Pi, timeout).ok()?;
     Some((
         model["provider"].as_str()?.into(),
@@ -148,11 +136,18 @@ pub(super) fn pi_default_model(db: &Db, timeout: Duration) -> Option<(String, St
 pub(super) fn probe(db: &Db, agent: AgentTool) -> Result<Value> {
     let path = program(db, agent).ok_or_else(|| other("未找到可信的运行工具 CLI"))?;
     let dir = tempfile::tempdir()?;
-    let mut cmd = command(&path, agent, dir.path());
+    let cwd = dir.path();
+    let mut cmd = command(&path, cwd);
+    if agent == AgentTool::Codex {
+        cmd.args(["app-server", "--listen", "stdio://", "--log-dir"])
+            .arg(cwd);
+    } else {
+        cmd.args(["usage", "--json"]);
+    }
     run(&mut cmd, agent, Duration::from_secs(15))
 }
 
-fn command(path: &Path, agent: AgentTool, cwd: &Path) -> Command {
+fn command(path: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(path);
     cmd.current_dir(cwd)
         .env_remove("NOENDING_SESSION_ACCESS")
@@ -162,13 +157,7 @@ fn command(path: &Path, agent: AgentTool, cwd: &Path) -> Command {
         .env_remove("NOENDING_ANTIGRAVITY_IDENTITY")
         .env_remove("NODE_OPTIONS");
     #[cfg(target_os = "macos")]
-    exec_resolver::use_nvm_node(&mut cmd, path);
-    if agent == AgentTool::Codex {
-        cmd.args(["app-server", "--listen", "stdio://", "--log-dir"])
-            .arg(cwd);
-    } else {
-        cmd.args(["usage", "--json"]);
-    }
+    exec_resolver::use_cli_node(&mut cmd);
     cmd
 }
 
@@ -356,7 +345,7 @@ mod tests {
         let program = dir.path().join("agy");
         std::fs::write(&program, "#!/bin/sh\n(sleep 1; touch late) &\nwait\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut cmd = command(&program, AgentTool::Antigravity, dir.path());
+        let mut cmd = command(&program, dir.path());
         let err = run(&mut cmd, AgentTool::Antigravity, Duration::from_millis(150)).unwrap_err();
         assert!(err.to_string().contains("超时"));
         std::thread::sleep(Duration::from_secs(1));

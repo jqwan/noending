@@ -107,7 +107,7 @@
 
 前端运行 `pnpm test ModelAvailability AgentToolsView src/api.test.ts HistoryComposer SessionDetailView`。验证跨工具混排、逐行启停、恢复默认、保存失败保留草稿、页面可见时的刷新、后台反馈和迟到响应。确认添加浮层不会拆开列表，关闭后焦点回到添加入口，拖动手柄与键盘上下键排序一致，工具卡片的模型详情只读。
 
-如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。Pi 已配置可用的默认模型时可运行 `cargo test --locked --lib installed_pi_preflight_without_a_turn -- --ignored`，核对默认模型就绪及不存在的模型不误报。常规测试使用合成数据。
+如需实机核对，使用已登录的本机 Codex 和 AGY 运行 `cargo test --locked --lib installed_tools_report_usage_without_starting_a_turn -- --ignored`。只读额度，可能访问服务商，不创建对话。Pi 已配置可用的默认模型时可运行 `cargo test --locked --lib installed_pi_preflight_without_a_turn -- --ignored`，核对动态模型目录、默认模型就绪及不存在的模型不误报。macOS 常规回归用独立子进程模拟桌面应用仅有系统 PATH、Pi 位于 `~/.local/bin`、Node 由 nvm 安装的环境。常规测试使用合成数据。
 
 ## macOS 内嵌会话专项
 

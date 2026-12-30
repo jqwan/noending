@@ -386,6 +386,10 @@ mod tests {
     fn installed_pi_preflight_without_a_turn() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("fixture.db")).unwrap();
+        let catalog = super::super::discover_runtime_options(AgentTool::Pi);
+        assert_eq!(catalog.model_source, "dynamic");
+        assert!(!catalog.models.is_empty());
+        eprintln!("Pi catalog: {} models", catalog.models.len());
         let absent = super::super::AgentRuntimeOverrides {
             model: Some("noending-nonexistent-model".into()),
             ..Default::default()
@@ -397,14 +401,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn pi_probe_uses_only_catalog_and_read_only_auth_check() {
+    fn executable(path: &std::path::Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("pi");
-        std::fs::write(&program, r#"#!/bin/sh
-if [ "$1" = "--list-models" ] && [ "$#" = 1 ]; then
-  printf 'provider model context max-out thinking images\nopenai gpt-x 100K 10K yes no\n'
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn mock_pi(program: &std::path::Path, shebang: &str) {
+        const SCRIPT: &str = r#"if [ "$1" = "--version" ] && [ "$#" = 1 ]; then
+  echo 'pi-test 1.2.3'
+elif [ "$1" = "--list-models" ] && [ "$#" = 1 ]; then
+  printf 'provider model context max-out thinking images\nopenai gpt-x 100K 10K yes no\nopenai gpt-y 100K 10K yes no\n'
 elif [ "$1" = --offline ] && [ "$2" = --no-session ] &&
      [ "$3" = --no-tools ] && [ "$4" = --no-extensions ] &&
      [ "$5" = --no-mcp ] && [ "$6" = --no-context-files ] &&
@@ -415,19 +424,52 @@ elif [ "$1" = --offline ] && [ "$2" = --no-session ] &&
     *get_state*) printf '{"id":"noending","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"openai","id":"gpt-x"}}}\n' ;;
     *) exit 9 ;;
   esac
-elif [ "$1" = auth ] && [ "$2" = --help ]; then
+elif [ "$1" = auth ] && [ "$2" = --help ] && [ "$#" = 2 ]; then
   echo 'pi auth check [--no-refresh]'
 elif [ "$1" = auth ] && [ "$2" = check ] &&
      [ "$3" = --provider ] && [ "$4" = openai ] &&
-     [ "$5" = --model ] && [ "$6" = gpt-x ] &&
+     [ "$5" = --model ] &&
      [ "$7" = --no-refresh ] && [ "$8" = --json ] && [ "$#" = 8 ]; then
+  if [ "$6" = gpt-y ]; then
+    printf '{"status":"ready","provider":"openai","model":"gpt-y"}\n'
+    exit 0
+  fi
+  [ "$6" = gpt-x ] || exit 9
   printf '{"status":"not_ready","provider":"openai","reason":"credentials_not_configured"}\n'
   exit 1
 else
   exit 9
 fi
-"#).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#;
+        executable(program, &format!("{shebang}\n{SCRIPT}"));
+    }
+
+    #[cfg(unix)]
+    fn check_pi_readiness(db: &Db) {
+        use super::super::AgentRuntimeOverrides;
+        let model = |id: &str| AgentRuntimeOverrides {
+            model: Some(id.into()),
+            provider: Some("openai".into()),
+            effort: None,
+        };
+        let choices = [
+            model("gpt-x"),
+            model("gpt"),
+            model("gpt-y"),
+            Default::default(),
+        ];
+        assert_eq!(
+            pi_readiness(db, &choices),
+            [Some(false), None, Some(true), Some(false)]
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn pi_probe_uses_only_catalog_and_read_only_auth_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("pi");
+        mock_pi(&program, "#!/bin/sh");
         let db = Db::open(&dir.path().join("fixture.db")).unwrap();
         db.save_installation(&crate::platform::exec_resolver::AgentToolInstallation {
             agent: AgentTool::Pi,
@@ -435,23 +477,85 @@ fi
             version: None,
         })
         .unwrap();
-        let choices = [
-            super::super::AgentRuntimeOverrides {
-                model: Some("gpt-x".into()),
-                provider: Some("openai".into()),
-                effort: None,
-            },
-            super::super::AgentRuntimeOverrides {
-                model: Some("gpt".into()),
-                provider: Some("openai".into()),
-                effort: None,
-            },
-            super::super::AgentRuntimeOverrides::default(),
-        ];
+        check_pi_readiness(&db);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pi_desktop_probes_use_nvm_node_for_local_bin() {
+        use crate::platform::exec_resolver;
+        use std::path::PathBuf;
+
+        const CHILD: &str = "NE_TEST_PI_DESKTOP_HOME";
+        const PATH: &str = "/usr/bin:/bin";
+        const PI: &str = ".local/bin/pi";
+        const NODE: &str = ".nvm/versions/node/v22.14.0/bin/node";
+        let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            mock_pi(&root.join(PI), "#!/usr/bin/env node");
+            // Keep the bin directory containing the node symlink, not its target.
+            let node = root.join(NODE);
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("/bin/sh", node).unwrap();
+            // The test harness and concurrent tests keep their original environment.
+            let test = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test.name().unwrap(), "--nocapture"])
+                .current_dir(&root)
+                .env_clear()
+                .env(CHILD, &root)
+                .env("HOME", &root)
+                .env("NOENDING_HOME", root.join("noending"))
+                .env("TMPDIR", &root)
+                .env("PATH", PATH)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        };
+
+        // Check the fixture paths before running any CLI, even on a developer machine.
+        assert_eq!(std::env::current_dir().unwrap(), home);
+        assert_eq!(std::env::var("PATH").unwrap(), PATH);
+        let pi = home.join(PI);
+        let node = home.join(NODE);
+        assert_eq!(exec_resolver::resolve_executable("pi").as_ref(), Some(&pi));
+        assert_eq!(exec_resolver::cli_node_bin(&pi).as_deref(), node.parent());
         assert_eq!(
-            pi_readiness(&db, &choices),
-            vec![Some(false), None, Some(false)]
+            exec_resolver::cli_node_bin(&home.join(".local/bin/codex")),
+            None
         );
+        let install = exec_resolver::resolve(AgentTool::Pi).unwrap();
+        assert_eq!(std::path::Path::new(&install.executable_path), pi);
+        assert_eq!(install.version.as_deref(), Some("pi-test 1.2.3"));
+
+        let catalog = super::super::discover_runtime_options(AgentTool::Pi);
+        assert_eq!(catalog.model_source, "dynamic");
+        let pairs: Vec<_> = catalog
+            .models
+            .iter()
+            .map(|m| (m.provider.as_deref(), m.id.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [(Some("openai"), "gpt-x"), (Some("openai"), "gpt-y")]
+        );
+
+        let db = Db::open(&home.join("fixture.db")).unwrap();
+        db.save_installation(&install).unwrap();
+        check_pi_readiness(&db);
+        let managed = home.join(".local/share/pi-node/current/bin/node");
+        executable(&managed, "#!/bin/sh\nexit 9\n");
+        assert_eq!(
+            exec_resolver::cli_node_bin(&pi).as_deref(),
+            managed.parent()
+        );
+        assert_eq!(std::env::var("PATH").unwrap(), PATH);
     }
 
     #[test]

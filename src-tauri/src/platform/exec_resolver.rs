@@ -129,17 +129,23 @@ fn node_version(name: &str) -> Option<[u32; 3]> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn pi_node_executable() -> Option<PathBuf> {
+pub(crate) fn cli_node_bin(program: &Path) -> Option<PathBuf> {
+    if let Some(bin) = nvm_node_bin(program) {
+        return Some(bin.to_owned());
+    }
+    // Pi's standalone launcher can live in ~/.local/bin with no Node beside it.
+    // Match its managed runtime first, then look beyond the GUI's sparse PATH.
+    if !program.is_absolute() || program.file_name()? != "pi" {
+        return None;
+    }
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| super::paths::resolve_home().map(|home| home.join(".local/share")));
-    let mut dirs: Vec<_> = data
-        .into_iter()
+    data.into_iter()
         .map(|root| root.join("pi-node/current/bin"))
-        .collect();
-    dirs.extend(candidate_dirs());
-    find_executable("node", dirs)
+        .chain(candidate_dirs())
+        .find(|dir| dir.is_absolute() && is_executable_file(&dir.join("node")))
 }
 
 /// An nvm-installed npm shim usually invokes `node` via its shebang.
@@ -161,8 +167,8 @@ pub(crate) fn nvm_node_bin(program: &Path) -> Option<&Path> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn use_nvm_node(command: &mut std::process::Command, program: &Path) {
-    let Some(bin) = nvm_node_bin(program) else {
+pub(crate) fn use_cli_node(command: &mut std::process::Command) {
+    let Some(bin) = cli_node_bin(Path::new(command.get_program())) else {
         return;
     };
     let inherited = command
@@ -170,11 +176,12 @@ pub(crate) fn use_nvm_node(command: &mut std::process::Command, program: &Path) 
         .find(|(key, _)| *key == "PATH")
         .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
         .unwrap_or_else(|| std::env::var_os("PATH"));
-    let paths = std::iter::once(bin.to_path_buf()).chain(
+    let paths = std::iter::once(bin.clone()).chain(
         inherited
             .as_deref()
             .into_iter()
-            .flat_map(std::env::split_paths),
+            .flat_map(std::env::split_paths)
+            .filter(|dir| *dir != bin),
     );
     if let Ok(path) = std::env::join_paths(paths) {
         command.env("PATH", path);
@@ -215,7 +222,7 @@ fn probe_version(exec: &PathBuf) -> Option<String> {
     const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     let mut command = std::process::Command::new(exec);
     #[cfg(target_os = "macos")]
-    use_nvm_node(&mut command, exec);
+    use_cli_node(&mut command);
     // Version probes must not share the parent terminal's console/title.
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -460,7 +467,7 @@ mod tests {
 
         let mut process = std::process::Command::new(&codex);
         process.env_clear().env("PATH", "/usr/bin:/bin");
-        use_nvm_node(&mut process, &codex);
+        use_cli_node(&mut process);
         let direct = process.output().unwrap();
         assert!(direct.status.success(), "{:?}", direct.stderr);
         assert_eq!(direct.stdout, b"codex via nvm");

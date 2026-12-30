@@ -36,9 +36,9 @@ pub fn ps_quote(s: &str) -> String {
 
 /// Set this inside the script, after any login-shell startup files ran.
 #[cfg(target_os = "macos")]
-pub(crate) fn use_nvm_node_in_shell(script: &mut String, program: &str) {
-    if let Some(bin) = super::exec_resolver::nvm_node_bin(std::path::Path::new(program)) {
-        if std::env::join_paths([bin]).is_ok() {
+pub(crate) fn use_cli_node_in_shell(script: &mut String, program: &str) {
+    if let Some(bin) = super::exec_resolver::cli_node_bin(std::path::Path::new(program)) {
+        if std::env::join_paths([&bin]).is_ok() {
             script.push_str(&format!(
                 "export PATH={}\"${{PATH:+:$PATH}}\"\n",
                 shell_quote(&bin.to_string_lossy()),
@@ -296,7 +296,7 @@ fn terminal_script(
         "export NOENDING_HOME={}\n",
         shell_quote(&home.root_str())
     ));
-    use_nvm_node_in_shell(&mut script, &command.program);
+    use_cli_node_in_shell(&mut script, &command.program);
     script.push_str(&shell_quote(&command.program));
     for arg in &command.args {
         script.push(' ');
