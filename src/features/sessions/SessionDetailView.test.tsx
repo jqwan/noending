@@ -159,7 +159,9 @@ it("shows assigned items in the session side panel and opens their task detail",
   }] as never);
   const { navigate } = await renderDetail(detail(session("worker")));
   expect(await screen.findByRole("region", { name: "当前任务与事项" })).toBeTruthy();
+  expect(screen.queryByText("当前事项")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "跨设备验收" }));
+  expect(screen.getAllByText("核对结果")).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "打开事项 核对结果" }));
   expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "task-worker", initialTitle: "跨设备验收",
     itemId: "item-check", dispatchId: "dispatch-check" });

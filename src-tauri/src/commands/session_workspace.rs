@@ -79,7 +79,6 @@ const TURN_INTERMEDIATES_MAX: i64 = 400;
 #[derive(Serialize)]
 pub struct SessionDetail {
     pub custom_title: Option<String>,
-    pub current_item_title: Option<String>,
     pub session: Session,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub managed_tasks: Vec<SessionTask>,
@@ -242,7 +241,6 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
         };
         Ok(SessionDetail {
             custom_title: db.custom_session_title(&session_id)?,
-            current_item_title: db.current_item_title(&session_id)?,
             managed_tasks: managed_tasks(db, &session_id)?,
             session,
             message_stats,

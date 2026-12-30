@@ -3,7 +3,7 @@
 use super::{Db, SessionFilter};
 use crate::domain::{AgentTool, SessionListItem, SessionListScope};
 use crate::error::Result;
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, Row};
 use std::collections::HashMap;
 
 // 按 dispatch_pending 倒序取该会话已接单的最新有效派工，仅限可见任务。
@@ -69,15 +69,6 @@ pub(super) fn query_sessions<T>(
 }
 
 impl Db {
-    pub fn current_item_title(&self, session_id: &str) -> Result<Option<String>> {
-        let sql = format!("SELECT current_item_title FROM ({LIST_SELECT}) WHERE id=?1");
-        Ok(self
-            .read()
-            .query_row(&sql, [session_id], |row| row.get::<_, Option<String>>(0))
-            .optional()?
-            .flatten())
-    }
-
     pub(crate) fn project_session_items(&self, project_id: &str) -> Result<Vec<SessionListItem>> {
         let conn = self.read();
         let mut statement = conn.prepare(&format!(
@@ -197,16 +188,12 @@ mod tests {
             let lead = rows.iter().find(|row| row.id == "lead").unwrap();
             assert_eq!(lead.title.as_deref(), Some("负责人"));
             assert!(lead.custom_title.is_none());
+            assert!(lead.current_item_title.is_none());
             let worker = rows.iter().find(|row| row.id == "worker").unwrap();
             assert_eq!(worker.title.as_deref(), Some("别名"));
             assert_eq!(worker.custom_title.as_deref(), Some("别名"));
             assert_eq!(worker.current_item_title.as_deref(), expected);
-            assert_eq!(
-                db.current_item_title("worker").unwrap().as_deref(),
-                expected
-            );
         };
-        assert_eq!(db.current_item_title("lead").unwrap(), None);
         check(Some("旧事项"));
         db.write()
             .execute(

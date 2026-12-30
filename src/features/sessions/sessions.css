@@ -664,18 +664,18 @@ button.btn.ghost.terminal-exited,
   min-width: 0;
   margin-block-start: var(--space-2xs);
 }
-.mailbox-reference-link {
+.mailbox-reference-link, .mailbox-reference-tag {
+  min-width: 0;
   max-width: min(100%, 28rem);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.mailbox-reference-round { flex: none; white-space: pre; }
+.mailbox-reference-link {
   border-color: var(--border-subtle);
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
 .mailbox-reference-link:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); }
-.mailbox-reference-tag { max-width: min(100%, 28rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mailbox-reference-choice { max-width: 100%; overflow-wrap: anywhere; }
 .mailbox-reference-control { display: grid; gap: var(--space-xs); margin-top: var(--space-md); }
 .mailbox-reference-summary { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }

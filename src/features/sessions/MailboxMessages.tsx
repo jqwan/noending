@@ -32,16 +32,40 @@ function referenceRoute(reference: MailboxReference): Route | null {
     ...(reference.item_id && { itemId: reference.item_id }) };
 }
 
+// Only hide a parent when this same letter links to a more precise destination.
+// Keep sibling items and separate rounds, even when their titles match.
+function visibleReferences(refs: MailboxReference[]) {
+  const parentTasks = new Set<string>();
+  const dispatchedItems = new Set<string>();
+  for (const ref of refs) {
+    if (ref.type !== "task" && ref.task_id) parentTasks.add(ref.task_id);
+    if (ref.type === "dispatch" && ref.task_id && ref.item_id) dispatchedItems.add(ref.item_id);
+  }
+  return refs.filter(ref => {
+    if (ref.type === "task") return !parentTasks.has(ref.id);
+    if (ref.type === "item") return !dispatchedItems.has(ref.item_id ?? ref.id);
+    return true;
+  });
+}
+
 function MailboxReferenceTag({ reference, navigate, linkable = true }: {
   reference: MailboxReference; navigate: (route: Route) => void; linkable?: boolean;
 }) {
   const label = reference.type === "task" ? "任务" : reference.type === "item" ? "事项" : "派工";
-  const title = reference.title?.trim() || `关联${label}`;
+  const name = reference.title?.trim();
+  const title = name || `关联${label}`;
+  const round = reference.type === "dispatch" && reference.round ? `第 ${reference.round} 轮` : "";
+  const destination = round ? `${title} · ${round}` : title;
+  const hint = reference.task_title ? `${reference.task_title} › ${destination}` : destination;
+  const content = <>
+    <span className="truncate">{round || !name ? title : `${label} · ${title}`}</span>
+    {round && <span className="mailbox-reference-round"> · {round}</span>}
+  </>;
   const route = linkable ? referenceRoute(reference) : null;
   return route
-    ? <button type="button" className="badge mailbox-reference-link" aria-label={`打开关联${label}：${title}`}
-        title={`打开${label}：${title}`} onClick={() => navigate(route)}>{label} · {title}</button>
-    : <span className="badge mailbox-reference-tag">{label} · {title}</span>;
+    ? <button type="button" className="badge mailbox-reference-link" aria-label={`打开关联${label}：${destination}`}
+        title={hint} onClick={() => navigate(route)}>{content}</button>
+    : <span className="badge mailbox-reference-tag" title={hint}>{content}</span>;
 }
 
 export function useMailboxMessages(session: string | null) {
@@ -115,7 +139,7 @@ function MailboxMetadata({ message, navigate, linked = false }: { linked?: boole
       <span className={["未读", "待回复"].includes(state) ? "badge accent" : "badge"}>{state}</span>
     </span>
     {!!message.refs?.length && <span className="mailbox-references">
-      {message.refs?.map(reference => <MailboxReferenceTag key={`${reference.type}:${reference.id}`} reference={reference} navigate={navigate}
+      {visibleReferences(message.refs).map(reference => <MailboxReferenceTag key={`${reference.type}:${reference.id}`} reference={reference} navigate={navigate}
         linkable={!linked && !message.sender_session_id.startsWith("peer:")} />)}
     </span>}
   </span>;

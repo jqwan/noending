@@ -80,7 +80,6 @@ export default function SessionDetailPanel({ detail, navigate }: {
 
   return <>
 <SessionProperties session={session}>
-    {detail.current_item_title && <Field label="当前事项">{detail.current_item_title}</Field>}
     <Field label="运行工具">
       <span className="row" style={{ gap: 8, flexWrap: "wrap" }}>
         <button

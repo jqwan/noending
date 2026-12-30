@@ -62,22 +62,41 @@ it("shows existing receipts even without current contacts alongside user mail", 
   expect(screen.getByRole("button", {name:"写信"})).toBeTruthy();
 });
 
-it("shows linked task, item and dispatch titles as navigable tags without exposing IDs", async () => {
+it("opens only the exact dispatch in both the preview and the letter", async () => {
   const refs = [
-    { type: "task" as const, id: "task-private-id", title: "准备发布" },
-    { type: "item" as const, id: "item-private-id", task_id: "task-private-id", item_id: "item-private-id", title: "核对清单" },
-    { type: "dispatch" as const, id: "dispatch-private-id", task_id: "task-private-id", item_id: "item-private-id", title: "第二轮" },
+    { type: "item" as const, id: "check", task_id: "release", title: "核对清单" },
+    { type: "dispatch" as const, id: "round-id", task_id: "release", item_id: "check", title: "核对清单", task_title: "准备发布", round: 2 },
+    { type: "task" as const, id: "release", title: "准备发布" },
   ];
   vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, refs }], total: 1, unread: 1, next_cursor: null });
   render(<MailboxHistory sessionId="self" navigate={navigate} />);
 
+  const link = await screen.findByRole("button", { name: /^打开关联/ });
+  expect(link.title).toContain("准备发布");
+  expect(link.textContent).toBe("核对清单 · 第 2 轮");
+  fireEvent.click(screen.getByRole("button", { name: `查看来信：${message.body}` }));
+  const dialog = within(screen.getByRole("dialog", { name: "来信" }));
+  fireEvent.click(dialog.getByRole("button", { name: /^打开关联/ }));
+  expect(navigate).toHaveBeenCalledWith({ view: "workstream", workstreamId: "release", itemId: "check", dispatchId: "round-id" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps distinct rounds, same-named sibling items and independent task links", async () => {
+  const refs: MailboxMessage["refs"] = [
+    { type: "task", id: "one", title: "准备发布" },
+    { type: "item", id: "a", task_id: "one", title: "核对清单" },
+    { type: "item", id: "b", task_id: "one", title: "核对清单" },
+    { type: "dispatch", id: "first", task_id: "one", item_id: "a", title: "核对清单", round: 1 },
+    { type: "dispatch", id: "second", task_id: "one", item_id: "a", title: "核对清单", round: 2 },
+    { type: "task", id: "two", title: "准备发布" },
+  ];
+  vi.mocked(api.mailboxList).mockResolvedValue({ items: [{ ...message, refs }], total: 1, unread: 1, next_cursor: null });
+  mount();
   fireEvent.click(await screen.findByRole("button", { name: "打开关联任务：准备发布" }));
-  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", initialTitle: "准备发布" });
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "two", initialTitle: "准备发布" });
   fireEvent.click(screen.getByRole("button", { name: "打开关联事项：核对清单" }));
-  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", itemId: "item-private-id" });
-  fireEvent.click(screen.getByRole("button", { name: "打开关联派工：第二轮" }));
-  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "task-private-id", itemId: "item-private-id", dispatchId: "dispatch-private-id" });
-  for (const id of refs.map(ref => ref.id)) expect(screen.queryByText(id)).toBeNull();
+  expect(navigate).toHaveBeenLastCalledWith({ view: "workstream", workstreamId: "one", itemId: "b" });
+  expect(screen.getAllByRole("button", { name: /^打开关联派工/ })).toHaveLength(2);
 });
 
 it.each(["history", "terminal"])("opens and copies a sender independently from previewing mail in the %s", async kind => {

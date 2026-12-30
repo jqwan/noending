@@ -113,18 +113,35 @@ pub(crate) fn projected_refs(
 pub(super) fn destinations(c: &Connection, refs: &[MailRef]) -> Result<Vec<serde_json::Value>> {
     let mut out = Vec::new();
     for reference in refs {
-        let sql=match reference.kind{
-            RefType::Task=>"SELECT id,NULL,title FROM workstreams WHERE id=?",
-            RefType::Item=>"SELECT task_id,id,title FROM task_items WHERE id=?",
-            RefType::Dispatch=>"SELECT d.task_id,d.item_id,i.title FROM dispatches d JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id WHERE d.id=?",
+        let sql = match reference.kind {
+            RefType::Task => "SELECT id,NULL,title,NULL,NULL FROM workstreams WHERE id=?",
+            RefType::Item => {
+                "SELECT i.task_id,i.id,i.title,w.title,NULL FROM task_items i
+                 JOIN workstreams w ON w.id=i.task_id WHERE i.id=?"
+            }
+            RefType::Dispatch => {
+                "SELECT d.task_id,d.item_id,i.title,w.title,d.round FROM dispatches d
+                 JOIN task_items i ON i.id=d.item_id AND i.task_id=d.task_id
+                 JOIN workstreams w ON w.id=d.task_id WHERE d.id=?"
+            }
         };
         let detail = c
             .prepare_cached(sql)?
             .query_row([&reference.id], |r| {
-                Ok(serde_json::json!({
-                    "type":reference.kind,"id":reference.id,"task_id":r.get::<_,String>(0)?,
-                    "item_id":r.get::<_,Option<String>>(1)?,"title":r.get::<_,String>(2)?
-                }))
+                let mut detail = serde_json::json!({
+                    "type": reference.kind,
+                    "id": reference.id,
+                    "task_id": r.get::<_, String>(0)?,
+                    "item_id": r.get::<_, Option<String>>(1)?,
+                    "title": r.get::<_, String>(2)?
+                });
+                if let Some(title) = r.get::<_, Option<String>>(3)? {
+                    detail["task_title"] = title.into();
+                }
+                if let Some(round) = r.get::<_, Option<i64>>(4)? {
+                    detail["round"] = round.into();
+                }
+                Ok(detail)
             })
             .optional()?;
         if let Some(detail) = detail {
@@ -175,7 +192,8 @@ pub(crate) fn insert_task_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::dispatch::tests::fixture;
+    use crate::workspace::dispatch::{self, tests::fixture};
+    use serde_json::json;
 
     #[test]
     fn ordinary_refs_are_validated_without_granting_work_authority_and_part_of_dedup() {
@@ -205,30 +223,20 @@ mod tests {
         assert_eq!(stored.kind, "mail");
         assert!(stored.dispatch_id.is_none());
         assert_eq!(stored.fields.refs, refs);
-        let mut items = vec![stored];
-        attach_senders(&db.read(), &mut items).unwrap();
-        let visible = serde_json::to_value(&items[0]).unwrap();
-        assert_eq!(visible["refs"][0]["task_id"], "t");
-        assert_eq!(visible["refs"][0]["title"], "I");
-        assert_eq!(
-            serde_json::to_value(&items[0].fields).unwrap()["refs"][0],
-            serde_json::json!({"type":"item","id":"i"})
-        );
+        let card = db.mailbox_card_detail("x", id).unwrap();
+        assert_eq!(json!(card)["refs"][0]["task_title"], "T");
+        assert_eq!(json!(card.fields)["refs"], json!(refs));
         assert_eq!(
             db.mailbox_list_latest("x", "all", None, 50).unwrap().total,
             1
         );
         let incoming = crate::mailbox::receive::batch(&db, "x", "ref-batch").unwrap();
         assert_eq!(incoming["items"][0]["type"], "mail");
-        assert_eq!(incoming["items"][0]["refs"][0]["id"], "i");
+        assert_eq!(incoming["items"][0]["refs"], json!(refs));
         assert_eq!(
             crate::mailbox::receive::batch(&db, "x", "ref-batch").unwrap(),
             incoming
         );
-        let before: i64 = db
-            .read()
-            .query_row("SELECT count(*) FROM dispatches", [], |r| r.get(0))
-            .unwrap();
         assert!(db
             .mailbox_local_with_refs(
                 "s",
@@ -246,12 +254,50 @@ mod tests {
                 .query_row("SELECT count(*) FROM dispatches", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
-            before
+            0
         );
         assert!(serde_json::from_value::<crate::mailbox::Send>(
             serde_json::json!({"to":"x","message":"fake","type":"assignment"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn only_local_cards_enrich_the_original_dispatch_refs() {
+        let (_dir, db, args) = fixture();
+        db.tx(|c| {
+            let first = dispatch::change(c, "s", "dispatch_create", &args)?;
+            dispatch::change(
+                c,
+                "s",
+                "dispatch_cancel",
+                &json!({"task_id":"t","dispatch_id":first["dispatch_id"]}),
+            )?;
+            dispatch::change(c, "s", "dispatch_create", &args)
+        })
+        .unwrap();
+        let d = dispatch::next(&db).unwrap().unwrap();
+        dispatch::claim(&db, &d, false).unwrap();
+        dispatch::verify_submission(&db, &d).unwrap();
+        dispatch::finish(&db, &d.id, "delivered", "native").unwrap();
+
+        let card = db.mailbox_card_detail("x", &d.message_id).unwrap();
+        assert_eq!(
+            json!(card)["refs"],
+            json!([
+                {"type":"task","id":"t","task_id":"t","item_id":null,"title":"T"},
+                {"type":"item","id":"i","task_id":"t","item_id":"i","title":"I","task_title":"T"},
+                {"type":"dispatch","id":d.id,"task_id":"t","item_id":"i","title":"I","task_title":"T","round":2}
+            ])
+        );
+        let raw = json!([
+            {"type":"task","id":"t"}, {"type":"item","id":"i"}, {"type":"dispatch","id":d.id}
+        ]);
+        assert_eq!(json!(card.fields)["refs"], raw);
+        assert!(db.mailbox_card_detail("y", &d.message_id).is_err());
+        let received = crate::mailbox::receive::batch(&db, "x", "dispatch-refs").unwrap();
+        assert_eq!(received["items"][0]["id"], d.message_id);
+        assert_eq!(received["items"][0]["refs"], raw);
     }
 
     #[test]

@@ -518,7 +518,6 @@ export interface SessionDispatchStatus {
 
 export interface SessionDetail {
   custom_title?: string | null;
-  current_item_title?: string | null;
   session: Session;
   managed_tasks?: SessionTask[];
   /** 会话消息统计：用户消息与 模型回复总数。 */
@@ -788,6 +787,8 @@ export interface MailboxReferenceInput {
 }
 export interface MailboxReference extends MailboxReferenceInput {
   task_id?: string;
+  task_title?: string;
+  round?: number;
   item_id?: string;
   title?: string;
 }
