@@ -21,6 +21,7 @@ pub mod schema;
 pub mod session_lifecycle;
 pub mod session_paths;
 mod session_queries;
+pub(crate) mod session_titles;
 mod source_identity;
 pub mod workspace;
 pub mod workstream_projects;
@@ -258,6 +259,7 @@ fn upsert_logical_session_conn(
             metadata.to_string()
         ],
     )?;
+    session_titles::consume_pending(conn, &id, agent, root_native_session_id, workspace_path_id)?;
     index_session_conn(conn, &id)?;
     Ok((id, true))
 }
@@ -583,7 +585,7 @@ impl Db {
         let mut st = conn.prepare(&format!(
             "{SESSION_SELECT} WHERE agent_tool = ?1 ORDER BY id"
         ))?;
-        let rows = st.query_map([agent.as_str()], row_session)?;
+        let rows = st.query_map([agent.as_str()], row_source_session)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
@@ -1436,7 +1438,7 @@ pub fn reindex_sessions_for_project_conn(conn: &Connection, project_id: &str) ->
 pub fn index_session_conn(conn: &rusqlite::Connection, session_id: &str) -> Result<()> {
     let row: Option<(String, String, Option<String>)> = conn
         .query_row(
-            "SELECT COALESCE(s.title, s.agent_tool), COALESCE((SELECT p.name FROM project_session_membership m
+            "SELECT COALESCE(s.custom_title, s.title, s.agent_tool), COALESCE((SELECT p.name FROM project_session_membership m
                  JOIN projects p ON p.id=m.project_id WHERE m.session_id=s.id), ''), s.cwd
                FROM sessions s
               WHERE s.id = ?1",
@@ -1742,6 +1744,15 @@ pub(crate) fn row_workstream(r: &Row) -> rusqlite::Result<Workstream> {
 }
 
 pub(crate) fn row_session(r: &Row) -> rusqlite::Result<Session> {
+    let mut session = row_source_session(r)?;
+    session.title = r
+        .get::<_, Option<String>>("custom_title")?
+        .or(session.title);
+    Ok(session)
+}
+
+// Discovery must still learn the native title under a NoEnding override.
+fn row_source_session(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
         id: r.get("id")?,
         agent: AgentTool::parse(&r.get::<_, String>("agent_tool")?).unwrap_or(AgentTool::Codex),

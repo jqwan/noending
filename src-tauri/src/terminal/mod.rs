@@ -201,6 +201,13 @@ impl Scrollback {
     }
 }
 
+// Only an initial New binding consumes this reservation. A resume never
+// receives one and native identity switches invalidate it.
+struct PendingSession {
+    id: String,
+    random_title: bool,
+}
+
 /// One embedded terminal. Fields are behind one per-record mutex because the
 /// reader thread (PTY output), the wait thread (exit), and the frontend
 /// commands (input / resize / attach) all touch it — each holds the lock only
@@ -210,7 +217,7 @@ struct TerminalRecord {
     // Launch intent, never inferred from screen text or later settings.
     launch_runtime: Option<String>,
     // Private until both the native source and first input are verified.
-    pending_session_id: Option<String>,
+    pending_session: Option<PendingSession>,
     child_pid: Option<u32>,
     summary: TerminalSummary,
     session_access: String,
@@ -589,7 +596,7 @@ impl TerminalRegistry {
                     .kill()
                     .map_err(|e| other(format!("无法停止旧终端：{e}")))?;
             }
-            record.pending_session_id = None;
+            record.pending_session = None;
             record.summary.live = false;
             record.writer = None;
             record.notification.reset();
@@ -658,7 +665,7 @@ impl TerminalRegistry {
         if record.summary.live {
             let _ = record.killer.kill();
         }
-        record.pending_session_id = None;
+        record.pending_session = None;
         record.summary.live = false;
         record.writer = None;
         record.notification.reset();
@@ -909,7 +916,7 @@ impl TerminalRegistry {
                 record.observed_inputs.clear();
                 if !first_binding {
                     record.launch_runtime = None;
-                    record.pending_session_id = None;
+                    record.pending_session = None;
                     record.notification.reset();
                 }
                 record.started_turns = 0;
@@ -1089,14 +1096,14 @@ impl TerminalRegistry {
                 _ => {}
             }
         }
-        let (bound, runtime) = {
+        let (mut bound, runtime, title_record) = {
             let Ok(records) = self.records.lock() else {
                 return;
             };
-            let Some(record) = records.get(&expected.terminal_id) else {
+            let Some(slot) = records.get(&expected.terminal_id) else {
                 return;
             };
-            let Ok(mut record) = record.lock() else {
+            let Ok(mut record) = slot.lock() else {
                 return;
             };
             if !record.awaiting_identity(expected, native_id)
@@ -1130,14 +1137,38 @@ impl TerminalRegistry {
                 );
                 return;
             }
-            record.pending_session_id = None;
+            // Both first-input registration and a scan that won the insert
+            // race arrive here, after platform admission and conflict checks.
+            let title_record = record
+                .pending_session
+                .take()
+                .filter(|pending| pending.random_title)
+                .map(|_| slot.clone());
             record.summary.session_id = Some(session.id.clone());
             record.summary.session_title = current.title;
             record.summary.identity_revision += 1;
             record.observe_input_ownership();
-            (record.summary.clone(), record.launch_runtime.clone())
+            (
+                record.summary.clone(),
+                record.launch_runtime.clone(),
+                title_record,
+            )
         };
         drop(reservations);
+        // The verified binding must survive a naming failure. Never hold a
+        // PTY lock while assigning the name or refreshing its display value.
+        if let Some(slot) = title_record {
+            match db.assign_random_session_title(&session.id) {
+                Ok(Some(title)) => {
+                    if let Ok(mut record) = slot.lock() {
+                        record.summary.session_title = Some(title.clone());
+                    }
+                    bound.session_title = Some(title);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("[terminal] session title: {error}"),
+            }
+        }
         if let Some(key) = runtime {
             crate::agent_runtime::store::remember_launch(
                 db,
@@ -1237,7 +1268,7 @@ impl TerminalRegistry {
             };
             if record.summary.live {
                 let _ = record.killer.kill();
-                record.pending_session_id = None;
+                record.pending_session = None;
                 record.summary.live = false;
             }
             record.notification.reset();
@@ -1538,7 +1569,7 @@ impl TerminalRegistry {
             record.notification.reset();
             if record.summary.live {
                 let _ = record.killer.kill();
-                record.pending_session_id = None;
+                record.pending_session = None;
                 record.summary.live = false;
             }
         }
@@ -1552,7 +1583,7 @@ impl TerminalRegistry {
         &self,
         identity: std::sync::MutexGuard<'_, ()>,
         summary: TerminalSummary,
-        pending_session_id: Option<String>,
+        pending_session: Option<PendingSession>,
         root_native_session_id: Option<String>,
         identity_bridge: Option<std::sync::Arc<identity::IdentityBridge>>,
         session_access: String,
@@ -1598,7 +1629,7 @@ impl TerminalRegistry {
         let binding = binding.map(std::sync::Arc::new);
         let record = std::sync::Arc::new(Mutex::new(TerminalRecord {
             launch_runtime: None,
-            pending_session_id,
+            pending_session,
             child_pid: child.process_id(),
             summary: summary.clone(),
             session_access,
@@ -1777,7 +1808,7 @@ impl TerminalRegistry {
             #[cfg(target_os = "macos")]
             drop(native_state);
             let bridge = if let Ok(mut record) = wait_record.lock() {
-                record.pending_session_id = None;
+                record.pending_session = None;
                 record.summary.live = false;
                 record.summary.exit_code = exit_code;
                 record.writer = None;
@@ -1822,6 +1853,17 @@ pub struct EmbeddedTarget<'a> {
     /// agent tool events replace this identity when its TUI switches conversations.
     pub root_native_session_id: Option<&'a str>,
     pub agent: AgentTool,
+}
+
+impl EmbeddedTarget<'_> {
+    fn pending_session(&self) -> Option<PendingSession> {
+        self.session_id.is_none().then(|| PendingSession {
+            id: new_id(),
+            // Both local and received automatic orders use the same New
+            // launcher as MCP session_start. Desktop New is user initiated.
+            random_title: !self.user_initiated,
+        })
+    }
 }
 
 /// Start the tool in a backend PTY and register it for attachment.
@@ -2031,7 +2073,7 @@ fn spawn_prepared(
     let writer = pty.take_writer()?;
     // No argv or launch script can reach a process until this point.
     // Once inside spawn_command even a failed launch may have consumed it.
-    let pending_session_id = target.session_id.is_none().then(new_id);
+    let pending_session = target.pending_session();
     before_spawn()?;
     let child = pty.spawn_command(&wrapped)?;
     let pid = child.process_id();
@@ -2111,7 +2153,7 @@ fn spawn_prepared(
         .register(
             identity,
             summary,
-            pending_session_id,
+            pending_session,
             target.root_native_session_id.map(str::to_string),
             bridge.clone(),
             session_access,
@@ -2590,7 +2632,7 @@ mod tests {
         let terminal_id = new_id();
         let record = TerminalRecord {
             launch_runtime: None,
-            pending_session_id: None,
+            pending_session: None,
             child_pid: None,
             summary: TerminalSummary {
                 terminal_id: terminal_id.clone(),
@@ -3123,6 +3165,41 @@ mod tests {
     }
 
     #[test]
+    fn scan_before_binding_names_only_the_first_automated_new_session() {
+        for user_initiated in [true, false] {
+            let registry = registry();
+            let db = binding_db();
+            let native = "scanned-first";
+            let terminal = identity_terminal(&registry, AgentTool::Codex, Some(native), None);
+            let session = ingested_native(&db, AgentTool::Codex, native);
+            let resume = target(&registry, &session.id);
+            assert!(resume.pending_session().is_none());
+            let new_launch = EmbeddedTarget {
+                session_id: None,
+                user_initiated,
+                ..resume
+            };
+            let record = registry.records.lock().unwrap()[&terminal].clone();
+            record.lock().unwrap().pending_session = new_launch.pending_session();
+            let waiting = registry.attach(&terminal).unwrap().summary;
+            assert!(db.custom_session_title(&session.id).unwrap().is_none());
+            registry.bind_discovered(&db);
+            let bound = registry.attach(&terminal).unwrap().summary;
+            assert_eq!(bound.session_id.as_ref(), Some(&session.id));
+            let title = db.custom_session_title(&session.id).unwrap();
+            assert_eq!(title.is_some(), !user_initiated);
+            assert_eq!(bound.session_title, title.or(session.title.clone()));
+            assert!(record.lock().unwrap().pending_session.is_none());
+
+            // A second lookup may finish after the user has reset the name.
+            db.rename_session(&session.id, None).unwrap();
+            registry.finish_native_binding(&db, &waiting, native, &session);
+            registry.bind_discovered(&db);
+            assert!(db.custom_session_title(&session.id).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn native_discovery_respects_pending_startup_then_allows_one_binding() {
         let registry = registry();
         let db = binding_db();
@@ -3130,7 +3207,13 @@ mod tests {
         let pending = registry.reserve_resume(&session.id).unwrap();
         let conflicting =
             identity_terminal(&registry, AgentTool::Codex, Some("shared-native"), None);
+        let record = registry.records.lock().unwrap()[&conflicting].clone();
+        record.lock().unwrap().pending_session = Some(PendingSession {
+            id: new_id(),
+            random_title: true,
+        });
         registry.bind_discovered(&db);
+        assert!(db.custom_session_title(&session.id).unwrap().is_none());
         let stopped = registry.attach(&conflicting).unwrap().summary;
         assert!(!stopped.live);
         assert!(stopped.session_id.is_none());

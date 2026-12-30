@@ -45,7 +45,7 @@ pub fn lookup_with_context(
     let sql = if query.is_empty() {
         // Default suggestions are deliberately a preview, not an unbounded
         // preload of projects/tasks/sessions. All Agents are added below.
-        "SELECT 'session',id,COALESCE(NULLIF(TRIM(title),''),'未命名会话'),
+        "SELECT 'session',id,COALESCE(custom_title,NULLIF(TRIM(title),''),'未命名会话'),
                 COALESCE(cwd,''),agent_tool,archived_at IS NOT NULL,
                 COALESCE(last_conversation_at,last_activity_at,started_at,''),0
          FROM sessions
@@ -63,9 +63,9 @@ pub fn lookup_with_context(
                 CASE WHEN ({TASK_ID}) THEN -1 WHEN w.title LIKE ?2 ESCAPE '!' THEN 0 WHEN w.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM workstreams w WHERE {}
          UNION ALL
-         SELECT 'session',s.id,COALESCE(NULLIF(TRIM(s.title),''),'未命名会话'),CASE WHEN s.source_path LIKE ?1 ESCAPE '!' AND COALESCE(s.cwd,'') NOT LIKE ?1 ESCAPE '!' THEN s.source_path ELSE COALESCE(s.cwd,'') END,s.agent_tool,
+         SELECT 'session',s.id,COALESCE(s.custom_title,NULLIF(TRIM(s.title),''),'未命名会话'),CASE WHEN s.source_path LIKE ?1 ESCAPE '!' AND COALESCE(s.cwd,'') NOT LIKE ?1 ESCAPE '!' THEN s.source_path ELSE COALESCE(s.cwd,'') END,s.agent_tool,
                 s.archived_at IS NOT NULL,COALESCE(s.last_conversation_at,s.last_activity_at,s.started_at,''),
-                CASE WHEN ({SESSION_ID}) THEN -1 WHEN s.title LIKE ?2 ESCAPE '!' THEN 0 WHEN s.title LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
+                CASE WHEN ({SESSION_ID}) THEN -1 WHEN COALESCE(s.custom_title,s.title) LIKE ?2 ESCAPE '!' THEN 0 WHEN COALESCE(s.custom_title,s.title) LIKE ?3 ESCAPE '!' THEN 1 ELSE 2 END
          FROM sessions s WHERE {}
          ORDER BY relevance,activity DESC,kind,id LIMIT ?4",
          predicate(ObjectKind::Project),predicate(ObjectKind::Workstream),predicate(ObjectKind::Session))

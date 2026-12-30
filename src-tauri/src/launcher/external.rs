@@ -203,6 +203,13 @@ pub(crate) fn start_with_binding(
     )?;
     prepared.initial_message = Some(options.message.clone());
     let (launch, native) = launch_with_identity(&state.db, &prepared, &workspace, &registry)?;
+    // Only MCP New reaches this point. A successful spawn must not be
+    // retried if recording its title intent fails. Never guess a native ID.
+    if let (Some(native), Some(cwd)) = (native.as_deref(), prepared.cwd.as_deref()) {
+        if let Err(error) = state.db.expect_random_session_title(tool, native, cwd) {
+            eprintln!("[launcher] system terminal session title: {error}");
+        }
+    }
     Ok(
         serde_json::json!({"launch":launch,"session_id":null,"native_session_id":native,"tool":tool,"binding":if native.is_some(){"pending"}else{"unknown"}}),
     )

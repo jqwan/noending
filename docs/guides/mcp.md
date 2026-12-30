@@ -281,6 +281,8 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 `target` 默认为 `embedded`（内嵌终端）。支持终端启动的运行工具可选 `terminal`（系统终端），续接还要看会话格式。`desktop`（桌面应用）仅适用于支持桌面续接的会话，部分应用打开后需手动选择会话。用 `desktop` 新建会返回 `unsupported_target`。外部启动不保证能通过 MCP 核验身份或自动接收指令。
 
+`session_start` 不接收名称参数。内嵌终端新建成功绑定后自动获得[会话名称](chat.md#会话名称)。系统终端仅在运行工具支持预分配原生 ID（Claude Code、Pi）且能核对启动目录时自动命名。始终使用会话 ID 寻址。
+
 以下示例使用同一个启动请求号新建会话并查询绑定。实际调用时，为每次新建使用独立请求号。
 
 ```json

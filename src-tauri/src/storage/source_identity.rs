@@ -85,6 +85,11 @@ impl Db {
                     "UPDATE sessions SET forked_from_session_id=?1 WHERE forked_from_session_id=?2 AND id!=?1",
                     params![session.id, id],
                 )?;
+                tx.execute(
+                    "UPDATE sessions SET custom_title=(SELECT custom_title FROM sessions WHERE id=?2)
+                     WHERE id=?1 AND custom_title IS NULL",
+                    params![session.id, id],
+                )?;
                 session_lifecycle::purge_session_data_conn(tx, &id)?;
             }
             index_session_conn(tx, &session.id)?;

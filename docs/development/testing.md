@@ -88,6 +88,10 @@
 
 信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive` 和 `cargo test --locked --test mcp_test`。核对普通引用不触发派工、异常通知去重、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
 
+## 会话命名
+
+在隔离 Home 下运行 `cargo test --locked --lib -- storage::session_titles session_subtitle scan_before_binding first_input_binds` 和 `pnpm test SessionRename SessionTable Sidebar`。核对手动新建不改名、自动新建仅首次绑定命名、已命名会话复用和同步后保持名称、恢复默认后显示最新来源标题。接单与送验时在同一列表确认事项出现和消失。涉及旧库时按[开发构建间的转换](storage.md#开发构建间的转换)验证。
+
 ## 会话聊天
 
 从已关闭的 Codex 历史会话首发 A，运行中排队 B。逐条核对原始会话 ID、正文、回复次序和条数。在互联会话重复，断线时核对回执。覆盖启动失败、原会话尚未加载、终端被接管或绑定变化，确认不会自动改用键盘补发。

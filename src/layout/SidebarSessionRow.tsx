@@ -16,6 +16,8 @@ import { api } from "../api";
 import { sessionDetailCache } from "../features/sessions/sessionDetailCache";
 import TerminalActivityIndicator from "../features/sessions/TerminalActivityIndicator";
 import type { SidebarSession } from "./sidebarModel";
+import SessionCurrentItem from "../features/sessions/SessionCurrentItem";
+import { useSessionRename } from "../features/sessions/SessionRename";
 
 export default function SidebarSessionRow({
   session,
@@ -48,6 +50,7 @@ export default function SidebarSessionRow({
     : (route.view === "session" && route.sessionId === s.sessionId) ||
       (route.view === "terminal" && s.terminals.some((t) => t.terminal_id === route.terminalId));
   const title = sessionDisplayTitle(s.title);
+  const rename = useSessionRename(s.linked ? null : s.sessionId, s.title, s.custom_title);
   const selected = s.sessionId ? terminalForContinue(s.sessionId, s.terminals) : s.terminals[0];
   const statusPeers = [...s.terminals].sort(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.terminal_id.localeCompare(b.terminal_id),
@@ -165,7 +168,7 @@ export default function SidebarSessionRow({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onClick={(e) => {
-        if ((e.target as HTMLElement).closest(".sidebar-session-action, .popup-menu")) return;
+        if ((e.target as HTMLElement).closest(".sidebar-session-action, .popup-menu, .modal-backdrop")) return;
         setMenu(false);
         onSelectSession(e.altKey);
       }}
@@ -192,21 +195,24 @@ export default function SidebarSessionRow({
         }}
       >
         {showIcon && <AgentToolIcon agent={s.agent} size={14} />}
-        <span
-          ref={titleRef}
-          className={`sidebar-session-title${isScrolling ? " scrolling" : ""}`}
-          style={
-            isScrolling
-              ? ({
-                  "--overflow-width": `${overflow}px`,
-                  "--scroll-duration": `${duration}s`,
-                } as React.CSSProperties)
-              : undefined
-          }
-        >
-          <span ref={textRef} className="sidebar-session-title-text">
-            {title}
+        <span className="sidebar-session-copy">
+          <span
+            ref={titleRef}
+            className={`sidebar-session-title${isScrolling ? " scrolling" : ""}`}
+            style={
+              isScrolling
+                ? ({
+                    "--overflow-width": `${overflow}px`,
+                    "--scroll-duration": `${duration}s`,
+                  } as React.CSSProperties)
+                : undefined
+            }
+          >
+            <span ref={textRef} className="sidebar-session-title-text">
+              {title}
+            </span>
           </span>
+          <SessionCurrentItem title={s.current_item_title} />
         </span>
       </button>
       {showDevice && s.linked && <DeviceMark {...s.linked} compact />}
@@ -277,7 +283,9 @@ export default function SidebarSessionRow({
           )
         )}
       </span>
-      {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}>
+      {menu && <PopupMenu anchorRef={rowButton} aria-label={"会话操作：" + title} onDismiss={() => setMenu(false)}
+        onClick={event => { if ((event.target as Element).closest("button")) setMenu(false); }}>
+        {rename.actions}
         <PopupMenuItem role="menuitem" onClick={() => openPage("conversation")}><Icon name="chatLines" />{chat ? "聊天" : "历史消息"}</PopupMenuItem>
         {beside && !active && <PopupMenuItem role="menuitem" onClick={() => { setMenu(false); beside(); }}>
           <Icon name="splitView" />{alsoOpen ? "前往分屏" : "在新分屏中打开"}<span className="small muted">{/Mac/.test(navigator.userAgent) ? "⌥" : "Alt"} + 点击</span>
@@ -287,6 +295,7 @@ export default function SidebarSessionRow({
           <Icon name="pin" />{isPinned ? "取消置顶" : "置顶会话"}
         </PopupMenuItem>}
       </PopupMenu>}
+      {rename.dialog}
     </div>
   );
 }

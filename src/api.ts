@@ -162,6 +162,7 @@ export const api = {
   // NoEnding 不删 AgentTool 自有的源；permanent delete 是本地清除。
   archiveSession: (sessionId: string) => invoke<Session>("archive_session", { sessionId }),
   restoreSession: (sessionId: string) => invoke<Session>("restore_session", { sessionId }),
+  renameSession: (sessionId: string, title: string | null) => invoke<void>("rename_session", { sessionId, title }),
   /** 无状态预览：fresh root source verdict + counts，没有 job。 */
   getSessionLocalDeletePreview: (sessionId: string) =>
     invoke<LocalDeletePreview>("get_session_local_delete_preview", { sessionId }),

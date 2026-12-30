@@ -18,7 +18,7 @@ impl TerminalRecord {
         {
             return None;
         }
-        self.pending_session_id.clone()
+        Some(self.pending_session.as_ref()?.id.clone())
     }
 }
 

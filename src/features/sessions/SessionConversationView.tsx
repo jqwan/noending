@@ -827,7 +827,8 @@ export default function SessionConversationView({
                 cwdExists={cachedDetail?.workspace_path?.exists} live={!!terminal}
                 agent={currentAgent}
                 sourceKind={cachedDetail?.session.source_kind}
-                title={displayTitle}
+                title={session?.title ?? ""}
+                customTitle={detail?.session.id === sessionId ? detail.custom_title : undefined}
                 archived={!!cachedDetail?.session.archived_at}
                 onChanged={reload}
               />

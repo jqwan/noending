@@ -27,6 +27,7 @@ export type SessionTaskWork = {
 };
 export type Session = {
   id: string; title: string | null; agent: string; project_id: string | null;
+  current_item_title?: string | null;
   latest_message_seq?: number;
   started_at?: string | null; last_conversation_at?: string | null;
   archived_at: string | null; last_activity_at: string | null;

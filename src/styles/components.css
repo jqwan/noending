@@ -1122,3 +1122,24 @@ button.btn.ghost.terminal-delivery-toggle.on { background: var(--accent-wash); c
   .palette-footer:has(.palette-pages) .palette-shortcuts { display: none; }
   .palette-footer:has(.palette-pages) { justify-content: center; }
 }
+
+.session-current-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+}
+.session-current-item .ui-icon {
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
+  flex-shrink: 0;
+}
+.session-current-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

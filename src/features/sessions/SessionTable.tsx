@@ -18,6 +18,8 @@ import {
 } from "./continueDesktop";
 import { api } from "../../api";
 import { sessionDetailCache } from "./sessionDetailCache";
+import { useSessionContextMenu } from "./SessionRename";
+import SessionCurrentItem from "./SessionCurrentItem";
 import { useTerminalResumeStates } from "./useTerminalResumeStates";
 import { useSessionTerminals } from "./useSessionTerminals";
 import type { Route } from "../../app/routes";
@@ -259,20 +261,23 @@ const SessionListRowItem = memo(function SessionListRowItem({
   terminals,
   boundTerminals,
 }: SessionRowProps) {
-  return (
+  const context = useSessionContextMenu(s.id, s.title, s.custom_title);
+  return (<>
     <article
       className="session-list-row"
+      onContextMenu={context.onContextMenu} onKeyDown={context.onContextKey}
       onPointerEnter={() => {
         if (!sessionDetailCache.has(s.id)) {
           void api.getSessionDetail(s.id).then(d => sessionDetailCache.set(s.id, d)).catch(() => {});
         }
       }}
     >
-      <button className="session-open" onClick={() => onOpen(s.id)}>
+      <button ref={el => { context.anchor.current = el; }} className="session-open" onClick={() => onOpen(s.id)}>
         <span className="session-list-title" title={sessionDisplayTitle(s.title)}>
           <AgentToolIcon agent={s.agent} size={16} />
           <span>{sessionDisplayTitle(s.title)}</span>
         </span>
+        <SessionCurrentItem title={s.current_item_title} />
         <span className="session-list-meta">
           <span>{agentDisplayLabel(s.agent)}</span>
           {!project.dim && (
@@ -307,7 +312,8 @@ const SessionListRowItem = memo(function SessionListRowItem({
         </> : <button className="btn small ghost icon-button" disabled={busy} title="归档" aria-label={`将${sessionDisplayTitle(s.title)}归档`} onClick={() => onArchive(s.id)}><Icon name="archive" /></button>}
       </div>
     </article>
-  );
+    {context.menu}
+  </>);
 });
 
 interface SessionCardProps {
@@ -343,9 +349,11 @@ const SessionCardItem = memo(function SessionCardItem({
   terminals,
   boundTerminals,
 }: SessionCardProps) {
-  return (
+  const context = useSessionContextMenu(s.id, s.title, s.custom_title);
+  return (<>
     <article
       className="ws-card session-card full"
+      ref={context.anchor} onContextMenu={context.onContextMenu}
       tabIndex={0}
       role="button"
       onClick={() => onOpen(s.id)}
@@ -355,6 +363,8 @@ const SessionCardItem = memo(function SessionCardItem({
         }
       }}
       onKeyDown={(e) => {
+        context.onContextKey(e);
+        if (e.target !== e.currentTarget || e.defaultPrevented) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onOpen(s.id);
@@ -374,6 +384,7 @@ const SessionCardItem = memo(function SessionCardItem({
       </header>
 
       <div className="session-card-body">
+        <SessionCurrentItem title={s.current_item_title} />
         <div className="board-stats">
           <span title="历史消息">
             <Icon name="chatLines" />
@@ -419,7 +430,8 @@ const SessionCardItem = memo(function SessionCardItem({
         </div>
       </footer>
     </article>
-  );
+    {context.menu}
+  </>);
 });
 
 /** Single inline continue action: terminal-capable formats use terminal, otherwise desktop. */

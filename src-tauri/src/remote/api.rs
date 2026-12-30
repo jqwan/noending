@@ -111,6 +111,7 @@ fn session_view(registry: &TerminalRegistry, row: &SessionListItem) -> Value {
     let terminal = registry.for_session(&row.id);
     json!({
         "id": row.id, "title": row.title, "agent": row.agent,
+        "current_item_title":row.current_item_title,
         "started_at":row.started_at,"last_conversation_at":row.last_conversation_at,
         "latest_message_seq":row.latest_message_seq,
         "project_id":row.project_id,"archived_at":row.archived_at,"last_activity_at":row.last_activity_at,
@@ -1044,6 +1045,29 @@ mod tests {
         assert_eq!(summary[0]["items"][0]["activity_status"], "已接单");
         assert!(!summary.to_string().contains("私密"));
         assert!(session_task_work(&db, "missing").is_err());
+
+        let registry = TerminalRegistry::new(None);
+        let worker_view = || {
+            let rows = db
+                .list_session_items(SessionFilter::default(), None)
+                .unwrap();
+            session_view(
+                &registry,
+                rows.iter().find(|row| row.id == "worker").unwrap(),
+            )
+        };
+        let view = worker_view();
+        assert_eq!(view["current_item_title"], "公开事项");
+        assert!(!view.to_string().contains("私密"));
+        assert!(view.get("custom_title").is_none());
+        db.write()
+            .execute(
+                "UPDATE workstreams SET visibility='archived' WHERE id=?1",
+                [&task],
+            )
+            .unwrap();
+        assert!(task_detail(&db, &task).is_err());
+        assert!(worker_view()["current_item_title"].is_null());
     }
 
     #[test]

@@ -386,7 +386,12 @@ fn validate(conn: &Connection) -> Result<()> {
         ),
         (
             "sessions",
-            &["session_key", "agent_tool", "root_native_session_id"][..],
+            &[
+                "session_key",
+                "agent_tool",
+                "root_native_session_id",
+                "custom_title",
+            ][..],
         ),
         ("agent_tool_installations", &["agent_tool"][..]),
         ("ingest_sources", &["agent_tool"][..]),
@@ -659,7 +664,7 @@ const CURRENT_SCHEMA: &str = r#"
       -- The conversation fact frontier: the generation of the CURRENT
       -- conversation and how many messages the store holds.
       fact_generation INTEGER NOT NULL DEFAULT 0,
-      latest_message_seq INTEGER NOT NULL DEFAULT 0,
+      latest_message_seq INTEGER NOT NULL DEFAULT 0, custom_title TEXT,
       UNIQUE(agent_tool, root_native_session_id)
     );
     CREATE TABLE IF NOT EXISTS mailbox_receive_receipts (

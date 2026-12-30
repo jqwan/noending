@@ -7,6 +7,7 @@ import AgentToolIcon from "../../components/AgentToolIcon";
 import { timeAgo } from "../../components/common";
 import { AGENT_TOOL_LABELS, type AgentTool, type NavigationItem } from "../../types";
 import { sessionDisplayTitle } from "../sessions/sessionDisplay";
+import SessionCurrentItem from "../sessions/SessionCurrentItem";
 import type { Project, Session, Task } from "../../mobile/contracts";
 import { DeviceMark, linkedKey, useLinked } from "./linked";
 
@@ -148,6 +149,7 @@ export function LinkedEntry({ item, navigate, mode }: {
   if (mode === "list") return <article className={kind + "-list-row"}>
     <button type="button" className={kind + "-open"} onClick={open}>
       <span className={kind + "-list-title"} title={item.title}>{title}</span>
+      {session && <SessionCurrentItem title={session.current_item_title} />}
       <span className={kind + "-list-meta"}>{session ? <><span>{AGENT_TOOL_LABELS[session.agent as AgentTool]}</span>{projectLabel}</> : stats}{time}</span>
     </button>
     <div className={kind + "-list-actions"} />
@@ -159,6 +161,7 @@ export function LinkedEntry({ item, navigate, mode }: {
       <button type="button" className="ws-card-title board-card-open" title={item.title} onClick={open}>{title}</button>
     </header>
     <div className={session ? "session-card-body" : "ws-card-body"}>
+      {session && <SessionCurrentItem title={session.current_item_title} />}
       <div className="board-stats">{stats}</div>
       {session && projectLabel}
     </div>

@@ -153,6 +153,7 @@ export default function SessionDetailView({
               agent={session.agent}
               sourceKind={session.source_kind}
               title={title}
+              customTitle={detail.custom_title}
               archived={archived}
               cwdExists={workspacePath ? workspacePath.exists : (detail.session.cwd ? detail.can_resume : true)}
               onChanged={refresh}

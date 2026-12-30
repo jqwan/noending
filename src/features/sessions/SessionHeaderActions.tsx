@@ -12,6 +12,7 @@ import Icon from "../../components/Icon";
 import { capsOf } from "./sessionFormats";
 import { desktopContinueState, useDesktopOpen, useExternalResume, useToolStatus } from "./continueDesktop";
 import type { AgentTool, AgentToolStatusEntry } from "../../types";
+import { useSessionRename } from "./SessionRename";
 
 export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, cwdExists, toolStatus, menu, className = "btn ghost icon-button", label = "在桌面应用中继续" }: {
   sessionId: string; agent: AgentTool; sourceKind?: string; archived: boolean; cwdExists?: boolean;
@@ -32,12 +33,15 @@ export function DesktopContinueButton({ sessionId, agent, sourceKind, archived, 
 type SessionMenuProps = {
   sessionId: string; agent: AgentTool; sourceKind?: string; archived: boolean; cwdExists?: boolean;
   projectId?: string | null; live?: boolean; navigate?: (route: Route) => void;
+  title?: string;
+  customTitle?: string | null;
 };
 
 export function SessionActionMenu({ session, busy, children }: {
   session?: SessionMenuProps; busy: boolean; children: ReactNode;
 }) {
   const [creatingFor, setCreatingFor] = useState<string>();
+  const rename = useSessionRename(session?.sessionId, session?.title, session?.customTitle);
   useEffect(() => { setCreatingFor(undefined); }, [session?.sessionId]);
   const external = useExternalResume(session?.sessionId ?? "");
   const unavailable = session?.archived ? "已归档的会话不能继续，请先取消归档"
@@ -45,6 +49,7 @@ export function SessionActionMenu({ session, busy, children }: {
     : session?.cwdExists === false ? "工作目录不存在，无法继续会话" : undefined;
   return <>
     <PageActionMenu busy={busy || external.busy}>
+      {rename.actions}
       {session && capsOf(session.agent, session.sourceKind).terminal &&
         <PopupMenuItem role="menuitem" title={unavailable} aria-busy={external.busy}
           disabled={busy || external.busy || !!unavailable} onClick={() => void external.resume()}>
@@ -56,6 +61,7 @@ export function SessionActionMenu({ session, busy, children }: {
         </PopupMenuItem>}
       {children}
     </PageActionMenu>
+    {rename.dialog}
     {session && creatingFor === session.sessionId && <WorkstreamFormModal initialProjectId={session.projectId ?? undefined}
       onClose={() => setCreatingFor(undefined)} onCreated={task => session.navigate?.({
         view: "workstream", workstreamId: task.id, initialTitle: task.title,

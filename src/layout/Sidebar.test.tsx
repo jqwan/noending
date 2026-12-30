@@ -126,7 +126,7 @@ function switchGroupBy(name: "按项目归类" | "按运行工具归类" | "不�
 
 describe("Sidebar unified sessions", () => {
   it("merges multiple terminals with their recent session into one navigable row", async () => {
-    vi.mocked(api.listSessions).mockResolvedValue([session({ id: "s1", title: "共享会话" })]);
+    vi.mocked(api.listSessions).mockResolvedValue([{ ...session({ id: "s1", title: "共享会话" }), current_item_title: "核对会话归属" }]);
     vi.mocked(api.terminalList).mockResolvedValue([
       terminal({ terminal_id: "t1", session_id: "s1", session_title: "共享会话" }),
       terminal({ terminal_id: "t2", session_id: "s1", session_title: "共享会话", live: false }),
@@ -134,6 +134,7 @@ describe("Sidebar unified sessions", () => {
     const navigate = renderSidebar({ view: "terminal", terminalId: "t2" });
     await screen.findByRole("button", { name: "终端 · 已连接：共享会话" });
     expect(screen.getAllByText("共享会话")).toHaveLength(1);
+    expect(screen.getByText("核对会话归属").closest("button")).toBe(screen.getByText("共享会话").closest("button"));
     expect(screen.getByText("共享会话").closest(".sidebar-recent-item")?.className).toContain("active");
     fireEvent.click(screen.getByText("共享会话"));
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ view: "session", sessionId: "s1", entry: "conversation" }));

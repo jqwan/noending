@@ -19,6 +19,7 @@ import TerminalManagementControl from "./TerminalManagementControl";
 import { openSessionTerminal, useToolStatus } from "./continueDesktop";
 import { preferredTerminal, terminalDestination } from "./sessionNavigation";
 import { copyToClipboard, Modal } from "../../components/common";
+import { SESSION_RENAMED } from "./SessionRename";
 import DialogActions from "../../components/DialogActions";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import Icon from "../../components/Icon";
@@ -118,10 +119,28 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     ? notification : null;
   const mailboxSessionId = mailboxNotification ? mailboxNotification.session_id : boundSessionId;
   const operationPending = useRef(false);
-  const [sessionMeta, setSessionMeta] = useState<{ id: string; projectId: string | null; sourceKind: string; archived: boolean } | null>(() => {
+  const [metaRefresh, setMetaRefresh] = useState(0);
+  useEffect(() => {
+    const renamed = (event: Event) => {
+      const { id, title } = (event as CustomEvent<{ id: string; title: string | null }>).detail;
+      if (id !== boundSessionId) return;
+      if (title === null) { setMetaRefresh(n => n + 1); return; }
+      setSessionMeta(meta => meta?.id === id ? { ...meta, title, customTitle: title } : meta);
+      const current = identityRef.current;
+      if (current.sessionId !== id) return;
+      const next = { ...current, title };
+      identityRef.current = next;
+      setIdentity(next);
+      const cached = liveTerminals.get(terminalId);
+      if (cached) cached.snapshot = { ...cached.snapshot, session_title: title };
+    };
+    window.addEventListener(SESSION_RENAMED, renamed);
+    return () => window.removeEventListener(SESSION_RENAMED, renamed);
+  }, [boundSessionId, terminalId]);
+  const [sessionMeta, setSessionMeta] = useState<{ id: string; projectId: string | null; sourceKind: string; archived: boolean; title?: string | null; customTitle?: string | null } | null>(() => {
     const id = cachedTerminal?.snapshot.session_id ?? initialSessionId;
     const detail = id ? sessionDetailCache.get(id) : undefined;
-    return detail && id ? { id, projectId: sessionFilesProjectId(detail), sourceKind: detail.session.source_kind, archived: !!detail.session.archived_at } : null;
+    return detail && id ? { id, projectId: sessionFilesProjectId(detail), sourceKind: detail.session.source_kind, archived: !!detail.session.archived_at, title: detail.session.title, customTitle: detail.custom_title } : null;
   });
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
@@ -217,8 +236,8 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
       .then((d) => {
         const current = identityRef.current;
         if (!live || current.revision !== revision || current.sessionId !== sessionId) return;
-        setSessionMeta({ id: sessionId, projectId: sessionFilesProjectId(d), sourceKind: d.session.source_kind, archived: !!d.session.archived_at });
-        if (current.title !== null) return;
+        setSessionMeta({ id: sessionId, projectId: sessionFilesProjectId(d), sourceKind: d.session.source_kind, archived: !!d.session.archived_at, title: d.session.title, customTitle: d.custom_title });
+        if (current.title !== null && !metaRefresh) return;
         const next = { ...current, title: sessionDisplayTitle(d.session.title) };
         const cached = liveTerminals.get(terminalId);
         if (cached) cached.snapshot = { ...cached.snapshot, session_title: next.title };
@@ -229,7 +248,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     return () => {
       live = false;
     };
-  }, [identity.sessionId, identity.revision, terminalId]);
+  }, [identity.sessionId, identity.revision, terminalId, metaRefresh]);
 
   // xterm 生命周期：实例按 terminal_id 常驻（liveTerminals），本 effect 只做
   // 两件事——首次创建（open + 监听 + 回放一次 scrollback），或重挂（把存活的
@@ -470,6 +489,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
             </button>}
             <SessionActionMenu busy={busy || state.kind !== "ready"} session={boundSessionId && headerAgent && meta ? {
               sessionId: boundSessionId, agent: headerAgent, sourceKind: meta.sourceKind, archived: meta.archived,
+              title: meta.title ?? undefined, customTitle: meta.customTitle,
               projectId: meta.projectId, navigate, live: !exited,
             } : undefined}>
               {boundSessionId && headerAgent && <DesktopContinueButton menu toolStatus={toolStatus} sessionId={boundSessionId} agent={headerAgent}

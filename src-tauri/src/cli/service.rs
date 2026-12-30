@@ -672,7 +672,7 @@ impl Service {
                 AND (?2 IS NULL OR s.agent_tool=?2)
                 AND (?3='all' OR (?3='archived' AND s.archived_at IS NOT NULL)
                     OR (?3='unarchived' AND s.archived_at IS NULL))
-                AND (?4 IS NULL OR instr(lower(s.title),lower(?4))>0)
+                AND (?4 IS NULL OR instr(lower(COALESCE(s.custom_title,s.title)),lower(?4))>0)
                 AND (?5 IS NULL OR COALESCE(wp.canonical_path,s.cwd)=?5 COLLATE NOCASE)",
             Kind::Task => return Err(super::task_space::retired()),
             Kind::Project => "SELECT s.id FROM projects s
