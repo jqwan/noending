@@ -557,7 +557,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
             let mut items = Vec::new();
             for row in rows(
                 c,
-                "SELECT s.id AS session_id,COALESCE(s.custom_title,s.title) AS title,s.agent_tool AS tool,p.name AS project_name
+                "SELECT s.id AS session_id,s.title AS title,s.agent_tool AS tool,p.name AS project_name
                 FROM sessions s LEFT JOIN project_session_membership m ON m.session_id=s.id
                 LEFT JOIN projects p ON p.id=m.project_id
                 WHERE s.archived_at IS NULL

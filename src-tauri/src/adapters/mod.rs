@@ -219,6 +219,9 @@ impl ParsedLine {
 /// untouched and record a retryable error instead.
 #[derive(Debug, Clone, Default)]
 pub struct MemberReadDelta {
+    /// A title observed in the same frames as this cursor, even on a
+    /// metadata-only append. None preserves the last known title.
+    pub native_title: Option<String>,
     pub messages: Vec<ParsedSessionMessage>,
     pub source: Option<crate::domain::SourceCursorUpdate>,
     pub complete_snapshot: bool,
@@ -586,6 +589,7 @@ pub fn read_jsonl_delta(
     use std::io::{Read, Seek, SeekFrom};
     if file_matches_cursor(path, cursor)? {
         return Ok(MemberReadDelta {
+            native_title: None,
             source: None,
             messages: vec![],
             complete_snapshot: true,
@@ -636,6 +640,7 @@ pub fn read_jsonl_delta(
         })?;
     source.validate()?;
     Ok(MemberReadDelta {
+        native_title: None,
         messages,
         source: Some(crate::domain::SourceCursorUpdate {
             file_identity: obs.identity.clone(),

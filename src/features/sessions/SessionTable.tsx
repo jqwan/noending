@@ -261,7 +261,7 @@ const SessionListRowItem = memo(function SessionListRowItem({
   terminals,
   boundTerminals,
 }: SessionRowProps) {
-  const context = useSessionContextMenu(s.id, s.title, s.custom_title);
+  const context = useSessionContextMenu(s.id, s.title, s.can_rename);
   return (<>
     <article
       className="session-list-row"
@@ -349,7 +349,7 @@ const SessionCardItem = memo(function SessionCardItem({
   terminals,
   boundTerminals,
 }: SessionCardProps) {
-  const context = useSessionContextMenu(s.id, s.title, s.custom_title);
+  const context = useSessionContextMenu(s.id, s.title, s.can_rename);
   return (<>
     <article
       className="ws-card session-card full"

@@ -404,7 +404,7 @@ export type SessionListItem = Pick<Session,
   "project_id" | "workspace_path_id" |
   "started_at" | "last_activity_at" | "last_conversation_at" | "archived_at" |
   "source_kind" | "latest_message_seq"
-> & { custom_title?: string | null; current_item_title?: string | null };
+> & { can_rename?: boolean; current_item_title?: string | null };
 
 /** `role` 只有 user | assistant——Conversation 的全部形状。 */
 type SessionMessageRole = "user" | "assistant";
@@ -517,7 +517,7 @@ export interface SessionDispatchStatus {
 }
 
 export interface SessionDetail {
-  custom_title?: string | null;
+  can_rename?: boolean;
   session: Session;
   managed_tasks?: SessionTask[];
   /** 会话消息统计：用户消息与 模型回复总数。 */

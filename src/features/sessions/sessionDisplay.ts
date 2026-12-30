@@ -20,7 +20,7 @@ export function agentDisplayLabel(agent: AgentTool | null | undefined): string {
   return (AGENT_TOOL_LABELS as Record<string, string>)[key] ?? UNKNOWN_AGENT;
 }
 
-/** title 由首条用户消息派生，可能为 null / 全空白。 */
+/** 原生会话标题可能为空或包含多行。 */
 export function sessionDisplayTitle(title: string | null | undefined): string {
   const t = (title ?? "").replace(/\s+/g, " ").trim();
   return t === "" ? UNTITLED_SESSION : t;

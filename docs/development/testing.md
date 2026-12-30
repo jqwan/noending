@@ -90,7 +90,7 @@
 
 ## 会话命名
 
-在隔离 Home 下运行 `cargo test --locked --lib -- storage::session_titles session_subtitle scan_before_binding first_input_binds` 和 `pnpm test SessionRename SessionTable Sidebar`。核对手动新建不改名、自动新建仅首次绑定命名、已命名会话复用和同步后保持名称、恢复默认后显示最新来源标题。接单与送验时在同一列表确认事项出现和消失。涉及旧库时按[开发构建间的转换](storage.md#开发构建间的转换)验证。
+在隔离 Home 下运行 `cargo test --locked --lib -- session_titles session_subtitle automated_new native_names agent_runtime::rename first_input_binds`、`cargo test --locked --test source_discovery_test` 和 `pnpm test SessionRename SessionTable Sidebar`。用合成会话核对原生改名、外部仅改标题的增量同步、自动新建与续接分流，以及来源不符时不写入。不支持的工具隐藏入口，不保存别名。接单与送验时在同一列表确认事项出现和消失。涉及旧库时按[开发构建间的转换](storage.md#开发构建间的转换)验证。
 
 ## 会话聊天
 

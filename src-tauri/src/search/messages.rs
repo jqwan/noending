@@ -69,7 +69,7 @@ pub fn history_page(
         // a fresh answer must not shift a hit onto the next page. Each match
         // appears once, including literal substrings which FTS did not tokenize.
         let mut statement = conn.prepare(
-            "SELECT m.id,m.session_id,COALESCE(s.custom_title,s.title),m.ts,m.content,p.ordinal
+            "SELECT m.id,m.session_id,s.title,m.ts,m.content,p.ordinal
                FROM session_message_projection p
                JOIN session_messages m ON m.id=p.session_message_id AND m.session_id=p.session_id
                JOIN sessions s ON s.id=p.session_id
@@ -138,7 +138,7 @@ fn indexed_history(
     let join = "JOIN session_messages m ON m.id=search_index.ref_id
                 JOIN sessions s ON s.id=m.session_id";
     let mut statement = conn.prepare(&format!(
-        "SELECT m.id,m.session_id,COALESCE(s.custom_title,s.title),m.ts,snippet(search_index,4,'「','」','…',10)
+        "SELECT m.id,m.session_id,s.title,m.ts,snippet(search_index,4,'「','」','…',10)
          FROM search_index {join}
          WHERE search_index MATCH ?1 AND search_index.kind='message'
            AND {CURRENT_MESSAGE_GUARD} {visibility}
@@ -164,7 +164,7 @@ fn literal_history(
         ""
     };
     let mut statement = conn.prepare(&format!(
-        "SELECT m.id,m.session_id,COALESCE(s.custom_title,s.title),m.ts,m.content
+        "SELECT m.id,m.session_id,s.title,m.ts,m.content
          FROM session_message_projection p
          JOIN session_messages m ON m.id=p.session_message_id
          JOIN sessions s ON s.id=p.session_id
@@ -188,7 +188,7 @@ pub fn mailbox(db: &Db, session_id: &str, query: &str) -> Result<MessageSearchRe
                 CASE WHEN m.peer_id IS NOT NULL THEN '远程会话'
                      WHEN m.sender_session_id='system' THEN 'NoEnding'
                      WHEN m.sender_session_id='user' THEN '用户'
-                     WHEN s.id IS NULL THEN '已删除会话' ELSE COALESCE(s.custom_title,s.title) END,
+                     WHEN s.id IS NULL THEN '已删除会话' ELSE s.title END,
                 m.created_at,m.body
          FROM visible_mailbox_messages m LEFT JOIN sessions s ON m.peer_id IS NULL AND s.id=m.sender_session_id
          WHERE m.recipient_session_id=?1 AND (m.id=?2 OR (?4=0 AND instr(lower(m.body),lower(?2))>0))

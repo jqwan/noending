@@ -234,6 +234,118 @@ pub(super) fn simple_rollout(file: &str, id: &str) -> bool {
         && chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H-%M-%S").is_ok()
 }
 
+// Claude's custom-title and Pi's session_info are native metadata entries.
+// Opening a Pi RPC session to rename it can also change the thinking level.
+// Only append a name to a verified, idle local transcript. Never reserialize
+// existing history or create a file when the original has moved.
+pub(crate) fn rename_idle_transcript(s: &crate::domain::Session, name: &str) -> Result<()> {
+    let root = crate::platform::paths::resolve_agent_data_dir(s.agent)
+        .ok_or_else(|| other("未找到原生会话目录"))?;
+    append_title(
+        &root,
+        Path::new(&s.source_path),
+        s.agent,
+        &s.root_native_session_id,
+        s.cwd.as_deref(),
+        name,
+    )
+}
+
+fn append_title(
+    root: &Path,
+    path: &Path,
+    tool: AgentTool,
+    id: &str,
+    cwd: Option<&str>,
+    name: &str,
+) -> Result<()> {
+    use serde_json::{json, Value};
+    use std::io::{Seek, SeekFrom, Write};
+    let invalid = || other("无法核实原生会话文件，已取消改名");
+    let canonical = path.canonicalize()?;
+    let home = root.canonicalize()?;
+    let relative = canonical.strip_prefix(&home).map_err(|_| invalid())?;
+    if !path.is_absolute()
+        || !path.symlink_metadata()?.is_file()
+        || !match tool {
+            AgentTool::ClaudeCode => is_layout(relative, tool, id),
+            AgentTool::Pi => relative.extension().is_some_and(|s| s == "jsonl") && !id.is_empty(),
+            _ => false,
+        }
+    {
+        return Err(invalid());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // Deny concurrent writers and replacement.
+    }
+    let mut file = options.open(&canonical)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(invalid());
+        }
+        file.try_lock().map_err(|_| other("会话文件正在使用"))?;
+    }
+    let len = file.metadata()?.len();
+    checked_transcript(&file, tool, id, cwd, &[], true)?;
+    let entry = if tool == AgentTool::ClaudeCode {
+        json!({"type":"custom-title","customTitle":name,"sessionId":id})
+    } else {
+        file.rewind()?;
+        let mut header = String::new();
+        BufReader::new((&file).take(HEADER_LIMIT)).read_line(&mut header)?;
+        if serde_json::from_str::<Value>(&header)?["version"] != 3 {
+            return Err(other("该 Pi 会话格式不支持改名"));
+        }
+        let mut last = String::new();
+        // The active leaf is the last persisted entry. Bound the tail read.
+        let start = len.saturating_sub(HEADER_LIMIT);
+        file.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(&file);
+        if start > 0 {
+            reader.skip_until(b'\n')?;
+        }
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            if !line.trim().is_empty() {
+                last = line;
+            }
+        }
+        let leaf: Value = serde_json::from_str(&last).map_err(|_| invalid())?;
+        let parent = if leaf["type"] == "session" {
+            None
+        } else {
+            Some(leaf["id"].as_str().ok_or_else(invalid)?)
+        };
+        json!({"type":"session_info","id":&crate::storage::new_id()[..8],
+            "parentId":parent,"timestamp":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"name":name})
+    };
+    file.seek(SeekFrom::End(-1))?;
+    let mut end = [0];
+    file.read_exact(&mut end)?;
+    if end[0] != b'\n' || file.metadata()?.len() != len || path.canonicalize()? != canonical {
+        return Err(invalid());
+    }
+    let mut bytes = serde_json::to_vec(&entry)?;
+    bytes.push(b'\n');
+    file.write_all(&bytes)?;
+    file.sync_data()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +388,48 @@ mod tests {
         assert!(archive.matches(&file(&history)).unwrap());
         history[HEADER_LIMIT as usize] = b'x';
         assert!(!archive.matches(&file(&history)).unwrap());
+    }
+
+    #[test]
+    fn native_names_append_only_metadata_and_reject_wrong_or_partial_sources() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let id = crate::storage::new_id();
+        for tool in [AgentTool::Pi, AgentTool::ClaudeCode] {
+            let path = root.path().join(format!("projects/test/{id}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let first = if tool == AgentTool::Pi {
+                json!({"type":"session","version":3,"id":id,"cwd":"/test"})
+            } else {
+                json!({"type":"user","sessionId":id,"cwd":"/test"})
+            };
+            let history = format!(
+                "{first}\n{}\n",
+                json!({"type":"message","id":"deadbeef","message":{"role":"user","content":"原文"}})
+            );
+            let change = |native: &str| {
+                append_title(root.path(), &path, tool, native, Some("/test"), "春山")
+            };
+            let partial = format!("{history}{{");
+            std::fs::write(&path, &partial).unwrap();
+            assert!(change(&id).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), partial);
+            std::fs::write(&path, &history).unwrap();
+            assert!(change(&crate::storage::new_id()).is_err());
+            change(&id).unwrap();
+            let after = std::fs::read_to_string(&path).unwrap();
+            let row: serde_json::Value =
+                serde_json::from_str(after.strip_prefix(&history).unwrap()).unwrap();
+            if tool == AgentTool::Pi {
+                assert_eq!(row["type"], "session_info");
+                assert_eq!(row["parentId"], "deadbeef");
+                assert_eq!(row["name"], "春山");
+            } else {
+                assert_eq!(
+                    row,
+                    json!({"type":"custom-title","sessionId":id,"customTitle":"春山"})
+                );
+            }
+        }
     }
 }

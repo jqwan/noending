@@ -49,7 +49,7 @@ export default function SidebarSessionRow({
     : (route.view === "session" && route.sessionId === s.sessionId) ||
       (route.view === "terminal" && s.terminals.some((t) => t.terminal_id === route.terminalId));
   const title = sessionDisplayTitle(s.title);
-  const rename = useSessionRename(s.linked ? null : s.sessionId, s.title, s.custom_title);
+  const rename = useSessionRename(s.linked ? null : s.sessionId, s.title, s.can_rename);
   const selected = s.sessionId ? terminalForContinue(s.sessionId, s.terminals) : s.terminals[0];
   const statusPeers = [...s.terminals].sort(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.terminal_id.localeCompare(b.terminal_id),

@@ -82,6 +82,40 @@ pub(super) fn subagent_member_identity(path: &Path) -> Option<(String, String)> 
     ))
 }
 
+/// Manual names outrank later generated titles. Within each kind the last
+/// non-empty entry wins.
+#[derive(Default)]
+struct Titles {
+    custom: Option<String>,
+    generated: Option<String>,
+    agent: Option<String>,
+}
+
+impl Titles {
+    fn observe(&mut self, row: &Value, session_id: Option<&str>) {
+        let (slot, field) = match row["type"].as_str() {
+            Some("custom-title") => (&mut self.custom, "customTitle"),
+            Some("ai-title") => (&mut self.generated, "aiTitle"),
+            Some("agent-name") => (&mut self.agent, "agentName"),
+            _ => return,
+        };
+        if row["isSidechain"] == true
+            || session_id
+                .zip(row["sessionId"].as_str())
+                .is_some_and(|(id, actual)| id != actual)
+        {
+            return;
+        }
+        if let Some(text) = row[field].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            *slot = Some(text.to_owned());
+        }
+    }
+
+    fn best(self) -> Option<String> {
+        self.custom.or(self.generated).or(self.agent)
+    }
+}
+
 impl ClaudeAdapter {
     fn parse_member(path: &Path) -> Result<Option<DiscoveredMember>> {
         let file_name = path
@@ -95,11 +129,7 @@ impl ClaudeAdapter {
         let mut first_agent_text = None;
         let mut started_at = None;
         let mut last_ts = None;
-        // `ai-title` is REWRITTEN as the conversation moves on, so the last
-        // one wins; `agent-name` carries the same value and is the fallback
-        // for transcripts that only write that.
-        let mut native_title: Option<String> = None;
-        let mut agent_name: Option<String> = None;
+        let mut titles = Titles::default();
 
         // The transcript carries the real cwd on its lines — authoritative
         // and lossless, unlike the encoded (and ambiguous) directory name.
@@ -109,27 +139,7 @@ impl ClaudeAdapter {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            match v.get("type").and_then(|t| t.as_str()) {
-                Some("ai-title") => {
-                    if let Some(t) = v
-                        .get("aiTitle")
-                        .and_then(|t| t.as_str())
-                        .filter(|t| !t.trim().is_empty())
-                    {
-                        native_title = Some(t.to_string());
-                    }
-                }
-                Some("agent-name") => {
-                    if let Some(t) = v
-                        .get("agentName")
-                        .and_then(|t| t.as_str())
-                        .filter(|t| !t.trim().is_empty())
-                    {
-                        agent_name = Some(t.to_string());
-                    }
-                }
-                _ => {}
-            }
+            titles.observe(&v, session_id.as_deref());
             if cwd.is_none() {
                 cwd = v
                     .get("cwd")
@@ -198,10 +208,10 @@ impl ClaudeAdapter {
             cwd,
             started_at,
             last_activity_at: last_activity.or(last_ts),
-            native_title: native_title.or(agent_name),
+            native_title: titles.best(),
             first_user_text,
             first_agent_text,
-            metadata: serde_json::json!({}),
+            metadata: serde_json::json!({"native_name_checked": true}),
         }))
     }
 
@@ -407,8 +417,31 @@ impl crate::adapters::AgentAdapter for ClaudeAdapter {
         cursor: &SourceCursor,
     ) -> Result<crate::adapters::MemberReadDelta> {
         let path = PathBuf::from(&session.source_path);
-        let is_root = true; // every stored session is its root source
-        read_jsonl_delta(&path, cursor, &|_idx, v| parse_line(v, is_root))
+        let titles = std::cell::RefCell::new(Titles::default());
+        let mut delta = read_jsonl_delta(&path, cursor, &|_, row| {
+            titles
+                .borrow_mut()
+                .observe(row, Some(&session.root_native_session_id));
+            parse_line(row, true)
+        })?;
+        let titles = titles.into_inner();
+        // Only a lower-priority title in an append needs a look back: a
+        // manual name can precede the cursor. Normal turns and /rename do not.
+        let append = delta
+            .source
+            .as_ref()
+            .is_some_and(|s| s.start_byte_offset > 0);
+        delta.native_title = if append
+            && titles.custom.is_none()
+            && (titles.generated.is_some() || titles.agent.is_some())
+        {
+            Self::parse_member(&path)?
+                .filter(|m| m.source_member_id == session.root_native_session_id)
+                .and_then(|m| m.native_title)
+        } else {
+            titles.best()
+        };
+        Ok(delta)
     }
 
     fn inspect_session_source(&self, session: &Session) -> Result<SourceAvailability> {

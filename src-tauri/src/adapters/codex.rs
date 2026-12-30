@@ -495,6 +495,7 @@ impl CodexAdapter {
         Ok((
             member,
             MemberReadDelta {
+                native_title: None,
                 messages,
                 source: Some(crate::domain::SourceCursorUpdate {
                     file_identity: source.observed.identity,
@@ -535,6 +536,10 @@ impl CodexAdapter {
     ) -> Result<DiscoveryBatch> {
         let catalog = history::Catalog::load(roots)?;
         let names = ThreadNames::load(roots);
+        let sessions: HashMap<_, _> = sessions
+            .iter()
+            .map(|s| (s.root_native_session_id.as_str(), s))
+            .collect();
         let mut batch = DiscoveryBatch::default();
         const PREPARED_BUDGET: usize = 16 * 1024 * 1024;
         let mut retained = 0usize;
@@ -553,19 +558,22 @@ impl CodexAdapter {
                 }
                 continue;
             }
-            let known = sessions.iter().find(|s| {
-                s.root_native_session_id == head.thread_id
-                    && history::same_path(&resolve_rollout(Path::new(&s.source_path)), &head.path)
+            let known = sessions.get(head.thread_id.as_str()).copied().filter(|s| {
+                history::same_path(&resolve_rollout(Path::new(&s.source_path)), &head.path)
                     && s.title.is_some()
                     && !s.source_prefix_hash.is_empty()
             });
             let indexed = catalog.cwd(head);
+            // A rename only appends to session_index.jsonl. Do not let the
+            // unchanged rollout cursor hide a new or changed index entry.
+            let renamed = known.is_some_and(|s| names.changed(s));
             // Older cursors predate settings-aware discovery. Read their
             // settings once if the native index cannot supply a directory.
             let recover =
                 known.is_some_and(|s| indexed.is_none() && s.metadata["cwd_checked"] != true);
             if head.base.is_none()
                 && !recover
+                && !renamed
                 && known.is_some_and(|s| indexed.is_none() || s.cwd.as_deref() == indexed)
                 && unchanged(&head.path)
             {
@@ -611,8 +619,7 @@ impl CodexAdapter {
                     member.cwd = Some(cwd.to_owned());
                 }
                 member.metadata["cwd_checked"] = Value::Bool(true);
-                member.native_title =
-                    names.title_for(&member.source_member_id, member.first_user_text.as_deref());
+                names.apply(&mut member);
                 if delta.complete_snapshot {
                     let size: usize = delta.messages.iter().map(|m| m.content.len()).sum();
                     if size <= PREPARED_BUDGET.saturating_sub(retained) {
@@ -964,11 +971,46 @@ impl ThreadNames {
                     continue;
                 };
                 if !name.trim().is_empty() {
-                    map.insert(id.to_string(), name.to_string());
+                    map.insert(id.to_string(), name.trim().to_string());
                 }
             }
         }
         Self(map)
+    }
+
+    fn changed(&self, session: &Session) -> bool {
+        self.0
+            .get(&session.root_native_session_id)
+            .is_some_and(|name| {
+                session.title.as_ref() != Some(name)
+                    && !Self::known_placeholder(&session.metadata, name)
+            })
+    }
+
+    // A delta has no first user turn. Remember only the fingerprint of an
+    // ignored placeholder, never the prompt itself. Comparing excerpts would
+    // miss genuine renames with the same first 36 characters.
+    fn known_placeholder(metadata: &Value, name: &str) -> bool {
+        metadata["index_placeholder"]
+            .as_str()
+            .is_some_and(|hash| hash == crate::adapters::sha256_hex(name.as_bytes()))
+    }
+
+    fn apply(&self, member: &mut DiscoveredMember) {
+        let Some(name) = self.0.get(&member.source_member_id) else {
+            return;
+        };
+        if member.first_user_text.is_none() && Self::known_placeholder(&member.metadata, name) {
+            return;
+        }
+        member.native_title =
+            self.title_for(&member.source_member_id, member.first_user_text.as_deref());
+        if member.native_title.is_none() {
+            member.metadata["index_placeholder"] =
+                Value::String(crate::adapters::sha256_hex(name.as_bytes()));
+        } else if let Some(meta) = member.metadata.as_object_mut() {
+            meta.remove("index_placeholder");
+        }
     }
 
     /// The name, unless it is merely the first user message again.
@@ -979,8 +1021,12 @@ impl ThreadNames {
     /// exact where a length or ellipsis rule would be a guess.
     fn title_for(&self, thread_id: &str, first_user_text: Option<&str>) -> Option<String> {
         let name = self.0.get(thread_id)?;
-        let placeholder =
-            first_user_text.is_some_and(|t| t.starts_with(name.trim_end_matches('…')));
+        let placeholder = first_user_text.is_some_and(|t| {
+            t == name
+                || name
+                    .strip_suffix('…')
+                    .is_some_and(|prefix| t.starts_with(prefix))
+        });
         (!placeholder).then(|| name.clone())
     }
 }

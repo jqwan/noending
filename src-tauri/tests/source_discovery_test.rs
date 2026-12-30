@@ -183,6 +183,145 @@ fn codex_defaults_keep_archive_compression_children_and_shared_title_index() {
     assert_eq!(explicit[0].native_title.as_deref(), Some("归档标题"));
 }
 #[test]
+fn codex_index_only_rename_refreshes_just_the_named_thread() {
+    let f = Fixture::new();
+    let source = f.source(AgentTool::Codex);
+    let db = Db::open(&f.0.join("test.db")).unwrap();
+    let id = "019f135a-621c-76a1-a76c-7c71021847aa";
+    let other = "01a0c943-53b8-7e82-8f84-0c2b33da8801";
+    write(
+        &f.0.join(format!("sessions/rollout-{id}.jsonl")),
+        &codex(id, json!({})),
+    );
+    // A long placeholder is not a rename, even after discovery no longer
+    // sees the first user turn in the incremental delta.
+    let prompt = "示例".repeat(40);
+    write(
+        &f.0.join(format!("sessions/rollout-{other}.jsonl")),
+        &codex(other, json!({})).replace("保留正文", &prompt),
+    );
+    let index = f.0.join("session_index.jsonl");
+    let placeholder = json!({"id":other,"thread_name": format!("{}…", "示例".repeat(29))});
+    write(&index, &format!("{placeholder}\n"));
+    let reconcile = || ingestion::reconcile_source(&db, &source, &|_| {}).unwrap();
+    assert_eq!(reconcile(), (2, 2));
+    let session = || {
+        db.find_session_by_root_native_id(AgentTool::Codex, id)
+            .unwrap()
+            .unwrap()
+    };
+    let before = session();
+    assert_eq!(before.title.as_deref(), Some("保留正文"));
+    assert_eq!(reconcile(), (0, 0));
+    let name = "[项目] 显式指定的原生会话名称应当完整保留而不能像首句摘要一样被截断到三十六个字符";
+    write(
+        &index,
+        &format!(
+            "{placeholder}\n{}\n{}\n",
+            json!({"id":id,"thread_name":"早先的名称"}),
+            json!({"id":id,"thread_name":name})
+        ),
+    );
+    assert_eq!(reconcile(), (1, 0));
+    assert_eq!(session().title.as_deref(), Some(name));
+    assert_eq!(session().source_cursor(), before.source_cursor());
+    assert_eq!(reconcile(), (0, 0));
+    write(
+        &index,
+        &format!("{}\n", json!({"id":id,"thread_name":"再次改名"})),
+    );
+    assert_eq!(ingestion::refresh_session(&db, &before.id).unwrap(), 0);
+    assert_eq!(session().title.as_deref(), Some("再次改名"));
+    assert_eq!(reconcile(), (0, 0));
+}
+
+#[test]
+fn title_only_appends_survive_single_session_refresh_and_incremental_discovery() {
+    use std::io::Write;
+    for agent in [AgentTool::Pi, AgentTool::ClaudeCode] {
+        let f = Fixture::new();
+        let db = Db::open(&f.0.join("test.db")).unwrap();
+        let mut source = f.source(agent);
+        source.origin = ingest_origin::USER.into();
+        let path = f.0.join("main.jsonl");
+        let name = |text: &str| match agent {
+            AgentTool::Pi => json!({"type":"session_info", "name":text}),
+            _ => json!({"type":"custom-title", "sessionId":"main", "customTitle":text}),
+        };
+        let body = if agent == AgentTool::Pi {
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session","id":"main","cwd":"/repo"}),
+                json!({"type":"message","id":"m1","message":{"role":"user","content":"明确的会话消息"}})
+            )
+        } else {
+            project_transcript(agent, "main")
+        };
+        write(&path, &format!("{body}{}\n", name("初始名称")));
+        let reconcile = || ingestion::reconcile_source(&db, &source, &|_| {}).unwrap();
+        assert_eq!(reconcile(), (1, 1));
+        let session = || {
+            db.find_session_by_root_native_id(agent, "main")
+                .unwrap()
+                .unwrap()
+        };
+        let before = session();
+        assert_eq!(before.title.as_deref(), Some("初始名称"));
+        // A legacy refresh may have consumed a name while keeping a stale
+        // title. Repair it once, without replaying messages.
+        db.write()
+            .execute(
+                "UPDATE sessions SET title='旧名称', metadata='{}' WHERE id=?1",
+                [&before.id],
+            )
+            .unwrap();
+        assert_eq!(reconcile(), (1, 0));
+        assert_eq!(session().title.as_deref(), Some("初始名称"));
+        assert_eq!(reconcile(), (0, 0));
+        let append = |row: serde_json::Value| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{row}").unwrap();
+        };
+        append(name("过渡名称"));
+        append(name("新的名称"));
+        // A failed index transaction must not consume the rename.
+        db.write()
+            .execute_batch(
+                "CREATE TRIGGER fail_title BEFORE UPDATE OF title ON session_search
+             BEGIN SELECT RAISE(ABORT,'index unavailable'); END;",
+            )
+            .unwrap();
+        assert!(ingestion::refresh_session(&db, &before.id).is_err());
+        assert_eq!(session().title, before.title);
+        assert_eq!(session().source_cursor(), before.source_cursor());
+        db.write().execute_batch("DROP TRIGGER fail_title").unwrap();
+        assert_eq!(ingestion::refresh_session(&db, &before.id).unwrap(), 0);
+        assert_eq!(session().title.as_deref(), Some("新的名称"));
+        assert_eq!(
+            session().source_byte_offset,
+            std::fs::metadata(&path).unwrap().len()
+        );
+        assert_eq!(reconcile(), (0, 0));
+        if agent == AgentTool::ClaudeCode {
+            append(json!({"type":"ai-title","sessionId":"main","aiTitle":"不能覆盖手动名称"}));
+            append(json!({"type":"custom-title","sessionId":"other","customTitle":"其他会话"}));
+            assert_eq!(ingestion::refresh_session(&db, &before.id).unwrap(), 0);
+            assert_eq!(session().title.as_deref(), Some("新的名称"));
+        }
+        append(name("最后名称"));
+        append(name("  "));
+        assert_eq!(reconcile(), (1, 0));
+        assert_eq!(session().title.as_deref(), Some("最后名称"));
+        assert_eq!(session().source_generation, before.source_generation);
+        assert_eq!(db.message_count(&before.id).unwrap(), 1);
+        assert_eq!(reconcile(), (0, 0));
+    }
+}
+
+#[test]
 fn dsh_missing_default_sessions_never_walks_plugins() {
     let f = Fixture::new();
     let source = f.source(AgentTool::Dsh);

@@ -1059,7 +1059,7 @@ mod tests {
         let view = worker_view();
         assert_eq!(view["current_item_title"], "公开事项");
         assert!(!view.to_string().contains("私密"));
-        assert!(view.get("custom_title").is_none());
+        assert!(view.get("can_rename").is_none());
         db.write()
             .execute(
                 "UPDATE workstreams SET visibility='archived' WHERE id=?1",

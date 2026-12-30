@@ -39,6 +39,13 @@ fn content_text(content: &Value) -> String {
     text_parts.join("\n")
 }
 
+fn session_name(row: &Value) -> Option<&str> {
+    row.get("name")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 impl PiAdapter {
     fn parse_member(path: &Path) -> Result<Option<DiscoveredMember>> {
         let lines = crate::adapters::read_jsonl_lines(path)?;
@@ -67,11 +74,7 @@ impl PiAdapter {
                         .map(|t| t.to_string());
                 }
                 Some("session_info") => {
-                    if let Some(t) = v
-                        .get("name")
-                        .and_then(|t| t.as_str())
-                        .filter(|t| !t.trim().is_empty())
-                    {
+                    if let Some(t) = session_name(&v) {
                         native_title = Some(t.to_string());
                     }
                 }
@@ -129,7 +132,7 @@ impl PiAdapter {
             native_title,
             first_user_text,
             first_agent_text,
-            metadata: serde_json::json!({}),
+            metadata: serde_json::json!({"native_name_checked": true}),
         }))
     }
 }
@@ -218,8 +221,24 @@ impl crate::adapters::AgentAdapter for PiAdapter {
         cursor: &SourceCursor,
     ) -> Result<crate::adapters::MemberReadDelta> {
         let path = PathBuf::from(&session.source_path);
-        let is_root = true; // every stored session is its root source
-        read_jsonl_delta(&path, cursor, &|_idx, v| parse_line(v, is_root))
+        let name = std::cell::Cell::new(None);
+        let matching = std::cell::Cell::new(true);
+        let mut delta = read_jsonl_delta(&path, cursor, &|_, row| {
+            match row["type"].as_str() {
+                Some("session") => matching.set(row["id"] == session.root_native_session_id),
+                Some("session_info") => {
+                    if let Some(value) = session_name(row) {
+                        name.set(Some(value.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+            parse_line(row, true)
+        })?;
+        if matching.get() {
+            delta.native_title = name.into_inner();
+        }
+        Ok(delta)
     }
 
     fn inspect_session_source(&self, session: &Session) -> Result<SourceAvailability> {

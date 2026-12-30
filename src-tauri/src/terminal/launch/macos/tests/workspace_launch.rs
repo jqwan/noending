@@ -1749,10 +1749,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
     insert_workspace_path_conn(&db.write(), directory, "main").unwrap();
     let scope = LaunchScope::resolve(&db, &home, &cwd, None, true).unwrap();
     let registry = TerminalRegistry::new(None);
-    for (tool, random_title) in [AgentTool::Codex, AgentTool::Pi, AgentTool::ClaudeCode]
-        .into_iter()
-        .flat_map(|tool| [(tool, false), (tool, true)])
-    {
+    for tool in [AgentTool::Codex, AgentTool::Pi, AgentTool::ClaudeCode] {
         let native = new_id();
         let key = new_id();
         let assigned = (tool != AgentTool::Codex).then_some(native.as_str());
@@ -1787,7 +1784,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
             r.summary.cwd = Some(directory.into());
             r.pending_session = Some(crate::terminal::PendingSession {
                 id: key.clone(),
-                random_title,
+                random_title: tool == AgentTool::Codex,
             });
             r.launch_identity = Some(LaunchIdentity::new(&state, &scope, None));
             r.session_access.clone()
@@ -1836,9 +1833,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
         let row = db.get_session(&key).unwrap().unwrap();
         assert_eq!(row.source_byte_offset, 0);
         assert_eq!(row.source_path, file.to_str().unwrap());
-        let assigned = db.custom_session_title(&key).unwrap();
-        assert_eq!(assigned.is_some(), random_title);
-        assert_eq!(row.title, assigned);
+        assert!(row.title.is_none());
         let (id, created) = db
             .upsert_logical_session(
                 tool,
@@ -1859,7 +1854,7 @@ fn first_input_binds_verified_source_without_waiting_for_history() {
         assert_eq!(id, key);
         assert_eq!(
             db.get_session(&id).unwrap().unwrap().title.as_deref(),
-            Some(assigned.as_deref().unwrap_or("first prompt"))
+            Some("first prompt")
         );
         registry.close(&terminal).unwrap();
     }

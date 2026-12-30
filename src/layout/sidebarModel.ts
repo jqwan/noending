@@ -127,7 +127,7 @@ function isSessionTerminalContinuable(
   return !terminalContinueState(session.id, session.terminals ?? [], resume, !!session.archived_at).disabled;
 }
 
-export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at" | "custom_title"> & {
+export type SidebarSession = Pick<SessionListItem, "id" | "agent" | "title" | "cwd" | "project_id" | "last_conversation_at" | "archived_at" | "can_rename"> & {
   linked?: { origin: string; name: string; id: string; project: string; live: boolean; canResume: boolean; activity: LinkedSource["sessions"][number]["activity"] };
   source_kind?: string;
   sessionId: string | null;

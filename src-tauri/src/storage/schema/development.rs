@@ -125,6 +125,29 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
     Ok(report)
 }
 
+// The original title is already in sessions.title. Retire only the local
+// override and its derived index entries, never write it to a native source.
+fn retire_session_aliases(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_xinfo('sessions') WHERE name='custom_title'")?
+        .exists([])?
+    {
+        return Ok(());
+    }
+    // The session_search update trigger replaces the matching FTS postings.
+    tx.execute(
+        "UPDATE session_search AS d SET title=COALESCE(s.title,s.agent_tool)
+         FROM sessions AS s WHERE d.session_key=s.session_key AND s.custom_title IS NOT NULL
+         AND d.title IS NOT COALESCE(s.title,s.agent_tool)",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM settings WHERE key GLOB 'session.new-title.*'",
+        [],
+    )?;
+    Ok(())
+}
+
 pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) -> Result<()> {
     let plan: Plan = serde_json::from_str(plan)?;
     if plan.source != source
@@ -141,7 +164,10 @@ pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) 
         (false, Some(name), []) => {
             tx.execute(&table_ddl(&expected, name)?, [])?;
         }
-        (false, None, [_, ..]) => alter(tx, &plan.alter)?,
+        (false, None, [_, ..]) => {
+            retire_session_aliases(tx)?;
+            alter(tx, &plan.alter)?;
+        }
         _ => return Err(other("每次仅可执行一种已演练的非空开发转换")),
     }
     if catalog(tx)? != catalog(&expected)? {
@@ -249,6 +275,74 @@ mod tests {
                 .unwrap(),
             DATABASE_FORMAT_VERSION
         );
+    }
+
+    #[test]
+    fn dropping_local_titles_preserves_source_titles_and_replaces_search_terms_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("titles.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        open_or_create(&conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN custom_title TEXT;
+             UPDATE settings SET value='previous' WHERE key='database.definition';
+             INSERT INTO settings(key,value) VALUES
+                ('session.new-title.codex.n','pending'),('session.new-title-other','keep');
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,title,custom_title,source_kind,source_path)
+             VALUES ('a','codex','n','OriginalName','OldAlias','test','a'),
+                    ('b','pi','m',NULL,'OtherAlias','test','b');
+             INSERT INTO session_search(session_key,title,body)
+                SELECT session_key,custom_title,'project' FROM sessions;",
+        ).unwrap();
+        let source = catalog(&conn).unwrap();
+        let plan = serde_json::json!({
+            "source":"previous", "target":definition_fingerprint(), "catalog":source,
+            "alter":["sessions DROP COLUMN custom_title"]
+        });
+        let mut bad = plan.clone();
+        bad["alter"] = serde_json::json!([
+            "sessions DROP COLUMN custom_title",
+            "settings ADD COLUMN extra"
+        ]);
+        assert!(open(&conn, true, Some(&bad.to_string())).is_err());
+        assert_eq!(catalog(&conn).unwrap(), source);
+        let exists = |sql| conn.prepare(sql).unwrap().exists([]).unwrap();
+        assert!(exists(
+            "SELECT 1 FROM settings WHERE key='session.new-title.codex.n'"
+        ));
+        assert!(exists(
+            "SELECT 1 FROM search_index WHERE search_index MATCH 'OldAlias'"
+        ));
+
+        open(&conn, true, Some(&plan.to_string())).unwrap();
+        drop(conn);
+        let conn = Connection::open(&path).unwrap();
+        open_or_create(&conn).unwrap();
+        open(&conn, true, Some(&plan.to_string())).unwrap();
+        let exists = |sql| conn.prepare(sql).unwrap().exists([]).unwrap();
+        assert!(!exists(
+            "SELECT 1 FROM pragma_table_xinfo('sessions') WHERE name='custom_title'"
+        ));
+        assert!(!exists(
+            "SELECT 1 FROM settings WHERE key GLOB 'session.new-title.*'"
+        ));
+        assert!(exists(
+            "SELECT 1 FROM settings WHERE key='session.new-title-other' AND value='keep'"
+        ));
+        assert!(exists(
+            "SELECT 1 FROM sessions WHERE id='a' AND title='OriginalName'"
+        ));
+        assert!(exists(
+            "SELECT 1 FROM sessions WHERE id='b' AND title IS NULL"
+        ));
+        assert!(!exists(
+            "SELECT 1 FROM search_index WHERE search_index MATCH 'OldAlias OR OtherAlias'"
+        ));
+        assert!(exists("SELECT 1 FROM search_index WHERE search_index MATCH 'OriginalName' AND ref_id='a' AND body='project'"));
+        assert!(exists(
+            "SELECT 1 FROM search_index WHERE search_index MATCH 'pi' AND ref_id='b'"
+        ));
     }
 
     #[test]

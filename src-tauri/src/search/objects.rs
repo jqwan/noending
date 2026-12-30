@@ -102,7 +102,7 @@ pub(super) fn predicate(kind: ObjectKind) -> String {
         ObjectKind::Project => ("p.name LIKE ?1 ESCAPE '!' OR EXISTS(
             SELECT 1 FROM workspace_paths wp WHERE wp.project_id=p.id AND wp.canonical_path LIKE ?1 ESCAPE '!')", PROJECT_ID),
         ObjectKind::Workstream => ("w.title LIKE ?1 ESCAPE '!'", TASK_ID),
-        ObjectKind::Session => ("COALESCE(s.custom_title,s.title) LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.source_path LIKE ?1 ESCAPE '!'", SESSION_ID),
+        ObjectKind::Session => ("s.title LIKE ?1 ESCAPE '!' OR s.cwd LIKE ?1 ESCAPE '!' OR s.source_path LIKE ?1 ESCAPE '!'", SESSION_ID),
         _ => unreachable!("non-relational objects are searched through their catalogs"),
     };
     format!("({fields} OR {ids})")

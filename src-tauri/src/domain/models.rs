@@ -342,7 +342,7 @@ pub struct SessionListItem {
     pub agent: AgentTool,
     pub root_native_session_id: String,
     pub title: Option<String>,
-    pub custom_title: Option<String>,
+    pub can_rename: bool,
     pub current_item_title: Option<String>,
     pub cwd: Option<String>,
     pub workspace_path_id: Option<Id>,

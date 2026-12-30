@@ -35,6 +35,7 @@ vi.mock("../../api", () => ({
     locateProjectFile: vi.fn(),
     readProjectFile: vi.fn(),
     getProjectFileRevision: vi.fn().mockResolvedValue("first"),
+    renameSession: vi.fn(),
     terminalAttach: vi.fn(),
     terminalAcknowledgeOutput: vi.fn().mockResolvedValue(undefined),
     terminalReleaseOutput: vi.fn().mockResolvedValue(undefined),
@@ -342,6 +343,7 @@ it("updates a detached cached terminal's theme without restarting or replaying i
 
 it("keeps a cached terminal visible and its controls available while checking a fresh attachment", async () => {
   vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_title: null }));
+  vi.mocked(api.getSessionDetail).mockResolvedValue(detail("保留终端"));
   const first = render(<SessionTerminalView terminalId="t-1" initialSessionId="s1" initialTitle="保留终端" navigate={vi.fn()} />);
   await screen.findByLabelText("终端 · 已连接");
   const terminal = FakeTerminal.last!;
@@ -693,6 +695,35 @@ it("waits for identity, output and exit subscriptions before attaching", async (
   }
   await act(async () => { subscriptions.get(events[events.length - 1])!.resolve(); });
   await waitFor(() => expect(api.terminalAttach).toHaveBeenCalledWith("t-1"));
+});
+
+it("uses the confirmed native title and drops rename when the terminal switches sessions", async () => {
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({ session_id: "a", session_title: "旧名称" }));
+  vi.mocked(api.getSessionDetail).mockResolvedValueOnce({ ...detail("旧名称"), can_rename: true });
+  renderView();
+  await screen.findByText("旧名称");
+  const more = screen.getByRole("button", { name: "更多操作" });
+  fireEvent.click(more);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "重命名" }));
+  const result = deferred<ReturnType<typeof detail>>();
+  vi.mocked(api.getSessionDetail).mockReturnValueOnce(result.promise);
+  fireEvent.change(screen.getByRole("textbox", { name: "会话名称" }), { target: { value: "改名请求" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "保存" })); });
+  expect(api.renameSession).toHaveBeenCalledWith("a", "改名请求");
+  screen.getByRole("heading", { name: "旧名称" });
+  await act(async () => result.resolve({ ...detail("原生名称"), can_rename: true }));
+  screen.getByRole("heading", { name: "原生名称" });
+  vi.mocked(api.getSessionDetail).mockResolvedValueOnce({ ...detail("原生端再次改名"), can_rename: true });
+  await act(async () => { window.dispatchEvent(new CustomEvent("noending:sync")); });
+  screen.getByRole("heading", { name: "原生端再次改名" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+  pushIdentity("b", 2);
+  await screen.findByRole("heading", { name: "会话" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(more);
+  screen.getByRole("menuitem", { name: "关闭终端" });
+  expect(screen.queryByRole("menuitem", { name: "重命名" })).toBeNull();
 });
 
 it("follows A to B without rebuilding the terminal and ignores old or duplicate events", async () => {

@@ -379,6 +379,7 @@ impl crate::adapters::AgentAdapter for ZCodeAdapter {
         }
         tx.commit()?;
         Ok(MemberReadDelta {
+            native_title: None,
             messages,
             source: Some(source),
             complete_snapshot: true,

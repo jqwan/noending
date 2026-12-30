@@ -362,7 +362,7 @@ fn attach_senders(conn: &Connection, items: &mut [MailboxMessage]) -> Result<()>
     if !ids.is_empty() {
         let placeholders = vec!["?"; ids.len()].join(",");
         let mut lookup = conn.prepare(&format!(
-            "SELECT id,COALESCE(custom_title,title),agent_tool FROM sessions WHERE id IN ({placeholders})"
+            "SELECT id,title,agent_tool FROM sessions WHERE id IN ({placeholders})"
         ))?;
         let senders = lookup
             .query_map(rusqlite::params_from_iter(ids), |r| {

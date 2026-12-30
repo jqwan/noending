@@ -510,6 +510,7 @@ impl crate::adapters::AgentAdapter for DshAdapter {
         let path = PathBuf::from(&session.source_path);
         if crate::adapters::file_matches_cursor(&path, cursor)? {
             return Ok(MemberReadDelta {
+                native_title: None,
                 messages: vec![],
                 source: None,
                 complete_snapshot: true,
@@ -554,6 +555,7 @@ impl crate::adapters::AgentAdapter for DshAdapter {
 
         let source = replay_cursor_update(&observation, cursor, &raw);
         Ok(MemberReadDelta {
+            native_title: None,
             messages,
             source: Some(source),
             complete_snapshot,

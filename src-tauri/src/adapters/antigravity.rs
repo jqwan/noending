@@ -518,10 +518,12 @@ fn parse_member(
             }
         }
     }
-    let native_title = [title, preview]
-        .into_iter()
-        .map(|t| t.trim().to_string())
-        .find(|t| !t.is_empty());
+    // The preview is user prose, not an explicit name.
+    let native_title = if title.trim().is_empty() {
+        crate::adapters::title_from_text(&preview)
+    } else {
+        Some(title.trim().to_owned())
+    };
 
     let meta = std::fs::metadata(db_path)?;
     let last_activity = meta
@@ -792,6 +794,7 @@ impl crate::adapters::AgentAdapter for AntigravityAdapter {
         }
         tx.commit()?;
         Ok(MemberReadDelta {
+            native_title: None,
             messages,
             source: Some(source),
             complete_snapshot: true,
@@ -1472,6 +1475,20 @@ mod tests {
         let updated = db.get_session(&session.id).unwrap().unwrap();
         assert_eq!(updated.cwd.as_deref(), workspace.to_str());
         assert_eq!(updated.title.as_deref(), Some("新标题"));
+        Connection::open(root.join("conversation_summaries.db"))
+            .unwrap()
+            .execute(
+                "UPDATE conversation_summaries SET title = '仅改名' WHERE conversation_id = ?1",
+                rusqlite::params![wanted],
+            )
+            .unwrap();
+        assert_eq!(
+            crate::ingestion::refresh_session(&db, &session.id).unwrap(),
+            0
+        );
+        let renamed = db.get_session(&session.id).unwrap().unwrap();
+        assert_eq!(renamed.title.as_deref(), Some("仅改名"));
+        assert_eq!(renamed.source_byte_offset, updated.source_byte_offset);
         assert!(db
             .find_session_by_root_native_id(AgentTool::Antigravity, neighbor)
             .unwrap()

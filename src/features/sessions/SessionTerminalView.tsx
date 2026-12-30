@@ -19,15 +19,14 @@ import TerminalManagementControl from "./TerminalManagementControl";
 import { openSessionTerminal, useToolStatus } from "./continueDesktop";
 import { preferredTerminal, terminalDestination } from "./sessionNavigation";
 import { copyToClipboard, Modal } from "../../components/common";
-import { SESSION_RENAMED } from "./SessionRename";
 import DialogActions from "../../components/DialogActions";
 import AgentToolIcon from "../../components/AgentToolIcon";
 import Icon from "../../components/Icon";
 import { api } from "../../api";
 import { showToast } from "../../components/Toast";
 import { sessionDisplayTitle } from "./SessionTable";
-import type { AgentTool, TerminalBound, TerminalSnapshot } from "../../types";
-import { type Route } from "../../app/routes";
+import type { AgentTool, SessionDetail, TerminalBound, TerminalSnapshot } from "../../types";
+import { affectsSidebar, EVT_SYNCED, type Route } from "../../app/routes";
 import { liveTerminals, disposeTerminal, applyNotificationInputOwnership } from "./terminalCache";
 import { observeTerminalTheme } from "./terminalTheme";
 import { connectTerminalInput, isTerminalWheel } from "./terminalInput";
@@ -70,6 +69,14 @@ type BoundIdentity = {
   sessionId: string | null;
   title: string | null;
 };
+
+function terminalSessionMeta(id: string, detail: SessionDetail) {
+  const { session, can_rename } = detail;
+  return {
+    id, projectId: sessionFilesProjectId(detail), sourceKind: session.source_kind,
+    archived: !!session.archived_at, title: session.title, canRename: can_rename,
+  };
+}
 
 /** 测试钩子：模块级注册表会跨用例存活。 */
 export function resetLiveTerminalsForTests(): void {
@@ -119,28 +126,9 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
     ? notification : null;
   const mailboxSessionId = mailboxNotification ? mailboxNotification.session_id : boundSessionId;
   const operationPending = useRef(false);
-  const [metaRefresh, setMetaRefresh] = useState(0);
-  useEffect(() => {
-    const renamed = (event: Event) => {
-      const { id, title } = (event as CustomEvent<{ id: string; title: string | null }>).detail;
-      if (id !== boundSessionId) return;
-      if (title === null) { setMetaRefresh(n => n + 1); return; }
-      setSessionMeta(meta => meta?.id === id ? { ...meta, title, customTitle: title } : meta);
-      const current = identityRef.current;
-      if (current.sessionId !== id) return;
-      const next = { ...current, title };
-      identityRef.current = next;
-      setIdentity(next);
-      const cached = liveTerminals.get(terminalId);
-      if (cached) cached.snapshot = { ...cached.snapshot, session_title: title };
-    };
-    window.addEventListener(SESSION_RENAMED, renamed);
-    return () => window.removeEventListener(SESSION_RENAMED, renamed);
-  }, [boundSessionId, terminalId]);
-  const [sessionMeta, setSessionMeta] = useState<{ id: string; projectId: string | null; sourceKind: string; archived: boolean; title?: string | null; customTitle?: string | null } | null>(() => {
-    const id = cachedTerminal?.snapshot.session_id ?? initialSessionId;
-    const detail = id ? sessionDetailCache.get(id) : undefined;
-    return detail && id ? { id, projectId: sessionFilesProjectId(detail), sourceKind: detail.session.source_kind, archived: !!detail.session.archived_at, title: detail.session.title, customTitle: detail.custom_title } : null;
+  const [sessionMeta, setSessionMeta] = useState(() => {
+    const detail = boundSessionId ? sessionDetailCache.get(boundSessionId) : undefined;
+    return detail && boundSessionId ? terminalSessionMeta(boundSessionId, detail) : null;
   });
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
@@ -231,24 +219,32 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   useEffect(() => {
     if (!identity.sessionId || identity.revision < 0) return;
     const { sessionId, revision } = identity;
-    let live = true;
-    api.getSessionDetail(sessionId)
-      .then((d) => {
+    let request = 0;
+    const read = () => {
+      const seq = ++request;
+      const isCurrent = () => seq === request && identityRef.current.revision === revision && identityRef.current.sessionId === sessionId;
+      void api.getSessionDetail(sessionId).then(d => {
+        if (!isCurrent()) return;
         const current = identityRef.current;
-        if (!live || current.revision !== revision || current.sessionId !== sessionId) return;
-        setSessionMeta({ id: sessionId, projectId: sessionFilesProjectId(d), sourceKind: d.session.source_kind, archived: !!d.session.archived_at, title: d.session.title, customTitle: d.custom_title });
-        if (current.title !== null && !metaRefresh) return;
+        setSessionMeta(terminalSessionMeta(sessionId, d));
+        if (current.title === sessionDisplayTitle(d.session.title)) return;
         const next = { ...current, title: sessionDisplayTitle(d.session.title) };
         const cached = liveTerminals.get(terminalId);
         if (cached) cached.snapshot = { ...cached.snapshot, session_title: next.title };
         identityRef.current = next;
         setIdentity(next);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
+      }).catch(() => { /* 同步失败时保留当前标题，等待下次刷新。 */ });
     };
-  }, [identity.sessionId, identity.revision, terminalId, metaRefresh]);
+    const onSync = (event: Event) => {
+      if (affectsSidebar(event, "sessions")) read();
+    };
+    read();
+    window.addEventListener(EVT_SYNCED, onSync);
+    return () => {
+      ++request;
+      window.removeEventListener(EVT_SYNCED, onSync);
+    };
+  }, [identity.sessionId, identity.revision, terminalId]);
 
   // xterm 生命周期：实例按 terminal_id 常驻（liveTerminals），本 effect 只做
   // 两件事——首次创建（open + 监听 + 回放一次 scrollback），或重挂（把存活的
@@ -489,7 +485,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
             </button>}
             <SessionActionMenu busy={busy || state.kind !== "ready"} session={boundSessionId && headerAgent && meta ? {
               sessionId: boundSessionId, agent: headerAgent, sourceKind: meta.sourceKind, archived: meta.archived,
-              title: meta.title ?? undefined, customTitle: meta.customTitle,
+              title: meta.title ?? undefined, canRename: meta.canRename,
               projectId: meta.projectId, navigate, live: !exited,
             } : undefined}>
               {boundSessionId && headerAgent && <DesktopContinueButton menu toolStatus={toolStatus} sessionId={boundSessionId} agent={headerAgent}

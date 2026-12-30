@@ -411,8 +411,12 @@ impl SessionLauncher {
             runtime_opts.root_session_id = expected_root_session_id.clone();
             runtime_opts.initial_message = initial.as_ref().map(|m| m.text.clone());
 
-            let cmd: AgentToolCommand =
+            let embedded = embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
+            let mut cmd =
                 adapter.build_new_command(&install, &runtime_opts, cwd_path.as_deref())?;
+            if !embedded.user_initiated {
+                name_automated_launch(db, prepared.agent, &mut cmd);
+            }
             // Each interactive adapter puts the first message in the final
             // argv element. Only redact that element in UI diagnostics: the
             // real command still carries the original message into the PTY.
@@ -427,7 +431,6 @@ impl SessionLauncher {
             // session identity yet: the registry entry starts unbound and
             // binds when discovery supplies the same native identity
             // (prespecified or reported by the agent tool).
-            let embedded = embedded.ok_or_else(|| other("内嵌终端服务不可用，请刷新预览后重试"))?;
             let outcome = (embedded.spawn)(
                 &cmd,
                 &crate::terminal::EmbeddedTarget {
@@ -778,6 +781,19 @@ fn archive_launch_identity(
     Ok(Some((agent_id, id)))
 }
 
+// Both tools accept a native display name on New. Insert it before the
+// message separator, leaving the final argument and redaction untouched.
+fn name_automated_launch(db: &Db, tool: AgentTool, cmd: &mut AgentToolCommand) {
+    if matches!(tool, AgentTool::Pi | AgentTool::ClaudeCode) {
+        match db.random_session_name(cmd.cwd.as_deref().and_then(std::path::Path::to_str)) {
+            Ok(name) => {
+                cmd.args.splice(0..0, ["--name".into(), name]);
+            }
+            Err(e) => eprintln!("[launcher] native name: {e}"),
+        }
+    }
+}
+
 pub(crate) fn resolve_install(
     db: &Db,
     agent: AgentTool,
@@ -867,4 +883,36 @@ fn recompute_launch_cwd(db: &Db, prepared: &PreparedLaunch) -> Result<CwdResolut
         return resolve_resume_cwd(&session);
     }
     resolve_new_cwd(prepared.cwd.as_deref())
+}
+
+#[test]
+fn automated_new_names_do_not_change_identity_or_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("fixture.db")).unwrap();
+    for tool in [
+        AgentTool::Pi,
+        AgentTool::ClaudeCode,
+        AgentTool::Antigravity,
+        AgentTool::Codex,
+    ] {
+        let args = vec![
+            "--session-id".into(),
+            "id".into(),
+            "--".into(),
+            "--name".into(),
+        ];
+        let mut cmd = AgentToolCommand {
+            program: "unused".into(),
+            args: args.clone(),
+            cwd: None,
+        };
+        name_automated_launch(&db, tool, &mut cmd);
+        if matches!(tool, AgentTool::Pi | AgentTool::ClaudeCode) {
+            assert_eq!(cmd.args[0], "--name");
+            assert!(!cmd.args[1].is_empty());
+            assert_eq!(cmd.args[2..], args);
+        } else {
+            assert_eq!(cmd.args, args);
+        }
+    }
 }

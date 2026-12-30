@@ -107,6 +107,7 @@ fn selects(agent: AgentTool, args: &[String], id: Option<&str>, resume: bool) ->
     use AgentTool::*;
     let mut args = args.iter().map(String::as_str).peekable();
     let mut selected = None;
+    let mut named = false;
     let codex_resume = agent == Codex && args.next_if_eq(&"resume").is_some();
     while let Some(arg) = args.next() {
         match (agent, arg) {
@@ -115,6 +116,14 @@ fn selects(agent: AgentTool, args: &[String], id: Option<&str>, resume: bool) ->
                     return false;
                 }
                 break;
+            }
+            (ClaudeCode, "--name") if !resume && !named => {
+                named = true;
+                if args.next().is_none_or(|v| {
+                    v.starts_with('-') || crate::storage::session_titles::validated(v).is_err()
+                }) {
+                    return false;
+                }
             }
             (ClaudeCode, "--resume") if resume && selected.is_none() => selected = args.next(),
             (ClaudeCode, "--session-id") if !resume && selected.is_none() => selected = args.next(),
@@ -382,7 +391,7 @@ mod tests {
         let new = selection(
             p,
             ClaudeCode,
-            &["--session-id", A, "--", "--resume"],
+            &["--name", "晴川", "--session-id", A, "--", "--resume"],
             Some(A),
             None,
         )

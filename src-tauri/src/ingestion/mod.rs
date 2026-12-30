@@ -37,10 +37,16 @@ use crate::storage::Db;
 /// this function, and the split lives here and only here: adapters report the
 /// sources, they do not decide between them.
 pub fn session_title_sources(d: &DiscoveredMember) -> (Option<String>, Option<String>) {
-    let native = d
-        .native_title
-        .as_deref()
-        .and_then(crate::adapters::title_from_text);
+    // A native name can be longer than a prose excerpt, or start with
+    // punctuation such as "[project]". Never truncate it during a refresh.
+    let native = d.native_title.as_deref().and_then(|name| match d.agent {
+        AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Pi | AgentTool::Antigravity => {
+            Some(name.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }
+        _ => crate::adapters::title_from_text(name),
+    });
     let fallback = d
         .first_user_text
         .as_deref()
@@ -175,8 +181,20 @@ pub(crate) fn ensure_logical_session(
 /// disk; anything else (new, grown, touched, replaced) gets parsed. Only TITLED
 /// sessions are listed: an untitled row may just predate a title source, and
 /// re-parsing its unchanged file is what heals it.
-fn unchanged_since_cursor(db: &Db) -> Result<impl Fn(&std::path::Path) -> bool> {
-    let skipset = db.session_source_skipset()?;
+fn unchanged_since_cursor(
+    db: &Db,
+    sessions: &[Session],
+) -> Result<impl Fn(&std::path::Path) -> bool> {
+    let mut skipset = db.session_source_skipset()?;
+    // Older refreshes could advance past title entries without reading them.
+    // Rediscover those transcripts once, then resume the normal stat fast path.
+    for session in sessions {
+        if matches!(session.agent, AgentTool::ClaudeCode | AgentTool::Pi)
+            && session.metadata["native_name_checked"] != true
+        {
+            skipset.remove(&session.source_path);
+        }
+    }
     Ok(move |path: &std::path::Path| {
         let Some((identity, size, mtime)) = skipset.get(&path.to_string_lossy().to_string()) else {
             return false;
@@ -442,6 +460,17 @@ fn ingest_session_inner(
     // lifetime as the messages it covers. `complete_snapshot` tells the
     // projection maintenance whether a full re-scan is whole.
     crate::platform::cancellation::check()?;
+    // A single-session refresh can consume a rename without discovery.
+    // Cache it before advancing the cursor so a failure retries the same frames.
+    if source.start_byte_offset > 0 || delta.complete_snapshot {
+        if let Some(title) = delta
+            .native_title
+            .as_deref()
+            .filter(|name| Some(*name) != session.title.as_deref())
+        {
+            db.cache_native_title(session, title)?;
+        }
+    }
     let stored = db.commit_ingest_guarded(
         &session.id,
         &delta.messages,
@@ -683,7 +712,21 @@ where
             existing.as_slice(),
         )?
     } else {
-        adapter.discover_batch_for_sessions(&roots, &|_| false, existing.as_slice())?
+        // A known Pi/Claude transcript shares its directory with unrelated
+        // histories. Keep discovery fallback for a missing or switched file.
+        let target = existing
+            .as_ref()
+            .filter(|s| {
+                matches!(agent, AgentTool::Pi | AgentTool::ClaudeCode)
+                    && Some(s.source_path.as_str()) == source_path
+            })
+            .map(|s| std::path::Path::new(&s.source_path))
+            .filter(|p| p.is_file());
+        adapter.discover_batch_for_sessions(
+            &roots,
+            &|path| target.is_some_and(|file| path != file),
+            existing.as_slice(),
+        )?
     };
     let matching: Vec<_> = discovered
         .members
@@ -789,7 +832,8 @@ fn reconcile_source_inner<F: Fn(&Session)>(
 ) -> Result<(usize, i64)> {
     let checked_at = crate::storage::now();
     let adapter = crate::adapters::adapter_for(source.agent);
-    let file_unchanged = unchanged_since_cursor(db)?;
+    let sessions = db.sessions_for_ingestion(source.agent)?;
+    let file_unchanged = unchanged_since_cursor(db, &sessions)?;
     let skipped_paths = std::cell::RefCell::new(BTreeSet::new());
     let unchanged = |path: &std::path::Path| {
         let same = file_unchanged(path);
@@ -799,7 +843,6 @@ fn reconcile_source_inner<F: Fn(&Session)>(
         same
     };
     let roots = crate::adapters::source_discovery_roots(source);
-    let sessions = db.sessions_for_ingestion(source.agent)?;
     let discovered = adapter.discover_batch_for_sessions(&roots, &unchanged, &sessions)?;
     let discovered_count = discovered.members.len();
     let mut total_messages = 0i64;
@@ -909,7 +952,8 @@ pub fn refresh_session(db: &Db, session_id: &str) -> Result<i64> {
     let Some(session) = db.get_session(session_id)? else {
         return Ok(0);
     };
-    if session.agent == AgentTool::Codex {
+    // The name can change in a side index while the transcript is unchanged.
+    if matches!(session.agent, AgentTool::Codex | AgentTool::Antigravity) {
         return reconcile_native(
             db,
             session.agent,

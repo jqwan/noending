@@ -22,7 +22,7 @@ vi.mock("../../api", () => ({
     getToolStatus: vi.fn().mockResolvedValue({}),
     launchEmbeddedResume: vi.fn(), launchExternalResume: vi.fn(),
     continueSessionDesktop: vi.fn(),
-    getSessionDetail: vi.fn(),
+    getSessionDetail: vi.fn(), renameSession: vi.fn(),
     getSessionDispatchStatus: vi.fn(),
     getProjectFileRoots: vi.fn(),
     listProjectFiles: vi.fn(),
@@ -70,6 +70,25 @@ async function renderDetail(d: SessionDetail) {
   await screen.findByText("会话信息");
   return { navigate, container: document.body, rerender: view.rerender, unmount: view.unmount };
 }
+
+it("reads the native title after renaming and hides rename when the capability changes", async () => {
+  const original = session("me", { title: "原名" });
+  await renderDetail(detail(original, { can_rename: true }));
+  const more = screen.getByRole("button", { name: "更多操作" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "会话名称" }), { target: { value: "新名称" } });
+  const result = deferred<SessionDetail>();
+  vi.mocked(api.getSessionDetail).mockReturnValue(result.promise);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "保存" })); });
+  expect(api.renameSession).toHaveBeenCalledWith("me", "新名称");
+  screen.getByRole("heading", { name: "原名" });
+  await act(async () => result.resolve(detail({ ...original, title: "原生名称" }, { can_rename: false })));
+  screen.getByRole("heading", { name: "原生名称" });
+  fireEvent.click(more);
+  screen.getByRole("menuitem", { name: "归档" });
+  expect(screen.queryByRole("menuitem", { name: "重命名" })).toBeNull();
+});
 
 it("keeps activity distinct from eligibility and refreshes after a block clears", async () => {
   const status = vi.mocked(api.getSessionDispatchStatus)

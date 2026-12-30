@@ -34,14 +34,14 @@ type SessionMenuProps = {
   sessionId: string; agent: AgentTool; sourceKind?: string; archived: boolean; cwdExists?: boolean;
   projectId?: string | null; live?: boolean; navigate?: (route: Route) => void;
   title?: string;
-  customTitle?: string | null;
+  canRename?: boolean;
 };
 
 export function SessionActionMenu({ session, busy, children }: {
   session?: SessionMenuProps; busy: boolean; children: ReactNode;
 }) {
   const [creatingFor, setCreatingFor] = useState<string>();
-  const rename = useSessionRename(session?.sessionId, session?.title, session?.customTitle);
+  const rename = useSessionRename(session?.sessionId, session?.title, session?.canRename);
   useEffect(() => { setCreatingFor(undefined); }, [session?.sessionId]);
   const external = useExternalResume(session?.sessionId ?? "");
   const unavailable = session?.archived ? "已归档的会话不能继续，请先取消归档"

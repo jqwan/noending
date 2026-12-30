@@ -1128,7 +1128,7 @@ describe("Sidebar 事件读取", () => {
 });
 
 it("separates local and linked pins and routes identical project and session IDs without launching locally", async () => {
-  const local = session({ title: "本机工作" });
+  const local = { ...session({ title: "本机工作" }), can_rename: true };
   vi.mocked(api.listSessions).mockResolvedValue([local]);
   vi.mocked(api.listProjectCards).mockResolvedValue([projectCard()]);
   const origin = "https://jqw.lab.ts.net";
@@ -1151,16 +1151,18 @@ it("separates local and linked pins and routes identical project and session IDs
   fireEvent.click(remote);
   expect(navigate).toHaveBeenCalledWith({ view: "linked", origin, target: { kind: "session", id: local.id, title: "互联工作", entry: "conversation" } });
   fireEvent.contextMenu(remote);
+  expect(screen.queryByRole("menuitem", { name: "重命名" })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "会话详情" }));
   expect(navigate).toHaveBeenLastCalledWith({ view: "linked", origin,
     target: { kind: "session", id: local.id, title: "互联工作", entry: "detail" } });
   fireEvent.keyDown(screen.getByRole("button", { name: "本机工作" }), { shiftKey: true, key: "F10" });
+  screen.getByRole("menuitem", { name: "重命名" });
   fireEvent.click(screen.getByRole("menuitem", { name: "聊天" }));
   expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ view: "session", entry: "conversation", sessionId: local.id }));
   fireEvent.click(screen.getByRole("button", { name: "置顶会话：互联工作" }));
   expect(screen.getByRole("button", { name: "置顶会话：本机工作" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消置顶：互联工作" }));
-  fireEvent.click(screen.getByRole("button", { name: "仅显示运行中会话" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "仅显示运行中会话" })); });
   expect(screen.queryByText("本机工作")).toBeNull();
   expect(screen.getByText("互联工作")).toBeTruthy();
   expect(api.launchEmbeddedResume).not.toHaveBeenCalled();

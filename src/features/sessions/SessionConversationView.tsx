@@ -828,7 +828,7 @@ export default function SessionConversationView({
                 agent={currentAgent}
                 sourceKind={cachedDetail?.session.source_kind}
                 title={session?.title ?? ""}
-                customTitle={detail?.session.id === sessionId ? detail.custom_title : undefined}
+                canRename={detail?.session.id === sessionId && detail.can_rename}
                 archived={!!cachedDetail?.session.archived_at}
                 onChanged={reload}
               />

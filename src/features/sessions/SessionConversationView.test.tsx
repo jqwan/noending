@@ -357,9 +357,11 @@ it("refreshes session metadata without replacing the loaded message window or mo
   const scroller = sizeScroller(view.container, 2000, 400, 800);
   fireEvent.scroll(scroller);
   vi.mocked(api.getSessionMessages).mockResolvedValue(page({ messages: [message(2, "user", "刷新后的最新一页")], total: 2, tail_ordinal: 2 }));
-  current = detail({ ...current.session, title: "更新后的会话标题" });
+  current = detail({ ...current.session, title: "更新后的会话标题" }, { can_rename: true });
   act(() => notifyDataChanged([]));
   await screen.findByText("更新后的会话标题");
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  screen.getByRole("menuitem", { name: "重命名" });
   expect(screen.getByText("已加载的历史消息")).toBeTruthy();
   expect(screen.queryByText("刷新后的最新一页")).toBeNull();
   expect(scroller.scrollTop).toBe(800);

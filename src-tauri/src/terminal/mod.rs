@@ -44,6 +44,8 @@ pub mod notifications;
 pub mod spawn;
 #[cfg(any(target_os = "macos", windows))]
 mod transcript;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) use transcript::rename_idle_transcript;
 
 /// Codex can expand its own compressed head when resuming a thread.
 /// Only a prefilter: the platform must still pin and validate the chosen file.
@@ -645,6 +647,21 @@ impl TerminalRegistry {
         }
     }
 
+    pub(crate) fn update_session_title(&self, id: &str, name: &str) {
+        if let Ok(records) = self.records.lock() {
+            for slot in records.values() {
+                if let Ok(mut record) = slot.lock() {
+                    if record.summary.session_id.as_deref() == Some(id) {
+                        record.summary.session_title = Some(name.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(app) = &self.app {
+            let _ = app.emit(EVENT_CHANGED, ());
+        }
+    }
+
     fn emit_identity(&self, summary: &TerminalSummary) {
         self.kick_notifications(&summary.terminal_id);
         if let Some(app) = &self.app {
@@ -1096,7 +1113,7 @@ impl TerminalRegistry {
                 _ => {}
             }
         }
-        let (mut bound, runtime, title_record) = {
+        let (bound, runtime, name_codex) = {
             let Ok(records) = self.records.lock() else {
                 return;
             };
@@ -1139,11 +1156,10 @@ impl TerminalRegistry {
             }
             // Both first-input registration and a scan that won the insert
             // race arrive here, after platform admission and conflict checks.
-            let title_record = record
+            let name_codex = record
                 .pending_session
                 .take()
-                .filter(|pending| pending.random_title)
-                .map(|_| slot.clone());
+                .is_some_and(|p| p.random_title);
             record.summary.session_id = Some(session.id.clone());
             record.summary.session_title = current.title;
             record.summary.identity_revision += 1;
@@ -1151,24 +1167,10 @@ impl TerminalRegistry {
             (
                 record.summary.clone(),
                 record.launch_runtime.clone(),
-                title_record,
+                name_codex,
             )
         };
         drop(reservations);
-        // The verified binding must survive a naming failure. Never hold a
-        // PTY lock while assigning the name or refreshing its display value.
-        if let Some(slot) = title_record {
-            match db.assign_random_session_title(&session.id) {
-                Ok(Some(title)) => {
-                    if let Ok(mut record) = slot.lock() {
-                        record.summary.session_title = Some(title.clone());
-                    }
-                    bound.session_title = Some(title);
-                }
-                Ok(None) => {}
-                Err(error) => eprintln!("[terminal] session title: {error}"),
-            }
-        }
         if let Some(key) = runtime {
             crate::agent_runtime::store::remember_launch(
                 db,
@@ -1180,6 +1182,22 @@ impl TerminalRegistry {
         }
         drop(identity_guard);
         self.emit_identity(&bound);
+        // Naming is independent of admission and must not delay a work order.
+        if let (true, Some(app)) = (name_codex, self.app.clone()) {
+            let id = session.id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<crate::commands::AppState>();
+                let registry = app.state::<TerminalRegistry>();
+                if let Err(e) = crate::agent_runtime::rename::apply(&state.db, &registry, &id, None)
+                {
+                    eprintln!("[terminal] Codex native name: {e}");
+                }
+                crate::commands::ingestion::enqueue(
+                    &app,
+                    crate::commands::ingestion::IngestScope::RefreshSession(id),
+                );
+            });
+        }
     }
 
     /// Ingestion resolves pending native IDs. There is deliberately no message,
@@ -1861,7 +1879,7 @@ impl EmbeddedTarget<'_> {
             id: new_id(),
             // Both local and received automatic orders use the same New
             // launcher as MCP session_start. Desktop New is user initiated.
-            random_title: !self.user_initiated,
+            random_title: !self.user_initiated && self.agent == AgentTool::Codex,
         })
     }
 }
@@ -3165,37 +3183,28 @@ mod tests {
     }
 
     #[test]
-    fn scan_before_binding_names_only_the_first_automated_new_session() {
-        for user_initiated in [true, false] {
-            let registry = registry();
-            let db = binding_db();
-            let native = "scanned-first";
-            let terminal = identity_terminal(&registry, AgentTool::Codex, Some(native), None);
-            let session = ingested_native(&db, AgentTool::Codex, native);
-            let resume = target(&registry, &session.id);
-            assert!(resume.pending_session().is_none());
-            let new_launch = EmbeddedTarget {
-                session_id: None,
-                user_initiated,
-                ..resume
-            };
-            let record = registry.records.lock().unwrap()[&terminal].clone();
-            record.lock().unwrap().pending_session = new_launch.pending_session();
-            let waiting = registry.attach(&terminal).unwrap().summary;
-            assert!(db.custom_session_title(&session.id).unwrap().is_none());
-            registry.bind_discovered(&db);
-            let bound = registry.attach(&terminal).unwrap().summary;
-            assert_eq!(bound.session_id.as_ref(), Some(&session.id));
-            let title = db.custom_session_title(&session.id).unwrap();
-            assert_eq!(title.is_some(), !user_initiated);
-            assert_eq!(bound.session_title, title.or(session.title.clone()));
-            assert!(record.lock().unwrap().pending_session.is_none());
-
-            // A second lookup may finish after the user has reset the name.
-            db.rename_session(&session.id, None).unwrap();
-            registry.finish_native_binding(&db, &waiting, native, &session);
-            registry.bind_discovered(&db);
-            assert!(db.custom_session_title(&session.id).unwrap().is_none());
+    fn only_automated_new_codex_waits_for_native_id_to_name() {
+        let registry = registry();
+        let resume = target(&registry, "bound");
+        assert!(resume.pending_session().is_none());
+        for agent in [
+            AgentTool::Codex,
+            AgentTool::Pi,
+            AgentTool::ClaudeCode,
+            AgentTool::Antigravity,
+        ] {
+            for user_initiated in [true, false] {
+                let launch = EmbeddedTarget {
+                    session_id: None,
+                    user_initiated,
+                    agent,
+                    ..resume
+                };
+                assert_eq!(
+                    launch.pending_session().unwrap().random_title,
+                    !user_initiated && agent == AgentTool::Codex
+                );
+            }
         }
     }
 
@@ -3213,7 +3222,6 @@ mod tests {
             random_title: true,
         });
         registry.bind_discovered(&db);
-        assert!(db.custom_session_title(&session.id).unwrap().is_none());
         let stopped = registry.attach(&conflicting).unwrap().summary;
         assert!(!stopped.live);
         assert!(stopped.session_id.is_none());

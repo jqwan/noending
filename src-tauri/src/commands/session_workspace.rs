@@ -78,7 +78,7 @@ const TURN_INTERMEDIATES_MAX: i64 = 400;
 
 #[derive(Serialize)]
 pub struct SessionDetail {
-    pub custom_title: Option<String>,
+    pub can_rename: bool,
     pub session: Session,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub managed_tasks: Vec<SessionTask>,
@@ -189,12 +189,23 @@ pub(crate) async fn get_session_dispatch_status(
 }
 
 #[tauri::command]
-pub fn rename_session(
-    state: State<AppState>,
+pub async fn rename_session(
+    app: tauri::AppHandle,
     session_id: String,
-    title: Option<String>,
+    title: String,
 ) -> Result<()> {
-    state.db.rename_session(&session_id, title.as_deref())
+    use tauri::Manager;
+    super::run_on_blocking_worker(move || {
+        let state = app.state::<AppState>();
+        let registry = app.state::<crate::terminal::TerminalRegistry>();
+        crate::agent_runtime::rename::apply(&state.db, &registry, &session_id, Some(&title))?;
+        super::ingestion::enqueue(
+            &app,
+            super::ingestion::IngestScope::RefreshSession(session_id),
+        );
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -240,7 +251,7 @@ pub fn get_session_detail(state: State<AppState>, session_id: String) -> Result<
             None => None,
         };
         Ok(SessionDetail {
-            custom_title: db.custom_session_title(&session_id)?,
+            can_rename: crate::storage::session_titles::can_rename(session.agent),
             managed_tasks: managed_tasks(db, &session_id)?,
             session,
             message_stats,

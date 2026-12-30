@@ -1,49 +1,70 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../../api";
-import { useSessionContextMenu } from "./SessionRename";
+import SessionCards from "./SessionTable";
+import { session } from "./sessionFixtures";
+import { deferred } from "../../test/deferred";
+import { clearReadResources } from "../../hooks/readResource";
+import { viewState } from "../../hooks/useViewState";
 import SessionCurrentItem from "./SessionCurrentItem";
 import { LinkedEntry, type LinkedItem } from "../workspaces/LinkedItems";
 import { notifyDataChanged } from "../../app/routes";
 
-vi.mock("../../api", () => ({ api: { renameSession: vi.fn() } }));
+vi.mock("../../api", () => ({ api: {
+  renameSession: vi.fn(), getToolStatus: vi.fn().mockResolvedValue({}),
+  getSessionTerminalStates: vi.fn().mockResolvedValue({}),
+} }));
 vi.mock("../../app/routes", async importOriginal => ({
   ...await importOriginal<typeof import("../../app/routes")>(), notifyDataChanged: vi.fn(),
 }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); clearReadResources(); viewState.clear(); vi.clearAllMocks(); });
 
-function Row({ customTitle }: { customTitle?: string }) {
-  const context = useSessionContextMenu("local", "当前名称", customTitle);
-  return <><button ref={context.anchor as React.RefObject<HTMLButtonElement>} onContextMenu={context.onContextMenu}
-    onKeyDown={context.onContextKey}>会话</button>{context.menu}</>;
+function table(mode: "cards" | "list", canRename?: boolean) {
+  const row = session("local", { title: "当前名称" });
+  return <SessionCards viewMode={mode} sessions={[canRename === undefined ? row : { ...row, can_rename: canRename }]}
+    terminals={[]} projectNameById={new Map()} onOpen={vi.fn()} onResume={vi.fn()} onArchive={vi.fn()} />;
 }
 
-it("renames a local session with trimmed text and refreshes the lists", async () => {
-  vi.mocked(api.renameSession).mockResolvedValue(undefined);
-  render(<Row />);
-  fireEvent.contextMenu(screen.getByRole("button", { name: "会话" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
-  const input = screen.getByRole("textbox", { name: "会话名称" });
-  expect((input as HTMLInputElement).value).toBe("当前名称");
-  fireEvent.change(input, { target: { value: "字".repeat(81) } });
-  expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.change(input, { target: { value: "  新名称  " } });
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "保存" })); });
-  expect(api.renameSession).toHaveBeenCalledWith("local", "新名称");
-  expect(notifyDataChanged).toHaveBeenCalledWith(["sessions"]);
-  expect(screen.queryByRole("dialog")).toBeNull();
+it.each(["cards", "list"] as const)("only opens the %s rename menu when native rename is available", async mode => {
+  const { rerender } = await act(async () => render(table(mode)));
+  const row = () => screen.getByText("当前名称");
+  fireEvent.contextMenu(row());
+  expect(screen.queryByRole("menu")).toBeNull();
+  rerender(table(mode, false));
+  fireEvent.keyDown(row(), { key: "F10", shiftKey: true });
+  expect(screen.queryByRole("menu")).toBeNull();
+  rerender(table(mode, true));
+  fireEvent.contextMenu(row());
+  expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+  rerender(table(mode, false));
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
-it("restores the default from the keyboard menu and permits retry after failure", async () => {
-  vi.mocked(api.renameSession).mockRejectedValueOnce(new Error("失败")).mockResolvedValueOnce(undefined);
-  render(<Row customTitle="自定义" />);
-  const row = screen.getByRole("button", { name: "会话" });
-  fireEvent.keyDown(row, { key: "F10", shiftKey: true });
-  await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "恢复默认名称" })); });
-  fireEvent.contextMenu(row);
-  await act(async () => { fireEvent.click(screen.getByRole("menuitem", { name: "恢复默认名称" })); });
-  await waitFor(() => expect(api.renameSession).toHaveBeenCalledTimes(2));
-  expect(api.renameSession).toHaveBeenLastCalledWith("local", null);
+it("keeps the draft on native failure and refreshes only after a successful retry", async () => {
+  const pending = deferred<void>();
+  vi.mocked(api.renameSession).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+  render(table("list", true));
+  fireEvent.keyDown(screen.getByText("当前名称"), { key: "F10", shiftKey: true });
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+  const input = screen.getByRole("textbox", { name: "会话名称" });
+  const save = screen.getByRole("button", { name: "保存" });
+  expect(input).toHaveProperty("value", "当前名称");
+  for (const value of ["   ", "字".repeat(81)]) {
+    fireEvent.change(input, { target: { value } });
+    expect(save).toHaveProperty("disabled", true);
+  }
+  fireEvent.change(input, { target: { value: "  新名称  " } });
+  fireEvent.click(save);
+  expect(api.renameSession).toHaveBeenCalledWith("local", "新名称");
+  expect(save).toHaveProperty("disabled", true);
+  expect(notifyDataChanged).not.toHaveBeenCalled();
+  await act(async () => pending.reject(new Error("原生文件不可写")));
+  expect(screen.getByRole("alert").textContent).toContain("原生文件不可写");
+  expect(input).toHaveProperty("value", "  新名称  ");
+  expect(notifyDataChanged).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(save); });
+  expect(notifyDataChanged).toHaveBeenCalledWith(["sessions"]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("updates the subtitle as the current item changes or disappears", () => {
@@ -63,7 +84,7 @@ it.each(["cards", "list"] as const)("shows the remote current item in %s without
     remoteSession: { id: "s", title: "远程会话", agent: "codex", current_item_title: "远程事项" },
   } as LinkedItem;
   const { rerender } = render(<LinkedEntry item={item} mode={mode} navigate={vi.fn()} />);
-  screen.getByText("远程事项");
+  fireEvent.contextMenu(screen.getByText("远程事项"));
   expect(screen.queryByRole("menuitem", { name: "重命名" })).toBeNull();
   rerender(<LinkedEntry item={{ ...item, remoteSession: { ...item.remoteSession!, current_item_title: null } }} mode={mode} navigate={vi.fn()} />);
   expect(screen.queryByText("远程事项")).toBeNull();

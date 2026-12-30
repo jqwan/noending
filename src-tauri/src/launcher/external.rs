@@ -20,6 +20,7 @@ pub(crate) fn launch_with_identity(
     prepared: &PreparedLaunch,
     workspace: &LaunchWorkspace,
     registry: &crate::terminal::TerminalRegistry,
+    automated: bool,
 ) -> Result<(LaunchResult, Option<String>)> {
     let resolution = recompute_launch_cwd(db, prepared)?;
     let (fingerprint, _) = compute_state_fingerprint_with_runtime(
@@ -91,7 +92,11 @@ pub(crate) fn launch_with_identity(
     } else {
         reservation = None;
         runtime.root_session_id = adapter.supports_prespecified_session_id().then(new_id);
-        adapter.build_new_command(&install, &runtime, cwd)?
+        let mut cmd = adapter.build_new_command(&install, &runtime, cwd)?;
+        if automated {
+            name_automated_launch(db, prepared.agent, &mut cmd);
+        }
+        cmd
     };
     let mut display = cmd.clone();
     if initial.is_some() {
@@ -158,7 +163,7 @@ pub fn launch_external_new(
     prepared.initial_message = initial_message.filter(|s| !s.trim().is_empty());
     #[cfg(any(windows, target_os = "macos"))]
     crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
-    launch_with_identity(&state.db, &prepared, &workspace, &registry).map(|v| v.0)
+    launch_with_identity(&state.db, &prepared, &workspace, &registry, false).map(|v| v.0)
 }
 
 #[tauri::command(async)]
@@ -178,7 +183,7 @@ pub(crate) fn launch_external_resume_with_origin(
     if user_initiated {
         crate::terminal::directory_confirmation::confirm_desktop(&app, &state.db, &prepared)?;
     }
-    let result = launch_with_identity(&state.db, &prepared, &workspace, &registry)?.0;
+    let result = launch_with_identity(&state.db, &prepared, &workspace, &registry, false)?.0;
     crate::commands::ingestion::enqueue(
         &app,
         crate::commands::ingestion::IngestScope::RefreshSession(session_id),
@@ -202,14 +207,7 @@ pub(crate) fn start_with_binding(
         options.runtime.as_ref(),
     )?;
     prepared.initial_message = Some(options.message.clone());
-    let (launch, native) = launch_with_identity(&state.db, &prepared, &workspace, &registry)?;
-    // Only MCP New reaches this point. A successful spawn must not be
-    // retried if recording its title intent fails. Never guess a native ID.
-    if let (Some(native), Some(cwd)) = (native.as_deref(), prepared.cwd.as_deref()) {
-        if let Err(error) = state.db.expect_random_session_title(tool, native, cwd) {
-            eprintln!("[launcher] system terminal session title: {error}");
-        }
-    }
+    let (launch, native) = launch_with_identity(&state.db, &prepared, &workspace, &registry, true)?;
     Ok(
         serde_json::json!({"launch":launch,"session_id":null,"native_session_id":native,"tool":tool,"binding":if native.is_some(){"pending"}else{"unknown"}}),
     )

@@ -14,8 +14,10 @@
 //! in default resolution.
 
 pub mod capabilities;
+mod cli;
 pub mod discovery;
 pub(crate) mod quota;
+pub(crate) mod rename;
 pub mod store;
 
 use rmcp::schemars;

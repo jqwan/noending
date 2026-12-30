@@ -85,7 +85,7 @@ pub(crate) struct Card {
 }
 
 const CARDS: &str = "SELECT s.id,CASE WHEN a.agent_id IS NOT NULL THEN substr(p.name,1,100)
- ELSE substr(coalesce(s.custom_title,nullif(trim(s.title),''),'未命名会话'),1,160) END,substr(p.name,1,100)
+ ELSE substr(coalesce(nullif(trim(s.title),''),'未命名会话'),1,160) END,substr(p.name,1,100)
  FROM sessions s LEFT JOIN project_session_membership m ON m.session_id=s.id
  LEFT JOIN projects p ON m.project_id=p.id
  LEFT JOIN project_agents a ON a.project_id=p.id
@@ -110,7 +110,7 @@ fn card(db: &Db, id: &str) -> CliResult<Option<Card>> {
 fn candidates(db: &Db, query: &str) -> CliResult<Vec<Card>> {
     let conn = db.read();
     let mut stmt = conn.prepare(&format!(
-        "{CARDS} AND (instr(lower(s.id),lower(?1)) OR instr(lower(COALESCE(s.custom_title,s.title)),lower(?1))
+        "{CARDS} AND (instr(lower(s.id),lower(?1)) OR instr(lower(s.title),lower(?1))
                        OR instr(lower(p.name),lower(?1)))
          ORDER BY coalesce(s.last_activity_at,s.started_at) DESC,s.id LIMIT 50"
     ))?;

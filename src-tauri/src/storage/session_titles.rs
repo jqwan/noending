@@ -1,125 +1,64 @@
-//! NoEnding names are independent of the title learned from the transcript.
+//! The only persisted name is the one reported by the native session.
 use super::{index_session_conn, Db};
-use crate::domain::AgentTool;
+use crate::domain::{AgentTool, Session};
 use crate::error::{other, Result};
-use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 
+pub(crate) fn can_rename(agent: AgentTool) -> bool {
+    matches!(
+        agent,
+        AgentTool::Codex | AgentTool::ClaudeCode | AgentTool::Pi
+    )
+}
+
+pub(crate) fn validated(title: &str) -> Result<&str> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+        return Err(other("会话名称须为 1 至 80 个字符，不能含换行或控制字符"));
+    }
+    Ok(title)
+}
+
 impl Db {
-    pub(crate) fn custom_session_title(&self, id: &str) -> Result<Option<String>> {
-        Ok(self.read().query_row(
-            "SELECT custom_title FROM sessions WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )?)
-    }
-
-    pub(crate) fn rename_session(&self, id: &str, title: Option<&str>) -> Result<()> {
-        let title = title.map(str::trim);
-        if title.is_some_and(|s| {
-            s.is_empty() || s.chars().count() > 80 || s.chars().any(char::is_control)
-        }) {
-            return Err(other("会话名称须为 1 至 80 个字符，不能含换行或控制字符"));
-        }
-        self.tx(|tx| set_title(tx, id, title))
-    }
-
-    // For a system terminal there is no PTY binding callback. The tool's
-    // reserved ID is the only link to later discovery, even across restarts.
-    pub(crate) fn expect_random_session_title(
-        &self,
-        agent: AgentTool,
-        native: &str,
-        cwd: &str,
-    ) -> Result<()> {
-        let path =
-            crate::workspace::path_identity_of(cwd).ok_or_else(|| other("无法识别启动目录"))?;
+    // Only called after the native operation succeeded. An ingestion pass
+    // always supersedes this cache, including a later rename outside NoEnding.
+    pub(crate) fn cache_native_title(&self, s: &Session, title: &str) -> Result<()> {
         self.tx(|tx| {
-            // Do not retain starters that never produced a history file.
-            tx.execute("DELETE FROM settings WHERE key GLOB 'session.new-title.*'
-                AND json_extract(value,'$.expires') < unixepoch()", [])?;
-            let existing: Option<(String, Option<String>)> = tx.query_row(
-                "SELECT id,workspace_path_id FROM sessions WHERE agent_tool=?1 AND root_native_session_id=?2",
-                params![agent.as_str(), native], |r| Ok((r.get(0)?, r.get(1)?))
-            ).optional()?;
-            if let Some((id, current)) = existing {
-                if current.as_ref() == Some(&path) {
-                    assign_random(tx, &id)?;
-                }
-            } else {
-                tx.execute("INSERT OR IGNORE INTO settings(key,value)
-                    VALUES(?1,json_object('path',?2,'expires',unixepoch()+86400))",
-                    params![pending_key(agent, native), path])?;
+            let changed = tx.execute(
+                "UPDATE sessions SET title=?1 WHERE id=?2 AND agent_tool=?3
+                 AND root_native_session_id=?4 AND (title IS ?5 OR title=?1)",
+                rusqlite::params![
+                    title,
+                    s.id,
+                    s.agent.as_str(),
+                    s.root_native_session_id,
+                    s.title
+                ],
+            )?;
+            if changed != 1 {
+                return Err(other("原生名称已更新，会话身份已变化，请重新同步"));
             }
-            Ok(())
+            index_session_conn(tx, &s.id)
         })
     }
-
-    pub(crate) fn assign_random_session_title(&self, id: &str) -> Result<Option<String>> {
-        self.tx(|tx| assign_random(tx, id))
+    pub(crate) fn random_session_name(&self, cwd: Option<&str>) -> Result<String> {
+        let path = cwd.and_then(crate::workspace::path_identity_of);
+        let c = self.read();
+        let mut stmt = c.prepare_cached(
+            "SELECT s.title FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
+             WHERE m.project_id=(SELECT project_id FROM workspace_paths WHERE id=?1) AND s.title IS NOT NULL")?;
+        let taken = stmt
+            .query_map([path], |r| {
+                Ok(r.get::<_, String>(0)?.trim().to_ascii_lowercase())
+            })?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        let english = include_str!("../../../index.html").contains(r#"<html lang="en"#);
+        Ok(choose_name(
+            english,
+            uuid::Uuid::new_v4().as_u128() as usize,
+            &taken,
+        ))
     }
-}
-
-fn pending_key(agent: AgentTool, native: &str) -> String {
-    format!("session.new-title.{}.{native}", agent.as_str())
-}
-
-pub(super) fn consume_pending(
-    conn: &Connection,
-    id: &str,
-    agent: AgentTool,
-    native: &str,
-    path: Option<&str>,
-) -> Result<()> {
-    if !crate::adapters::adapter_for(agent).supports_prespecified_session_id() {
-        return Ok(());
-    }
-    let matched = conn.query_row("DELETE FROM settings WHERE key=?1
-        RETURNING json_extract(value,'$.path') IS ?2 AND json_extract(value,'$.expires') >= unixepoch()",
-        params![pending_key(agent, native), path], |r| r.get::<_, bool>(0)).optional()?;
-    if matched == Some(true) {
-        assign_random(conn, id)?;
-    }
-    Ok(())
-}
-
-fn set_title(conn: &Connection, id: &str, title: Option<&str>) -> Result<()> {
-    if conn.execute(
-        "UPDATE sessions SET custom_title=?2 WHERE id=?1",
-        params![id, title],
-    )? == 0
-    {
-        return Err(other("会话不存在"));
-    }
-    index_session_conn(conn, id)
-}
-
-// Only called for a verified, newly launched automation session. Select and
-// reserve the name in the same writer transaction, including archived names.
-fn assign_random(conn: &Connection, session_id: &str) -> Result<Option<String>> {
-    let project: Option<String> = conn.query_row(
-        "SELECT m.project_id FROM sessions s JOIN project_session_membership m ON m.session_id=s.id
-         WHERE s.id=?1 AND s.custom_title IS NULL AND s.archived_at IS NULL",
-        [session_id], |r| r.get(0),
-    ).optional()?;
-    let Some(project) = project else {
-        return Ok(None);
-    };
-    let mut stmt = conn.prepare_cached(
-        "SELECT COALESCE(s.custom_title,s.title) FROM sessions s
-         JOIN project_session_membership m ON m.session_id=s.id
-         WHERE m.project_id=?1 AND COALESCE(s.custom_title,s.title) IS NOT NULL",
-    )?;
-    let taken = stmt
-        .query_map([project], |r| {
-            Ok(r.get::<_, String>(0)?.trim().to_ascii_lowercase())
-        })?
-        .collect::<rusqlite::Result<HashSet<_>>>()?;
-    // The desktop has a single build-time language, including headless launches.
-    let english = include_str!("../../../index.html").contains(r#"<html lang="en"#);
-    let name = choose_name(english, uuid::Uuid::new_v4().as_u128() as usize, &taken);
-    set_title(conn, session_id, Some(&name))?;
-    Ok(Some(name))
 }
 
 fn choose_name(english: bool, seed: usize, taken: &HashSet<String>) -> String {
@@ -204,67 +143,11 @@ mod tests {
     }
 
     #[test]
-    fn naming_before_and_after_discovery_survives_rename_refresh_and_reset() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("test.db");
-        let cwd = crate::workspace::normalize_path(dir.path().to_str().unwrap()).unwrap();
-        let db = Db::open(&file)?;
-        db.write().execute(
-            "INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','demo','','')",
-            [],
-        )?;
-        let path = super::super::workspace::insert_workspace_path_conn(&db.write(), &cwd, "p")?;
-        let agent = AgentTool::Pi;
-        db.expect_random_session_title(agent, "early", &cwd)?;
-        db.expect_random_session_title(
-            agent,
-            "elsewhere",
-            dir.path().join("elsewhere").to_str().unwrap(),
-        )?;
-        drop(db);
-        let db = Db::open(&file)?;
-        let ingest = |native: &str, title: &str| {
-            db.upsert_logical_session(
-                agent,
-                native,
-                Some(title),
-                None,
-                Some(&cwd),
-                Some(&path),
-                None,
-                None,
-                None,
-                "fixture",
-                native,
-                &serde_json::json!({}),
-            )
-            .map(|r| r.0)
-        };
-        let early = ingest("early", "收信")?;
-        let first = db.custom_session_title(&early)?.unwrap();
-        for id in ["manual", "elsewhere"] {
-            assert_eq!(db.custom_session_title(&ingest(id, "收信")?)?, None);
+    fn native_name_has_no_reset_or_unsupported_override() {
+        assert_eq!(validated(" 星河 ").unwrap(), "星河");
+        for name in ["", "  ", "a\nb", &"字".repeat(81)] {
+            assert!(validated(name).is_err());
         }
-        let late = ingest("late", "收信")?;
-        db.expect_random_session_title(agent, "late", &cwd)?;
-        assert_ne!(first, db.custom_session_title(&late)?.unwrap());
-        for bad in ["  ", "bad\nname", &"字".repeat(81)] {
-            assert!(db.rename_session(&early, Some(bad)).is_err());
-        }
-        db.rename_session(&early, Some("  小满手记  "))?;
-        assert_eq!(db.assign_random_session_title(&early)?, None);
-        assert_eq!(early, ingest("early", "新的原生标题")?);
-        let title = || db.get_session(&early).unwrap().unwrap().title.unwrap();
-        assert_eq!(title(), "小满手记");
-        let indexed = || {
-            db.read().query_row("SELECT d.title FROM session_search d JOIN sessions s USING(session_key) WHERE s.id=?1",[&early],|r|r.get::<_, String>(0)).unwrap()
-        };
-        assert_eq!(indexed(), title());
-        db.rename_session(&early, None)?;
-        assert_eq!(title(), "新的原生标题");
-        assert_eq!(indexed(), title());
-        ingest("early", "再次同步")?;
-        assert_eq!(title(), "再次同步");
-        Ok(())
+        assert!(!can_rename(AgentTool::Antigravity));
     }
 }
