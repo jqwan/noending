@@ -4,10 +4,10 @@ import McpPanel from "./McpPanel";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-const board = "a".repeat(20), ref = "b".repeat(20);
+const board = "a".repeat(20);
 const base = { appId: "app", panelId: "p", active: true, onCite: vi.fn(), onTarget: vi.fn() };
 const seed = { html: "<p>demo</p>", live: true, session: "private" };
-const citation = "Excalidraw Live · " + board + " · " + ref;
+const citation = '图表 · read_range(sheet="sales", range="D2:D7")';
 
 function frame() { return screen.getByTitle("MCP 应用") as HTMLIFrameElement; }
 async function send(method: string, params = {}, source = frame().contentWindow, origin = "null") {
@@ -31,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   invoke.mockImplementation(async (_, { request }) => {
     if (request.op === "open") return seed;
-    if (request.op === "call") return { content: [{ type: "text", text: JSON.stringify({ ref }) }] };
+    if (request.op === "call") return { content: [{ type: "text", text: "{}" }] };
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.resetAllMocks(); });

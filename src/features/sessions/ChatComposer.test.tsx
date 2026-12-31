@@ -378,7 +378,8 @@ it("并排输入框互不干扰，手选片段保留来源行并隐藏链接参�
 });
 
 it("精简引用计入消息限长，已有来源的文本不重复标注", async () => {
-  citePanelSelection("a", "画布 · board · ref", { id:"internal", name:"画布" });
+  const citation = '图表 · read_range(sheet="sales", range="D2:D7")';
+  citePanelSelection("a", citation, { id: "internal", name: "图表" });
   render(composer());
   change("x".repeat(16380));
   expect(button("发送")).toHaveProperty("disabled",true);
@@ -386,7 +387,7 @@ it("精简引用计入消息限长，已有来源的文本不重复标注", asyn
   change("继续");
   fireEvent.click(button("发送"));
   await waitFor(() => expect(editor().value).toBe(""));
-  expect(api.historySendMessage).toHaveBeenCalledWith("a", "> 画布 · board · ref\n\n继续");
+  expect(api.historySendMessage).toHaveBeenCalledWith("a", `> ${citation}\n\n继续`);
 });
 
 it("同名互联会话既不显示也不发送本地面板引用", () => {
