@@ -55,7 +55,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("opens in the originating session only and drops the automatic reference when hidden", async () => {
+it("opens in the originating session only without attaching page metadata to a draft", async () => {
   const page = render(<Page id="a" />);
   const emit = (sessionId: string) =>
     act(async () => {
@@ -72,8 +72,7 @@ it("opens in the originating session only and drops the automatic reference when
     return f!;
   });
   expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
-  expect(screen.getByRole("status").textContent).toContain("https://example.org");
-  expect(screen.getByRole("status").textContent).not.toContain("/demo");
+  expect(screen.getByRole("status").textContent).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "收起详情栏" }));
   expect(screen.getByRole("status").textContent).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));

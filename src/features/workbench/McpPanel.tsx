@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { contextText } from "./references";
 
 export type McpPanelProps = {
   panelId: string;
@@ -7,7 +8,7 @@ export type McpPanelProps = {
   active: boolean;
   target?: string;
   onTarget: (target: string) => void;
-  onCite: (text: string) => void;
+  onCite: (text: string, connection: string) => Promise<void>;
 };
 
 type Params = Record<string, unknown>;
@@ -44,7 +45,7 @@ function attach(frame: HTMLIFrameElement, connection: Connection, current: () =>
   const { panelId } = current();
   const scope = { panel_id: panelId, session: connection.session };
   let closed = false, initialized = false, started = false, disconnected = false;
-  let board = "", pending = "", navigation = 0;
+  let navigation = 0;
   const post = (payload: Params) => {
     if (!closed) frame.contentWindow?.postMessage({ jsonrpc: "2.0", ...payload }, "*");
   };
@@ -64,24 +65,15 @@ function attach(frame: HTMLIFrameElement, connection: Connection, current: () =>
     if (connection.live && name !== "board_sync") throw Error();
     const sync = connection.live ? liveRequest(args as Params) : undefined;
     const switching = sync && (sync.action === "init" || (sync.board === home && sync.action === "gallery"));
-    if (switching) pending = "";
     const turn = switching ? ++navigation : navigation;
     const reply = await request<Result>({ ...scope, op: "call", name, arguments: args }).catch(() => {
       disconnected = true;
-      pending = "";
       if (!closed) fail(connection.live ? "连接中断。如有未保存的修改，请先导出画布再重新连接。" : "应用已断开，请检查服务和授权。");
       throw Error();
     });
-    if (closed || disconnected || !sync || reply.isError || turn !== navigation) return reply;
-    if (switching || sync.action === "ref") {
+    if (switching && !closed && !disconnected && !reply.isError && turn === navigation) {
       const data = JSON.parse(reply.content?.[0]?.text ?? "{}");
-      if (switching) {
-        board = sync.board === home || data.unavailable ? "" : sync.board;
-        current().onTarget(board);
-      }
-      if (sync.action === "ref" && board === sync.board && validId(data.ref) && current().active) {
-        pending = `Excalidraw Live · ${board} · ${data.ref}`;
-      }
+      current().onTarget(sync.board === home || data.unavailable ? "" : sync.board);
     }
     return reply;
   }
@@ -106,18 +98,14 @@ function attach(frame: HTMLIFrameElement, connection: Connection, current: () =>
         initialized = true;
         post({ id, result: {
           protocolVersion: "2025-11-21", hostInfo: { name: "NoEnding", version: "0.1.0" },
-          hostCapabilities: { serverTools: {}, ...(connection.live ? { updateModelContext: { text: {} } } : {}) },
+          hostCapabilities: { serverTools: {}, updateModelContext: { text: {} } },
           hostContext: hostContext(frame),
         } });
       } else if (started && method === "tools/call") {
         post({ id, result: await call(params) });
-      } else if (started && method === "ui/update-model-context" && pending &&
-          current().active && params.content?.length === 1 &&
-          params.content[0]?.type === "text" && params.content[0].text === pending) {
-        // Only a server-issued reference from this view can reach the composer.
-        const citation = pending;
-        pending = "";
-        current().onCite(citation);
+      } else if (started && method === "ui/update-model-context") {
+        if (disconnected || !current().active || document.hidden) throw Error();
+        await current().onCite(contextText(params), connection.session);
         post({ id, result: {} });
       } else if (started && method === "ui/request-display-mode") {
         post({ id, result: { mode: "fullscreen" } });

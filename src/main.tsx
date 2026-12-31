@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { citePanelSelection } from "./features/workbench/references";
+import { citePanelSelection, type PanelCitation } from "./features/workbench/references";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import DesktopRestartDialog from "./features/sessions/DesktopRestartDialog";
@@ -18,8 +18,8 @@ if (theme === "light" || theme === "dark") {
 
 const detached = /^#panel\/([\da-f-]{36})\/([\da-f-]{36})$/.exec(location.hash);
 if (!detached) {
-  void listen<{sessionId:string;text:string}>("panel-citation",({payload})=>{
-    citePanelSelection(payload.sessionId,payload.text,true);
+  void listen<PanelCitation>("panel-citation", ({ payload }) => {
+    citePanelSelection(payload.sessionId, payload.text, payload.app);
   }).catch(()=>{});
 }
 ReactDOM.createRoot(document.getElementById("root")!).render(

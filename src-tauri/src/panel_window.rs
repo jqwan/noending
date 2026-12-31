@@ -107,23 +107,32 @@ pub fn panel_cite(
     session_id: String,
     panel_id: String,
     text: String,
+    connection: Option<String>,
 ) -> Result<(), String> {
     check(&webview)?;
-    let target = format!("panel/{session_id}/{panel_id}");
-    let url = webview.url().map_err(|e| e.to_string())?;
-    if webview.label() != format!("panel-{panel_id}")
-        || url.fragment() != Some(&target)
-        || text.len() > 16384
-    {
-        return Err("选区过长或来源与当前窗口不符".into());
+    let valid_source = if webview.label() == "main" {
+        connection.is_some() && selected(&session_id).as_deref() == Some(panel_id.as_str())
+    } else {
+        let target = format!("panel/{session_id}/{panel_id}");
+        webview.label() == format!("panel-{panel_id}")
+            && webview.url().map_err(|e| e.to_string())?.fragment() == Some(&target)
+    };
+    if !valid_source || text.len() > 16384 || text.trim().is_empty() {
+        return Err("引用无效或来源与当前窗口不符".into());
     }
+    // Resolve app identity from the still-authorized stdio connection, never
+    // from the frame's text or its structured data.
+    let app = connection
+        .as_deref()
+        .map(|key| crate::panel_mcp::citation_source(key, &panel_id))
+        .transpose()?;
     let main = webview
         .app_handle()
         .get_webview_window("main")
         .ok_or("请打开 NoEnding 主窗口")?;
     main.emit(
         "panel-citation",
-        serde_json::json!({"sessionId":session_id,"text":text}),
+        serde_json::json!({"sessionId":session_id,"text":text,"app":app}),
     )
     .map_err(|e| e.to_string())
 }

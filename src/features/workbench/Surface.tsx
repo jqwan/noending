@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import Icon from "../../components/Icon";
 import { openRemoteUrl } from "../../components/common";
 import Notice from "../../components/Notice";
 import { useViewPreference } from "../../hooks/useViewState";
 import { runtime, webAddress, type ToolApp, type Tab, type Write } from "./model";
-import { setPanelContext, citePanelSelection } from "./references";
+import { citePanelSelection } from "./references";
 import WebFrame from "./WebFrame";
 import McpPanel from "./McpPanel";
 
@@ -252,28 +252,26 @@ export default function Surface(props: Props) {
     (v): v is string => typeof v === "string" && /^[\w.-]{0,128}$/.test(v)
   );
   const [citeError, setCiteError] = useState("");
-  const [target, setTarget] = useState("");
-  const current = useRef(active);
-  current.current = active;
   const onTarget = useCallback(
     (value: string) => {
-      setTarget(value);
       if (/^[\w.-]{1,128}$/.test(value)) saveTarget(value);
     },
     [saveTarget]
   );
-  const onCite = useCallback(
-    (text: string) => {
-      if (!current.current) return;
-      if (props.detached) {
-        setCiteError("");
-        void invoke("panel_cite", { sessionId, panelId: tab.id, text: tab.title + " · " + tab.id + "\n" + text }).catch(
-          (e) => setCiteError(String(e))
-        );
-      } else citePanelSelection(sessionId, text);
-    },
-    [sessionId, tab.id, tab.title, props.detached]
-  );
+  const onCite = useCallback(async (text: string, connection?: string) => {
+    if (!active) throw Error("标签已隐藏");
+    if (!connection && !props.detached) {
+      citePanelSelection(sessionId, text);
+      return;
+    }
+    setCiteError("");
+    try {
+      await invoke("panel_cite", { sessionId, panelId: tab.id, text, connection });
+    } catch (error) {
+      setCiteError(String(error));
+      if (connection) throw error;
+    }
+  }, [active, sessionId, tab.id, props.detached]);
   const available = tab.kind !== "app" || (app && (app.kind === "web" || app.trusted));
   useLayoutEffect(() => {
     if (!active || props.detached) return;
@@ -283,31 +281,6 @@ export default function Surface(props: Props) {
     report(true);
     return () => report(false);
   }, [active, props.detached, sessionId, tab.id]);
-  useLayoutEffect(() => {
-    if (!active || !available) return;
-    setPanelContext(sessionId, {
-      id: tab.id,
-      title: app?.name || tab.title,
-      kind: app?.kind || tab.kind,
-      url: app?.kind === "web" ? app.url : tab.url,
-      appId: app?.id,
-      target,
-    });
-    return () => setPanelContext(sessionId, null);
-  }, [
-    active,
-    available,
-    tab.id,
-    tab.kind,
-    tab.url,
-    tab.title,
-    app?.name,
-    app?.kind,
-    app?.id,
-    app?.url,
-    target,
-    sessionId,
-  ]);
   if (tab.kind === "terminal")
     return cwd ? (
       <>

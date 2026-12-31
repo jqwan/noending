@@ -54,27 +54,45 @@ describe("MCP panel", () => {
     }) });
   });
 
-  it("only forwards the current panel's freshly issued reference once", async () => {
+  it("accepts explicit updates from a generic app after handshake, only while active", async () => {
+    invoke.mockResolvedValueOnce({ ...seed, live: false });
+    const view = render(<McpPanel {...base} />);
+    await waitFor(() => expect(frame().srcdoc).toContain("demo"));
+    const post = vi.spyOn(frame().contentWindow!, "postMessage");
+    await cite("too early");
+    await initialize();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({
+      result: expect.objectContaining({ hostCapabilities: expect.objectContaining({ updateModelContext: { text: {} } }) }),
+    }), "*");
+    expect(base.onCite).not.toHaveBeenCalled();
+    await cite("A1:D20");
+    await send("ui/update-model-context", {
+      structuredContent: { doc: "daily", range: "B1:D8" },
+      content: [{ type: "text", text: "重复的文字版本" }],
+    });
+    expect(base.onCite.mock.calls).toEqual([
+      ["A1:D20", "private"], ['{"doc":"daily","range":"B1:D8"}', "private"],
+    ]);
+    view.rerender(<McpPanel {...base} active={false} />);
+    await cite("hidden");
+    expect(base.onCite).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects foreign, invalid and oversized updates and keeps navigation separate from citations", async () => {
     const view = render(<McpPanel {...base} />);
     await initialize();
+    const params = { content: [{ type: "text", text: "bad" }] };
+    await send("ui/update-model-context", params, window);
+    await send("ui/update-model-context", params, frame().contentWindow, "https://another.test");
+    await send("ui/update-model-context", { content: [{ type: "image", data: "..." }] });
+    await send("ui/update-model-context", { structuredContent: { nested: { access_token: "secret" } } });
+    await cite("  ");
+    await cite("汉".repeat(5500));
     await sync("init");
     expect(base.onTarget).toHaveBeenCalledWith(board);
-    await cite();
-    await sync("ref");
-    await cite("arbitrary content");
     expect(base.onCite).not.toHaveBeenCalled();
     await cite();
-    await cite();
-    expect(base.onCite.mock.calls).toEqual([[citation]]);
-    await sync("ref");
-    await sync("init", "c".repeat(20));
-    await cite();
-    expect(base.onTarget).toHaveBeenLastCalledWith("c".repeat(20));
-    await sync("init");
-    view.rerender(<McpPanel {...base} active={false} />);
-    await sync("ref");
-    await cite();
-    expect(base.onCite).toHaveBeenCalledTimes(1);
+    expect(base.onCite.mock.calls).toEqual([[citation, "private"]]);
     view.unmount();
     expect(invoke).toHaveBeenLastCalledWith("panel_mcp", { request: { op: "close", panel_id: "p", session: "private" } });
   });
@@ -89,6 +107,8 @@ describe("MCP panel", () => {
     expect(frame().srcdoc).toContain("demo");
     expect(frame().style.visibility).toBe("visible");
     expect(base.onTarget).toHaveBeenLastCalledWith("");
+    await cite();
+    expect(base.onCite).not.toHaveBeenCalled();
     await act(async () => screen.getByRole("button", { name: "重新连接" }).click());
     await initialize();
     expect(screen.queryByRole("alert")).toBeNull();

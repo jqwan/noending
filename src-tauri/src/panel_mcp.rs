@@ -28,13 +28,15 @@ struct App {
     url: String,
 }
 
-fn trusted(id: &str) -> Result<App, String> {
-    let app: App = serde_json::from_value(crate::workbench::trusted_app(id)?)
-        .map_err(|_| "MCP 应用缺少启动配置")?;
+// The display name may change without invalidating a running app.
+fn trusted(id: &str) -> Result<(App, String), String> {
+    let value = crate::workbench::trusted_app(id)?;
+    let name = value["name"].as_str().ok_or("应用缺少名称")?.to_owned();
+    let app: App = serde_json::from_value(value).map_err(|_| "MCP 应用缺少启动配置")?;
     if app.id != id || app.kind != "mcp" || !app.url.starts_with("ui://") {
         return Err("无效的 MCP 应用配置".into());
     }
-    Ok(app)
+    Ok((app, name))
 }
 
 struct Session {
@@ -149,6 +151,30 @@ fn remove(key: &str) {
     }
 }
 
+fn authorized(key: &str, panel_id: &str) -> Result<(Arc<Session>, String), String> {
+    let s = SESSIONS
+        .lock()
+        .unwrap()
+        .get(key)
+        .cloned()
+        .ok_or("面板连接已关闭")?;
+    if s.panel != panel_id {
+        return Err("面板连接不匹配".into());
+    }
+    match trusted(&s.app.id) {
+        Ok((config, name)) if config == s.app => Ok((s, name)),
+        _ => {
+            remove(key);
+            Err("应用授权已失效，请重新打开".into())
+        }
+    }
+}
+
+pub(super) fn citation_source(key: &str, panel_id: &str) -> Reply {
+    let (s, name) = authorized(key, panel_id)?;
+    Ok(json!({"id": s.app.id, "name": name}))
+}
+
 fn dispatch(request: Value) -> Reply {
     let request: Request = serde_json::from_value(request).map_err(|_| "无效的 MCP 面板请求")?;
     match request {
@@ -160,7 +186,7 @@ fn dispatch(request: Value) -> Reply {
             if STOPPING.load(Ordering::Acquire) {
                 return Err("工作台正在退出".into());
             }
-            let app = trusted(&app_id)?;
+            let (app, _) = trusted(&app_id)?;
             let server = Server::start(&mut stdio::command(&app.directory, &app.start)?)?;
             let (tools, mut result) = connect(&server, &app.url, &target)?;
             let key = uuid::Uuid::new_v4().to_string();
@@ -180,7 +206,7 @@ fn dispatch(request: Value) -> Reply {
                 }
                 sessions.insert(key.clone(), session.clone());
             }
-            if trusted(&app_id).as_ref().ok() != Some(&session.app) {
+            if !matches!(trusted(&app_id), Ok((config, _)) if config == session.app) {
                 remove(&key);
                 return Err("应用配置已变更".into());
             }
@@ -203,18 +229,9 @@ fn dispatch(request: Value) -> Reply {
             name,
             arguments,
         } => {
-            let s = SESSIONS
-                .lock()
-                .unwrap()
-                .get(&session)
-                .cloned()
-                .ok_or("面板连接已关闭")?;
-            if s.panel != panel_id || !s.tools.contains(&name) || !arguments.is_object() {
+            let (s, _) = authorized(&session, &panel_id)?;
+            if !s.tools.contains(&name) || !arguments.is_object() {
                 return Err("未授权的面板工具".into());
-            }
-            if trusted(&s.app.id).as_ref().ok() != Some(&s.app) {
-                remove(&session);
-                return Err("应用授权已失效，请重新打开".into());
             }
             let reply = s
                 .server

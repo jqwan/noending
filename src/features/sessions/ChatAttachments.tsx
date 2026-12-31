@@ -158,13 +158,13 @@ export function DraftParts({ draft, change, panel, disabled }: {
           <Icon name="close" />
         </button>
       </div>)}
-      {panel?.items.map(item => <div className="chat-draft-part is-quote" key={item.text}>
+      {panel?.items.map(item => <div className="chat-draft-part is-quote" key={JSON.stringify([item.appId, item.text])}>
         <button type="button" className="btn ghost small" aria-label={"查看工作台引用 " + item.title}
           title={item.title} onClick={() => setPreview(item.text)}>
-          <Icon name={panel.automatic ? "splitView" : "pin"} /><span className="truncate">{item.title}</span>
+          <Icon name={item.pinned ? "pin" : "quote"} /><span className="truncate">{item.title}</span>
         </button>
-        {panel.automatic && <button type="button" className="btn ghost icon-button small"
-          aria-label="固定工作台引用" title="固定到本条消息，切换面板后仍保留" disabled={disabled} onClick={panel.pin}>
+        {item.appId && !item.pinned && <button type="button" className="btn ghost icon-button small"
+          aria-label="固定工作台引用" title="保留这条引用，应用更新时另加一条" disabled={disabled} onClick={() => panel.pin(item)}>
           <Icon name="pin" />
         </button>}
         <button type="button" className="btn ghost icon-button small" disabled={disabled}

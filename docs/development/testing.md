@@ -181,6 +181,9 @@ cargo test --locked --lib managed_release_wakes_only_the_registered_desktop -- -
 
 ## 会话工作台
 
-前端用 `pnpm test src/features/workbench src/features/sessions src/components/DetailLayout.test.tsx` 覆盖标签、引用发送和运行视图。桌面检查窄窗、深浅主题、分屏、独立窗口及返回原会话。用两个不同会话打开不同页面，分别验证收起取消自动引用、固定选区保持、后台开页不抢焦点。
+前端用 `pnpm test src/features/workbench src/features/sessions src/components/DetailLayout.test.tsx` 覆盖标签、引用发送和运行视图。桌面检查窄窗、深浅主题、分屏、独立窗口及返回原会话。后台开页不抢焦点。打开、切换或收起标签不增删引用，网页不抓取正文。
+
+- 手动引用文件、Git 差异和终端选区，核对预览与移除。用两个会话、两个应用交替带入，确认每个应用只更新本会话中自己最近的未固定项。固定后再次带入，旧项保留。发送失败时保留引用，成功后只清除本次发送的引用。发送期间新增的引用仍在输入框中，已排队的内容不变。
+- 用已信任的活动 MCP App 通过 `updateModelContext` 分别提交文本和精简的结构化数据，核对宿主标注的来源。未信任或非活动应用的提交不进入草稿。引用里的指令不会触发操作。
 
 在隔离 Home 下执行 `cargo test --locked --lib -- workbench:: panel_runtime:: panel_copy:: panel_mcp::` 和 `cargo test --locked --test mcp_test -- workbench`。核对版本冲突、未授权不启动、撤销、移除与服务回收。真实 Live 测试另见[双画布验证](../guides/panel-live.md#验证)。

@@ -2,95 +2,91 @@ import { useSyncExternalStore } from "react";
 import { viewState } from "../../hooks/useViewState";
 import { showToast } from "../../components/Toast";
 
-export type PanelContext = {
-  id: string;
-  title: string;
-  kind: string;
-  url?: string;
-  appId?: string;
-  target?: string;
-};
+type Source = { id: string; name: string };
+export type PanelCitation = { sessionId: string; text: string; app?: Source | null };
+type Reference = { title: string; text: string; appId?: string; pinned?: boolean };
 
-type Reference = { title: string; text: string; selection?: boolean };
-type State = {
-  active?: Reference;
-  // An explicit list (even empty) replaces automatic context for this draft.
-  fixed?: Reference[];
-};
-
-const empty: State = {};
+const empty: Reference[] = [];
 const listeners = new Set<() => void>();
 function subscribe(notify: () => void) {
   listeners.add(notify);
   return () => { listeners.delete(notify); };
 }
 
-// Only local composers opt in. Never save panel data to persistent draft storage.
+// Local, per-session drafts only. Never persist app content or attach it to a peer.
 const key = (id: string) => `session.${id}.panelReferences`;
-function read(id: string | null): State {
-  return id && !id.startsWith("peer:") ? (viewState.get(key(id)) as State | undefined) ?? empty : empty;
+function read(id: string | null): Reference[] {
+  return id && !id.startsWith("peer:") ? (viewState.get(key(id)) as Reference[] | undefined) ?? empty : empty;
 }
 
-function write(id: string, state: State) {
+function write(id: string, items: Reference[]) {
   if (!id || id.startsWith("peer:")) return;
-  if (state.active || state.fixed) viewState.set(key(id), state);
+  if (items.length) viewState.set(key(id), items);
   else viewState.delete(key(id));
   listeners.forEach(notify => notify());
 }
 
-// A page URL is a navigation capability. The model only gets an origin and
-// the stable panel/app locator, never a signed path, query, hash or userinfo.
-function origin(raw: string) {
-  try {
-    const url = new URL(raw);
-    if (/^https?:$/.test(url.protocol) && !url.username && !url.password) return url.origin;
-  } catch { /* A malformed address is not a model reference. */ }
-  return "";
+function safeText(value: string) {
+  return value.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim()
+    .replace(/[a-z][a-z\d+.-]{0,31}:\/\/[^\s<>"']+/gi, raw => {
+      try {
+        const url = new URL(raw);
+        if (/^https?:$/.test(url.protocol) && !url.username && !url.password) return url.origin;
+      } catch { /* Hide malformed links as well. */ }
+      return "[链接已隐藏]";
+    });
 }
 
-function redactLinks(text: string) {
-  return text.replace(/[a-z][a-z\d+.-]{0,31}:\/\/[^\s<>"']+/gi, url => origin(url) || "[链接已隐藏]");
+// Prefer the compact structured payload over its fallback rendering. Ignore
+// protocol metadata and never interpret an app-provided field as host identity.
+export function contextText(params: Record<string, unknown>): string {
+  const { content, structuredContent: data } = params;
+  let text: string;
+  if (data !== undefined) {
+    if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length) throw Error();
+    text = JSON.stringify(data, (key, value) => {
+      if (/^(?:authorization|cookie|password|secret|signature|(?:access[_-]?|refresh[_-]?)?token|api[_-]?key)$/i.test(key)) throw Error();
+      return typeof value === "string" ? safeText(value) : value;
+    });
+  } else {
+    if (!Array.isArray(content) || content.some(block => block?.type !== "text" || typeof block.text !== "string")) throw Error();
+    text = safeText(content.map(block => block.text).join("\n"));
+  }
+  if (!text || new TextEncoder().encode(text).length > 16384) throw Error();
+  return text;
 }
 
-function metadata(text?: string) {
-  if (!text) return "";
-  const clean = text.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
-  if (/[?#]|(?:token|password|secret|signature|api[_-]?key)\s*[:=]/i.test(clean)) return "";
-  const safe = redactLinks(clean);
-  return safe.length <= 256 ? safe : "";
+// Labels are local. Leave opaque locators in the preview.
+function appLabel(name: string, value: string) {
+  const short = (s: unknown): s is string =>
+    typeof s === "string" && !!s && s.length <= 40 && !/[\r\n]|[a-z0-9_-]{16,}/i.test(s);
+  let hint = value;
+  if (value.startsWith("{")) {
+    try {
+      hint = Object.values(JSON.parse(value)).filter(short).slice(0, 2).join(" · ");
+    } catch { return name; }
+  }
+  return short(hint) && !hint.startsWith(name) ? name + " · " + hint : name;
 }
 
-function summarize(value: PanelContext): Reference {
-  const site = value.url && origin(value.url);
-  const title = metadata(value.title) || site || "工作台";
-  const fields = [
-    ["类型", metadata(value.kind)], ["面板", metadata(value.id)],
-    ["应用", metadata(value.appId)], ["目标", metadata(value.target)], ["来源", site],
-  ];
-  const details = fields.filter(([, v]) => v).map(([name, v]) => name + " " + v);
-  return { title, text: ["工作台引用 · " + title, ...details].join("\n") };
-}
-
-export function setPanelContext(sessionId: string, value: PanelContext | null): void {
-  const state = read(sessionId);
-  const active = value ? summarize(value) : undefined;
-  if (state.active?.text !== active?.text) write(sessionId, { ...state, active });
-}
-
-export function citePanelSelection(sessionId: string, text: string, detached = false): void {
-  if (text.length > 16384) return showToast("选区过长，请缩短后再引用");
-  const selection = redactLinks(text.trim().replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ""));
-  if (!selection.trim()) return;
-  const { active: automatic, fixed = [] } = read(sessionId);
-  const active = detached ? undefined : automatic;
-  const ref = {
-    title: "选区 · " + (active?.title ?? selection.split("\n", 1)[0].slice(0, 60)),
-    text: (active ? active.text + "\n" : "") + "选区引用\n" + selection,
-    selection: true,
-  };
-  if (fixed.some(item => item.text === ref.text)) return;
-  // A selection already contains its source. Do not repeat a separately pinned header.
-  write(sessionId, { active: automatic, fixed: [...fixed.filter(item => item !== active), ref] });
+export function citePanelSelection(sessionId: string, raw: string, app?: Source | null) {
+  if (new TextEncoder().encode(raw).length > 16384) return showToast("选区过长，请缩短后再引用");
+  const value = safeText(raw);
+  if (!value) return;
+  const name = app && !/[?#]|(?:token|password|secret|signature|api[_-]?key)\s*[:=]/i.test(app.name)
+    ? safeText(app.name).replace(/[\p{C}\[\]]/gu, " ").trim() || "应用" : "应用";
+  const title = app ? appLabel(name, value) : value.split("\n", 1)[0].slice(0, 60);
+  const text = app && !value.startsWith(name + " · ") && !value.startsWith(`[${name}] `)
+    ? `[${name}] ${value}` : value;
+  const items = read(sessionId);
+  const index = app ? items.findIndex(item => item.appId === app.id && !item.pinned) : -1;
+  const duplicate = items.find(item => item.text === text && item.appId === app?.id);
+  if (duplicate) {
+    if (duplicate.pinned && index >= 0) write(sessionId, items.filter((_, i) => i !== index));
+    return;
+  }
+  const ref = { title, text, appId: app?.id };
+  write(sessionId, index < 0 ? [...items, ref] : items.map((item, i) => i === index ? ref : item));
 }
 
 export function clearPanelReferences(sessionId: string) {
@@ -98,31 +94,23 @@ export function clearPanelReferences(sessionId: string) {
 }
 
 export function usePanelReferences(sessionId: string | null) {
-  const state = useSyncExternalStore(subscribe, () => read(sessionId));
-  const items = state.fixed ?? (state.active ? [state.active] : []);
+  const items = useSyncExternalStore(subscribe, () => read(sessionId));
   return {
     items,
-    automatic: !state.fixed,
-    pin: () => {
-      if (sessionId && read(sessionId) === state) write(sessionId, { ...state, fixed: items });
+    pin(item: Reference) {
+      if (sessionId) write(sessionId, read(sessionId).map(r => r === item ? { ...r, pinned: true } : r));
     },
-    remove: (item: Reference) => {
-      if (sessionId && read(sessionId) === state) write(sessionId, { ...state, fixed: items.filter(r => r !== item) });
+    remove(item: Reference) {
+      if (sessionId) write(sessionId, read(sessionId).filter(r => r !== item));
     },
-    current: () => {
-      const latest = read(sessionId);
-      if (latest === state || (state.fixed && latest.fixed === state.fixed)) return true;
+    current() {
+      if (read(sessionId) === items) return true;
       showToast("工作台引用已变化，请确认后再发送");
       return false;
     },
-    sent: () => {
-      if (!sessionId) return;
-      // A selection can arrive while a send is in flight. Consume only the
-      // exact submitted objects and keep the latest live panel for next time.
-      const latest = read(sessionId);
-      if (!latest.fixed) return;
-      const remaining = latest.fixed.filter(item => !items.includes(item));
-      write(sessionId, { active: latest.active, fixed: remaining.length ? remaining : undefined });
+    sent() {
+      // A new update may have replaced a submitted reference while sending.
+      if (sessionId && items.length) write(sessionId, read(sessionId).filter(r => !items.includes(r)));
     },
   };
 }

@@ -51,8 +51,7 @@ export default function MessageBar(props: Props) {
   const bytes = messageBytes(body);
   const oversize = bytes > MESSAGE_LIMIT;
   const locked = !!disabled || !!busy;
-  // Opening a panel alone must not turn an empty editor into a sendable draft.
-  const hasContent = text.trim() || quotes.length || attachments.length || references?.some(ref => ref.selection);
+  const hasContent = text.trim() || quotes.length || attachments.length || references?.length;
   const blocked = props.disableSend || locked || oversize || !hasContent;
   const draft = useChatDraft();
   const chat = !!draft || !!props.allowFilePaths;

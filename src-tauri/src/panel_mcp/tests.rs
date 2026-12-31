@@ -116,9 +116,11 @@ fn live_two_panels_resolve_only_their_own_board_references() {
         tools: HashSet::from(["board_sync".to_string()]),
     });
     SESSIONS.lock().unwrap().insert(key.clone(), panel.clone());
+    assert!(citation_source(&key, "right").is_err());
     dispatch(json!({"op":"close","panel_id":"right","session":key})).unwrap();
     assert!(panel.server.rpc("ping", json!({})).is_ok());
     revoke(&id);
+    assert!(citation_source(&key, "left").is_err());
     assert!(!SESSIONS.lock().unwrap().contains_key(&key));
     assert!(panel.server.rpc("ping", json!({})).is_err());
     assert!(right.rpc("ping", json!({})).is_ok());
