@@ -1,11 +1,14 @@
 // The live binding, not a mailbox read receipt, owns outstanding cleanup.
 use super::*;
+use crate::storage::mailbox;
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) fn next_reason(old: Option<&str>, reason: &str) -> String {
-    if git::cleanup_status(reason) == "occupied"
-        && !old.is_some_and(|s| s == git::WAITING || git::cleanup_status(s) == "occupied")
-    {
+    // Give transient locks and scratch files one recheck. Never defer
+    // tracked edits, an unverified checkout or missing delivery evidence.
+    let transient =
+        |s: &str| s != git::CHILD && matches!(git::cleanup_status(s), "occupied" | "residual");
+    if transient(reason) && !old.is_some_and(|s| s == git::WAITING || transient(s)) {
         return git::WAITING.into();
     }
     reason.into()
@@ -32,6 +35,7 @@ fn description(reason: &str) -> &'static str {
 // neither the notice nor the new state survives. A→B→A is three transitions.
 pub(crate) fn changed(
     c: &Connection,
+    scope: &str,
     tasks: &[String],
     item: Option<&str>,
     reason: Option<&str>,
@@ -43,17 +47,31 @@ pub(crate) fn changed(
             format!("工作树清理受阻，{}。请核对原任务。", description(s))
         }
     });
-    notify(c, tasks, item, text.as_deref())
+    mailbox::resolve_issue(c, scope)?;
+    notify(
+        c,
+        tasks,
+        item,
+        &mailbox::issue_event(scope),
+        text.as_deref(),
+    )
 }
 pub(crate) fn unverified(c: &Connection, tasks: &[String], item: Option<&str>) -> Result<()> {
     notify(
         c,
         tasks,
         item,
+        &format!("cleanup:{}", new_id()),
         Some("工作树已在外部移除，仅解除登记。合入未核实，请核对交付提交。"),
     )
 }
-fn notify(c: &Connection, tasks: &[String], item: Option<&str>, text: Option<&str>) -> Result<()> {
+pub(super) fn notify(
+    c: &Connection,
+    tasks: &[String],
+    item: Option<&str>,
+    event: &str,
+    text: Option<&str>,
+) -> Result<()> {
     let mut notified = HashSet::new();
     for task in tasks {
         task_flow::touch(c, task)?;
@@ -70,14 +88,7 @@ fn notify(c: &Connection, tasks: &[String], item: Option<&str>, text: Option<&st
         if !notified.insert(lead.clone()) {
             continue;
         }
-        crate::storage::mailbox::insert_task_notice(
-            c,
-            &lead,
-            &format!("cleanup:{}", new_id()),
-            text,
-            task,
-            item,
-        )?;
+        crate::storage::mailbox::insert_task_notice(c, &lead, event, text, task, item)?;
     }
     Ok(())
 }
@@ -105,7 +116,7 @@ pub(super) fn task_reason(c: &Connection, root: &str, reason: Option<&str>) -> R
     )?;
     if transition(previous, next.as_deref()) {
         let tasks = rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        changed(c, &tasks, None, next.as_deref())?;
+        changed(c, &format!("tree:{root}"), &tasks, None, next.as_deref())?;
     }
     Ok(true)
 }

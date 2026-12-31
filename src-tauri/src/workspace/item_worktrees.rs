@@ -122,6 +122,7 @@ pub(crate) fn reserve(
             return Err(other("事项已有隔离工作树，不能改换项目或降级派工"));
         }
         repo_path(c, &local, &repo)?;
+        crate::storage::mailbox::resolve_issue(c, &format!("item-tree:{item}"))?;
         c.execute("UPDATE item_worktrees SET message_id=?,state=?,finished=0,reason=NULL WHERE origin='' AND item_id=?",params![mid,state,item])?;
         return Ok(());
     }
@@ -569,6 +570,7 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
                 return Err(other("清理时工作树路径重新出现"));
             }
             if let Some(task) = local_task(c, &t.mid)? {
+                crate::storage::mailbox::resolve_issue(c, &format!("item-tree:{}", t.item))?;
                 if removed {
                     incidents::unverified(c, &[task], Some(&t.item))?;
                 } else if t.reason.is_some() {
@@ -595,7 +597,7 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
             let updated=c.execute("UPDATE item_worktrees SET state='retained',reason=? WHERE message_id=? AND state='removing'",params![next,t.mid])?;
             if updated==1 && incidents::transition(t.reason.as_deref(),Some(&next)) {
                 if let Some(task)=local_task(c,&t.mid)? {
-                    incidents::changed(c,&[task],Some(&t.item),Some(&next))?;
+                    incidents::changed(c,&format!("item-tree:{}",t.item),&[task],Some(&t.item),Some(&next))?;
                 }
             }
             Ok(())

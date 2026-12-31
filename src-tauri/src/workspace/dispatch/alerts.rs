@@ -69,7 +69,9 @@ pub(in crate::workspace) fn issues(c: &Connection, task: &str) -> Result<BTreeMa
     Ok(result)
 }
 
-fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
+type Groups = BTreeMap<(String, bool), Vec<Alert>>;
+
+fn collect(c: &Connection) -> Result<Groups> {
     let mut stmt = c.prepare_cached(&format!(
         "{CURRENT} ORDER BY d.sender_session_id,d.task_id,d.id"
     ))?;
@@ -112,7 +114,7 @@ fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
         } else {
             format!("{label} · {cause}")
         };
-        if !pending.is_empty() && can_manage_task_conn(c, &lead, &task)? {
+        if can_manage_task_conn(c, &lead, &task)? {
             by_lead.entry((lead, false)).or_default().push(Alert {
                 task,
                 title: super::subject(&row.get::<_, String>(7)?, &row.get::<_, String>(8)?),
@@ -134,7 +136,6 @@ fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
          WHERE m.feedback='review' AND m.read_at IS NOT NULL
            AND julianday(m.read_at)<=julianday('now','-30 minutes')
            AND w.change_seq>w.reviewed_through
-           AND NOT EXISTS(SELECT 1 FROM json_each(d.notified) WHERE value='review')
          ORDER BY d.sender_session_id,d.task_id,d.id",
     )?;
     let mut due = reviews.query([])?;
@@ -144,22 +145,79 @@ fn collect(c: &Connection) -> Result<BTreeMap<(String, bool), Vec<Alert>>> {
         if !can_manage_task_conn(c, &lead, &task)? {
             continue;
         }
+        let notified: BTreeSet<String> = serde_json::from_str(&row.get::<_, String>(5)?)?;
+        let pending = if notified.contains("review") {
+            vec![]
+        } else {
+            vec!["review".into()]
+        };
         by_lead.entry((lead, true)).or_default().push(Alert {
             task,
             dispatch: row.get(2)?,
             title: super::subject(&row.get::<_, String>(3)?, &row.get::<_, String>(4)?),
-            notified: serde_json::from_str(&row.get::<_, String>(5)?)?,
-            pending: vec!["review".into()],
+            notified,
+            pending,
             summary: "已送验，待验收".into(),
         });
     }
     Ok(by_lead)
 }
 
+// Keep each unread batch aligned with its live rounds. A new alert for
+// the same round supersedes the old line. Never rewrite a read receipt.
+fn refresh_unread(c: &Connection, groups: &Groups) -> Result<bool> {
+    let mut q = c.prepare_cached(
+        "SELECT id,recipient_session_id,headers,body FROM mailbox_messages
+        WHERE read_at IS NULL AND sender_session_id='system' AND event_key GLOB 'dispatch-alert:*'",
+    )?;
+    let rows = q
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                LetterFields::read(r, 2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut changed = false;
+    for (id, lead, mut fields, body) in rows {
+        let group = groups.get(&(lead, fields.task_notice));
+        let mut lines = Vec::new();
+        fields.dispatch_refs.retain(|r| {
+            let Some(alert) = group.and_then(|g| {
+                g.iter()
+                    .find(|a| a.dispatch == r.dispatch_id && a.pending.is_empty())
+            }) else {
+                return false;
+            };
+            lines.push(format!("{} · {}", alert.title, alert.summary));
+            true
+        });
+        if lines.is_empty() {
+            c.execute("DELETE FROM mailbox_messages WHERE id=? AND sender_session_id='system' AND read_at IS NULL",[id])?;
+        } else {
+            let updated = lines.join("\n");
+            if updated == body {
+                continue;
+            }
+            c.execute("UPDATE mailbox_messages SET body=?, headers=?, revision=revision+1 WHERE id=? AND read_at IS NULL",
+                params![updated,serde_json::to_string(&fields)?,id])?;
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
 pub(crate) fn sweep(db: &Db) -> Result<bool> {
     db.tx(|c| {
-        let mut sent = false;
-        for ((lead, review), alerts) in collect(c)? {
+        let groups = collect(c)?;
+        let mut changed = refresh_unread(c, &groups)?;
+        for ((lead, review), mut alerts) in groups {
+            alerts.retain(|a| !a.pending.is_empty());
+            if alerts.is_empty() {
+                continue;
+            }
             let mut lines = Vec::new();
             let mut fields = LetterFields::titled(if review {
                 "任务跟进"
@@ -181,7 +239,7 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
             let event = format!("dispatch-alert:{:x}", digest.finalize());
             let (_, fresh) =
                 insert_notice_with_fields(c, &lead, &event, &lines.join("\n"), Some(&fields))?;
-            sent |= fresh;
+            changed |= fresh;
             for mut alert in alerts {
                 for key in alert.pending {
                     alert.notified.insert(key);
@@ -192,7 +250,7 @@ pub(crate) fn sweep(db: &Db) -> Result<bool> {
                 )?;
             }
         }
-        Ok(sent)
+        Ok(changed)
     })
 }
 
@@ -380,6 +438,7 @@ mod tests {
             .mailbox_read("s", &db.mailbox_unread_ids("s").unwrap()[0])
             .unwrap();
         assert!(mail.body.contains("未接单"));
+        crate::mailbox::receive::batch(&db, "s", "review-late-acceptance").unwrap();
         let read = || {
             crate::workspace::task_space::read(
                 &db,
@@ -411,38 +470,73 @@ mod tests {
         assert_eq!(mail.fields.dispatch_refs.len(), 1);
         assert_eq!(mail.fields.dispatch_refs[0].dispatch_id, waiting);
 
-        for (issue, fresh) in [
-            ("进程退出", true),
-            ("", false),
-            ("长时间未反馈", true),
-            ("进程退出", false),
-        ] {
+        for issue in ["进程退出", "", "长时间未反馈", "进程退出"] {
             db.write()
                 .execute(
                     "UPDATE dispatches SET issue=? WHERE id=?",
                     params![issue, accepted],
                 )
                 .unwrap();
-            assert_eq!(sweep(&db).unwrap(), fresh);
+            assert!(sweep(&db).unwrap());
+            assert!(!sweep(&db).unwrap());
+            assert_eq!(
+                db.mailbox_unread_ids("s").unwrap().len(),
+                usize::from(!issue.is_empty())
+            );
             assert_eq!(
                 read()["counts"]["issues"],
                 if issue.is_empty() { 1 } else { 2 }
             );
         }
         assert!(desktop()["items"][0]["incident"].is_null());
-        assert_eq!(db.mailbox_arrivals(0).unwrap().len(), 3);
-        let reports: Vec<_> = db
-            .mailbox_unread_ids("s")
+        let ids = db.mailbox_unread_ids("s").unwrap();
+        assert!(db
+            .mailbox_read("s", &ids[0])
             .unwrap()
-            .iter()
-            .map(|id| db.mailbox_read("s", id).unwrap())
-            .collect();
-        assert!(reports
-            .iter()
-            .any(|m| m.body.ends_with("执行异常 · 进程退出")));
-        assert!(reports
-            .iter()
-            .any(|m| m.body.ends_with("执行异常 · 长时间未反馈")));
+            .body
+            .ends_with("执行异常 · 进程退出"));
+    }
+
+    #[test]
+    fn unread_batch_loses_only_resolved_rounds_then_stops_waking() {
+        let (_dir, db, mut args) = fixture();
+        let first = order(&db, &args);
+        args["item_id"] = "j".into();
+        let second = order(&db, &args);
+        db.write()
+            .execute("UPDATE dispatches SET issue='进程退出'", [])
+            .unwrap();
+        assert!(sweep(&db).unwrap());
+        let batch = db.mailbox_unread_ids("s").unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            db.mailbox_read("s", &batch[0])
+                .unwrap()
+                .fields
+                .dispatch_refs
+                .len(),
+            2
+        );
+        db.write()
+            .execute("UPDATE dispatches SET issue='' WHERE id=?", [first])
+            .unwrap();
+        assert!(sweep(&db).unwrap());
+        assert_eq!(db.mailbox_unread_ids("s").unwrap(), batch);
+        let mail = db.mailbox_read("s", &batch[0]).unwrap();
+        assert_eq!(mail.body.lines().count(), 1);
+        assert_eq!(mail.fields.dispatch_refs.len(), 1);
+        assert_eq!(mail.fields.dispatch_refs[0].dispatch_id, second);
+        db.write()
+            .execute("UPDATE dispatches SET issue=''", [])
+            .unwrap();
+        assert!(sweep(&db).unwrap());
+        assert!(!crate::terminal::notifications::allows_cold_wake(
+            &db, None, "s", &batch
+        ));
+        assert_eq!(
+            crate::mailbox::receive::batch(&db, "s", "after").unwrap()["items"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

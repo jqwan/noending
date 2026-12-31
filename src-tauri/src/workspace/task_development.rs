@@ -328,7 +328,9 @@ fn configure(c: &Connection, task: &str, lead: &str, config: Config) -> Result<(
         old.checked(c)?;
         c.execute("INSERT INTO task_worktrees(task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,checkout_id)
             SELECT ?1,project_id,repo_id,target,branch,base_commit,root_id,owned,phase,checkout_id FROM task_worktrees WHERE task_id=?2 AND project_id=?3",params![task,id,project])?;
-        c.execute("UPDATE task_worktrees SET merge_head=NULL,reason=NULL WHERE root_id=? AND phase='ready'", [&old.root])?;
+        if let Some(root) = &old.root {
+            resume_root(c, root)?;
+        }
         return Ok(());
     }
     let (repo_id, repo) = items::source(c, &project, lead)?;
@@ -360,6 +362,14 @@ fn configure(c: &Connection, task: &str, lead: &str, config: Config) -> Result<(
     c.execute("INSERT INTO task_worktrees(task_id,project_id,repo_id,target,branch,base_commit,root_id,owned,phase)
         VALUES(?,?,?,?,?,?,?,?,?)",params![task,project,repo_id,target,branch,base,root_id,owned,if owned{"pending"}else{"ready"}])?;
     Ok(())
+}
+
+fn resume_root(c: &Connection, root: &str) -> Result<()> {
+    c.execute(
+        "UPDATE task_worktrees SET merge_head=NULL,reason=NULL WHERE root_id=? AND phase='ready'",
+        [root],
+    )?;
+    crate::storage::mailbox::resolve_issue(c, &format!("tree:{root}"))
 }
 
 fn retry(c: &Connection, b: &Binding) -> Result<()> {
@@ -395,7 +405,7 @@ pub(super) fn configure_task(c: &Connection, task: &str, name: &str, args: &Valu
                     params![format!("noending/task-{}",new_id()),base,task,b.project])?;
             } else {
                 if let Some(root) = &b.root {
-                    c.execute("UPDATE task_worktrees SET merge_head=NULL,reason=NULL WHERE root_id=? AND phase='ready'", [root])?;
+                    resume_root(c, root)?;
                 }
                 if b.owned && b.phase == "blocked" {
                     retry(c, &b)?;

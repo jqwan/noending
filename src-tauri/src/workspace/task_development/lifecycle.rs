@@ -1,26 +1,9 @@
 use super::*;
 use crate::commands::git::mutation_guard;
-use sha2::{Digest, Sha256};
+use crate::storage::mailbox;
 
-fn notice(c: &Connection, b: &Binding, kind: &str, text: &str) -> Result<()> {
-    let lead: Option<String> = c
-        .query_row(
-            "SELECT lead_session_id FROM workstreams WHERE id=? AND visibility='normal'",
-            [&b.task],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    if let Some(lead) = lead {
-        let key = format!(
-            "task-git:{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                &lead, &b.task, &b.project, &b.branch, kind
-            ))?)
-        );
-        crate::storage::mailbox::insert_task_notice(c, &lead, &key, text, &b.task, None)?;
-    }
-    Ok(())
+fn preparation(b: &Binding) -> String {
+    format!("prepare:{}:{}", b.task, b.project)
 }
 
 // Persist the binding before any filesystem work. If creation was interrupted,
@@ -50,6 +33,7 @@ fn prepare(db: &Db, b: &Binding) -> Result<()> {
         paths::update_workspace_path_observation_conn(c,&root,true,crate::domain::git_state::DETECTED,Some("linked"))?;
         if c.execute("UPDATE task_worktrees SET phase='ready',root_id=?,reason=NULL,checkout_id=? WHERE task_id=? AND project_id=? AND phase='pending' AND branch=?",
             params![root,git::checkout_identity(&path)?,b.task,b.project,b.branch])?!=1{return Err(other("开发绑定已变化，保留原工作目录"))}
+        mailbox::resolve_issue(c, &preparation(b))?;
         task_flow::touch(c,&b.task)
     })
 }
@@ -77,8 +61,10 @@ pub(crate) fn prepare_pending(db: &Db, task: Option<&str>) -> Result<bool> {
             db.tx(|c|{
                 if c.execute("UPDATE task_worktrees SET phase='blocked',reason=? WHERE task_id=? AND project_id=? AND branch=? AND phase='pending'",
                     params![err.to_string(),b.task,b.project,b.branch])?==1{
-                    task_flow::touch(c,&b.task)?;
-                    notice(c,&b,"prepare","任务开发目录准备失败，已停止在该目录派工。")?;
+                    let scope = preparation(&b);
+                    mailbox::resolve_issue(c, &scope)?;
+                    incidents::notify(c, std::slice::from_ref(&b.task), None, &mailbox::issue_event(&scope),
+                        Some("任务开发目录准备失败，已停止在该目录派工。"))?;
                 }
                 Ok(())
             })?;
@@ -173,6 +159,7 @@ fn reclaim(c: &Connection, live: &[crate::terminal::TerminalSummary], b: &Bindin
     // An externally removed tree with no proof must never acquire a merged state.
     c.execute("UPDATE task_worktrees SET phase=?,target=?,root_id=NULL,reason=NULL,checkout_id=NULL,external_removed=? WHERE root_id=? AND owned=1",
         params![if verified {"merged"} else {"blocked"},landing,removed,root])?;
+    mailbox::resolve_issue(c, &format!("tree:{root}"))?;
     if removed && !verified {
         incidents::unverified(c, &tasks, None)?;
     } else {

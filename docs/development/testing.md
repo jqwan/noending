@@ -90,9 +90,9 @@
 
 用 `cargo test --locked --lib -- schedules:: workspace::task_space mcp::bridge` 覆盖非 Git 项目交付后重开、到期去重、计划隐私与交接暂停。用 `pnpm test TaskSpace SessionSchedules WorkOverview` 核对重开入口、单次跟进、模板不带任务关联。
 
-在隔离 Home 下运行 `cargo test --locked --lib -- workspace::task_development workspace::item_worktrees workspace::worktree_git --test-threads=1`。用临时仓库验证独立事项验收自动提交并合入任务分支、共享事项交付时提交、未暂存或未跟踪文件拒绝、重复请求幂等、任务重开与回收。确认正常待合并静默，交付不完整和合入后清理受阻分别提示。覆盖原目标未更新但成果进入默认分支、仅合入普通分支、未提交和忽略文件、占用、仅在 reflog 可恢复的提交。测试不得在开发仓库切换分支或删除用户工作树。
+在隔离 Home 下运行 `cargo test --locked --lib -- workspace::task_development workspace::item_worktrees workspace::worktree_git --test-threads=1`。用临时仓库验证独立事项验收自动提交并合入任务分支、共享事项交付时提交、未暂存或未跟踪文件拒绝、重复请求幂等、任务重开与回收。确认正常待合并静默，交付不完整立即提醒，占用或残留复查后才提醒。已合入的托管工作树仅允许清除根下空的 `.tmp`，含文件、子目录或链接时须保留。覆盖原目标未更新但成果进入默认分支、仅合入普通分支、未提交和忽略文件、占用、仅在 reflog 可恢复的提交。测试不得在开发仓库切换分支或删除用户工作树。
 
-信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive` 和 `cargo test --locked --test mcp_test`。核对普通引用不触发派工、异常通知去重、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
+信件变更同时检查 `storage::mailbox::refs`、`mailbox::receive`、`workspace::dispatch::alerts` 和 `cargo test --locked --test mcp_test`。模拟负责人忙碌时异常先解除，验证原提醒不再可唤醒或查收，其他来信、未解决事项、已读历史和回执不受影响。核对普通引用不触发派工、重试不重复接单。前端覆盖信箱、任务看板、项目目录和文件面板的关联跳转。
 
 ## 会话命名
 

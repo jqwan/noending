@@ -21,7 +21,7 @@ pub(crate) use reconcile::{
     checkout_identity, contains_receipt, externally_removed, verify_identity,
 };
 
-// First observation of a transient lock, not yet an actionable incident.
+// First observation of a busy checkout or temporary residue. Recheck before alerting.
 pub(super) const WAITING: &str = "等待复查目录占用";
 pub(super) fn category(reason: &str) -> &'static str {
     reconcile::category(reason).unwrap_or_else(|| cleanup_status(reason))
@@ -673,6 +673,10 @@ fn checked_index(git: &Git, path: &Path) -> Result<Vec<u8>> {
 }
 
 fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
+    check_tree(git, path, head, false).map(|_| ())
+}
+
+fn check_tree(git: &Git, path: &Path, head: &str, allow_root_tmp: bool) -> Result<Option<PathBuf>> {
     status_clean(git, path)?;
     // A clean porcelain result alone misses assume-unchanged, skip-worktree,
     // empty directories and special files. Match the entire physical tree.
@@ -690,14 +694,20 @@ fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
             }
         }
     }
+    let mut scratch = None;
     let mut dirs = vec![path.to_owned()];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let p = entry.path();
-            if !expected.remove(p.strip_prefix(path).map_err(other)?) {
-                // Git status omits empty directories. They are extra files on
-                // disk, not a change to any tracked path.
+            let relative = p.strip_prefix(path).map_err(other)?;
+            if !expected.remove(relative) {
+                // Git status omits empty directories. Defer the one known
+                // exception until all checkout and identity checks pass.
+                if allow_root_tmp && relative == Path::new(".tmp") && entry.file_type()?.is_dir() {
+                    scratch = Some(p);
+                    continue;
+                }
                 return Err(other(RESIDUAL));
             }
             #[cfg(windows)]
@@ -713,7 +723,27 @@ fn clean(git: &Git, path: &Path, head: &str) -> Result<()> {
     if !expected.is_empty() {
         return Err(other(DIRTY));
     }
-    verify_contents(git, path, head)
+    verify_contents(git, path, head)?;
+    Ok(scratch)
+}
+
+fn remove_empty_tmp(path: &Path) -> Result<()> {
+    let meta = path.symlink_metadata().map_err(|_| other(RESIDUAL))?;
+    if !meta.is_dir() {
+        return Err(other(RESIDUAL));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(other(RESIDUAL));
+        }
+        check_handle(path)?;
+    }
+    // Let the filesystem enforce emptiness at removal, including empty
+    // subdirectories and ignored files created since the last status.
+    fs::remove_dir(path).map_err(|_| other(RESIDUAL))
 }
 
 fn verify_contents(git: &Git, path: &Path, head: &str) -> Result<()> {
@@ -922,7 +952,7 @@ pub(crate) fn cleanup_checked(
     check_operation(&source.admin)?;
     check_admin(&work.admin)?;
     let (landing, tip) = merged(&git, &path, &work, target)?;
-    clean(&git, &path, &work.head)?;
+    let scratch = check_tree(&git, &path, &work.head, true)?;
     idle(&work.admin)?;
     idle(&path)?;
     if branch_checkout(&git, &repo, branch)?.as_ref() != Some(&path)
@@ -937,6 +967,9 @@ pub(crate) fn cleanup_checked(
     // files too, since Git's own removal check omits them.
     status_clean(&git, &path)?;
     verify_identity(&path, identity)?;
+    if let Some(scratch) = scratch {
+        remove_empty_tmp(&scratch)?;
+    }
     git.bytes(
         &repo,
         &["worktree", "remove", "--", utf8(&path)?],
@@ -1118,7 +1151,7 @@ mod tests {
                 fs::remove_file(file).unwrap();
             }
         }
-        let scratch = f.tree.join(".tmp");
+        let scratch = f.tree.join("unknown.tmp");
         fs::create_dir(&scratch).unwrap();
         assert_eq!(
             cleanup_status(&f.cleanup().unwrap_err().to_string()),
@@ -1143,6 +1176,73 @@ mod tests {
         );
         drop(held);
         f.cleanup().unwrap();
+    }
+
+    #[test]
+    fn only_merged_managed_checkouts_can_drop_an_empty_root_tmp() {
+        let f = Fixture::new();
+        f.create();
+        let scratch = f.tree.join(".tmp");
+        fs::create_dir(&scratch).unwrap();
+        let client = Git::locate().unwrap();
+        assert_eq!(
+            clean(&client, &f.tree, &f.base).unwrap_err().to_string(),
+            RESIDUAL
+        );
+        assert!(cleanup_checked(&f.repo, &f.tree, BRANCH, &f.base, "main", Some("stale")).is_err());
+        assert!(scratch.is_dir());
+
+        let tracked = f.tree.join("tracked");
+        fs::create_dir(&tracked).unwrap();
+        fs::write(tracked.join("file"), "result").unwrap();
+        git(&f.tree, &["add", "tracked"]);
+        git(&f.tree, &["commit", "-m", "feature"]);
+        assert_eq!(f.cleanup().unwrap_err().to_string(), PENDING);
+        assert!(scratch.is_dir());
+        git(&f.repo, &["merge", "--no-edit", BRANCH]);
+        let nested = tracked.join(".tmp");
+        fs::create_dir(&nested).unwrap();
+        assert_eq!(f.cleanup().unwrap_err().to_string(), RESIDUAL);
+        assert!(scratch.is_dir());
+        fs::remove_dir(nested).unwrap();
+
+        let child = scratch.join("empty");
+        fs::create_dir(&child).unwrap();
+        assert_eq!(f.cleanup().unwrap_err().to_string(), RESIDUAL);
+        assert!(child.is_dir());
+        fs::remove_dir(child).unwrap();
+        let file = scratch.join("ignored");
+        fs::write(&file, "keep").unwrap();
+        assert_eq!(f.cleanup().unwrap_err().to_string(), RESIDUAL);
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::remove_file(file).unwrap();
+
+        assert_eq!(f.cleanup().unwrap(), "main");
+        assert!(!f.tree.exists());
+    }
+
+    #[test]
+    fn tmp_file_and_directory_link_survive_cleanup() {
+        let f = Fixture::new();
+        f.create();
+        let scratch = f.tree.join(".tmp");
+        fs::write(&scratch, "keep").unwrap();
+        assert_eq!(f.cleanup().unwrap_err().to_string(), RESIDUAL);
+        assert_eq!(fs::read(&scratch).unwrap(), b"keep");
+        fs::remove_file(&scratch).unwrap();
+        let outside = f.repo.join("outside");
+        fs::create_dir(&outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &scratch).unwrap();
+        #[cfg(windows)]
+        junction::create(&outside, &scratch).unwrap();
+        assert_eq!(f.cleanup().unwrap_err().to_string(), RESIDUAL);
+        assert_eq!(
+            remove_empty_tmp(&scratch).unwrap_err().to_string(),
+            RESIDUAL
+        );
+        assert!(scratch.symlink_metadata().is_ok());
+        assert!(outside.is_dir());
     }
 
     #[test]

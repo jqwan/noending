@@ -135,9 +135,19 @@ fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
         ],
     );
     assert!(cleanup(&db, &terminals, "q", root).is_err());
+    let before = db.mailbox_unread_ids("s").unwrap();
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(retry_retained(&db, &terminals).unwrap());
+    assert!(list(&db, "p").unwrap()[0]["cleanup_status"].is_null());
+    assert!(retry_retained(&db, &terminals).unwrap());
     assert_eq!(list(&db, "p").unwrap()[0]["cleanup_status"], "residual");
+    let notices: Vec<_> = db
+        .mailbox_unread_ids("s")
+        .unwrap()
+        .into_iter()
+        .filter(|id| !before.contains(id))
+        .collect();
+    assert_eq!(notices.len(), 1);
     assert!(incidents::pending(&db.read(), Some("s"))
         .unwrap()
         .contains_key("t"));
@@ -149,6 +159,10 @@ fn rework_preserves_checkout_and_maintenance_retries_after_integration() {
     std::fs::remove_file(path.join("scratch")).unwrap();
     assert!(retry_retained(&db, &terminals).unwrap());
     assert!(!path.exists());
+    assert_eq!(db.mailbox_unread_ids("s").unwrap(), before);
+    assert!(!crate::terminal::notifications::allows_cold_wake(
+        &db, None, "s", &notices
+    ));
     assert!(incidents::pending(&db.read(), Some("s"))
         .unwrap()
         .is_empty());

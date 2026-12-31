@@ -364,7 +364,8 @@ mod tests {
         assert_eq!(issue(), OFFLINE);
         assert!(!poll(90));
         online(true);
-        assert!(!poll(91));
+        assert!(poll(91));
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
         assert_eq!(issue(), "");
     }
 
@@ -431,7 +432,8 @@ mod tests {
         assert!(!dispatch::alerts::sweep(&db).unwrap());
         assert!(poll(&mut monitor, ActivityState::Idle));
         assert_eq!(issue(), "");
-        assert!(!dispatch::alerts::sweep(&db).unwrap());
+        assert!(dispatch::alerts::sweep(&db).unwrap());
+        assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
     }
 
     #[test]
@@ -488,6 +490,7 @@ mod tests {
         db.report_for_test("x", &mid, "done", Feedback::Review)
             .unwrap();
         assert!(!poll(ActivityState::Failed), "review must stop monitoring");
+        assert!(dispatch::alerts::sweep(&db).unwrap());
         assert!(!dispatch::alerts::sweep(&db).unwrap());
     }
 

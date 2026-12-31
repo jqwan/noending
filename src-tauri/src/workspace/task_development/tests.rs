@@ -104,6 +104,9 @@ fn reopen_share_merge_reclaim_and_restart() {
     std::fs::write(path.join("scratch"), "keep").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(path.exists());
+    assert!(read(&db, "t")["cleanup_issue"].is_null());
+    assert!(db.mailbox_unread_ids("s").unwrap().is_empty());
+    assert!(tick(&db, &registry).unwrap());
     assert_eq!(
         read(&db, "t")["development"][0]["cleanup_status"],
         "residual"
@@ -355,6 +358,24 @@ fn interrupted_preparation_preserves_foreign_files_and_notifies_once() {
     assert_eq!(read(&db, "t")["development"][0]["state"], "blocked");
     assert!(destination.join("keep").is_file());
     assert!(parent(&db.read(), "t", "p").is_err());
+    let retry_preparation = || {
+        db.tx(|c| retry(c, &get(c, "t", "p")?.unwrap())).unwrap();
+        assert!(prepare_pending(&db, None).unwrap());
+    };
+    retry_preparation();
+    let pending = db.mailbox_unread_ids("s").unwrap();
+    assert_eq!(pending.len(), 1);
+    std::fs::remove_file(destination.join("keep")).unwrap();
+    std::fs::remove_dir(&destination).unwrap();
+    retry_preparation();
+    assert_eq!(read(&db, "t")["development"][0]["state"], "ready");
+    assert!(!crate::terminal::notifications::allows_cold_wake(
+        &db, None, "s", &pending
+    ));
+    assert_eq!(
+        alert,
+        crate::mailbox::receive::batch(&db, "s", "alert").unwrap()
+    );
 }
 
 #[test]
@@ -396,9 +417,20 @@ fn finished_task_can_land_on_a_different_default_without_overwriting_the_origina
         "modified"
     );
     assert!(path.is_dir());
+    let pending = db.mailbox_unread_ids("s").unwrap();
+    assert_eq!(pending.len(), 1);
     std::fs::write(path.join("result"), "new").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(!path.exists());
+    assert!(!crate::terminal::notifications::allows_cold_wake(
+        &db, None, "s", &pending
+    ));
+    assert!(
+        crate::mailbox::receive::batch(&db, "s", "after-cleanup").unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(git::inspect(&repo).unwrap().1, "topic");
     assert!(!repo.join("result").exists());
     assert!(git::branch_tip(&repo, branch).is_err());
@@ -522,6 +554,8 @@ fn cleanup_survives_read_review_and_overview_limit_and_renotifies_transitions() 
             .len()
     };
     assert!(tick(&db, &registry).unwrap());
+    assert_eq!(notice("transient"), 0);
+    assert!(tick(&db, &registry).unwrap());
     assert_eq!(notice("first"), 1);
     assert!(!tick(&db, &registry).unwrap());
     assert_eq!(notice("quiet"), 0);
@@ -555,6 +589,8 @@ fn cleanup_survives_read_review_and_overview_limit_and_renotifies_transitions() 
     assert!(tick(&db, &registry).unwrap());
     assert_eq!(notice("changed"), 1);
     std::fs::write(path.join("result"), "new").unwrap();
+    assert!(tick(&db, &registry).unwrap());
+    assert_eq!(notice("recheck"), 0);
     assert!(tick(&db, &registry).unwrap());
     assert_eq!(notice("back"), 1);
     assert_eq!(std::fs::read(path.join("scratch")).unwrap(), b"preserve");
@@ -631,9 +667,21 @@ fn transient_occupation_is_quiet_and_a_persistent_one_escalates_once() {
     observe(Some(git::IN_USE));
     observe(Some(git::IN_USE));
     assert!(pending());
+    let read = db.mailbox_unread_ids("s").unwrap().pop().unwrap();
     assert_eq!(count("long"), 1);
     observe(Some(git::IN_USE));
     assert_eq!(count("again"), 0);
     observe(None);
     assert!(!pending());
+    assert!(db.mailbox_read("s", &read).unwrap().read_at.is_some());
+    observe(Some(git::IN_USE));
+    observe(Some(git::IN_USE));
+    let stale = db.mailbox_unread_ids("s").unwrap();
+    assert_eq!(stale.len(), 1);
+    observe(Some(git::DIRTY));
+    let current = db.mailbox_unread_ids("s").unwrap();
+    assert_eq!(current.len(), 1);
+    assert_ne!(current, stale);
+    observe(None);
+    assert_eq!(count("resolved"), 0);
 }

@@ -656,6 +656,21 @@ pub(crate) fn insert_notice(
 ) -> Result<(String, bool)> {
     insert_notice_with_fields(c, session, event_key, body, None)
 }
+// Only explicitly scoped system notices may be withdrawn. Each occurrence
+// keeps its own event key, so a later recurrence never reuses a read receipt.
+pub(crate) fn issue_event(scope: &str) -> String {
+    format!("issue:{scope}:{}", new_id())
+}
+
+pub(crate) fn resolve_issue(c: &Connection, scope: &str) -> Result<()> {
+    c.execute(
+        "DELETE FROM mailbox_messages WHERE sender_session_id='system' AND read_at IS NULL
+         AND instr(event_key, ?1) = 1",
+        [format!("issue:{scope}:")],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn insert_notice_with_fields(
     c: &Connection,
     session: &str,
