@@ -132,7 +132,7 @@ impl Service {
             _ => {}
         }
         let access = self.access()?;
-        access.check_read(command)?;
+        access.check_read(&self.db, command)?;
         match command {
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
             IdeaList(_)
@@ -215,7 +215,7 @@ fn collaboration_capabilities(db: &Db, a: &Access) -> crate::error::Result<serde
         "can_dispatch": enabled && a.can_dispatch,
         "plugin_enabled": plugin_enabled,
         "supports_instruction": supports_instruction,
-        "supports_auto_assign": supports_instruction && a.own_project.as_ref().is_some_and(|p|a.project_read(p)),
+        "supports_auto_assign": supports_instruction && a.own_project.is_some(),
         "supports_mail_wake": terminal && !row.root_native_session_id.trim().is_empty()
             && matches!(tool.continue_route(&row),adapters::ResumeRoute::Terminal),
         "supports_auto_start": terminal && official::hook(row.agent).is_some(),
@@ -245,7 +245,7 @@ pub(super) fn permissions(db: &Db, a: &Access, p: Permissions) -> CliResult<serd
         }
         (None, Some(project)) => {
             info["project"] = json!({"id":project,"read":a.listed_projects().contains(&project),
-               "read_history":a.project_read(&project),"can_launch":a.can_launch_in(&project),"manage":false});
+               "read_history":a.listed_projects().contains(&project),"can_launch":a.can_launch_in(&project),"manage":false});
         }
         _ => {}
     }

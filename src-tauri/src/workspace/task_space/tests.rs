@@ -1348,7 +1348,7 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     assert!(!targets.to_string().contains("private-title"));
     assert!(list("engineering").is_err() && list(&agent).is_err());
     assert!(rights(alias).manages_task(id.as_str().unwrap()));
-    assert!(!rights(alias).session_read("quality"));
+    assert!(!rights(alias).base_session_access("quality"));
     assert!(rights(alias).can_launch_in("q"));
     assert!(!rights("engineering").can_launch_in("q"));
     for action in ["takeover", "accept", "force"] {

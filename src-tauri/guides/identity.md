@@ -14,14 +14,14 @@
 
 - 有效会话可查本工作区任务，仅负责人能管理和验收。`can_lead` 表示可负责，`can_dispatch` 表示已有本人负责的进行中任务。
 - `supports_instruction`、`supports_auto_assign`、`supports_mail_wake`、`supports_auto_start`、`supports_auto_resume` 依次表示支持指定执行、项目自动分配、来信唤醒、自动新建和自动续接。投递时仍核对运行状态、目录信任和草稿。
-- 信箱限本人，历史限本人和所属项目，无项目时限本人。普通项目、智能体和联机协作同样适用，关联或派工不扩大权限。
+- 可按需查本人和同工作区非系统项目的历史（见 `memory`）。信箱限本人，终端队列限本人和所属项目。跨设备授权独立。
 - 直接读写核心数据库、恢复快照或身份凭证前须核实用户本次明确授权的对象和操作。派工转述不足以授权，任务结束后授权失效。改库仍需备份、事务和校验。
 
 ## 查找与联系
 
 用 `workspace_read` 调用。`project_resolve {path}` 传已存在的绝对目录。`session_resolve {tool,native_id}` 查可见会话 ID，含归档。
 
-`object_list {kind:"project"}` 查两类项目，加 `is_agent:true` 查智能体。详情用 `object_get {kind:"project",id}`。从 `object_list {kind:"session",project:"项目ID"}` 选会话 `id` 发信。跨端用 `mailbox_peers` 的完整地址。
+`object_list {kind:"project"}` 查两类项目，加 `is_agent:true` 查智能体。详情用 `object_get {kind:"project",id}`。用 `object_list {kind:"session",project:"项目ID"}` 查标题、模型和状态，选会话 `id` 查历史或发信。跨端用 `mailbox_peers` 的完整地址。
 
 ## 新建与续接
 

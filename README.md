@@ -25,7 +25,7 @@ NoEnding 在本机索引各个运行工具的会话记录。你可以搜索原�
 - **[任务协作指南](src-tauri/guides/tasks.md)** 介绍如何分工和验收。每个任务至少关联一个本地项目，可以同时关联普通项目和智能体项目。所有有效会话都能查看本工作区的任务，负责人安排调度和验收，执行会话按轮次报告进度、求助和送验。
 - **[运行指南](docs/guides/agents.md#运行指南)** 在运行工具、普通项目和智能体详情中预览指南，用模板替换全文或追加内容。
 - **长期智能体**可以从同一档案目录启动多个会话，每个会话分别负责自己的任务。
-- **在会话中使用上下文**。通过 MCP 核验身份后，会话可查阅本人和所属项目的历史。每个会话都有独立的私人信箱。本机来信可[关联任务和事项](docs/guides/tasks.md#信件关联)，点击即可查看。
+- **在会话中使用上下文**。通过 MCP 核验身份后，有效会话可[回顾同一工作区内各非系统项目的历史](docs/guides/mcp.md#回顾会话历史)，查看会话标题、模型和状态。每个会话都有独立的私人信箱。本机来信可[关联任务和事项](docs/guides/tasks.md#信件关联)，点击即可查看。
 
 会话历史和工作数据保存在本机。
 
@@ -135,7 +135,7 @@ done
 
 `ne` 与 `noending` 使用同一套命令。NoEnding 会核验当前会话身份，无项目会话也可以发起协作。内嵌终端的启动与查信提醒由桌面端负责。支持的应用默认开启[桌面会话授权](docs/guides/mcp.md#桌面会话授权)，可在运行工具详情页查看接入状态。macOS 和 Windows 的[系统终端会话](docs/guides/mcp.md#macos-和-windows-系统终端中的会话)也可通过受管 MCP 核验身份。
 
-用 `workspace_tools {"guide":"index"}` 或 `ne guide` 查看指南目录，可按需[排查后台状态](src-tauri/guides/service.md#后台管理)，或核对[会话权限](src-tauri/guides/identity.md#会话权限)。
+用 `workspace_tools {"guide":"index"}` 或 `ne guide` 查看指南目录，可按需[排查后台状态](src-tauri/guides/service.md#后台管理)，或核对[会话权限](src-tauri/guides/identity.md#判断权限)。
 
 手动快捷指令包括记录想法 `ne-idea`、任务协作 `ne-task` 和历史回顾 `ne-recall`。包内技能随 [NoEnding 官方插件](docs/guides/packages.md#noending-官方插件) 按运行工具统一启停，在插件详情中查看。
 

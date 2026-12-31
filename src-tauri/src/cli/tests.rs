@@ -136,12 +136,22 @@ impl Fixture {
         id
     }
     fn ingest(&self, id: &str, content: &str, message: &str, offset: u64) {
+        self.ingest_role(id, content, message, offset, SessionMessageRole::User);
+    }
+    fn ingest_role(
+        &self,
+        id: &str,
+        content: &str,
+        message: &str,
+        offset: u64,
+        role: SessionMessageRole,
+    ) {
         self.db()
             .commit_ingest(
                 id,
                 &[ParsedSessionMessage {
                     source_message_id: Some(message.into()),
-                    role: SessionMessageRole::User,
+                    role,
                     ts: Some(now()),
                     content: content.into(),
                 }],
@@ -593,21 +603,36 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     let contact = &rows["items"][0];
     assert_eq!(contact["id"], "manager");
     assert!(contact["state"].is_string());
-    for private in ["title", "working_directory", "native_id", "project_id"] {
-        assert!(contact.get(private).is_none());
-    }
-    for field in ["title", "path"] {
-        assert_eq!(
-            f.call_as(
-                &ordinary,
-                "object_list",
-                json!({"kind":"session","project":own,(field):"private","count_only":true})
-            )
-            .unwrap_err()
-            .code,
-            "permission_denied"
-        );
-    }
+    assert_eq!(contact["project_id"], own);
+    assert!(contact.get("native_id").is_none());
+    assert!(contact.get("working_directory").is_none());
+    crate::agent_runtime::store::remember_launch(
+        f.db(),
+        "manager",
+        "manager",
+        AgentTool::Codex,
+        "codex::test-model",
+    );
+    let detail = f
+        .call_as(
+            &ordinary,
+            "object_get",
+            json!({"kind":"session","id":"manager"}),
+        )
+        .unwrap();
+    assert_eq!(detail["model"], "test-model");
+    assert_eq!(detail["state"], contact["state"]);
+    assert!(detail.get("working_directory").is_none());
+    assert!(contact.get("model").is_some());
+    assert_eq!(
+        f.call_as(
+            &ordinary,
+            "object_list",
+            json!({"kind":"session","project":own,"title":"not-matched","count_only":true})
+        )
+        .unwrap()["count"],
+        0
+    );
     let task = f
         .call(
             "task_create",
@@ -644,7 +669,7 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     assert_eq!(project_permissions("manager", &other_project)["read"], true);
     assert_eq!(
         project_permissions("manager", &other_project)["read_history"],
-        false
+        true
     );
     assert_eq!(
         f.call_as(
@@ -709,11 +734,20 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
         false
     );
     assert_eq!(
-        f.call_as("manager", "session_messages", json!({"id":"other"}))
-            .unwrap_err()
-            .code,
-        "permission_denied"
+        f.call("session_messages", json!({"id":"other"})).unwrap()["messages"],
+        json!([])
     );
+    for (name, args) in [
+        ("session_terminals", json!({"session":"other"})),
+        ("session_resume", json!({"id":"other"})),
+        ("session_messages", json!({"id":"peer:remote:other"})),
+    ] {
+        assert_eq!(
+            f.call(name, args).unwrap_err().code,
+            "permission_denied",
+            "{name}"
+        );
+    }
 
     // Detaching does not change the session ID or transfer task ownership.
     crate::storage::session_paths::attach_session_workspace_path_conn(
@@ -729,6 +763,156 @@ fn agent_project_listing_and_permissions_follow_the_verified_session() {
     assert_eq!(
         f.call("request_get", json!({"id":"private"})).unwrap()["response"]["data"]["task_id"],
         *id
+    );
+}
+
+#[test]
+fn history_views_are_scoped_to_a_snapshot_not_the_live_terminal() {
+    let f = Fixture::managed();
+    let id = f.session();
+    let reply = || {
+        f.call("session_messages", json!({"id":id, "view":"latest_reply"}))
+            .unwrap()
+    };
+    assert_eq!(reply()["messages"], json!([]));
+    f.ingest_role(&id, "older", "m2", 100, SessionMessageRole::Assistant);
+    f.ingest(&id, "question", "m3", 200);
+    f.ingest_role(&id, "progress", "m4", 300, SessionMessageRole::Assistant);
+    f.ingest_role(
+        &id,
+        &"字".repeat(2001),
+        "m5",
+        400,
+        SessionMessageRole::Assistant,
+    );
+    let recent = reply();
+    let msg = &recent["messages"][0];
+    assert_eq!(msg["sequence"], 5);
+    let tail = f
+        .call(
+            "session_messages",
+            json!({"id":id,"content_cursor":msg["next_content_cursor"]}),
+        )
+        .unwrap();
+    assert_eq!(tail["message"]["content"], "字");
+    let first = f
+        .call(
+            "session_messages",
+            json!({"id":id,"view":"latest_turn","limit":2}),
+        )
+        .unwrap();
+    assert_eq!(first["messages"][0]["content"], "question");
+    assert_eq!(first["messages"][1]["content"], "progress");
+    f.ingest(&id, "pending", "m6", 500);
+    let next = f
+        .call(
+            "session_messages",
+            json!({"id":id,"cursor":first["next_cursor"]}),
+        )
+        .unwrap();
+    assert_eq!(next["messages"], recent["messages"]);
+    let pending = f
+        .call("session_messages", json!({"id":id,"view":"latest_turn"}))
+        .unwrap();
+    assert_eq!(pending["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["messages"][0]["content"], "pending");
+    f.ingest_role(&id, "  \t\n", "m7", 600, SessionMessageRole::Assistant);
+    assert_eq!(reply()["messages"][0]["sequence"], 5);
+    for extra in [
+        json!({"query":"p"}),
+        json!({"to":3}),
+        json!({"from":1}),
+        json!({"cursor":first["next_cursor"]}),
+        json!({"content_cursor":msg["next_content_cursor"]}),
+    ] {
+        let mut args = extra;
+        args["id"] = json!(id);
+        args["view"] = json!("latest_turn");
+        assert_eq!(
+            f.call("session_messages", args).unwrap_err().code,
+            "invalid_arguments"
+        );
+    }
+}
+
+#[test]
+fn history_search_defaults_to_own_project_and_crosses_only_local_projects() {
+    let f = Fixture::managed();
+    let id = f.session();
+    let project = f
+        .db()
+        .get_session(&id)
+        .unwrap()
+        .unwrap()
+        .project_id
+        .unwrap();
+    f.ingest(&id, "crossproject first", "m2", 100);
+    f.ingest(&id, "crossproject second", "m3", 200);
+    let search = |mut args: Value| {
+        args["query"] = json!("crossproject");
+        f.call("session_search", args)
+    };
+    assert_eq!(search(json!({})).unwrap()["items"], json!([]));
+    assert_eq!(
+        search(json!({"project":project})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        search(json!({"project":project,"all_projects":true}))
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        search(json!({"project":"peer:foreign:project"}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    let all = search(json!({"all_projects":true,"limit":1})).unwrap();
+    assert_eq!(all["items"][0]["session_id"], id);
+    let cursor = &all["next_cursor"];
+    assert!(cursor.is_string());
+    assert_eq!(
+        search(json!({"cursor":cursor})).unwrap_err().code,
+        "invalid_cursor"
+    );
+    assert_eq!(
+        search(json!({"cursor":cursor,"all_projects":true})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    crate::storage::session_paths::attach_session_workspace_path_conn(&f.db().write(), &id, None)
+        .unwrap();
+    assert_eq!(
+        search(json!({"all_projects":true})).unwrap()["items"],
+        json!([])
+    );
+    assert_eq!(
+        f.call_as(&id, "session_search", json!({"query":"crossproject"}))
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    f.db().write().execute_batch("INSERT OR IGNORE INTO projects(id,name,created_at,updated_at) VALUES ('noending-system','internal','now','now');").unwrap();
+    assert_eq!(
+        search(json!({"project":"noending-system"}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert_eq!(
+        f.call("session_messages", json!({"id":id}))
+            .unwrap_err()
+            .code,
+        "permission_denied"
     );
 }
 

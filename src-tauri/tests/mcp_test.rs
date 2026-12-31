@@ -593,15 +593,15 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
     std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     let meta = json!({"type":"session_meta","payload":{"id":"mcp-native-session","cwd":cwd}});
-    let message = |id: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","id":id,"role":"user","content":[{"type":"input_text","text":text}]}});
+    let message = |id: &str, role: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","id":id,"role":role,"content":[{"type":if role=="user" {"input_text"} else {"output_text"},"text":text}]}});
     let transcript = source_dir.join("rollout-test.jsonl");
     let first_prefix = format!("First evidence{}", "甲".repeat(1986));
     std::fs::write(
         &transcript,
         format!(
             "{meta}\n{}\n{}\n",
-            message("m1", &format!("{first_prefix}乙")),
-            message("m2", "Second evidence")
+            message("m1", "user", &format!("{first_prefix}乙")),
+            message("m2", "assistant", "Second evidence")
         ),
     )
     .unwrap();
@@ -626,7 +626,8 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
         )
     })
     .unwrap();
-    let _host = support::session_desktop(&f.home, &[&sid]);
+    support::workspace_manager(&db, &f.home, "reader");
+    let _host = support::session_desktop(&f.home, &[&sid, "reader"]);
     let mut client = f.start_as(&sid);
     let sessions = client.ok("object_list", json!({"kind":"session"}));
     let id = sessions["items"][0]["id"].clone();
@@ -666,6 +667,41 @@ fn source_queries_do_not_scan_and_explicit_sync_exposes_paginated_history_and_ev
     assert_eq!(rest["message"]["content"], "乙");
     assert_eq!(rest["message"]["sequence"], 1);
     assert!(rest["message"]["next_content_cursor"].is_null());
+    // A different project can look up this source without joining a task.
+    let mut reader = f.start_as("reader");
+    let directory = reader.ok(
+        "object_list",
+        json!({"kind":"session","project":project.project_id}),
+    );
+    assert_eq!(directory["items"][0]["id"], id);
+    assert!(directory["items"][0].get("title").is_some());
+    assert!(directory["items"][0].get("model").is_some());
+    assert!(directory["items"][0]["state"].is_string());
+    assert_eq!(
+        reader.ok("session_search", json!({"query":"Second evidence"}))["items"],
+        json!([])
+    );
+    let found = reader.ok(
+        "session_search",
+        json!({"query":"Second evidence","all_projects":true}),
+    );
+    assert_eq!(found["items"][0]["session_id"], id);
+    let reply = reader.ok("session_messages", json!({"id":id,"view":"latest_reply"}));
+    assert_eq!(reply["messages"], first["messages"]);
+    assert!(reply["next_cursor"].is_null());
+    let turn = reader.ok("session_messages", json!({"id":id,"view":"latest_turn"}));
+    assert_eq!(turn["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(turn["messages"][0]["role"], "user");
+    assert_eq!(turn["messages"][1]["role"], "assistant");
+    assert_eq!(
+        reader.call("session_terminals", json!({"session":id}))["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        reader.call("mailbox_list", json!({"session":id}))["error"]["code"],
+        "identity_mismatch"
+    );
+    reader.finish();
     client.finish();
 }
 
@@ -1356,7 +1392,7 @@ fn mailbox_wait_cancels_one_request_and_ends_promptly_on_disconnect() {
 }
 
 #[test]
-fn project_directory_filters_agents_without_granting_history_access() {
+fn project_directory_filters_agents_without_requiring_project_membership() {
     use noending_lib::{agent, workspace};
 
     let f = Fixture::new();
@@ -2087,10 +2123,11 @@ fn verified_unbound_session_can_lead_and_handoff_without_an_agent() {
     let after = lead.ok("session_permissions", project.clone());
     assert_eq!(after["can_dispatch"], true);
     assert_eq!(after["project"]["can_launch"], true);
-    assert_eq!(after["project"]["read_history"], false);
+    assert_eq!(before["project"]["read_history"], true);
+    assert_eq!(after["project"]["read_history"], true);
     assert_eq!(
-        lead.call("session_messages", json!({"id":"worker"}))["error"]["code"],
-        "permission_denied"
+        lead.ok("session_messages", json!({"id":"worker"}))["messages"],
+        json!([])
     );
     let targets = lead.ok("workspace_tools", json!({"name":"task_targets"}));
     let schema = &targets["tool"]["arguments_schema"];
@@ -2385,7 +2422,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
 }
 
 #[test]
-fn project_unlink_changes_default_listing_but_grants_no_management_or_history() {
+fn project_unlink_changes_default_listing_without_revoking_history_or_granting_management() {
     let f = Fixture::new();
     let db = Db::open(&f.home.db_path).unwrap();
     support::workspace_manager(&db, &f.home, "manager");
@@ -2533,8 +2570,8 @@ fn project_unlink_changes_default_listing_but_grants_no_management_or_history() 
         task
     );
     assert_eq!(
-        worker.call("session_messages", json!({"id":"manager"}))["error"]["code"],
-        "permission_denied"
+        worker.ok("session_messages", json!({"id":"manager"}))["messages"],
+        json!([])
     );
     assert_eq!(worker.ok("task_list", json!({}))["items"], json!([]));
     assert_eq!(

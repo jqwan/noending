@@ -38,6 +38,10 @@
 - 构建前用 `git status --short --ignored` 核对原有文件。优先在工作树外为本轮创建独立临时目录，分开放置 `CARGO_TARGET_DIR`、测试用 `NOENDING_HOME` 和临时包。依赖当前测试程序路径、签名或升级快照的套件须独立构建或串行执行，Cargo 释放锁后测试可能仍在读取原文件。
 - 送验和交接前再核对一次。创建者确认产物可丢弃且无人使用后自行清理。仅凭忽略规则或 `node_modules`、`dist`、`target` 等目录名无法确定归属。保留来源不明、混有其他改动或仍需使用的内容，说明路径及原因，禁止整树清扫。
 
+## MCP 历史查询
+
+用隔离 Home 的合成记录核对[历史查询](../guides/mcp.md#回顾会话历史)。普通项目、智能体和无项目会话分别验证默认搜索、指定项目和 `all_projects:true`，检查项目筛选互斥、系统项目排除、跨项目标题、模型和状态。用最后一轮尚未完成、助手消息为空、跨页和长正文验证 `latest_reply`、`latest_turn` 及游标。确认查历史不扩大信箱、终端队列、启动或跨设备权限。
+
 ## 工作接续
 
 在隔离 Home 下用 `cargo test --locked --lib -- workspace::task_space workspace::dispatch remote::peers::personal::tests::work background::recovery` 验证投递、接单、已读追加、送验与恢复。用 `cargo test --locked --test mcp_test task_item_contract` 核对实际 MCP 参数和本人范围。核对 `task_list {scope:"assigned"}` 包含没有本地任务记录的远程接单。`task_get {task_id}` 不含私信，按 `dispatch_id` 回看不代收未读信，旧轮次或其他会话不能取回私信。长编译接续只在确认更换终端时重新计时。前端用 `pnpm test WorkOverview NavigationRail readResource` 检查概览跳转、空错态与连续刷新。变更快于读取时仍要能看到进展，变更停下后应追到最后一条，清除的对象不能被迟到的响应恢复。

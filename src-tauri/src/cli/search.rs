@@ -12,12 +12,15 @@ use serde_json::{json, Value};
 struct Cursor {
     query: String,
     filter: SessionFilter,
+    #[serde(default)]
+    all_projects: bool,
     offset: usize,
     fts: bool,
 }
 pub(super) fn page(
     db: &Db,
     access: &super::access::Access,
+    all_projects: bool,
     query: &str,
     filter: SessionFilter,
     cursor: Option<&str>,
@@ -38,6 +41,7 @@ pub(super) fn page(
             .ok_or_else(|| CliError::new("invalid_cursor", "搜索游标无效"))?;
         if c.query != query
             || c.filter != filter
+            || c.all_projects != all_projects
             || c.offset == 0
             || c.offset > i64::MAX as usize - 51
         {
@@ -47,9 +51,20 @@ pub(super) fn page(
     } else {
         (0, None)
     };
-    let allowed = serde_json::to_string(access.raw_sessions())?;
-    let (mut hits, fts) =
-        sessions::page_visible(db, query, &filter, limit + 1, offset, mode, Some(&allowed))?;
+    let projects = if all_projects || filter.project.is_some() {
+        serde_json::to_string(access.listed_projects())?
+    } else {
+        serde_json::to_string(access.own_project.as_slice())?
+    };
+    let (mut hits, fts) = sessions::page_visible(
+        db,
+        query,
+        &filter,
+        limit + 1,
+        offset,
+        mode,
+        Some((&access.session, &projects)),
+    )?;
     let more = hits.len() > limit;
     hits.truncate(limit);
     let items = hits
@@ -71,6 +86,7 @@ pub(super) fn page(
         Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
             query: query.into(),
             filter,
+            all_projects,
             offset: offset + limit,
             fts,
         })?))

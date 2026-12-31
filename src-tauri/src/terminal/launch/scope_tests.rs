@@ -437,7 +437,7 @@ fn launch_and_resume_require_the_registered_project_after_a_merge() {
 }
 
 #[test]
-fn only_the_lead_can_launch_in_a_linked_project_without_inheriting_history() {
+fn only_the_lead_can_launch_in_a_linked_project_without_inheriting_terminal_access() {
     use crate::cli::access::Access;
     let w = Workspace::new();
     let [p, linked, q] = w.roots();
@@ -463,16 +463,22 @@ fn only_the_lead_can_launch_in_a_linked_project_without_inheriting_history() {
     }
     let access = |id: &str| Access::load(&w.db, &w.home, id).unwrap();
     let a = access(&ordinary);
-    assert!(a.session_read(&same) && a.task_details(&task));
-    assert!(!a.session_read(&foreign) && !a.session_read(&w.session) && !a.manages_task(&task));
+    assert!(a.base_session_access(&same) && a.task_details(&task));
+    assert!(
+        !a.base_session_access(&foreign)
+            && !a.base_session_access(&w.session)
+            && !a.manages_task(&task)
+    );
     assert!(!a.can_launch_in("q"));
     assert!(access(&sibling).task_details(&task));
     let lead = access(&w.session);
     assert!(
-        lead.session_read(&sibling) && !lead.session_read(&foreign) && lead.manages_task(&task)
+        lead.base_session_access(&sibling)
+            && !lead.base_session_access(&foreign)
+            && lead.manages_task(&task)
     );
     assert!(lead.can_launch_in("q") && !access(&sibling).can_launch_in("q"));
-    assert!(!lead.session_read(&private) && !access(&sibling).manages_task(&task));
+    assert!(!lead.base_session_access(&private) && !access(&sibling).manages_task(&task));
     w.db.write()
         .execute(
             "UPDATE workstreams SET lead_session_id=?1 WHERE id=?2",
@@ -689,13 +695,13 @@ fn agent_git_worktrees_share_verified_identity() {
         assert_eq!(access.agent_id, Some(w.actor), "{dir:?}");
         assert!(
             access.active_agent
-                && access.session_read(&w.session)
-                && !access.session_read(&outsider)
+                && access.base_session_access(&w.session)
+                && !access.base_session_access(&outsider)
         );
-        assert!(!access.session_read(&foreign));
+        assert!(!access.base_session_access(&foreign));
         assert!(!Access::load(&w.db, &w.home, &outsider)
             .unwrap()
-            .session_read(&session));
+            .base_session_access(&session));
         for bound in [None, Some(session.as_str())] {
             let scope = LaunchScope::resolve(&w.db, &w.home, dir, bound, false).unwrap();
             assert_eq!(scope.agent, Some(w.actor));

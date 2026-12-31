@@ -644,21 +644,28 @@ impl Cache {
         );
     }
 
+    fn cached(
+        &self,
+        s: &crate::domain::Session,
+        cursor: &crate::domain::SourceCursor,
+    ) -> Option<Option<String>> {
+        let cache = self.history.lock().unwrap();
+        let entry = cache.get(&s.id)?;
+        (entry.agent == s.agent
+            && entry.native == s.root_native_session_id
+            && entry.path == s.source_path
+            && entry.cursor == *cursor)
+            .then(|| entry.key.clone())
+    }
+
     fn read_history(
         &self,
         s: &crate::domain::Session,
         mut cursor: crate::domain::SourceCursor,
     ) -> Option<String> {
         cursor.identity_tail_hash.clear();
-        let cache = &self.history;
-        if let Some(entry) = cache.lock().unwrap().get(&s.id) {
-            if entry.agent == s.agent
-                && entry.native == s.root_native_session_id
-                && entry.path == s.source_path
-                && entry.cursor == cursor
-            {
-                return entry.key.clone();
-            }
+        if let Some(value) = self.cached(s, &cursor) {
+            return value;
         }
         let value = crate::adapters::session_model(
             s.agent,
@@ -667,7 +674,7 @@ impl Cache {
         )
         .filter(|r| r.model.is_some())
         .map(|r| key(s.agent, &r));
-        let mut entries = cache.lock().unwrap();
+        let mut entries = self.history.lock().unwrap();
         if entries.len() >= 4096 {
             entries.clear();
         }
@@ -683,6 +690,18 @@ impl Cache {
         );
         value
     }
+}
+
+// Directory queries must not scan native transcripts or probe providers.
+pub(crate) fn last_known(db: &Db, s: &crate::domain::Session) -> Option<String> {
+    let mut cursor = s.source_cursor();
+    cursor.identity_tail_hash.clear();
+    let model = db.model_cache.cached(s, &cursor).flatten().or_else(|| {
+        agent_runtime::store::last_launch(db, &s.id, &s.root_native_session_id, s.agent)
+            .ok()
+            .flatten()
+    })?;
+    label(&model)
 }
 
 pub(super) fn history(db: &Db, s: &crate::domain::Session) -> Option<String> {

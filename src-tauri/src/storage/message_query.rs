@@ -24,6 +24,19 @@ impl HistoryMessage {
     }
 }
 
+pub(crate) fn latest_ordinal(conn: &Connection, id: &str, role: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT p.ordinal FROM message_order p JOIN message_facts m USING(msg_key)
+         WHERE p.session_key=(SELECT session_key FROM sessions WHERE id=?1)
+           AND m.role=?2 AND (?2='user' OR length(trim(m.content, char(9,10,13,32)))>0)
+         ORDER BY p.ordinal DESC LIMIT 1",
+            [id, role],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(crate) fn history_page(
     conn: &Connection,
     id: &str,

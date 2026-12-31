@@ -10,23 +10,32 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum View {
+    LatestReply,
+    LatestTurn,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
-    /// NoEnding session ID.
+    /// 本工作区的 NoEnding 会话 ID。
     pub id: String,
-    /// Case-sensitive text to locate in this session. Returns snippets.
+    /// latest_reply 最近一条非空助手消息（可能为中间消息），latest_turn 从最近一条用户消息开始。与搜索、范围、游标互斥。
+    pub view: Option<View>,
+    /// 区分大小写，返回命中片段。
     pub query: Option<String>,
-    /// Inclusive first message ordinal, starting at 1.
+    /// 起始序号，从 1 开始，含端点。
     #[schemars(range(min = 1))]
     pub from: Option<i64>,
-    /// Inclusive last message ordinal. A range is read oldest first.
+    /// 截止序号，含端点。指定范围时从旧到新读取。
     #[schemars(range(min = 1))]
     pub to: Option<i64>,
-    /// Pass next_cursor with the session ID to continue the original query.
+    /// 翻页只传 id 和上页的 next_cursor。
     pub cursor: Option<String>,
-    /// Pass next_content_cursor with the session ID to continue one long message.
+    /// 续读长消息只传 id 和该条的 next_content_cursor。
     pub content_cursor: Option<String>,
-    /// Number of messages per page, default 8, maximum 50.
+    /// 每页条数，默认 8，最多 50。
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<usize>,
 }
@@ -57,6 +66,7 @@ struct ContentCursor {
 pub(super) fn page(db: &Db, request: Request) -> CliResult<Value> {
     let Request {
         id,
+        view,
         query,
         from,
         to,
@@ -64,6 +74,18 @@ pub(super) fn page(db: &Db, request: Request) -> CliResult<Value> {
         content_cursor,
         limit,
     } = request;
+    if view.is_some()
+        && (query.is_some()
+            || from.is_some()
+            || to.is_some()
+            || cursor.is_some()
+            || content_cursor.is_some())
+    {
+        return Err(CliError::new(
+            "invalid_arguments",
+            "view 只能搭配 id 和 limit",
+        ));
+    }
     let first = from.unwrap_or(1);
     if first < 1
         || to.is_some_and(|last| last < first)
@@ -129,8 +151,23 @@ pub(super) fn page(db: &Db, request: Request) -> CliResult<Value> {
         }
         cursor
     } else {
-        let last = to.unwrap_or(latest).min(latest);
-        let newest_first = from.is_none() && to.is_none();
+        // Resolve the view once in this snapshot. Subsequent pages use the
+        // existing bounded cursor even if a new turn has started.
+        let (first, last, newest_first) = match view {
+            Some(View::LatestReply) => {
+                let ordinal = message_query::latest_ordinal(&tx, &id, "assistant")?.unwrap_or(0);
+                (ordinal.max(1), ordinal, false)
+            }
+            Some(View::LatestTurn) => match message_query::latest_ordinal(&tx, &id, "user")? {
+                Some(start) => (start, latest, false),
+                None => (1, 0, false),
+            },
+            None => (
+                first,
+                to.unwrap_or(latest).min(latest),
+                from.is_none() && to.is_none(),
+            ),
+        };
         PageCursor {
             session: id.clone(),
             generation,

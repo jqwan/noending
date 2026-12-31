@@ -2,9 +2,7 @@
 //! Each profile owns a registered directory; native sessions reuse the shared
 //! launcher, ingestion, project and Skill loading services.
 mod contacts;
-pub(crate) use contacts::{
-    contact_state, project_contacts, valid_contact_directory, ContactProfile, ContactState,
-};
+pub(crate) use contacts::{contact_state, valid_contact_directory, ContactProfile, ContactState};
 mod files;
 pub(crate) mod guide_files;
 pub(crate) use files::document_hash;

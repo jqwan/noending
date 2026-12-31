@@ -5,7 +5,7 @@ use super::{
     CliError, CliResult,
 };
 use crate::{agent, storage::Db, workspace::home::NoEndingHome};
-use rusqlite::{Connection, Params};
+use rusqlite::{Connection, OptionalExtension, Params};
 use std::collections::BTreeSet;
 
 type Ids = BTreeSet<String>;
@@ -18,8 +18,7 @@ pub(crate) struct Access {
     pub(crate) own_project: Option<String>,
     listed: Ids,
     launch_projects: Ids,
-    projects: Ids,
-    readable_sessions: Ids,
+    base_sessions: Ids,
     tasks: Ids,
     pub(crate) managed: Ids,
     pub(crate) can_dispatch: bool,
@@ -80,17 +79,17 @@ impl Access {
         let active_session = !actor.is_archived() && (active_agent || bound || unbound);
         let can_lead =
             active_session && crate::workspace::task_space::session_enabled(tx, session)?;
-        let mut projects = Ids::new();
+        // Terminal visibility and mail sender details stay in the caller's project.
+        let mut base_sessions = Ids::from([session.to_owned()]);
         if active_session {
-            projects.extend(own_project.iter().cloned());
+            if let Some(project) = &own_project {
+                base_sessions.extend(ids(
+                    tx,
+                    "SELECT session_id FROM project_session_membership WHERE project_id=?1",
+                    [project],
+                )?);
+            }
         }
-        let mut readable_sessions = ids(
-            tx,
-            "SELECT m.session_id FROM project_session_membership m
-            WHERE m.project_id IN (SELECT value FROM json_each(?1))",
-            [serde_json::to_string(&projects)?],
-        )?;
-        readable_sessions.insert(session.to_owned());
         let mut tasks = Ids::new();
         let mut managed = Ids::new();
         let mut can_dispatch = false;
@@ -136,8 +135,7 @@ impl Access {
             own_project,
             active_session,
             listed: if active_session { listed } else { Ids::new() },
-            projects,
-            readable_sessions,
+            base_sessions,
             tasks,
             managed,
             can_dispatch,
@@ -145,12 +143,8 @@ impl Access {
         })
     }
 
-    /// Listing basic project metadata does not authorize reading its history.
     pub(super) fn listed_projects(&self) -> &Ids {
         &self.listed
-    }
-    pub(crate) fn project_read(&self, id: &str) -> bool {
-        self.projects.contains(id)
     }
     pub(crate) fn can_lead(&self) -> bool {
         self.can_lead
@@ -164,22 +158,32 @@ impl Access {
     pub(crate) fn task_details(&self, id: &str) -> bool {
         self.tasks.contains(id)
     }
-    pub(crate) fn session_read(&self, id: &str) -> bool {
-        self.readable_sessions.contains(id)
-    }
     pub(crate) fn base_session_access(&self, id: &str) -> bool {
-        self.session_read(id)
+        self.base_sessions.contains(id)
     }
-    pub(super) fn scoped_ids(&self, kind: Kind) -> &Ids {
-        match kind {
-            Kind::Project => &self.projects,
-            Kind::Session => &self.readable_sessions,
-            Kind::Task => &self.tasks,
+
+    pub(super) fn base_sessions(&self) -> &Ids {
+        &self.base_sessions
+    }
+
+    pub(super) fn history_read(&self, db: &Db, id: &str) -> CliResult<bool> {
+        if !self.active_session {
+            return Ok(false);
         }
+        if self.session == id {
+            return Ok(true);
+        }
+        let project = db
+            .read()
+            .query_row(
+                "SELECT project_id FROM project_session_membership WHERE session_id=?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(project.is_some_and(|p| self.listed.contains(&p)))
     }
-    pub(super) fn raw_sessions(&self) -> &Ids {
-        &self.readable_sessions
-    }
+
     pub(crate) fn require(&self, allowed: bool) -> CliResult<()> {
         if allowed {
             Ok(())
@@ -187,23 +191,19 @@ impl Access {
             Err(denied())
         }
     }
-    pub(crate) fn check_read(&self, command: &Command) -> CliResult<()> {
+    pub(super) fn check_read(&self, db: &Db, command: &Command) -> CliResult<()> {
         let allowed = match command {
-            Command::Show {
-                kind: Kind::Project,
-                id,
-            } => self.listed_projects().contains(id),
-            Command::Show { kind, id } => self.scoped_ids(*kind).contains(id),
-            Command::Messages(r) => self.session_read(&r.id),
-            Command::Freshness {
+            Command::Show { kind, id }
+            | Command::Freshness {
                 kind: Some(kind),
                 id: Some(id),
-            } => self.scoped_ids(*kind).contains(id),
-            Command::Freshness {
-                kind: None,
-                id: None,
-            } => true, // Defaults to the caller in Service.
-            _ => true, // Other command families are checked by the service's mutation policy.
+            } => match kind {
+                Kind::Project => self.listed.contains(id),
+                Kind::Session => self.history_read(db, id)?,
+                Kind::Task => self.task_details(id),
+            },
+            Command::Messages(r) => self.history_read(db, &r.id)?,
+            _ => true,
         };
         self.require(allowed)
     }

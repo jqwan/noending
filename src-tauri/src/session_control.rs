@@ -1133,7 +1133,31 @@ pub(crate) fn dispatch(
             sender_terminal.is_some(),
         ),
         ControlCommand::List { session } => {
-            let mut result = json!({"items":registry.list().into_iter().filter(|t|session.as_ref().is_none_or(|s|t.session_id.as_ref()==Some(s))).collect::<Vec<_>>()});
+            use crate::workspace::dispatch::automatic::{availability, models};
+            let items = registry
+                .list()
+                .into_iter()
+                .filter(|t| {
+                    session
+                        .as_ref()
+                        .is_none_or(|s| t.session_id.as_ref() == Some(s))
+                })
+                .map(|t| {
+                    let mut item = json!(t);
+                    if t.live {
+                        let key = t
+                            .selected_model_key()
+                            .or_else(|| {
+                                t.turn_model()
+                                    .map(|(m, p)| availability::key(t.agent, p, Some(m)))
+                            })
+                            .or_else(|| registry.launch_runtime(&t.terminal_id));
+                        item["model"] = json!(key.as_deref().and_then(models::label));
+                    }
+                    item
+                })
+                .collect::<Vec<_>>();
+            let mut result = json!({"items":items});
             // A targeted read is scoped by dispatch_verified. Do not probe
             // every session for list or startup-binding requests.
             if let Some(id) = session {

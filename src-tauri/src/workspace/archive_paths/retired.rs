@@ -172,7 +172,7 @@ mod tests {
         assert!(archived.archived_at.is_some());
         let caller = Access::load(&db, &home, &moved).unwrap();
         assert_eq!(caller.agent_id, None);
-        assert!(!caller.session_read(&original));
+        assert!(!caller.base_session_access(&original));
         assert!(!caller.active_agent);
         assert_eq!(caller.own_project, before.project_id);
         let owner = Access::load(&db, &home, &original).unwrap();

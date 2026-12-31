@@ -128,6 +128,8 @@ pub(crate) enum Command {
     Search {
         query: String,
         project: Option<String>,
+        #[serde(default)]
+        all_projects: bool,
         scope: String,
         tool: Option<String>,
         cursor: Option<String>,
@@ -337,7 +339,10 @@ impl Service {
         actual.check_letter_id()?;
         let snapshot = if matches!(
             &command,
-            Command::List {
+            Command::Show {
+                kind: Kind::Session,
+                ..
+            } | Command::List {
                 filters: ObjectFilters {
                     kind: Kind::Session,
                     ..
@@ -445,8 +450,8 @@ impl Service {
                         )
                     })?;
                 let access = self.access()?;
-                access.require(access.session_read(&session.id))?;
-                let mut value = session_value(&session);
+                access.require(access.history_read(&self.db, &session.id)?)?;
+                let mut value = session_value(&session, access.base_session_access(&session.id));
                 value["native_id"] = json!(session.root_native_session_id);
                 Ok(value)
             }
@@ -486,6 +491,7 @@ impl Service {
             Command::Search {
                 query,
                 project,
+                all_projects,
                 scope,
                 tool,
                 cursor,
@@ -496,12 +502,19 @@ impl Service {
                 }
                 let access = self.access()?;
                 if let Some(id) = &project {
-                    access.require(access.project_read(id))?;
+                    if all_projects {
+                        return Err(CliError::new(
+                            "invalid_arguments",
+                            "project 和 all_projects 不能同时指定",
+                        ));
+                    }
+                    access.require(access.listed_projects().contains(id))?;
                     self.require(Kind::Project, id)?;
                 }
                 super::search::page(
                     &self.db,
                     &access,
+                    all_projects,
                     &query,
                     crate::search::sessions::SessionFilter {
                         project,
@@ -515,8 +528,10 @@ impl Service {
             Command::Show { kind, id } => {
                 let missing = || CliError::new("not_found", format!("{} {id} 不存在", kind.name()));
                 match kind {
-                    Kind::Session => Ok(session_value(
+                    Kind::Session => Ok(self.session_info(
                         &self.db.get_session(&id)?.ok_or_else(missing)?,
+                        terminals,
+                        &self.access()?,
                     )),
                     Kind::Task => Err(super::task_space::retired()),
                     Kind::Project => {
@@ -606,11 +621,33 @@ impl Service {
             _ => Err(super::access::denied()),
         }
     }
+    fn session_info(
+        &self,
+        session: &crate::domain::Session,
+        terminals: Option<&Value>,
+        access: &super::access::Access,
+    ) -> Value {
+        use crate::workspace::dispatch::automatic::models;
+        let mut entry = session_value(session, access.base_session_access(&session.id));
+        let rows = terminals
+            .and_then(|v| v["items"].as_array())
+            .map(Vec::as_slice);
+        entry["state"] = json!(crate::agent::contact_state(session, rows));
+        let live = rows
+            .unwrap_or_default()
+            .iter()
+            .find(|t| t["live"] == true && t["session_id"] == session.id);
+        entry["model"] = json!(live
+            .and_then(|t| t["model"].as_str().map(str::to_owned))
+            .or_else(|| models::last_known(&self.db, session)));
+        entry
+    }
+
     fn object_query(
         &self,
         mut filters: ObjectFilters,
         access: &super::access::Access,
-    ) -> CliResult<(String, ObjectFilters, String)> {
+    ) -> CliResult<(String, ObjectFilters, Option<String>)> {
         if !matches!(filters.scope.as_str(), "unarchived" | "archived" | "all") {
             return Err(CliError::new("invalid_arguments", "无效的归档范围"));
         }
@@ -630,14 +667,7 @@ impl Service {
         }
         if let Some(id) = &filters.project {
             access.require(access.listed_projects().contains(id))?;
-            if !access.project_read(id) {
-                // A contact directory must not leak titles, paths or archived sessions via filters.
-                access.require(
-                    filters.title.is_none()
-                        && filters.path.is_none()
-                        && filters.scope == "unarchived",
-                )?;
-            }
+            access.require(filters.path.is_none() || access.own_project.as_ref() == Some(id))?;
         }
         if filters.title.as_ref().is_some_and(|s| s.trim().is_empty()) {
             return Err(CliError::new("invalid_arguments", "标题筛选不能为空"));
@@ -651,17 +681,10 @@ impl Service {
             .transpose()?;
         filters.tool = parse_tool(filters.tool.take())?;
         let allowed = match filters.kind {
-            Kind::Session => match filters
-                .project
-                .as_deref()
-                .filter(|id| !access.project_read(id))
-            {
-                Some(project) => serde_json::to_string(&crate::agent::project_contacts(
-                    &self.db, &self.home, project,
-                )?)?,
-                None => serde_json::to_string(access.raw_sessions())?,
-            },
-            Kind::Project => serde_json::to_string(access.listed_projects())?,
+            // An explicit project was checked above and is filtered in SQL.
+            Kind::Session if filters.project.is_some() => None,
+            Kind::Session => Some(serde_json::to_string(access.base_sessions())?),
+            Kind::Project => Some(serde_json::to_string(access.listed_projects())?),
             Kind::Task => return Err(super::task_space::retired()),
         };
         let sql = match filters.kind {
@@ -698,7 +721,9 @@ impl Service {
             }
             None => "",
         };
-        let sql = format!("{sql}{agent_filter} AND s.id IN (SELECT value FROM json_each(?6))");
+        let sql = format!(
+            "{sql}{agent_filter} AND (?6 IS NULL OR s.id IN (SELECT value FROM json_each(?6)))"
+        );
         Ok((sql, filters, allowed))
     }
 
@@ -758,20 +783,7 @@ impl Service {
             match filters.kind {
                 Kind::Session => {
                     if let Some(session) = self.db.get_session(id)? {
-                        let visible = access.session_read(id);
-                        let mut entry = if visible {
-                            session_value(&session)
-                        } else {
-                            json!({"id":session.id,"tool":session.agent,"last_activity_at":session.last_activity_at.as_ref().or(session.started_at.as_ref())})
-                        };
-                        entry["state"] = json!(crate::agent::contact_state(
-                            &session,
-                            terminals
-                                .and_then(|v| v["items"].as_array())
-                                .map(Vec::as_slice),
-                            visible
-                        ));
-                        items.push(entry);
+                        items.push(self.session_info(&session, terminals, &access));
                     }
                 }
                 Kind::Task => return Err(super::task_space::retired()),
@@ -796,6 +808,10 @@ fn parse_tool(tool: Option<String>) -> CliResult<Option<String>> {
     })
     .transpose()
 }
-fn session_value(s: &crate::domain::Session) -> Value {
-    json!({"id":s.id,"title":s.title,"tool":s.agent,"working_directory":s.cwd,"project_id":s.project_id,"archived_at":s.archived_at,"started_at":s.started_at,"last_activity_at":s.last_activity_at,"last_conversation_at":s.last_conversation_at})
+fn session_value(s: &crate::domain::Session, include_directory: bool) -> Value {
+    let mut result = json!({"id":s.id,"title":s.title,"tool":s.agent,"project_id":s.project_id,"archived_at":s.archived_at,"started_at":s.started_at,"last_activity_at":s.last_activity_at,"last_conversation_at":s.last_conversation_at});
+    if include_directory {
+        result["working_directory"] = json!(s.cwd);
+    }
+    result
 }

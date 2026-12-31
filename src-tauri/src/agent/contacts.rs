@@ -5,8 +5,7 @@ use crate::terminal::activity::{ActivityState, DispatchActivity};
 use crate::{
     adapters::{antigravity, codex, AgentAdapter, ResumeRoute},
     domain::{AgentTool, Session, WorkspacePath},
-    error::{AppError, Result},
-    storage::Db,
+    error::Result,
     workspace::{home::NoEndingHome, path_identity_of},
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -86,38 +85,6 @@ fn contact_cwd_matches(cwd: Option<&str>, path_id: &str, root: &Path) -> bool {
     })
 }
 
-pub(super) fn sessions(
-    home: &NoEndingHome,
-    conn: &Connection,
-    path: &WorkspacePath,
-    root: &Path,
-) -> Result<Vec<Session>> {
-    let mut rows = Vec::new();
-    for member in
-        crate::storage::workspace::list_workspace_paths_for_project_conn(conn, &path.project_id)?
-    {
-        let target = if member.id == path.id {
-            root.to_owned()
-        } else {
-            let Some(actual) = profiles::validate_member_path(home, &member, path, root) else {
-                continue;
-            };
-            actual
-        };
-        rows.extend(
-            Db::sessions_for_path_conn(conn, &member.id)?
-                .into_iter()
-                .filter(|s| {
-                    !s.is_archived()
-                        && s.project_id.as_deref() == Some(&path.project_id)
-                        && (member.id == path.id || s.cwd.is_some())
-                        && contact_cwd_matches(s.cwd.as_deref(), &member.id, &target)
-                }),
-        );
-    }
-    Ok(rows)
-}
-
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ContactState {
@@ -145,11 +112,7 @@ impl From<ActivityState> for ContactState {
     }
 }
 
-pub(crate) fn contact_state(
-    session: &Session,
-    terminals: Option<&[Value]>,
-    observable: bool,
-) -> ContactState {
+pub(crate) fn contact_state(session: &Session, terminals: Option<&[Value]>) -> ContactState {
     if let Some(t) = terminals
         .unwrap_or_default()
         .iter()
@@ -179,34 +142,7 @@ pub(crate) fn contact_state(
     };
     match loaded {
         Ok(true) => ContactState::External,
-        Ok(false) if observable && terminals.is_some() => ContactState::NotRunning,
+        Ok(false) if terminals.is_some() => ContactState::NotRunning,
         _ => ContactState::Unknown,
     }
-}
-
-/// Only stable contact IDs are shared across projects. Project membership
-/// for an agent also requires a currently valid registered archive or worktree.
-pub(crate) fn project_contacts(db: &Db, home: &NoEndingHome, project: &str) -> Result<Vec<String>> {
-    let conn = db.read();
-    if let Some((_, path)) = profiles::registered_path_conn(&conn, project)? {
-        let root = match profiles::validate_directory(home, &path) {
-            Ok(root) => root,
-            Err(AppError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Vec::new())
-            }
-            Err(e) => return Err(e),
-        };
-        return Ok(sessions(home, &conn, &path, &root)?
-            .into_iter()
-            .map(|s| s.id)
-            .collect());
-    }
-    let mut q = conn.prepare(
-        "SELECT s.id FROM sessions s JOIN project_session_membership m
-        ON m.session_id=s.id WHERE m.project_id=? AND s.archived_at IS NULL",
-    )?;
-    let ids = q
-        .query_map([project], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(ids)
 }
