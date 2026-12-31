@@ -257,11 +257,17 @@ fn delivery_commits_only_reviewed_changes_before_closing_and_stays_quiet_until_m
     let note = crate::mailbox::receive::batch(&db, "s", "late").unwrap();
     let body = note["items"][0]["body"].as_str().unwrap();
     assert!(body.contains("交付不完整") && !body.contains("清理受阻"));
+    let follow = || {
+        task_space::read(&db, Some("s"), "task_list", &json!({"scope":"leading"})).unwrap()["items"]
+            .clone()
+    };
     assert_eq!(read(&db, "t")["delivery_incomplete"], true);
+    assert_eq!(follow()[0]["delivery_incomplete"], true);
     assert!(!tick(&db, &registry).unwrap());
     std::fs::write(path.join("feature"), "two").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(read(&db, "t")["cleanup_issue"].is_null());
+    assert_eq!(follow(), json!([]));
 }
 
 #[test]

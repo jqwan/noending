@@ -360,7 +360,7 @@ fn attach_worktrees(task: &mut Value, mut trees: ItemSnapshots) -> Result<()> {
 }
 
 // Cancellation or pausing does not prove that the previous writer stopped.
-// Keep these checks visible on the desktop overview.
+// Keep these checks visible on the desktop and to a returning lead.
 const IN_FLIGHT: &str = "w.visibility='normal' AND w.status!='completed'
     AND (w.status='active' OR EXISTS(
         SELECT 1 FROM dispatches d WHERE d.task_id=w.id AND d.stop_verified=0 AND
@@ -415,6 +415,42 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
     }
     Ok(json!({"items":items}))
 }
+// Acknowledging a change does not finish work. Conversely a close event
+// can remain unacknowledged long after the last action was taken.
+fn leading(c: &Connection, who: &str, offset: usize, limit: usize) -> Result<Value> {
+    let cleanups = super::super::task_development::incidents::pending(c, Some(who))?;
+    let mut stmt = c.prepare(&format!(
+        "SELECT w.id,w.title,w.status FROM workstreams w
+         WHERE w.lead_session_id=?1 AND (({IN_FLIGHT}) OR w.id IN (SELECT key FROM json_each(?2)))
+         ORDER BY w.updated_at DESC,w.id LIMIT ?3 OFFSET ?4"
+    ))?;
+    let mut rows = stmt.query(params![
+        who,
+        serde_json::to_string(&cleanups)?,
+        limit + 1,
+        offset
+    ])?;
+    let mut items = Vec::new();
+    let mut cursor = None;
+    while let Some(row) = rows.next()? {
+        if items.len() == limit {
+            cursor = Some(offset + limit);
+            break;
+        }
+        let id: String = row.get(0)?;
+        let Summary {
+            counts, pending, ..
+        } = summary(c, &id)?;
+        let mut item = json!({"id":id,"title":row.get::<_,String>(1)?,"status":row.get::<_,String>(2)?,
+            "counts":counts,"pending_count":pending});
+        if let Some(reason) = cleanups.get(&id) {
+            reason.project(&mut item);
+        }
+        items.push(item);
+    }
+    Ok(json!({"items":items,"next_cursor":cursor}))
+}
+
 fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
     let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
     let offset = args["after"].as_u64().unwrap_or(0) as usize;
@@ -422,6 +458,9 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
         if !valid_lead(c, who)? {
             return Err(denied());
         }
+    }
+    if args["scope"] == "leading" {
+        return leading(c, session.ok_or_else(denied)?, offset, limit);
     }
     if args["scope"] == "assigned" {
         let who = session.ok_or_else(denied)?;

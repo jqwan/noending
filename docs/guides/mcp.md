@@ -188,6 +188,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 查询 | 参数及返回值 |
 | --- | --- |
 | `task_list` | `{scope?,project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。`mine:true` 只查本人负责的任务，`pending_changes:true` 只查有待核对变化的任务。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
+| `task_list` 负责人接续 | `{scope:"leading",after?,limit?}` 仅列本人负责的进行中任务、需核实停止的轮次所属任务及交付或清理异常。返回任务 ID、标题、状态、计数和已有异常标记，详情按需用 `task_get`。不改变核对游标，不含归档、普通待合并和历史正文，不与其他筛选混用 |
 | `task_list` 执行轮次 | `{scope:"assigned",after?,limit?}` 仅列本人已接单、未送验的有效轮次，不能混用其他筛选。返回 `dispatch_id,subject,task_id,item_id`，不含正文。跨设备接单时后两个 ID 可为空 |
 | `task_get` 任务详情 | `{task_id,before?,limit?}` 返回共享任务、事项、进度、活动和轮次，不含私信正文和信件 ID。活动用 `next_cursor` 作为 `before` 续页。核对 `can_manage,needs_takeover` |
 | `task_get` 已读工作信 | `{dispatch_id,after?}` 不传 `task_id`。负责人可查本轮最新已读求助或送验 `letter`，执行方可查已读指令、追加及答复 `letters` 和关联工作树。执行方用 `next_cursor` 作为 `after` 续页。不接单、不标读，已结束轮次不可查 |

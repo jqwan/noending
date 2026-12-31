@@ -73,7 +73,7 @@ enum ReportAction {
 
 operations! {
     "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "默认查本项目，scope=all 跨项目。本人近期交付用 mine=true、status=completed。scope=assigned 查本人接单未送验轮次（仅配 after、limit）。",false,false,TaskList {
+    "task_list", "默认查本项目，scope=all 跨项目。接续时用 scope=leading 查本人在途任务和遗留异常，assigned 查本人接单未送验轮次，均只配 after、limit。",false,false,TaskList {
         scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
@@ -123,6 +123,7 @@ operations! {
 #[serde(rename_all = "snake_case")]
 enum TaskListScope {
     All,
+    Leading,
     Assigned,
 }
 
@@ -167,7 +168,7 @@ fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
         }
     }
     if name == "task_list"
-        && args["scope"] == "assigned"
+        && matches!(args["scope"].as_str(), Some("assigned" | "leading"))
         && [
             "project_id",
             "mine",
@@ -181,7 +182,7 @@ fn validate(name: &str, args: &Value, write: bool) -> CliResult<()> {
     {
         return Err(CliError::new(
             "invalid_arguments",
-            "scope=assigned 只支持 after 和 limit 翻页",
+            "scope=assigned 或 leading 只支持 after 和 limit 翻页",
         ));
     }
     if name == "task_targets" {
@@ -311,22 +312,24 @@ mod tests {
     fn task_list_scope_is_explicit_and_session_launch_is_not_a_task_privilege() {
         assert!(command("task_list", json!({"scope":"all","project_id":"p"})).is_ok());
         assert!(command("task_list", json!({"scope":"invalid"})).is_err());
-        assert!(command("task_list", json!({"scope":"assigned","limit":1,"after":0})).is_ok());
-        for extra in [
-            "project_id",
-            "mine",
-            "pending_changes",
-            "dispatch_id",
-            "status",
-            "visibility",
-        ] {
-            let mut args = json!({"scope":"assigned"});
-            args[extra] = if matches!(extra, "mine" | "pending_changes") {
-                json!(true)
-            } else {
-                json!("normal")
-            };
-            assert!(command("task_list", args).is_err(), "{extra}");
+        for scope in ["leading", "assigned"] {
+            assert!(command("task_list", json!({"scope":scope,"limit":1,"after":0})).is_ok());
+            for extra in [
+                "project_id",
+                "mine",
+                "pending_changes",
+                "dispatch_id",
+                "status",
+                "visibility",
+            ] {
+                let mut args = json!({"scope":scope});
+                args[extra] = if matches!(extra, "mine" | "pending_changes") {
+                    json!(true)
+                } else {
+                    json!("normal")
+                };
+                assert!(command("task_list", args).is_err(), "{scope} {extra}");
+            }
         }
         let reader = Scope {
             can_lead: true,
