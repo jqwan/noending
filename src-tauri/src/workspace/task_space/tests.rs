@@ -405,7 +405,7 @@ fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
 }
 
 #[test]
-fn lead_resume_pages_only_live_work_even_after_acknowledgement() {
+fn lead_resume_pages_active_and_paused_work_without_archived_or_finished_history() {
     let f = Space::new();
     let (first, second, id, _) = start(&f);
     let db = &f.db;
@@ -429,6 +429,12 @@ fn lead_resume_pages_only_live_work_even_after_acknowledgement() {
                 VALUES ('busy','work','detail','active',?1,'2031','2031')",[&first])?;
         Ok(())
     }).unwrap();
+    db.write().execute(
+        "INSERT INTO workstreams(id,title,status,lead_session_id,visibility,created_at,updated_at)
+         VALUES ('paused','P','paused',?1,'normal','2032','2032'),
+                ('hidden','H','paused',?1,'archived','2033','2033')",
+        [&first],
+    ).unwrap();
     let page = |who: &str, after| {
         read(
             db,
@@ -452,10 +458,14 @@ fn lead_resume_pages_only_live_work_even_after_acknowledgement() {
         42
     );
     let first_page = page(&first, 0);
-    assert_eq!(first_page["items"][0]["id"], "busy");
+    assert_eq!(first_page["items"][0]["id"], "paused");
+    assert_eq!(first_page["items"][0]["status"], "paused");
     assert!(first_page["items"][0].get("description").is_none());
     assert_eq!(first_page["next_cursor"], 1);
-    let last = page(&first, 1);
+    let active = page(&first, 1);
+    assert_eq!(active["items"][0]["id"], "busy");
+    assert_eq!(active["next_cursor"], 2);
+    let last = page(&first, 2);
     assert_eq!(last["items"][0]["id"], id);
     assert!(last["next_cursor"].is_null());
     assert_eq!(page(&second, 0), json!({"items":[],"next_cursor":null}));

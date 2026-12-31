@@ -73,7 +73,7 @@ enum ReportAction {
 
 operations! {
     "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "默认查本项目，scope=all 跨项目。接续时用 scope=leading 查本人在途任务和遗留异常，assigned 查本人接单未送验轮次，均只配 after、limit。",false,false,TaskList {
+    "task_list", "默认查本项目，scope=all 跨项目。scope=leading 查本人负责的进行中、暂停、待合并及异常任务，assigned 查本人接单未送验轮次，均只配 after、limit。",false,false,TaskList {
         scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };

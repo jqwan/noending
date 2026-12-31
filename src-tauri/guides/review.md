@@ -1,6 +1,6 @@
 # 跟进与验收
 
-`task_list {scope:"leading"}` 查本人在途和异常，`task_get` 核对现场与最新进度。查未核对变化用 `{mine:true,pending_changes:true}`，含历史交付。确认变化单独用 `task_update` 传 `reviewed_through=activity_cursor`。
+`task_list {scope:"leading"}` 查本人负责的未收尾任务，`task_get` 核对现场与最新进度。查未核对变化用 `{mine:true,pending_changes:true}`，含历史交付。确认变化单独用 `task_update` 传 `reviewed_through=activity_cursor`。
 
 - 执行过程中按需调整分工，发现可独立推进且并行收益明显的工作时，及时拆分派发。
 - 答复求助用 `task_append {reply_to:求助信id,instruction:答复}`。只验收本轮正式送验信，核对成果与验证范围。

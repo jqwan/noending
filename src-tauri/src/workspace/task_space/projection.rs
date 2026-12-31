@@ -415,18 +415,60 @@ fn desktop_overview(c: &Connection) -> Result<Value> {
     }
     Ok(json!({"items":items}))
 }
+
+// Only live checkouts of completed tasks need Git. Release the reader before
+// probing them, then apply visibility, ownership and pagination to the result.
+fn pending_merges(db: &Db, who: &str) -> Result<Vec<String>> {
+    let candidates = {
+        let conn = db.read();
+        let tx = conn.unchecked_transaction()?;
+        if !valid_lead(&tx, who)? {
+            return Err(denied());
+        }
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT b.task_id FROM task_worktrees b JOIN workstreams w ON w.id=b.task_id
+             WHERE w.lead_session_id=? AND w.visibility='normal' AND w.status='completed'
+             AND b.phase='ready' AND b.external_removed=0",
+        )?;
+        let mut candidates = Vec::new();
+        for id in stmt.query_map([who], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            let snapshots = super::super::task_development::snapshot(&tx, &id, false)?;
+            candidates.push((id, snapshots));
+        }
+        candidates
+    };
+    Ok(candidates
+        .into_iter()
+        .filter_map(|(id, rows)| {
+            rows.into_iter()
+                .any(|row| row.resolve(false)["state"] == "pending_merge")
+                .then_some(id)
+        })
+        .collect())
+}
+
 // Acknowledging a change does not finish work. Conversely a close event
 // can remain unacknowledged long after the last action was taken.
-fn leading(c: &Connection, who: &str, offset: usize, limit: usize) -> Result<Value> {
+fn leading(
+    c: &Connection,
+    who: &str,
+    offset: usize,
+    limit: usize,
+    merges: &[String],
+) -> Result<Value> {
     let cleanups = super::super::task_development::incidents::pending(c, Some(who))?;
     let mut stmt = c.prepare(&format!(
         "SELECT w.id,w.title,w.status FROM workstreams w
-         WHERE w.lead_session_id=?1 AND (({IN_FLIGHT}) OR w.id IN (SELECT key FROM json_each(?2)))
-         ORDER BY w.updated_at DESC,w.id LIMIT ?3 OFFSET ?4"
+         WHERE w.lead_session_id=?1 AND w.visibility='normal' AND (
+            ({IN_FLIGHT}) OR w.status='paused' OR w.id IN (SELECT key FROM json_each(?2))
+            OR (w.status='completed' AND w.id IN (SELECT value FROM json_each(?3))))
+         ORDER BY w.updated_at DESC,w.id LIMIT ?4 OFFSET ?5"
     ))?;
     let mut rows = stmt.query(params![
         who,
         serde_json::to_string(&cleanups)?,
+        serde_json::to_string(merges)?,
         limit + 1,
         offset
     ])?;
@@ -443,6 +485,9 @@ fn leading(c: &Connection, who: &str, offset: usize, limit: usize) -> Result<Val
         } = summary(c, &id)?;
         let mut item = json!({"id":id,"title":row.get::<_,String>(1)?,"status":row.get::<_,String>(2)?,
             "counts":counts,"pending_count":pending});
+        if item["status"] == "completed" && merges.contains(&id) {
+            item["pending_merge"] = true.into();
+        }
         if let Some(reason) = cleanups.get(&id) {
             reason.project(&mut item);
         }
@@ -451,7 +496,7 @@ fn leading(c: &Connection, who: &str, offset: usize, limit: usize) -> Result<Val
     Ok(json!({"items":items,"next_cursor":cursor}))
 }
 
-fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
+fn list(c: &Connection, session: Option<&str>, args: &Value, merges: &[String]) -> Result<Value> {
     let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
     let offset = args["after"].as_u64().unwrap_or(0) as usize;
     if let Some(who) = session {
@@ -460,7 +505,7 @@ fn list(c: &Connection, session: Option<&str>, args: &Value) -> Result<Value> {
         }
     }
     if args["scope"] == "leading" {
-        return leading(c, session.ok_or_else(denied)?, offset, limit);
+        return leading(c, session.ok_or_else(denied)?, offset, limit, merges);
     }
     if args["scope"] == "assigned" {
         let who = session.ok_or_else(denied)?;
@@ -534,6 +579,11 @@ pub(super) fn follow_ups(c: &Connection, id: &str, lead: Option<&str>) -> Result
 }
 
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
+    let merges = if name == "task_list" && args["scope"] == "leading" {
+        pending_merges(db, session.ok_or_else(denied)?)?
+    } else {
+        Vec::new()
+    };
     let conn = db.read();
     let tx = conn.unchecked_transaction()?;
     let c = &tx;
@@ -563,7 +613,7 @@ pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> 
         if session.is_none() && args["scope"] == "overview" {
             return desktop_overview(c);
         }
-        let mut page = list(c, session, args)?;
+        let mut page = list(c, session, args, &merges)?;
         // The desktop board reads the paged task_list projection. Keep discovery
         // calls lightweight and release the reader before examining Git.
         if session.is_none() && args["scope"] != "all" {
