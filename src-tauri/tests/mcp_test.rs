@@ -2830,7 +2830,9 @@ fn workbench_scopes_panels_and_registration_writes_to_verified_sessions() {
     let id = &saved["id"];
     let listed = other.ok("app_list", json!({}));
     assert_eq!(listed["apps"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["apps"][0]["trusted"], false);
+    assert_eq!(listed["apps"][0]["trusted"], true);
+    assert_eq!(owner.ok("app_list", json!({}))["apps"][0]["editable"], true);
+    assert_eq!(owner.ok("panel_list", json!({}))["panels"], json!([]));
     assert_eq!(listed["apps"][0]["editable"], false);
     for key in ["start", "directory", "url"] {
         assert!(listed["apps"][0].get(key).is_none());
@@ -2842,7 +2844,12 @@ fn workbench_scopes_panels_and_registration_writes_to_verified_sessions() {
         "permission_denied"
     );
     owner.ok("app_update", json!({"app":app}));
-    assert_eq!(owner.ok("app_list", json!({}))["apps"][0]["name"], "分析");
+    let renamed = owner.ok("app_list", json!({}));
+    assert_eq!(renamed["apps"][0]["name"], "分析");
+    assert_eq!(renamed["apps"][0]["trusted"], true);
+    app["start"] = json!(["replacement", "{port}"]);
+    owner.ok("app_update", json!({"app":app}));
+    assert_eq!(owner.ok("app_list", json!({}))["apps"][0]["trusted"], false);
     let open = json!({"request_id":"open-tab","panel":{"kind":"app","title":"预览","app_id":id}});
     let created = owner.ok("panel_open", open.clone());
     assert_eq!(owner.ok("panel_open", open), created);

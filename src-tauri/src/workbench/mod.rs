@@ -139,7 +139,7 @@ impl Registration {
     }
 
     fn editable(&self, session: &str) -> bool {
-        !self.trusted && self.owner.as_deref() == Some(session)
+        self.owner.as_deref() == Some(session)
     }
 }
 
@@ -213,42 +213,47 @@ pub(crate) fn panel_key(session: &str) -> String {
 
 fn transact(
     db: &Db,
-    write: bool,
-    f: impl FnOnce(&Connection) -> CliResult<Value>,
+    request: Request,
+    f: impl FnOnce(&Connection, Request) -> CliResult<Value>,
 ) -> CliResult<Value> {
-    let mut conn = if write { db.write() } else { db.read() };
-    let tx = conn.transaction_with_behavior(if write {
-        TransactionBehavior::Immediate
-    } else {
-        TransactionBehavior::Deferred
-    })?;
-    let result = f(&tx)?;
-    tx.commit()?;
+    let write = request.operation.is_write();
+    let close = matches!(request.operation, Operation::PanelClose { .. });
+    let update = matches!(request.operation, Operation::AppUpdate { .. });
+    let mut revoke = matches!(
+        request.operation,
+        Operation::AppRemove { .. } | Operation::AppTrust { trusted: false, .. }
+    );
+    let result = {
+        let mut conn = if write { db.write() } else { db.read() };
+        let tx = conn.transaction_with_behavior(if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })?;
+        let result = f(&tx, request)?;
+        if update {
+            let id = result["id"].as_str().ok_or_else(missing)?;
+            revoke = !Catalog::load(&tx)?.find(id)?.trusted;
+        }
+        tx.commit()?;
+        result
+    };
+    // Never take a runtime lock while holding the catalog connection.
+    if let Some(id) = result["id"].as_str() {
+        if close {
+            crate::panel_runtime::close_shell(id);
+        }
+        if revoke {
+            if let Some(cleanup) = REVOKE.get() {
+                cleanup(id);
+            }
+        }
+    }
     Ok(result)
 }
 
 fn desktop(db: &Db, request: Request) -> CliResult<Value> {
-    let close = matches!(request.operation, Operation::PanelClose { .. });
-    let revoke = matches!(
-        request.operation,
-        Operation::AppUpdate { .. }
-            | Operation::AppRemove { .. }
-            | Operation::AppTrust { trusted: false, .. }
-    );
-    let snapshot = transact(db, request.operation.is_write(), |tx| {
-        apply(tx, request, None)
-    })?;
-    if close {
-        if let Some(id) = snapshot["id"].as_str() {
-            crate::panel_runtime::close_shell(id);
-        }
-    }
-    if revoke {
-        if let (Some(cleanup), Some(id)) = (REVOKE.get(), snapshot["id"].as_str()) {
-            cleanup(id);
-        }
-    }
-    Ok(snapshot)
+    transact(db, request, |tx, r| apply(tx, r, None))
 }
 
 #[tauri::command]
@@ -310,18 +315,15 @@ pub(crate) fn agent(
     if operation.is_write() != request_id.is_some() {
         return Err(invalid("工作台写入需要请求编号"));
     }
-    transact(db, operation.is_write(), |tx| {
+    let request = Request {
+        session_id: Some(session.into()),
+        revision: None,
+        operation,
+    };
+    transact(db, request, |tx, r| {
         let access = Access::from_conn(tx, home, session)?;
         access.require(access.active_session)?;
-        let result = apply(
-            tx,
-            Request {
-                session_id: Some(session.into()),
-                revision: None,
-                operation,
-            },
-            Some(&access),
-        )?;
+        let result = apply(tx, r, Some(&access))?;
         if let Some(id) = request_id {
             let receipt = serde_json::to_string(&json!({"Ok":result}))?;
             let updated = tx.execute(

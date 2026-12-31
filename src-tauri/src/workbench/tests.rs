@@ -17,7 +17,7 @@ fn request(db: &Db, value: Value) -> CliResult<Value> {
 }
 
 #[test]
-fn desktop_trust_applies_only_to_reviewed_configuration() {
+fn registration_trusts_only_the_initial_launch_configuration() {
     let (root, db) = database();
     let mut app = json!({
         "name":"图表","kind":"service","directory":root.path(),
@@ -26,9 +26,13 @@ fn desktop_trust_applies_only_to_reviewed_configuration() {
     let saved = request(&db, json!({"op":"app_register","app":app})).unwrap();
     let id = saved["id"].as_str().unwrap();
     let trusted = || Catalog::load(&db.read()).unwrap().trusted(id);
-    assert!(trusted().is_err());
+    assert_eq!(trusted().unwrap()["start"], app["start"]);
+    assert_eq!(saved["panels"], json!([]));
 
     app["id"] = json!(id);
+    app["name"] = json!("新名称");
+    request(&db, json!({"op":"app_update","app":app})).unwrap();
+    assert!(trusted().is_ok());
     app["start"] = json!(["another-server", "{port}"]);
     let edited = request(&db, json!({"op":"app_update","app":app})).unwrap();
     let mut review = json!({"op":"app_trust","id":id,"trusted":true});

@@ -13,4 +13,4 @@
 - 网页用 HTTP(S)，不指向 NoEnding 宿主。已有应用传 panel 对象，包含 kind 为 app、title 和 app_id。用 panel_close 传面板 id 关闭本会话的非终端标签。独立终端由用户在桌面操作。
 - 登记应用用 app_register，传 app 对象含 name、kind，可加当前 project_id。web 填 url，static 填本机绝对目录 directory。service 和 mcp 都填 directory、启动程序与参数数组 start 和 url。service 用回环地址，动态端口用 {port}。mcp 用 ui:// 资源。
 - app_update 在完整 app 中加 id。app_remove 传应用 id。仅可改动自己登记且 editable 为真的应用，不可删除其他会话正在引用的登记。
-- 登记和编辑不授信。请用户在桌面核对完整配置。会话不能代替用户信任或运行应用。写入结果不明时先用 request_get 查原请求号，同号同参重试。
+- 新应用注册即信任，用户选中标签才运行。改名保留原状态，启动配置或项目范围变化后需在桌面重新确认。写入结果不明时先用 request_get 查原请求号，同号同参重试。

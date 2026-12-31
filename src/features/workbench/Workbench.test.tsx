@@ -33,6 +33,7 @@ beforeEach(() => {
   apps.length = 0;
   ipc.mockReset().mockImplementation(async (name, { request: r }) => {
     if (name === "panel_window") return false;
+    if (name === "panel_runtime") return { url: "http://127.0.0.1:61317/" };
     if (name !== "workbench") throw Error("unexpected " + name);
     const panels = tabs.get(r.session_id) ?? [];
     let id;
@@ -84,10 +85,23 @@ it("opens in the originating session only and drops the automatic reference when
   await waitFor(() => expect(document.querySelector("iframe")?.title).toBe("example.org"));
 });
 
-it("keeps MCP-created tabs in the background and requires explicit trust before local launch", async () => {
+it("opens a new trusted app on selection without a second prompt or a background launch", async () => {
+  apps.push({ id: "local", name: "预览", trusted: true, kind: "static", directory: "/sample" });
+  tabs.set("new", [{ id: "p1", title: "预览", app_id: "local", kind: "app" }]);
+  render(<Page id="new" />);
+  const tab = await screen.findByTitle("预览");
+  expect(ipc.mock.calls.some(([name]) => name === "panel_runtime")).toBe(false);
+  fireEvent.click(tab);
+  await waitFor(() => expect(document.querySelector("iframe")?.src).toBe("http://127.0.0.1:61317/"));
+  expect(screen.queryByText("信任并打开")).toBeNull();
+  expect(ipc.mock.calls.some(([, args]) => args.request?.op === "app_trust")).toBe(false);
+});
+
+it("keeps revoked apps stopped until explicitly approved again", async () => {
   apps.push({
     id: "demo",
     name: "测试应用",
+    trusted: false,
     kind: "service",
     directory: "/sample",
     start: ["node", "start.js"],

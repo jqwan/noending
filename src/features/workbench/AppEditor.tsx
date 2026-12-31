@@ -175,7 +175,7 @@ export default function AppEditor({
                 : kind === "service"
                   ? "用 {port} 代替动态端口。仅支持本机回环服务。"
                   : "填写 stdio 服务和它提供的 ui:// 资源。"}
-              保存后首次打开需确认信任。
+              {edit ? "修改启动配置或项目范围后需重新确认。" : "保存即信任，打开时使用本机权限运行。"}
             </small>
           )}
           <div className="wb-app-options">

@@ -199,7 +199,7 @@ export default function Launcher(props: Props) {
                   </PopupMenuItem>
                   {manage ? (
                     <>
-                      {a.trusted && (
+                      {a.kind !== "web" && a.trusted && (
                         <button
                           className="btn ghost icon-button small"
                           title="撤销信任"

@@ -110,16 +110,21 @@ impl Catalog {
             self.apps.push(Registration {
                 app,
                 owner,
-                trusted: false,
+                // Registering creates a new ID. No open view can start it until the
+                // user selects it. It must never grant trust to an existing ID.
+                trusted: true,
             });
             Ok(id)
         } else {
             let id = app.id.clone().ok_or_else(|| invalid("更新应用需要 id"))?;
-            *self.editable(&id, actor)? = Registration {
-                app,
-                owner,
-                trusted: false,
-            };
+            let entry = self.editable(&id, actor)?;
+            entry.trusted &= entry.app.kind == app.kind
+                && entry.app.start == app.start
+                && entry.app.directory == app.directory
+                && entry.app.url == app.url
+                && entry.app.project_id == app.project_id;
+            entry.app = app;
+            entry.owner = owner;
             Ok(id)
         }
     }

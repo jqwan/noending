@@ -425,7 +425,7 @@ pub(super) fn catalog() -> Vec<Spec> {
         Spec::new("panel_open","给本会话添加网页或应用标签，不激活或启动程序。参数见 workbench 指南。",true,false,move |p:PanelInput|workbench(Bench::PanelOpen{panel:p.panel})),
         Spec::new("panel_close","关闭本会话的非终端标签。",true,false,move |p:Id|workbench(Bench::PanelClose{id:p.id})),
         Spec::new("app_list","列可见应用摘要和可编辑状态。",false,false,move |_:Empty|workbench(Bench::AppList{})),
-        Spec::new("app_register","登记未信任的应用，不运行。省略 id，参数见 workbench 指南。",true,false,move |p:AppInput|workbench(Bench::AppRegister{app:p.app})),
+        Spec::new("app_register","注册即信任，登记不启动。省略 id，参数见 workbench 指南。",true,false,move |p:AppInput|workbench(Bench::AppRegister{app:p.app})),
         Spec::new("app_update","完整替换本人可编辑的应用配置，app 含 id。",true,false,move |p:AppInput|workbench(Bench::AppUpdate{app:p.app})),
         Spec::new("app_remove","移除本人可编辑的应用登记及对应标签，不删除文件。",true,false,move |p:Id|workbench(Bench::AppRemove{id:p.id})),
         Spec::new("idea_list","按关键词或项目查共享想法，续页将 next_cursor 传给 after。", false,false,Command::IdeaList),
