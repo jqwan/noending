@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, cal
   const set = handlers.get(name) ?? new Set(); set.add(callback); handlers.set(name, set); return () => set.delete(callback);
 }) }));
 vi.mock("../../api", () => ({ api: {
+  listScheduleTemplates: vi.fn(), getPackageDetail: vi.fn(), listSkills: vi.fn(),
   mailboxSend: vi.fn(), mailboxList: vi.fn(), mailboxEdit: vi.fn(), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(),
   terminalCacheImage: vi.fn(), workspaceMailbox: vi.fn(), listWorkstreamCards: vi.fn(), taskRead: vi.fn(),
 } }));
@@ -393,6 +394,34 @@ it("keeps the chat draft without submitting over a manually controlled terminal"
 });
 
 
+it("写信时 Esc 只关模板菜单，插入保留前后文和光标，重开保留草稿", async () => {
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([
+    { id: "t", definition: { name: "验收", description: "检查\r\n结果", frequency: null } },
+  ]);
+  mount();
+  const write = await screen.findByRole("button", { name: "写信" });
+  fireEvent.click(write);
+  const input = screen.getByRole("textbox", { name: "信件正文" });
+  fireEvent.change(input, { target: { value: "/" } });
+  await screen.findByRole("option", { name: /验收/ });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "写信" })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "请 /验 再回复", selectionStart: 4, selectionEnd: 4 } });
+  await screen.findByRole("option", { name: /验收/ });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(input).toHaveProperty("value", "请 /验 再回复");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input).toHaveProperty("value", "请 检查\n结果 再回复");
+  expect(input).toHaveProperty("selectionStart", 7);
+  expect(api.mailboxSend).not.toHaveBeenCalled();
+  expect(api.listSkills).not.toHaveBeenCalled();
+  expect(api.getPackageDetail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.click(write);
+  expect(screen.getByRole("textbox", { name: "信件正文" })).toHaveProperty("value", "请 检查\n结果 再回复");
+});
+
 it.each(["history", "terminal"])("sends user mail from %s and retries the same request without terminal input", async kind => {
   vi.mocked(api.mailboxSend).mockRejectedValueOnce(new Error("连接中断")).mockResolvedValueOnce({ ...message, sender_session_id: "user" });
   if (kind === "history") render(<MailboxHistory sessionId="self" navigate={navigate} />);
@@ -453,11 +482,15 @@ it("sends a task-only reference when an item is not selected", async () => {
   await waitFor(() => expect(api.mailboxSend).toHaveBeenCalledWith("self", "请查看任务", expect.any(String), [{ type: "task", id: "task-1" }]));
 });
 
-it("keeps the remote compose flow free of local task references", async () => {
+it("手机写信不加载本机指令模板或任务关联", async () => {
   const intents = { record: null, completed: null, phase: "idle", notice: "", start: vi.fn(() => false) } as never;
   render(<RemoteMailboxWriteButton sessionId={contact.address} disabled={false} intents={intents} drafts={new Map()} sent={new Map()} />);
   fireEvent.click(screen.getByRole("button", { name: "写信" }));
-  expect(screen.getByRole("textbox", { name: "信件正文" })).toBeTruthy();
+  const input = screen.getByRole("textbox", { name: "信件正文" });
+  fireEvent.change(input, { target: { value: "/私有" } });
+  expect(input).toHaveProperty("value", "/私有");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(api.listScheduleTemplates).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "关联任务或事项" })).toBeNull();
 });
 
@@ -471,7 +504,7 @@ it("shows user letters without a session identity or sender navigation", async (
   expect(within(screen.getByRole("dialog")).queryByText(/发件会话 ID/)).toBeNull();
 });
 
-it("托管终端仍在光标处插入图片路径，聊天的附件与指令控件不进入终端", async () => {
+it("托管终端保留光标粘贴图片，缺少会话详情时仍能选择本机模板", async () => {
   vi.mocked(api.terminalCacheImage).mockResolvedValue("/cache/terminal.png");
   mountComposer();
   const input = screen.getByRole("textbox", { name: "发送消息" }) as HTMLTextAreaElement;
@@ -481,8 +514,13 @@ it("托管终端仍在光标处插入图片路径，聊天的附件与指令控�
   await waitFor(() => expect(input.value).toBe("请看/cache/terminal.png。"));
   expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
   expect(screen.queryByRole("button", { name: "展开输入框" })).toBeNull();
-  fireEvent.change(input, { target: { value: "/" } });
-  expect(screen.queryByRole("listbox")).toBeNull();
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([
+    { id: "t", definition: { name: "诊断", description: "检查图片", frequency: null } },
+  ]);
+  fireEvent.change(input, { target: { value: input.value + " /" } });
+  fireEvent.click(await screen.findByRole("option", { name: /诊断/ }));
+  expect(input.value).toBe("请看/cache/terminal.png。 检查图片");
+  expect(api.listSkills).not.toHaveBeenCalled();
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
 });
 

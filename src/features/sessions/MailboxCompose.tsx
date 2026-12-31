@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWriteIntent } from "../../hooks/useWriteIntent";
-import { Modal, submitMessageOnEnter } from "../../components/common";
+import { useChatCommands } from "./ChatCommands";
+import { Modal } from "../../components/common";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
@@ -127,16 +128,18 @@ function MailboxReferencePicker({ value, onChange, disabled }: {
   </section>;
 }
 
-export function MailboxCompose({ body, onChange, onSend, onClose, disabled, busy = false, error, reference, onReferenceChange }: {
-  body: string; onChange: (text: string) => void; onSend: () => void; onClose: () => void;
+export function MailboxCompose({ localTemplates, body, onChange, onSend, onClose, disabled, busy = false, error, reference, onReferenceChange }: {
+  localTemplates?: boolean; body: string; onChange: (text: string) => void; onSend: () => void; onClose: () => void;
   disabled?: boolean; busy?: boolean; error?: string;
   reference?: MailboxReferenceChoice | null; onReferenceChange?: (reference: MailboxReferenceChoice | null) => void;
 }) {
+  const commands = useChatCommands(localTemplates && !busy ? "templates" : undefined, body, onChange);
   const oversize = new TextEncoder().encode(body).length > 16384;
   return <Modal title="写信" closeDisabled={busy} onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); if (!disabled && !busy && body.trim() && !oversize) onSend(); }}>
-      <textarea data-dialog-autofocus aria-label="信件正文" value={body} disabled={busy}
-        placeholder="以用户身份写给当前会话…" onChange={event => onChange(event.target.value)} onKeyDown={submitMessageOnEnter} />
+      <textarea {...commands.editor} data-dialog-autofocus aria-label="信件正文" disabled={busy}
+        placeholder={localTemplates ? "以用户身份写信，输入 / 选择本机指令模板…" : "以用户身份写给当前会话…"} />
+      {commands.menu}
       {onReferenceChange && <MailboxReferencePicker value={reference ?? null} onChange={onReferenceChange} disabled={!!disabled || busy} />}
       {oversize && <Notice>来信不得超过 16 KiB。</Notice>}
       {error && <Notice>{error}</Notice>}
@@ -172,14 +175,15 @@ export default function MailboxWriteButton({ sessionId, disabled, onSent }: {
   }
   return <>
     <button type="button" className="btn ghost icon-button small" title="写信" aria-label="写信" disabled={disabled} onClick={() => setOpen(true)}><Icon name="chatPlus" /></button>
-    {open && <MailboxCompose body={body} onChange={setBody} onSend={() => void send()} disabled={disabled}
+    {open && <MailboxCompose localTemplates body={body} onChange={setBody} onSend={() => void send()} disabled={disabled}
       busy={busy} error={error} reference={reference} onReferenceChange={setReference}
       onClose={() => { if (!sending.current) setOpen(false); }} />}
   </>;
 }
 
 
-export function RemoteMailboxWriteButton({ sessionId, disabled, intents, drafts, sent }: {
+export function RemoteMailboxWriteButton({ sessionId, disabled, intents, drafts, sent, localTemplates }: {
+  localTemplates?: boolean;
   sessionId: string; disabled: boolean;
   intents: ReturnType<typeof import("../../mobile/intent").useIntent>;
   drafts: Map<string, string>; sent: Map<string, string>;
@@ -207,7 +211,7 @@ export function RemoteMailboxWriteButton({ sessionId, disabled, intents, drafts,
   return <>
     <button type="button" className="btn ghost icon-button small" title="写信" aria-label="写信" disabled={disabled || !!intents.record}
       onClick={() => setOpen(true)}><Icon name="chatPlus" /></button>
-    {open && <MailboxCompose body={body} onChange={change} onSend={send}
+    {open && <MailboxCompose localTemplates={localTemplates} body={body} onChange={change} onSend={send}
       disabled={disabled || !!intents.record} busy={pending && intents.phase === "sending"}
       error={pending ? intents.notice : undefined} onClose={() => setOpen(false)} />}
   </>;

@@ -73,7 +73,7 @@ type BoundIdentity = {
 function terminalSessionMeta(id: string, detail: SessionDetail) {
   const { session, can_rename } = detail;
   return {
-    id, projectId: sessionFilesProjectId(detail), sourceKind: session.source_kind,
+    id, commands: session, projectId: sessionFilesProjectId(detail), sourceKind: session.source_kind,
     archived: !!session.archived_at, title: session.title, canRename: can_rename,
   };
 }
@@ -544,6 +544,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
           }>
             <div className={`terminal-host${isMacTerminal() ? " terminal-mac" : ""}`} data-platform={isWindowsTerminal() ? "windows" : isMacTerminal() ? "mac" : "other"} ref={containerRef} />
             <TerminalMessageComposer key={mailboxSessionId ?? terminalId} terminalId={terminalId} sessionId={mailboxSessionId}
+              commands={meta && meta.id === mailboxSessionId ? meta.commands : undefined}
               notification={mailboxNotification} refresh={refreshMailbox} inputRef={messageInputRef} live={!exited && snapshot.live} />
           </DetailLayout>
         </>

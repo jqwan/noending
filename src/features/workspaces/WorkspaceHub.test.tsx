@@ -1,3 +1,4 @@
+import { api as desktopApi } from "../../api";
 import { useState } from "react";
 import type { Route } from "../../app/routes";
 import LinkedDetail from "./LinkedDetail";
@@ -500,7 +501,15 @@ it("sends user mail to the selected linked workspace without terminal input", as
   await screen.findByText(historyText(alpha));
   fireEvent.click(button("会话详情"));
   fireEvent.click(await screen.findByRole("button", { name: "写信" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "信件正文" }), { target: { value: "外部会话的用户来信" } });
+  const templates = vi.spyOn(desktopApi, "listScheduleTemplates").mockResolvedValue([
+    { id: "t", definition: { name: "补充", description: "外部会话的用户来信", frequency: null } },
+  ]);
+  const body = screen.getByRole("textbox", { name: "信件正文" });
+  fireEvent.change(body, { target: { value: "/补" } });
+  fireEvent.click(await screen.findByRole("option", { name: /补充/ }));
+  templates.mockRestore();
+  expect(body).toHaveProperty("value", "外部会话的用户来信");
+  expect(a.call.mock.calls.every(([, body]) => !body)).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "发信" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "写信" })).toBeNull());
   expect(a.call.mock.calls.filter(([, body]) => !!body)).toEqual([

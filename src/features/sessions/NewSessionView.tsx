@@ -8,6 +8,8 @@ import { api } from "../../api";
 
 import { startupToolDetection, toolStatusResource } from "../agent-tools/agentToolsCache";
 import { useAgentRuntime } from "../agent-tools/useAgentRuntime";
+import { submitsOnEnter } from "../../components/common";
+import { useChatCommands } from "./ChatCommands";
 import RuntimePopover from "./RuntimePopover";
 import { readNewSessionPreferences, updateNewSessionPreferences, lastNewSessionRuntime, rememberNewSessionRuntime } from "./newSessionPreferences";
 import AgentToolIcon from "../../components/AgentToolIcon";
@@ -23,6 +25,7 @@ import {
   type AgentTool,
   type AgentRuntimeOverrides,
   type ProjectCardData,
+  type WorkspacePath,
 } from "../../types";
 import { isSelectableProject } from "../projects/projectKind";
 import PageHeader from "../../layout/PageHeader";
@@ -88,7 +91,7 @@ export default function NewSessionView({
   const [projectLoadAttempt, setProjectLoadAttempt] = useState(0);
   const [projectLoading, setProjectLoading] = useState(true);
   const [archiveNotice, setArchiveNotice] = useState("");
-  const [projectDetailPaths, setProjectDetailPaths] = useState<Record<string, { canonical_path: string; exists: boolean }[]>>({});
+  const [projectDetailPaths, setProjectDetailPaths] = useState<Record<string, WorkspacePath[]>>({});
 
   useEffect(() => {
     mounted.current = true;
@@ -404,6 +407,18 @@ export default function NewSessionView({
     });
   };
 
+  const commands = useChatCommands(busy ? undefined : {
+    agent: selectedTool,
+    project_id: activeProjectId ?? null,
+    workspace_path_id: selectedProjectPaths?.find(path => path.exists && path.canonical_path === launchCwd)?.id ?? null,
+  }, message, handleMessageChange, {
+    onKeyDown(event) {
+      if (event.shiftKey || !submitsOnEnter(event)) return;
+      event.preventDefault();
+      if (!event.repeat) void start();
+    },
+  });
+
   const hasMessage = Boolean(message.trim());
   const messageUsesFile = message.length > INLINE_MESSAGE_LIMIT;
   const launchLabel = hasMessage ? "发送" : "打开终端";
@@ -677,17 +692,11 @@ export default function NewSessionView({
               aria-describedby={agentAvailable
                 ? "new-session-message-hint"
                 : "new-session-agent-notice new-session-message-hint"}
-              value={message}
-              onChange={(e) => handleMessageChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  void start();
-                }
-              }}
+              {...commands.editor}
               disabled={busy}
               rows={2}
             />
+            {commands.menu}
             <div className="new-session-composer-footer">
               <div className="new-session-composer-footer-left">
                 <div
@@ -813,7 +822,7 @@ export default function NewSessionView({
             </div>
           )}
           <p id="new-session-message-hint" className="new-session-hint">
-            {`Enter ${launchLabel} · Shift + Enter 换行${message.length > 0 ? ` · ${message.length} 字符` : ""}${messageUsesFile ? " · 长消息将通过临时文本文件发送" : ""}`}
+            {`Enter ${launchLabel} · Shift + Enter 换行 · / 技能或指令模板${message.length > 0 ? ` · ${message.length} 字符` : ""}${messageUsesFile ? " · 长消息将通过临时文本文件发送" : ""}`}
           </p>
         </form>
       </div>

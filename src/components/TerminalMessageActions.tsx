@@ -11,13 +11,14 @@ interface Props {
   hideMode?: boolean;
   disableSend: boolean;
   desktop?: boolean;
+  skills?: boolean;
   manualInput?: boolean;
   expanded?: boolean;
   onExpand?: () => void;
 }
 
 export default function TerminalMessageActions({
-  delivery, onDeliveryChange, disableMode, disableSend, desktop, manualInput, hideMode, expanded, onExpand,
+  delivery, onDeliveryChange, disableMode, disableSend, desktop, skills, manualInput, hideMode, expanded, onExpand,
 }: Props) {
   const [showHelp, setShowHelp] = useState(false);
   const helpId = useId();
@@ -25,7 +26,8 @@ export default function TerminalMessageActions({
   const expandLabel = expanded ? "收起输入框" : "展开输入框";
   const help = <>
     {desktop && <p>Enter 发送，Shift+Enter 换行。</p>}
-    {!manualInput && <p>{expanded !== undefined ? "输入 / 选择技能或指令模板，可粘贴图片或拖入文件、文件夹路径。" : "可粘贴图片或文件路径。"}</p>}
+    {desktop && <p>{skills ? "输入 / 选择技能或指令模板。" : "输入 / 选择本机指令模板。"}</p>}
+    {!manualInput && <p>{expanded !== undefined ? "可粘贴图片或拖入文件、文件夹路径。" : "可粘贴图片或文件路径。"}</p>}
     {manualInput && <p>终端有草稿时先发送或移走。按 Esc 收起命令列表。</p>}
   </>;
   return <>

@@ -8,7 +8,6 @@ import { useChatDraft } from "./ChatDraft";
 import { AttachmentButton, DraftParts, useAttachmentInput } from "./ChatAttachments";
 import { useChatCommands, type CommandScope } from "./ChatCommands";
 import { fitsMessage, MESSAGE_LIMIT, messageBody, messageBytes, validPath, type MessageDraft } from "./messageDraft";
-import "./chatComposer.css";
 
 type Props = {
   label: string;
@@ -61,12 +60,18 @@ export default function MessageBar(props: Props) {
   const caret = useRef<number>();
   const [expanded, setExpanded] = useState(false);
   const focus = () => input.current?.focus({ preventScroll: true });
-  const commands = useChatCommands(input, locked ? undefined : props.commands, (start, end, insert) => {
-    const next = { ...value, text: text.slice(0, start) + insert + text.slice(end) };
-    if (fitsMessage(next)) {
-      caret.current = start + insert.length;
-      props.change(next);
-    }
+  const scope = locked ? undefined : props.commands ?? "templates";
+  const commands = useChatCommands(scope, text, text => props.change({ ...value, text }), {
+    inputRef: input,
+    canInsert: text => fitsMessage({ ...value, text }),
+    onKeyDown(e) {
+      if (e.key === "Escape" && expanded && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setExpanded(false);
+      }
+      submitMessageOnEnter(e);
+    },
   });
   function change(next: MessageDraft) {
     commands.close();
@@ -160,9 +165,8 @@ export default function MessageBar(props: Props) {
         }
       }}>
       <DraftParts panel={props.panel} draft={value} change={change} disabled={locked} />
-      <textarea ref={input} aria-label={props.label} value={text} disabled={disabled} readOnly={busy} rows={1}
-        aria-controls={commands.controls} aria-activedescendant={commands.selected}
-        aria-autocomplete={props.commands ? "list" : undefined}
+      <textarea {...commands.editor} aria-label={props.label} disabled={disabled} readOnly={busy} rows={1}
+        aria-description={commands.editor["aria-description"] ?? "Enter 发送，Shift+Enter 换行"}
         onPaste={event => {
           const items = filesFrom(event.clipboardData);
           const files = chat ? items : items.filter(file => file.type.startsWith("image/"));
@@ -173,29 +177,14 @@ export default function MessageBar(props: Props) {
           const el = event.currentTarget;
           props.addImages(files, el.selectionStart, el.selectionEnd);
         }}
-        onChange={e => {
-          props.change({ ...value, text: e.target.value });
-          commands.search(e.target.value, e.target.selectionStart);
-        }}
-        onBlur={commands.close} onMouseDown={commands.close}
-        placeholder="发送消息…"
-        aria-description={commands.controls ? "上下选择，Enter 或 Tab 插入，Esc 取消" : "Enter 发送，Shift+Enter 换行"}
-        onKeyDown={e => {
-          commands.keyDown(e);
-          if (e.key === "Escape" && !e.defaultPrevented && expanded && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
-            e.preventDefault();
-            e.stopPropagation();
-            setExpanded(false);
-          }
-          submitMessageOnEnter(e);
-        }} />
+        placeholder="发送消息…" />
       {commands.menu}
       {chat ? <div className="chat-tools">
         {props.allowFilePaths && <AttachmentButton pick={pick} disabled={locked} />}
         {props.context}
       </div> : props.context}
       <TerminalMessageActions delivery={props.delivery} onDeliveryChange={props.setDelivery}
-        hideMode={props.hideMode} disableMode={props.disableMode} disableSend={blocked} desktop manualInput={props.manualInput}
+        hideMode={props.hideMode} disableMode={props.disableMode} disableSend={blocked} desktop manualInput={props.manualInput} skills={!!props.commands}
         expanded={chat ? expanded : undefined}
         onExpand={() => { setExpanded(!expanded); focus(); }} />
       {bytes >= MESSAGE_LIMIT * .9 && !oversize && !error &&

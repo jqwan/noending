@@ -29,7 +29,7 @@ function composer(id = "a", agent: AgentTool = "codex", quote?: string) {
     <Quote text={quote} />
     <TerminalMessageComposer sessionId={id} terminalId="" live={false} history
       notification={null} refresh={async () => {}}
-      commands={{ agent, id, project_id: "project", workspace_path_id: "workspace" }}
+      commands={{ agent, project_id: "project", workspace_path_id: "workspace" }}
       cacheImage={image => api.chatCacheImage(id, image)}
       sendStopped={async text => { await api.historySendMessage(id, text); }} />
   </ChatDraftProvider>;
@@ -390,7 +390,11 @@ it("精简引用计入消息限长，已有来源的文本不重复标注", asyn
   expect(api.historySendMessage).toHaveBeenCalledWith("a", `> ${citation}\n\n继续`);
 });
 
-it("同名互联会话既不显示也不发送本地面板引用", () => {
+it("互联消息只插入本机模板正文，不读取技能或带入同名本地会话的引用", async () => {
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([
+    { id: "a", definition: { name: "复核", description: "检查差异", frequency: null } },
+    { id: "b", definition: { name: "评审", description: "检查差异", frequency: null } },
+  ]);
   citePanelSelection("same", "本地选区");
   type Props = ComponentProps<typeof LinkedComposer>;
   const start = vi.fn(() => true);
@@ -398,7 +402,16 @@ it("同名互联会话既不显示也不发送本地面板引用", () => {
   render(<LinkedComposer id="same" source={source} disabled={false}
     intents={{ start } as unknown as Props["intents"]} />);
   expect(screen.queryByRole("group", {name:"随消息发送的内容"})).toBeNull();
-  fireEvent.change(screen.getByRole("textbox"), {target:{value:"远端正文"}});
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "/" } });
+  await screen.findByRole("option", { name: /复核/ });
+  fireEvent.click(screen.getByRole("option", { name: /评审/ }));
+  expect(api.listSkills).not.toHaveBeenCalled();
+  expect(api.getPackageDetail).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+  expect(input).toHaveProperty("value", "检查差异");
+  expect(source.memory.drafts.get("message:same")).toBe("检查差异");
+  fireEvent.change(input, {target:{value:"远端正文"}});
   fireEvent.click(button("发送"));
   expect(start).toHaveBeenCalledWith("same","message","远端正文","queue",true);
 });

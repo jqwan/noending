@@ -73,6 +73,6 @@ export function LinkedMailbox(props: Props & {
     <MailboxList linked sessionId={id} page={page && { ...page, items: items ?? [] }} error={error}
       disabled={!online || loading} filter={filter} setFilter={setFilter} more={more} navigate={route => {
         if (route.view === "session") open({ kind: "session", id: route.sessionId, title: route.initialTitle });
-      }} actions={<RemoteMailboxWriteButton sessionId={id} disabled={props.disabled} intents={props.intents} drafts={source.memory.drafts} sent={source.memory.sent} />} />
+      }} actions={<RemoteMailboxWriteButton localTemplates sessionId={id} disabled={props.disabled} intents={props.intents} drafts={source.memory.drafts} sent={source.memory.sent} />} />
   </>;
 }

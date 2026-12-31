@@ -24,6 +24,7 @@ vi.mock("../../api", () => ({
     terminalList: vi.fn().mockResolvedValue([]),
     terminalNotifications: vi.fn(async (terminalId: string) => ({ terminal_id: terminalId, session_id: "s", queue_id: "q", active_terminal_id: null, phase: "manual", revision: 0, input_revision: 0, draft_revision: null, waiting: false, identity_revision: 0, managed: false, writing:false, error:null })),
     terminalSetManaged: vi.fn(),
+    getPackageDetail: vi.fn(), listSkills: vi.fn(),
     mailboxList: vi.fn().mockResolvedValue({items:[],total:0,unread:0,next_cursor:null}), mailboxRemind: vi.fn(), terminalSendMessage: vi.fn(), mailboxEdit: vi.fn(),
     getToolStatus: vi.fn().mockResolvedValue({ codex: { terminal_cli: true } }),
     getSessionDetail: vi.fn().mockResolvedValue({
@@ -677,6 +678,32 @@ it("opens output locations in the bound project on each mount, and removes them 
   act(() => pushIdentity(null, 2));
   await waitFor(() => expect(screen.queryByRole("button", { name: "文件" })).toBeNull());
   expect(original.fileProvider).toBeNull();
+});
+
+it("托管终端按绑定会话查技能，模板插入草稿后再回车才发送", async () => {
+  vi.mocked(api.terminalAttach).mockResolvedValue(snapshot({}));
+  vi.mocked(api.terminalNotifications).mockResolvedValue({ ...await api.terminalNotifications("t-1"), managed: true });
+  const data = detail("已绑定");
+  vi.mocked(api.getSessionDetail).mockResolvedValue({
+    ...data, session: { ...data.session, id: "s1", project_id: "project", workspace_path_id: "cwd" },
+  });
+  vi.mocked(api.listSkills).mockResolvedValue({ locations: [], resources: [], warnings: [] });
+  vi.mocked(api.getPackageDetail).mockResolvedValue(null);
+  vi.mocked(api.listScheduleTemplates).mockResolvedValueOnce([
+    { id: "t", definition: { name: "总结", description: "总结工作", frequency: null } },
+  ]);
+  renderView();
+  await screen.findByText("已绑定");
+  const input = await screen.findByRole("textbox", { name: "发送消息" });
+  fireEvent.change(input, { target: { value: "/总" } });
+  await screen.findByRole("option", { name: /总结/ });
+  expect(api.listSkills).toHaveBeenCalledWith({ project_id: "project", workspace_path_id: "cwd" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input).toHaveProperty("value", "总结工作");
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "总结本轮工作" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(api.terminalSendMessage).toHaveBeenCalledWith("t-1", 1, "总结本轮工作", "queue"));
 });
 
 it("waits for identity, output and exit subscriptions before attaching", async () => {

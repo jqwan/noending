@@ -25,6 +25,7 @@ const mockToolStatus = {
 
 vi.mock("../../api", () => ({
   api: {
+    listScheduleTemplates: vi.fn(), getPackageDetail: vi.fn(), listSkills: vi.fn(),
     listProjectCards: vi.fn(),
     getProjectDetail: vi.fn(),
     getToolStatus: vi.fn(),
@@ -152,6 +153,31 @@ describe("New session optional first message", () => {
     expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "保留草稿");
     expect(api.launchEmbeddedNew).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("首条消息按启动目录选择技能或模板，插入后保留可编辑的项目草稿", async () => {
+    vi.mocked(api.getProjectDetail).mockResolvedValue({
+      workspace_paths: [{ id: "cwd", canonical_path: launchPreview.cwd, exists: true }],
+    } as ProjectDetailData);
+    vi.mocked(api.listScheduleTemplates).mockResolvedValue([
+      { id: "t", definition: { name: "检查", description: "检查仓库", frequency: null } },
+    ]);
+    vi.mocked(api.listSkills).mockResolvedValue({ locations: [], resources: [], warnings: [] });
+    vi.mocked(api.getPackageDetail).mockResolvedValue(null);
+    const view = render(<NewSessionView navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "打开终端" })).toHaveProperty("disabled", false));
+    const input = screen.getByLabelText("首条消息");
+    fireEvent.change(input, { target: { value: "/检" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByRole("option", { name: /检查/ });
+    expect(api.listSkills).toHaveBeenCalledWith({ project_id: moraProject.id, workspace_path_id: "cwd" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    expect(input).toHaveProperty("value", "检查仓库");
+    expect(api.launchEmbeddedNew).not.toHaveBeenCalled();
+    view.unmount();
+    render(<NewSessionView navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("首条消息")).toHaveProperty("value", "检查仓库"));
   });
 
   it("passes a long first message intact to the backend file transport", async () => {
