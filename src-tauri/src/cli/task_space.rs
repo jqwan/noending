@@ -29,12 +29,12 @@ pub(crate) struct Operation {
 // Keep the original JSON when validating so an absent field remains distinct
 // from explicitly clearing it. The same bytes also identify request retries.
 macro_rules! operations {
-    ($( $name:literal, $description:literal, $write:literal, $manager:literal, $args:ident { $($field:ident:$ty:ty),* $(,)? } );* $(;)?) => {
+    ($( $name:literal, $description:literal, $write:literal, $manager:literal, $args:ident { $($(#[$attr:meta])* $field:ident:$ty:ty),* $(,)? } );* $(;)?) => {
         $(
             #[derive(Deserialize,JsonSchema)]
             #[serde(deny_unknown_fields)]
             #[allow(dead_code)]
-            struct $args { $($field:$ty),* }
+            struct $args { $($(#[$attr])* $field:$ty),* }
         )*
         pub(crate) static OPERATIONS: &[Operation] = &[
             $(Operation {
@@ -53,12 +53,15 @@ struct Assignment {
     item_id: String,
     /// 工作信原文。简述目标、必要约束和验收标准。
     instruction: String,
+    /// 自动派工用已关联的项目，与 session_id 二选一。
     project_id: Option<String>,
+    /// 仅自动派工可用。指定后不换工具。
     tool: Option<String>,
     /// 开发后独立复核才设 true，仅限项目派工。
     independent_review: Option<bool>,
-    /// 需要独立修改 Git 仓库时设 true。按事项创建临时工作树，保留会话原目录。
+    /// 并行修改需隔离时设 true，从已提交版本建工作树。
     isolated: Option<bool>,
+    /// 指定会话，不传 tool 或 independent_review。
     session_id: Option<String>,
     revision: Option<i64>,
 }
@@ -72,50 +75,100 @@ enum ReportAction {
 }
 
 operations! {
-    "task_report","执行方用本轮 dispatch_id。progress 一句进展，覆盖旧值。help 简述疑问或阻碍及需负责人决定的事。submit 简述结果、验证和未验项，按需附证据，送验锁定本轮。",true,false,TaskReport {dispatch_id:String,action:ReportAction,message:String};
-    "task_list", "默认查本项目，scope=all 跨项目。scope=leading 查本人负责的进行中、暂停、待合并及异常任务，assigned 查本人接单未送验轮次，均只配 after、limit。",false,false,TaskList {
-        scope:Option<TaskListScope>, project_id:Option<String>, mine:Option<bool>, pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
+    "task_report","执行方报告本轮工作。送验后本轮锁定。",true,false,TaskReport {
+        dispatch_id:String,
+        /// progress 覆盖临时进度，help 向负责人求助，submit 送验。
+        action:ReportAction,
+        /// 进度限单行 500 字。求助写疑问和待决事项，送验写结果、验证和未验项，各限 64 KiB。
+        message:String
+    };
+    "task_list","默认查本项目，接续用 leading 或 assigned。",false,false,TaskList {
+        /// all 跨项目。leading 查本人负责的未收尾任务，assigned 查已接单未送验轮次，后两者只配 after、limit。
+        scope:Option<TaskListScope>, project_id:Option<String>,
+        /// 本人负责，未指定项目时跨项目。查重时省略。
+        mine:Option<bool>,
+        /// 含历史交付和清理异常。仅查可确认的变化时限定本人、active、normal。
+        pending_changes:Option<bool>, status:Option<String>, visibility:Option<Visibility>,
         dispatch_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
     "task_projects","列出在线个人工作区和项目，按 matching_project_ids 核对关联。",false,false,TaskProjects {};
-    "task_targets","查指定派工的候选会话，无需关联项目。默认本机，可按 project_id 或 task_projects 的 workspace_id 筛选。用 after 翻页。",false,true,TaskTargets {task_id:String,project_id:Option<String>,workspace_id:Option<String>,after:Option<u64>,limit:Option<u32>};
-    "task_get","用 task_id 查任务详情和进度（活动用 before、limit），或单传 dispatch_id 回看本人本轮已读工作信（续页用 after）。不接单、不标读。",false,false,TaskGet {
-        task_id:Option<String>,before:Option<i64>,limit:Option<u32>,dispatch_id:Option<String>,after:Option<u64>
+    "task_targets","查指定派工候选，无需关联项目。",false,true,TaskTargets {
+        task_id:String,
+        /// 与 workspace_id 互斥。两者都省略时查本机。
+        project_id:Option<String>, workspace_id:Option<String>, after:Option<u64>, limit:Option<u32>
     };
-    "task_create","仅为独立目标建任务并负责。修改已有成果优先重开。默认关联当前项目，至少一个本地项目。独立开发传 development:true，详见 planning。",true,false,TaskCreate {
-        title:String,description:String,project_ids:Option<Vec<String>>,items:Option<Vec<CreateItem>>,development:Option<crate::workspace::task_development::Development>
+    "task_get","查任务详情或回看本人本轮已读工作信，不接单、不标读。",false,false,TaskGet {
+        /// 与 dispatch_id 二选一。活动用 before、limit 翻页。
+        task_id:Option<String>, before:Option<i64>, limit:Option<u32>,
+        /// 负责人查最新反馈，执行方查指令与追加，后者可用 after 续页。
+        dispatch_id:Option<String>, after:Option<u64>
     };
-    "task_update","按 version 更新。重开传 status=active。标记已核对只传 reviewed_through，交付用 task_close。",true,true,TaskUpdate {
-        task_id:String,version:i64,title:Option<String>,description:Option<String>,project_ids:Option<Vec<String>>,
-        priority:Option<String>,
-        status:Option<String>,visibility:Option<String>,due_at:Option<String>,text:Option<String>,reviewed_through:Option<i64>,development:Option<crate::workspace::task_development::Development>
+    "task_create","独立目标查重后创建并负责，修改已有成果优先重开。",true,false,TaskCreate {
+        title:String, description:String,
+        /// 默认关联当前项目。显式指定时须含本地项目。
+        project_ids:Option<Vec<String>>,
+        #[schemars(length(max = 100))]
+        items:Option<Vec<CreateItem>>,
+        /// 单个本地 Git 项目用 true，其他配置见 planning。
+        development:Option<crate::workspace::task_development::Development>
     };
-    "task_transfer","交给另一有效本地会话，简述进展和待办。",true,true,TaskTransfer {
-        task_id:String,version:i64,lead_session_id:String,text:String
+    "task_update","负责人按 version 更新。重开传 status=active，交付用 task_close。",true,true,TaskUpdate {
+        task_id:String, version:i64,
+        /// 改标题、描述或关联项目会使在途轮次失效。
+        title:Option<String>, description:Option<String>, project_ids:Option<Vec<String>>,
+        priority:Option<String>, status:Option<String>, visibility:Option<String>, due_at:Option<String>, text:Option<String>,
+        /// 仅进行中任务。填已核对的 activity_cursor，只与 task_id、version 同传。
+        reviewed_through:Option<i64>, development:Option<crate::workspace::task_development::Development>
     };
-    "task_close","整体验收后交付。托管任务分支自动提交已核对的暂存成果，不推送。",true,true,TaskClose {
-        task_id:String,version:i64,conclusion:String
+    "task_transfer","移交给另一有效本地会话。",true,true,TaskTransfer {
+        task_id:String, version:i64, lead_session_id:String,
+        /// 写进展和待办，会保存在共享活动中。
+        text:String
+    };
+    "task_close","整体验收后交付。自动提交托管任务目录的暂存成果，不推送。",true,true,TaskClose {
+        task_id:String, version:i64,
+        /// 写结果和未验项。
+        conclusion:String
     };
     "item_create","添加事项标题，执行要求留到派工时写。",true,true,ItemCreate {
         task_id:String,title:String
     };
-    "item_update","按 revision 改名或改状态。active 开始或重开，completed 自办完成，cancelled 取消。先处理未决派工。",true,true,ItemUpdate {
-        task_id:String,item_id:String,revision:i64,title:Option<String>,status:Option<ItemStatus>
+    "item_update","改名或改状态前先处理未决派工。",true,true,ItemUpdate {
+        task_id:String,item_id:String,revision:i64,title:Option<String>,
+        /// active 开始或重开，completed 自办完成，cancelled 取消。
+        status:Option<ItemStatus>
     };
-    "task_assign","逐项选 project_id 自动派工或 session_id 指定会话。隔离开发用 isolated:true。支持批量，逐项核对结果。",true,true,TaskAssign {
-        task_id:String,assignments:Vec<Assignment>,version:Option<i64>
+    "task_assign","负责人按项目自动派工或指定会话。逐项核对结果。",true,true,TaskAssign {
+        task_id:String,
+        /// 每个事项只能出现一次。
+        #[schemars(length(min = 1, max = 100))]
+        assignments:Vec<Assignment>,version:Option<i64>
     };
-    "task_append","instruction 写答复或变化。答复只传求助信 id 作 reply_to，主动追加传 task_id 和 dispatch_id。",true,true,TaskAppend {
-        task_id:Option<String>,dispatch_id:Option<String>,reply_to:Option<String>,instruction:String
+    "task_append","答复求助或向已接单、未送验的轮次追加要求。",true,true,TaskAppend {
+        task_id:Option<String>,dispatch_id:Option<String>,
+        /// 答复填求助信 ID，不传 task_id、dispatch_id。主动追加改传后两项。
+        reply_to:Option<String>,instruction:String
     };
-    "task_review","reply_id 填本轮送验信（feedback=review）ID。通过省略 text。本机隔离事项自动提交暂存成果并合入托管任务分支。打回只写差距与补做要求，原样发给原会话。",true,true,TaskReview {
-        task_id:String,item_id:String,reply_id:String,approved:bool,text:Option<String>,merge:Option<bool>,head:Option<String>,target_head:Option<String>
+    "task_review","验收或打回。通过时本机隔离事项自动提交暂存成果，有托管任务分支才自动合入。",true,true,TaskReview {
+        task_id:String,item_id:String,
+        /// 本轮送验信 ID。
+        reply_id:String,approved:bool,
+        /// 通过时省略。打回须写差距和补做要求，原样发给原会话。
+        text:Option<String>,
+        /// 仅获准合入其他原目标时设 true，同传 head、target_head。
+        merge:Option<bool>,head:Option<String>,target_head:Option<String>
     };
-    "task_merge","负责人获准后合并本机已交付任务。核对共享任务和双方提交。自动定位或临时检出目标，不推送。",true,true,TaskMerge {
-        task_id:String, version:i64, project_id:Option<String>,head:String,target_head:String
+    "task_merge","负责人获准后本地合并已交付任务，不推送。",true,true,TaskMerge {
+        task_id:String,version:i64,project_id:Option<String>,
+        /// 核对共享任务后，传 development 中最新的双方提交号。
+        head:String,target_head:String
     };
-    "task_stop","异常撤销前核实原执行已停止。尝试过投递须在 verified_stop 写明依据。",true,true,TaskStop {
-        task_id:String,dispatch_id:String,reason:Option<String>,verified_stop:Option<String>
+    "task_stop","撤销本轮派工，不会终止执行进程。",true,true,TaskStop {
+        task_id:String,dispatch_id:String,
+        /// 已收到反馈时须填写原因。
+        reason:Option<String>,
+        /// 尝试过投递时必填，写明原执行已停止的依据。
+        verified_stop:Option<String>
     };
 }
 

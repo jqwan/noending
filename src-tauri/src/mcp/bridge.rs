@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
-    /// Operation name for schema and via. Omit guide.
+    /// 传操作名查参数和调用入口 via。
     name: Option<String>,
     /// 指南页名。与 name 二选一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -23,9 +23,9 @@ struct Lookup {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Invocation {
-    /// Exact target returned by workspace_tools.
+    /// workspace_tools 返回的操作名。
     name: String,
-    /// Operation arguments only. Keep request_id outside.
+    /// 只传操作参数，写入请求号放在外层。
     #[serde(default)]
     arguments: Map<String, Value>,
 }
@@ -57,21 +57,21 @@ pub(super) fn entries() -> Vec<Spec> {
     vec![
         Spec::new(
             "workspace_tools",
-            r#"复杂工作、持续跟进、协作或接续原任务先用 {"guide":"tasks"}，记录想法用 {"guide":"ideas"}。传 {} 查可用操作，其他指南见 index。"#,
+            r#"复杂工作、持续跟进、协作或接续原任务先查 {"guide":"tasks"}，记录想法查 {"guide":"ideas"}。其他指南见 index，传 {} 列出可用操作。"#,
             false,
             false,
             |p: Lookup| wrap(Operation::Discover(p)),
         ),
         Spec::new(
             "workspace_read",
-            "Run a workspace query.",
+            "执行 via 为 workspace_read 的查询。",
             false,
             true,
             |p: Invocation| wrap(Operation::Read(p)),
         ),
         Spec::new(
             "workspace_write",
-            "Apply an authorized workspace change.",
+            "执行已授权的 workspace_write 操作。响应丢失时先用 request_get 查原请求号。",
             true,
             true,
             |p: Invocation| wrap(Operation::Write(p)),
@@ -279,6 +279,11 @@ mod tests {
                 .pointer(reference.strip_prefix('#').unwrap())
                 .unwrap()
         });
+        let batch = &args_schema["properties"]["assignments"];
+        assert_eq!(
+            (batch["minItems"].as_u64(), batch["maxItems"].as_u64()),
+            (Some(1), Some(100))
+        );
         assert_eq!(assignment["required"], json!(["item_id", "instruction"]));
         assert!(assignment["properties"]
             .get("exclude_session_ids")

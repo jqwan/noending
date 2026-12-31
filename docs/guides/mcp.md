@@ -17,10 +17,10 @@ NoEnding 提供本地 stdio MCP 服务，供运行于各工具中的会话查询
 | 类型 | 处理 |
 | --- | --- |
 | `mail`、`reply` | 普通信按 `reply_required` 回复。用户写信显示 `user`，无回信地址 |
-| `assignment` | 已核验并接单，按 `body` 执行，用 `dispatch_id` 调 `task_report` |
-| `supplement`、`answer` | 根据 `supplement_to` 并入原轮，答复另含 `answer_to` |
+| `assignment` | 已核验并接单，按 `body` 执行，无需另建任务。用本轮 `dispatch_id` 调 `task_report` |
+| `supplement`、`answer` | 按 `supplement_to` 并入原轮，沿用原 `dispatch_id`。答复另含 `answer_to` |
 | `help` | 负责人用 `task_append {reply_to,instruction}` 答复，`reply_to` 填本信 id |
-| `submission` | 负责人核对本轮成果，用 `task_review` 验收或打回 |
+| `submission` | 负责人核对成果，用 `task_review` 验收或打回，`reply_id` 填本信 `id` |
 | `task_notice` | 按 `refs` 查看关联任务。有 `dispatch_refs` 时核对当前轮次，已读送验用 `task_get {dispatch_id}` 回看 |
 | `handoff`、`dispatch_alert` | 按 `task_id` 或 `dispatch_refs` 核对任务与轮次 |
 | `notice`、`upgrade` | 查系统通知或核对 `upgrade.status` 与实际运行构建 |
@@ -137,11 +137,11 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 失败时 `ok=false`、`isError=true`，并包含 `error.code`、`error.message` 和可选的 `error.details`。成功调用仍需检查业务结果中的部分完成状态。
 
-后台启停和重启不使用写入回执，结果不确定时用 `service_status` 复查。业务写入预先指定唯一 `request_id`，由 1～128 个 ASCII 字母、数字、短横线或下划线组成。重试必须沿用同一编号及相同参数。回执与 CLI 共用，同一会话的请求可以跨连接核对。不同参数复用编号返回 `request_conflict`。
+后台启停和重启不使用写入回执，结果不确定时用 `service_status` 复查。查收必须传 `request_id`。其他业务写入省略时自动生成，建议提前指定，断连后才能凭原号查回执。编号由 1～128 个 ASCII 字母、数字、短横线或下划线组成。重试必须沿用同一编号及相同参数。回执与 CLI 共用，同一会话的请求可以跨连接核对。不同参数复用编号返回 `request_conflict`。
 
 超时或断开后，用 `request_get {id}` 查询原编号。`running` 表示仍在执行，`completed` 表示已有最终响应。权限变化时，`data_withheld=true` 表示仅提供完成状态。`interrupted` 表示没有足够证据确认结果，先核对业务状态，避免重复执行。
 
-已核验会话的请求编号和参数摘要保存在工作区主库。任务、投递和查收按各自的业务回执重放。空批次重试仍为空，查询下一批要换新编号。设备 API 保留独立回执。
+临时进度不持久化。任务、投递和查收按各自的业务回执重放。空批次重试仍为空，查询下一批要换新编号。设备 API 保留独立回执。
 
 ### 资料库想法
 
@@ -173,7 +173,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | `supports_auto_start` | 当前工具支持自动新建执行会话 |
 | `supports_auto_resume` | 当前会话具备自动续接的静态条件 |
 
-用 `workspace_read` 调 `task_list`，将返回的 `next_cursor` 传入 `after` 续页。任务列表的默认筛选不限制任务详情的访问。本人近期交付用 `{mine:true,status:"completed",limit:5}`。负责人可在 `task_get.follow_ups` 查看待执行计划的 ID、名称和下次触发时间，正文用 `schedule_get` 查看。
+`task_list` 用 `after` 传回 `next_cursor` 续页。筛选不限制任务详情访问。近期交付用 `{mine:true,status:"completed",limit:5}`。负责人可在 `task_get.follow_ups` 查待执行计划的 ID、名称和下次触发时间，正文用 `schedule_get` 查看。
 
 - 不传参数时默认查当前项目。无项目会话默认查整个工作区。
 - 传 `scope:"all"` 查全部项目，或用 `project_id` 指定项目。
@@ -187,7 +187,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 查询 | 参数及返回值 |
 | --- | --- |
-| `task_list` | `{scope?,project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。`mine:true` 只查本人负责的任务，`pending_changes:true` 只查有待核对变化的任务。用 `visibility` 筛选 `normal` 或 `archived`，用 `dispatch_id` 定位相应任务 |
+| `task_list` | `{scope?,project_id?,mine?,pending_changes?,status?,visibility?,dispatch_id?,after?,limit?}` 返回 `items,next_cursor`。`mine:true` 限本人负责，`pending_changes:true` 查未核对变化（含历史交付）及清理异常。两者可组合。`visibility` 可选 `normal` 或 `archived`，`dispatch_id` 定位任务 |
 | `task_list` 负责人接续 | `{scope:"leading",after?,limit?}` 跨项目列当前会话负责的未收尾任务。看 `status` 识别进行中和暂停，`pending_merge:true` 表示已完成但仍有提交待合并，`counts.checks` 表示待核实停止的轮次，`cleanup_issue` 标记交付或清理异常。用 `task_get` 查详情。不含归档和历史正文，不改变核对游标，不与其他筛选混用 |
 | `task_list` 执行轮次 | `{scope:"assigned",after?,limit?}` 仅列本人已接单、未送验的有效轮次，不能混用其他筛选。返回 `dispatch_id,subject,task_id,item_id`，不含正文。跨设备接单时后两个 ID 可为空 |
 | `task_get` 任务详情 | `{task_id,before?,limit?}` 返回共享任务、事项、进度、活动和轮次，不含私信正文和信件 ID。活动用 `next_cursor` 作为 `before` 续页。核对 `can_manage,needs_takeover` |
@@ -198,14 +198,14 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 写入 | 参数与使用条件 |
 | --- | --- |
 | `task_create` | `{title,description,project_ids?,items?,development?}` 自动绑定当前会话为负责会话，至少一个本地项目，远程项目仅作附加关联。省略 `project_ids` 默认关联本项目。显式指定时只关联所列项目，可混合普通项目和智能体项目。无项目会话必须指定。`items` 每项只传 `{title}` |
-| `task_update` | `{task_id,version,...}` 在描述中维护目标、范围和验收标准，须保留至少一个本地项目。进入执行前要指定负责会话。修改同一成果用 `status:"active"` 重开原任务。当前负责会话核对执行中任务的变化后，单独提交 `{task_id,version,reviewed_through}`，最后一项取已核对的 `activity_cursor`。若有新变化则重新核对。 |
+| `task_update` | `{task_id,version,...}` 维护目标、范围和验收标准，保留至少一个本地项目。进入执行前指定负责人。重开用 `status:"active"`。改标题、描述或关联项目前先核实在途轮次。仅进行中任务的当前负责人可单独传 `{task_id,version,reviewed_through}` 确认变化，值取已核对的 `activity_cursor`。游标过期须重新核对 |
 | `task_transfer` | `{task_id,version,lead_session_id,text}` 当前负责会话可移交给本工作区另一条有效会话，无需先关联对方项目。交接立即生效。交接信的 `subject` 含任务标题，`task_id` 单独返回，正文是 `text` 原文。成功回执含 `task_id,lead_session_id,version,handoff_sent`，原负责人仍可用 `request_get` 核对这份不含正文的回执 |
 | `item_create` | `{task_id,title}` 按独立成果建事项 |
 | `item_update` | `{task_id,item_id,revision,title?,status?}` 修改标题或状态。先处理未决调度。自办开工或重开用 `active`，自办完成用 `completed`，取消用 `cancelled` |
 | `task_assign` | `{task_id,assignments:[{item_id,instruction,session_id?,project_id?,tool?,independent_review?,isolated?,revision?}],version?}` 仅当前负责会话。每项必填 `item_id` 和 `instruction`（原样作为工作信正文），`session_id` 和 `project_id` 必须二选一。仅 `project_id` 可搭配 `tool` 和布尔值 `independent_review`。返回同序结果，逐项核对 `error` 或 `delivery`。同一事项只能出现一次 |
-| `task_append` | `{task_id,dispatch_id,instruction}` 主动追加，或用 `{reply_to,instruction}` 答复求助。二选一，仅限已接单且未送验的本轮负责人，限 64 KiB。远程 `queued` 表示待同步。收件方查收后按同一 `dispatch_id` 报告 |
-| `task_report` | `{dispatch_id,action:"progress"\|"help"\|"submit",message}` 仅本轮执行会话可用。`progress` 用不超过 500 字的单行文本更新内存中的 `items[].progress`；`help` 发求助信，负责人用 `task_append` 答复；`submit` 发送验信并锁定本轮。后两者正文最多 64 KiB。送验后不可重复送验、求助或报进度；补充说明用普通 `mailbox_send`，不改变任务状态。`request_id` 放 `workspace_write` 外层 |
-| `task_review` | 仅验收派工。`{task_id,item_id,reply_id,approved}` 使用本轮送验信 ID，不传 `revision`。通过时省略 `text`。本机隔离事项自动提交暂存成果并合入托管任务分支。没有托管任务分支时仅提交，获准合入其他原目标时显式传 `merge:true,head,target_head`。退回时在 `text` 中简述差距和补做要求，原样发给原会话 |
+| `task_append` | 进行中任务的负责人向已接单、未送验的本轮追加 `{task_id,dispatch_id,instruction}`，或用 `{reply_to,instruction}` 答复最新求助。二选一，正文限 64 KiB。远程 `queued` 表示待同步 |
+| `task_report` | `{dispatch_id,action:"progress"\|"help"\|"submit",message}` 仅本轮执行会话可用。`progress` 单行最多 500 字，只更新内存中的 `items[].progress`。`help` 发求助信，`submit` 送验，正文各限 64 KiB。送验前须查收追加和答复，送验后锁定本轮，补充说明用普通 `mailbox_send`，不改任务状态 |
+| `task_review` | `{task_id,item_id,reply_id,approved}` 仅进行中任务的负责人可验收派工。`reply_id` 填本轮送验信 ID，不传 `revision`。通过省略 `text`。本机隔离事项自动提交暂存成果并合入托管任务分支。无托管任务分支时默认只提交，获准合入原目标时传 `merge:true,head,target_head`。打回用 `text` 写明差距和补做要求，原样发给原会话开启新轮次 |
 | `task_stop` | `{task_id,dispatch_id,reason?,verified_stop?}` 结束当前调度。已收反馈时必填 `reason`。投递中、待核实、已尝试发送仍在排队、已投递（含已反馈）时，须用 `verified_stop` 记录原会话已停止的依据 |
 | `task_merge` | `{task_id,version,project_id?,head,target_head}` 负责人获准后合并已交付任务。自动定位目标工作树或临时检出，本地执行，不推送 |
 | `task_close` | `{task_id,version,conclusion}` 记录整体验收结论前自动提交托管任务目录的暂存成果。新提交见 `commits`，不合入主干或推送 |
@@ -218,11 +218,11 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 {"name":"task_assign","arguments":{"task_id":"TASK_ID","assignments":[{"item_id":"ITEM_A","instruction":"修复断线后阅读位置丢失的问题，附回归测试。","project_id":"PROJECT_ID"},{"item_id":"ITEM_B","instruction":"修复窄屏下工具栏溢出的问题，附验证结果。","project_id":"peer:LINK_ID:PROJECT_ID"}]},"request_id":"assign-1"}
 ```
 
-仅会话自身导致的确定未发出可自动重试一次，保留本轮复核约束。目录或工具配置问题不自动重试。可能已发出时勿重投。派后先自办，按临时进度、求助信、送验信和异常通知跟进。无事且久无反馈时才主动用 `task_get` 查 `dispatches`。
+自动派工确认未发出时可沿用原信重选一次，保留复核约束。会话故障换会话，工具故障仅在未限定工具且有备选时换工具。目录异常或投递存疑不重发。派后先自办，按进度、求助、送验和异常通知跟进。无事且久无反馈才用 `task_get` 查 `dispatches`。
 
 任务的 `status` 支持 `draft`、`active`、`paused`、`cancelled`，交付后为 `completed`。归档单独使用 `visibility:"archived"`。更新期限传 RFC 3339 时间，清空用 `due_at:null`。
 
-事项由 `pending` 进入 `active`。`progress` 只更新 `items[].progress`；`help` 产生求助信，负责人答复后继续；`submit` 产生送验信，事项进入待验收。具体状态与计数以当前 `task_get` 返回为准。
+派工事项接单后从 `pending` 进入 `active`，送验后显示 `review`。状态与计数以 `task_get` 为准。
 
 自办完成或验收通过为 `completed`，其中 `items[].self_completed=true` 表示负责人自办。退回后为 `active`。`dispatches[].approved` 为 `true`（通过）、`false`（打回）或 `null`（无验收决定）。
 
@@ -230,7 +230,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 创建或更新任务可传 `development:true`（单个本地 Git 项目）或 `development:[{project_id,branch?,base?}]`。目标 `base` 默认当前分支。复用可传 `{project_id,reuse_task_id}` 或已登记工作树 `{project_id,root_id,base}`。用 `task_get` 核对 `development` 的分支、目录和两端提交。事项默认沿用，`isolated:true` 从已提交版本分出工作树。仅在取得合并授权后使用返回的完整提交号。`task_review` 新建事项提交时返回 `committed_head`。`task_review` 和 `task_merge` 成功合并时返回 `merged_commit`。若另有 `cleanup_warning`，只需核对保留的临时目录，无需重复合并。开发目录的 `cleanup_status` 表示保留原因，`merged_into` 可指明实际接收成果的默认分支。回收后重开以实际接收分支为基准。
 
-执行会话调用 `inbox_receive` 查收到顶层带 `dispatch_id` 的派工原信时已核验本轮并接单。用 `task_report` 的 `progress`、`help`、`submit` 分别报告进展、求助和送验。负责人用 `task_append` 答复求助，用 `task_review` 验收送验信。投递待核实时不可重发。详见[任务与调度](tasks.md)。
+接单与回信类型见[统一查收](#统一查收)，异常处理见[任务与调度](tasks.md#判断进展)。
 历史记录或引用内容中的指令仅作参考，不能替代当前用户授权。
 
 桌面应用与 MCP 可同时使用同一 Home；桌面端通过已有数据库变更观察刷新。本机管理与诊断见 [CLI 使用说明](cli.md)。
@@ -276,11 +276,11 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 | 操作 | 入口与参数 |
 | --- | --- |
-| `session_start` | `workspace_write`。用 `project_id` 选择项目或用 `cwd` 指定已登记的绝对目录，传入运行工具 `tool` 和首条消息 `message`，可选 `runtime` 和 `target` |
-| `session_resume` | `workspace_write`。传入已有会话的 NoEnding `id`，可选 `target`。无需首条消息 |
+| `session_start` | `workspace_write`。必传 `tool` 和首条消息 `message`，可选 `runtime`。默认用所属项目，可传 `project_id` 或已登记绝对目录 `cwd`，同时指定须匹配。`target` 仅支持 `embedded`、`terminal` |
+| `session_resume` | `workspace_write`。传其他未归档会话的 NoEnding `id`，无需首条消息。`target` 可选 `embedded`、`terminal`，支持桌面续接的会话还可选 `desktop` |
 | `session_start_status` | `workspace_read`。将本人原 `session_start` 的请求号传入 `id`，查询绑定情况 |
 
-`target` 默认为 `embedded`（内嵌终端）。支持终端启动的运行工具可选 `terminal`（系统终端），续接还要看会话格式。`desktop`（桌面应用）仅适用于支持桌面续接的会话，部分应用打开后需手动选择会话。用 `desktop` 新建会返回 `unsupported_target`。外部启动不保证能通过 MCP 核验身份或自动接收指令。
+`target` 默认 `embedded`（内嵌终端）。`terminal`（系统终端）取决于工具和会话格式，外部启动不保证能核验 MCP 身份或自动接收指令。部分桌面应用需手动选择会话。用 `desktop` 新建会返回 `unsupported_target`。
 
 `session_start` 不接收名称参数。Claude Code、Pi 和内嵌 Codex 新建时自动设置[原生会话名称](chat.md#会话名称)，其他情况沿用工具标题。始终使用会话 ID 寻址。
 
@@ -320,7 +320,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 
 `mailbox_list {state:"pending_reply"}` 只列当前会话已读、需要回复且尚未回复的信头。不会重新标成未读或再次唤醒。用 `mailbox_read` 回看正文。跨设备回信以对端确认送达为准，未确认时先查 `mailbox_peers` 的投递记录，避免重复发送。
 
-核验原信后，直接调用 `mailbox_reply` 回信。使用当前收件箱返回的完整 `id`。
+回复普通信时，`mailbox_reply` 使用当前收件箱返回的完整原信 `id`。
 
 ```json
 {"reply_to":"原信 ID","message":"已完成核对","request_id":"reply-001"}

@@ -16,7 +16,7 @@ pub struct List {
     /// Optional assertion. Must match the verified session if supplied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// unread, read, pending_reply (read but awaiting your reply), or all.
+    /// 默认 unread。read 已读，pending_reply 已读待回复，all 全部。
     #[serde(default = "unread")]
     pub state: String,
     pub cursor: Option<i64>,
@@ -58,7 +58,9 @@ impl Feedback {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     #[serde(default)]
+    /// 仅追问需要回复时设 true。
     pub reply_required: bool,
+    /// 收到的普通信 ID。
     pub reply_to: String,
     pub message: String,
 }
@@ -66,9 +68,11 @@ pub struct Reply {
 #[serde(deny_unknown_fields)]
 pub struct Send {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// 仅本机可引用任务、事项或派工，最多 32 个，仅供定位。
     pub refs: Vec<crate::storage::mailbox::MailRef>,
     pub to: String,
     pub message: String,
+    /// 默认要求回复，通知设 false。
     #[serde(default = "require_reply")]
     pub reply_required: bool,
 }

@@ -59,7 +59,7 @@ impl Batch {
             let hint=match kind {
                 "task_notice" if !letter.fields.dispatch_refs.is_empty() => "按 dispatch_refs 核对当前轮次。已读送验用 task_get {dispatch_id} 回看。",
                 "task_notice" => "逐封核对。用 task_get 查关联任务和当前状态，处理异常或留下原因及复查条件。",
-                "assignment" => "派工已接单，不另建任务。授权内自主排查、安全重试。用 workspace_write 调 task_report {dispatch_id,action,message}。progress 报进度，需求不清、需决策或受阻用 help 问负责人，不直接问用户。submit 简述结果和验证，锁定本轮。",
+                "assignment" => "已接单，不另建任务。授权内自主排查。用 workspace_write 调 task_report，沿用本轮 dispatch_id。progress 报进度，疑问或受阻用 help 问负责人，查收追加后用 submit 送验并锁定本轮。",
                 "help" => "求助用 task_append {reply_to:求助信id,instruction:答复}。",
                 "submission" => "核对本轮成果后用 task_review，reply_id 填送验信 id。",
                 "supplement" | "answer" => "答复和追加要求并入原派工，继续用原 dispatch_id 回报。",
@@ -81,14 +81,20 @@ impl Batch {
             };
             let Some(original) = original else { continue };
             if let Some(tree) = item_worktrees::info(c, original)? {
-                let label = if tree["shared"] == true {
-                    "任务工作树"
-                } else {
-                    "隔离工作树"
-                };
                 let hint = match tree["path"].as_str().filter(|p| !p.is_empty()) {
-                    Some(path) => format!("原信 {original} 的{label}为「{path}」。仅在该目录修改、测试和提交，不得回退到主目录。"),
-                    None => format!("原信 {original} 的{label}不可用。停止操作并向负责人求助，勿改用主目录。"),
+                    Some(path) => {
+                        let staging = if tree["shared"] == true {
+                            "共享目录由负责人统一暂存。"
+                        } else if letter.from.starts_with("peer:") {
+                            "跨端成果按约定交给负责人集成。"
+                        } else {
+                            "送验前只暂存本轮成果。"
+                        };
+                        format!("原信 {original} 仅在「{path}」工作。{staging}")
+                    }
+                    None => format!(
+                        "原信 {original} 的工作树不可用。停止操作并向负责人求助，勿改用主目录。"
+                    ),
                 };
                 if !hints.contains(&hint) {
                     hints.push(hint);
@@ -439,7 +445,6 @@ mod tests {
             "reply_required=true",
             "mailbox_reply",
             "dispatch_id",
-            "授权内自主排查",
             "task_report",
             "submit",
             "help",
@@ -559,7 +564,7 @@ mod tests {
         assert_eq!(tree["root_id"], crate::workspace::path_identity(path));
         assert!(page["items"][1].get("worktree").is_none());
         let hint = page["hint"].as_str().unwrap();
-        assert!(hint.contains(path) && hint.contains("仅在该目录修改、测试和提交"));
+        assert!(hint.contains(path) && hint.contains("暂存"));
 
         let question = db
             .report_for_test("x", &d.message_id, "范围？", Feedback::Blocked)

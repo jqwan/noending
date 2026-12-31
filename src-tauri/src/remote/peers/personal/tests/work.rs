@@ -1346,6 +1346,9 @@ fn repository_pair(owner: &Site, worker: &Site) -> (String, String, String) {
 
 #[test]
 fn isolated_peer_order_preserves_wire_and_retains_rework_until_the_final_verdict() {
+    let _lock = crate::workspace::item_worktrees::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let owner = Site::new("owner");
     let worker = Site::new("worker");
     let (local, _, base) = repository_pair(&owner, &worker);
@@ -1579,6 +1582,9 @@ fn isolated_peer_order_preserves_wire_and_retains_rework_until_the_final_verdict
 
 #[test]
 fn isolated_peer_cancel_confirmation_survives_an_earlier_stop_without_a_final_verdict() {
+    let _lock = crate::workspace::item_worktrees::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     for delivered in [false, true] {
         let owner = Site::new("owner");
         let worker = Site::new("worker");

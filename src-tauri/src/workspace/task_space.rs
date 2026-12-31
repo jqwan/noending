@@ -118,17 +118,13 @@ pub(crate) fn can_manage_task_conn(c: &Connection, s: &str, id: &str) -> Result<
 }
 pub(crate) fn read(db: &Db, session: Option<&str>, name: &str, args: &Value) -> Result<Value> {
     let mut result = projection::read(db, session, name, args)?;
-    if session.is_some() {
-        match name {
-            "task_get" if result["can_manage"] == true => {
-                result["hint"] = hints::next(&result).into()
-            }
-            "task_list" if result["items"].as_array().is_some_and(Vec::is_empty) => {
-                if let Some(hint) = hints::empty_list(args) {
-                    result["hint"] = hint.into();
-                }
-            }
-            _ => {}
+    if session.is_some()
+        && name == "task_get"
+        && result["can_manage"] == true
+        && args["before"].is_null()
+    {
+        if let Some(hint) = hints::next(&result) {
+            result["hint"] = hint.into();
         }
     }
     Ok(result)
@@ -198,13 +194,12 @@ pub(crate) fn write(
     let mut result = mutations::apply(&tx, &task, session, name, args)?;
     let configure = super::task_development::configure_task(&tx, &task, name, args)?;
     result["task_id"] = json!(task);
-    if let Some(lead) = session {
-        if can_manage_task_conn(&tx, lead, &task)? {
-            result["hint"] = hints::after_write(&tx, &task, lead, name)?.into();
-        }
-    }
     if configure {
         result["hint"] = json!("用 task_get 核对开发目录后开始工作。");
+    } else if session.is_some() {
+        if let Some(hint) = hints::after_write(name, &result) {
+            result["hint"] = hint.into();
+        }
     }
     let rows=tx.execute("INSERT INTO cli_requests(request_id,actor,operation,digest,subject,result) VALUES (?,?,?,?,?,?)
         ON CONFLICT(actor,request_id) DO UPDATE SET subject=excluded.subject,result=excluded.result

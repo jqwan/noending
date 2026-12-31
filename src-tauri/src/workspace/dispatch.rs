@@ -227,10 +227,6 @@ pub(super) enum TargetScope<'a> {
         lead: &'a str,
         project: Option<&'a str>,
     },
-    Linked {
-        lead: &'a str,
-        task: &'a str,
-    },
     Peer,
 }
 pub(super) fn visit_targets(
@@ -243,7 +239,6 @@ pub(super) fn visit_targets(
         Explicit(_) => "s.id=?1",
         Peer => "1",
         Local { .. } => "s.id!=?1 AND (?2 IS NULL OR p.id=?2)",
-        Linked { .. } => "s.id!=?1 AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
     };
     let mut stmt = c.prepare_cached(&format!(
         "SELECT s.*,p.id AS project_id,a.agent_id IS NOT NULL AS is_profile
@@ -257,7 +252,6 @@ pub(super) fn visit_targets(
     let mut rows = match scope {
         Explicit(id) => stmt.query([id])?,
         Local { lead, project } => stmt.query(params![lead, project])?,
-        Linked { lead, task } => stmt.query([lead, task])?,
         Peer => stmt.query([])?,
     };
     let mut plugins = std::collections::HashMap::new();

@@ -269,7 +269,7 @@ mod tests {
             "task_close",
             json!({"task_id":"t","version":1,"conclusion":"首次交付"}),
         );
-        assert!(!result["hint"].as_str().unwrap().contains("schedule_create"));
+        assert!(result.get("hint").is_none());
         let list = task_space::read(
             &db,
             Some("s"),
@@ -299,7 +299,7 @@ mod tests {
         let current = task(Some("s"));
         assert_eq!(current["conclusion"], "首次交付");
         assert_eq!(current["status"], "active");
-        assert_eq!(current["hint"], reopened["hint"]);
+        assert!(reopened.get("hint").is_none());
         assert!(current["hint"].as_str().unwrap().contains("item_update"));
         write(
             "item_update",

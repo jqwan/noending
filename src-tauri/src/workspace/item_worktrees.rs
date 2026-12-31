@@ -604,5 +604,10 @@ fn cleanup(db: &Db, registry: &TerminalRegistry, project: &str, root: &str) -> R
     result
 }
 
+// Task mutations and item cleanup contend on the same process-wide Git
+// try-lock. Only serialize tests that require the first attempt to succeed.
+#[cfg(test)]
+pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 pub(super) mod tests;

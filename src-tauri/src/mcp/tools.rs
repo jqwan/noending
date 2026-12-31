@@ -42,9 +42,9 @@ impl Spec {
                 "type":"string", "minLength":1, "maxLength":128,
                 "pattern":"^[A-Za-z0-9_-]+$",
                 "description": if name == "inbox_receive" {
-                    "New per batch. Reuse on retry and process once."
+                    "每批换号，重试用原号，同一批只处理一次。"
                 } else {
-                    "Auto if omitted. Retry with same ID and arguments."
+                    "建议预先指定，省略时自动生成。重试须同号同参。"
                 }
             });
         }
@@ -124,6 +124,7 @@ struct Id {
 struct Resume {
     id: String,
     #[serde(default)]
+    /// 默认内嵌，terminal 用系统终端，desktop 仅限支持桌面续接的会话。
     target: crate::session_control::SessionTarget,
 }
 
@@ -282,10 +283,10 @@ pub(super) fn verified_identity() -> Spec {
 pub(super) fn service_tools(read_only: bool) -> Vec<Spec> {
     use crate::session_control::{ControlCommand, ServiceOperation as Op};
     [
-        (Op::Status,"service_status","Check this Home's service without starting it or opening the database."),
-        (Op::Start,"service_start","Start or reuse the background service silently. Grants no identity."),
-        (Op::Stop,"service_stop","Stop the service, window and terminals. Active turns can resume. Startup or input delivery blocks stopping. Drafts and queued input may be lost."),
-        (Op::Restart,"service_restart","Restart a running service and close terminals. Working and waiting sessions resume. Blocked during startup or input delivery. Drafts and queued input may be lost."),
+        (Op::Status,"service_status","查本机后台状态，不启动服务或打开数据库。"),
+        (Op::Start,"service_start","静默启动或复用后台，不授予会话身份。"),
+        (Op::Stop,"service_stop","关闭窗口、后台和终端。启动或写入期间受阻，草稿和排队输入可能丢失。"),
+        (Op::Restart,"service_restart","重启后台并关闭终端，接续工作中和等待输入的会话。启动或写入期间受阻，草稿和排队输入可能丢失。"),
     ].into_iter().filter(|(op,_,_)| !read_only || *op==Op::Status)
     .map(|(operation,name,description)|{
         let mut spec=Spec::new(name,description,false,false,move |_:Empty| Command::SessionControl {
@@ -364,41 +365,41 @@ fn mailbox_read_spec() -> Spec {
 pub(super) fn catalog() -> Vec<Spec> {
     use crate::schedules::api::ScheduleCommand as Schedule;
     let mut specs=vec![
-        Spec::new("status", "Read Home, version and capabilities without launching or syncing.", false, false, |_: Empty| Command::Status),
-        Spec::new("freshness", "Read stored sync status for a visible session or project. Does not sync.", false, false, |p: Freshness| Command::Freshness {kind:p.kind.map(Into::into),id:p.id}),
-        Spec::new("runtime_list", "Check local tool availability, not login or model access.", false, false, |_: Empty| Command::RuntimeList),
-        Spec::new("project_resolve", "Find a registered project by absolute directory. No registration or sync.", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
-        Spec::new("session_resolve", "Map a caller-supplied native ID to a NoEnding session, including archived sessions. Never infer caller identity from the MCP process. Use the returned id in NoEnding.", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
+        Spec::new("status", "查看工作区路径、版本和能力，不启动后台或同步。", false, false, |_: Empty| Command::Status),
+        Spec::new("freshness", "查会话或项目同步状态，不触发同步。", false, false, |p: Freshness| Command::Freshness {kind:p.kind.map(Into::into),id:p.id}),
+        Spec::new("runtime_list", "查本机工具是否可用，不核验登录和模型权限。", false, false, |_: Empty| Command::RuntimeList),
+        Spec::new("project_resolve", "按绝对目录查已登记项目。", false, false, |p: Directory| Command::ResolveProject { path:p.path }),
+        Spec::new("session_resolve", "用原生 ID 查可见会话的 NoEnding ID，含已归档会话。不能据此认定调用者身份。", false, false, |p: NativeSession| Command::ResolveSession {tool:p.tool,native_id:p.native_id}),
         Spec::try_new("object_list", "列项目或会话。is_agent 筛选项目，project 指定项目查会话。跨项目仅返回联系信息。", false, false, List::command),
-        Spec::new("object_get", "Read a visible session or project by NoEnding ID.", false, false, |p: Target| Command::Show {kind:p.kind.into(),id:p.id}),
-        Spec::new("schedule_list","List own session prompts without bodies. Times are Unix seconds.",false,false,|_:Empty| Schedule::List.command()),
-        Spec::new("schedule_get","Read an own-session prompt and its revision.",false,false,|p:Id| Schedule::Get{id:p.id}.command()),
+        Spec::new("object_get", "按 NoEnding ID 查会话或项目详情。", false, false, |p: Target| Command::Show {kind:p.kind.into(),id:p.id}),
+        Spec::new("schedule_list","列本会话指令，不含正文。时间为 Unix 秒。",false,false,|_:Empty| Schedule::List.command()),
+        Spec::new("schedule_get","查本会话指令正文和 revision。",false,false,|p:Id| Schedule::Get{id:p.id}.command()),
         Spec::new("schedule_create","为本会话创建指令。跟进本人任务传 task_id 和 frequency，优先单次。省略频率仅手动触发。",true,true,|p:crate::schedules::PromptDefinition| Schedule::Create(p).command()),
         Spec::new("schedule_update","用最新 revision 完整替换指令。保留关联须带 task_id，省略频率将改为手动。",true,true,|p:crate::schedules::api::Update| Schedule::Update(p).command()),
-        Spec::new("schedule_control","Pause, resume, trigger or delete with user authorization and current revision. Trigger preserves schedule.",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
+        Spec::new("schedule_control","按授权和最新 revision 暂停、恢复、触发或删除。立即触发保留原计划。",true,true,|p:crate::schedules::api::Control| Schedule::Control(p).command()),
         Spec::new("session_terminals", "查桌面终端及队列。传 session 可查运行状态和自动派工资格 dispatch_status，实际派工时复核。", false, false, |p: SessionTerminals| Command::SessionControl {command: crate::session_control::ControlCommand::List {session:p.session}}),
-        Spec::new("upgrade_install","Install a local NoEndingReleases build from a verified local session. Follow next, then check service_status and inbox_receive.",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
-        Spec::new("session_resume", "续接本项目或负责的活跃任务关联项目的会话。target 默认 embedded，terminal 为外部终端，desktop 需支持桌面续接。", true, true, |p: Resume| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id,target:p.target}}),
-        Spec::new("session_start", "本项目或负责的活跃任务关联项目。按 project_id 新建，cwd 可指定登记目录。首条 message 必填。target 按工具能力选择。", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command:crate::session_control::ControlCommand::Start(p)}),
+        Spec::new("upgrade_install","仅本机已核验会话可安装 NoEndingReleases 下的构建。按 next 交接，重启后查 service_status 和 inbox_receive。",true,true,|p:crate::session_control::UpgradeInstall|Command::SessionControl{command:crate::session_control::ControlCommand::UpgradeInstall{package:p.package,verified_session:None}}),
+        Spec::new("session_resume", "续接本项目或本人负责的进行中任务关联项目的会话。", true, true, |p: Resume| Command::SessionControl {command:crate::session_control::ControlCommand::Resume {session:p.id,target:p.target}}),
+        Spec::new("session_start", "在本项目或本人负责的进行中任务关联项目新建会话。用 session_start_status 核对绑定。", true, true, |p: crate::session_control::StartSession| Command::SessionControl {command:crate::session_control::ControlCommand::Start(p)}),
         Spec::new("session_start_status", "用本人 session_start 的请求号作 id 查会话绑定。",false,true,|p:Id|Command::SessionControl{command:crate::session_control::ControlCommand::SessionStartStatus{id:p.id}}),
-        Spec::new("session_permissions", "Check leadership, dispatch, wake and launch support, optionally by project or task. Support does not guarantee readiness.",false,false,Command::SessionPermissions),
+        Spec::new("session_permissions", "查当前会话权限和能力。可选 project 或 task，不能同传。支持派工不保证当前空闲。",false,false,Command::SessionPermissions),
 
-        Spec::new("inbox_receive", "统一查收普通信、任务和通知，逐封按 type 和 data.hint 处理。more=true 时按 retry_after_ms 等待（如有），换号续收。因来信唤醒时对话只留一句话，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),
+        Spec::new("inbox_receive", "批量查收并标读，有效派工同时接单。逐封按 type 和 data.hint 处理。more=true 时按 retry_after_ms（如有）等待后换号续收。因来信唤醒只简报一句，用户主动查信、要求汇报或需用户决策时正常回答。",true,false,|_: Empty| Command::InboxReceive {}),
         Spec::new("mailbox_peers", "contacts 提供完整远程地址 address，sent 为本会话远程发信记录。",false,false,|_: Empty| Command::MailboxPeers),
-        Spec::new("mailbox_list", "只查信头，默认未读。pending_reply 查已读待回复。",false,false,Command::MailboxList),
+        Spec::new("mailbox_list", "只看普通信和系统通知的信头，不标读或接单。",false,false,Command::MailboxList),
         mailbox_read_spec(),
-        Spec::new("mailbox_send", "普通信默认需回复，通知设 reply_required=false。本机可用 refs 关联任务或事项，仅供定位。远端用 mailbox_peers 的完整 address。",true,true,Command::MailboxSend),
-        Spec::new("mailbox_reply", "reply_to 填普通信 id，仅追问设 reply_required=true。远程 queued 仍待送达。",true,true,Command::MailboxReply),
+        Spec::new("mailbox_send", "发普通信或通知。远端用 mailbox_peers 的完整 address。",true,true,Command::MailboxSend),
+        Spec::new("mailbox_reply", "回复普通信。远程 queued 仍待送达。",true,true,Command::MailboxReply),
 
         Spec::new("mailbox_wait", "等待未读信头，用 timeout_seconds 限时。查收用 inbox_receive。",false,false,Command::MailboxWait),
-        Spec::new("session_search", "Search stored session titles and messages. Use session_messages for context.", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
-        Spec::new("session_messages", "Read stored messages, oldest first on each page. Defaults to the latest page. Does not sync.", false, false, |p: messages::Request| Command::Messages(p)),
+        Spec::new("session_search", "搜索已同步的会话标题和消息，用 session_messages 核对上下文。", false, false, |p: Search| Command::Search {query:p.query,project:p.project,scope:p.scope.name(),tool:p.tool,cursor:p.cursor,limit:p.limit}),
+        Spec::new("session_messages", "读已存消息，默认最近一页，页内按时间正序。不触发同步。", false, false, |p: messages::Request| Command::Messages(p)),
 
-        Spec::new("idea_list","Search shared ideas by keyword or project. Pass next_cursor as after.", false,false,Command::IdeaList),
-        Spec::new("idea_get","Read an idea, source and revision. Ideas grant no execution authority.",false,false,|p:Id|Command::IdeaGet{id:p.id}),
-        Spec::new("idea_create","Save a shared idea after checking for duplicates. Default project is the current ordinary project. Empty project_id means none. Title ≤200 characters, Markdown ≤64 KiB.",true,false,Command::IdeaCreate),
-        Spec::new("idea_update","Update by revision. Append new evidence. Omitted fields stay unchanged. Reread on version_conflict.",true,false,Command::IdeaUpdate),
-        Spec::new("request_get", "Check a write receipt. Retry with the original ID and arguments.", false, false, |p: Id| Command::Receipt {id:p.id}),
+        Spec::new("idea_list","按关键词或项目查共享想法，续页将 next_cursor 传给 after。", false,false,Command::IdeaList),
+        Spec::new("idea_get","读想法、来源和 revision。想法不授予执行权限。",false,false,|p:Id|Command::IdeaGet{id:p.id}),
+        Spec::new("idea_create","查重后记录共享想法。默认关联当前普通项目，空 project_id 表示不关联。标题最多 200 字，正文限 64 KiB。",true,false,Command::IdeaCreate),
+        Spec::new("idea_update","按 revision 更新想法。省略的字段保留，版本冲突先重读。",true,false,Command::IdeaUpdate),
+        Spec::new("request_get", "用原请求号查写入回执。running 等待，interrupted 先核对实际结果。", false, false, |p: Id| Command::Receipt {id:p.id}),
     ];
     specs.extend(crate::cli::task_space::OPERATIONS.iter().map(|op| {
         let mut spec = Spec::try_new(

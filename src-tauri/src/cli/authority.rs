@@ -152,7 +152,7 @@ impl Service {
             SessionControl {
                 command: ControlCommand::Start(start),
             } => {
-                crate::session_control::require_initial_message(&start.message)?;
+                start.validate()?;
                 crate::session_control::resolve_start_directory(
                     &self.db,
                     &self.home,

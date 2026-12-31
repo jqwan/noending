@@ -755,6 +755,7 @@ fn assignment_mail_is_silent_but_replies_and_ordinary_letters_wake_once() {
     let send = || write(db, Some(&lead), "task_assign", &batch, &key).unwrap();
     let orders = send();
     assert_eq!(orders, send());
+    assert!(orders["hint"].as_str().unwrap().contains("error"));
     let phase = |expected: &str| {
         let t = read(db, Some(&lead), "task_get", &json!({"task_id":task})).unwrap();
         let row = t["items"]
@@ -1075,6 +1076,7 @@ fn supplements_keep_one_reply_target_and_gate_only_this_round() {
     assert!(db.mailbox_reply_local(s, mid, "正在检查").is_err());
     let key = new_id();
     let receipt = append("planning", &key).unwrap();
+    assert!(receipt.get("hint").is_none());
     assert_eq!(receipt, append("planning", &key).unwrap());
     let added = receipt["message_id"].as_str().unwrap();
     assert!(db.mailbox_delete(s, added, 1).is_err());
@@ -1427,23 +1429,6 @@ fn ordinary_lead_default_project_and_revocation_are_checked_at_delivery() {
     };
     assert!(create("missing-session").is_err());
     let list = |args: Value| read(&f.db, Some("engineering"), "task_list", &args).unwrap();
-    let empty = list(json!({"project_id":"p"}));
-    assert_eq!(empty["items"], json!([]));
-    let hint = empty["hint"].as_str().unwrap();
-    assert!(hint.contains("task_create") && hint.contains("task_assign"));
-    for args in [
-        json!({"after":10}),
-        json!({"pending_changes":true}),
-        json!({"status":"completed"}),
-        json!({"visibility":"archived"}),
-        json!({"dispatch_id":"none"}),
-    ] {
-        assert!(list(args).get("hint").is_none());
-    }
-    assert!(read(&f.db, None, "task_list", &json!({}))
-        .unwrap()
-        .get("hint")
-        .is_none());
     assert!(list(json!({}))["items"].as_array().unwrap().is_empty());
     let task = create("planning").unwrap();
     let id = &task["task_id"];
@@ -1617,7 +1602,7 @@ fn disabled_or_stale_sessions_cannot_lead_or_receive_a_handoff() {
 }
 
 #[test]
-fn local_candidates_and_creation_hint_exclude_disabled_workers_before_paging() {
+fn local_candidates_exclude_disabled_workers_before_paging() {
     let f = Space::new();
     let db = &f.db;
     db.write()
@@ -1633,7 +1618,6 @@ fn local_candidates_and_creation_hint_exclude_disabled_workers_before_paging() {
     )
     .unwrap();
     let id = &t["task_id"];
-    assert!(t["hint"].as_str().unwrap().contains("2 个候选会话"));
     let page = |after: i64| {
         read(
             db,

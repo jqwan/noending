@@ -32,18 +32,14 @@ fn initial_message_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema
         "type": "string",
         "minLength": 1,
         "pattern": format!(r"^[{space}]*[^{space}\u0000][^\u0000]*$"),
-        "description": "Required initial message. Must contain non-whitespace text and no NUL."
+        "description": "首条消息须含非空白字符，不能含 NUL。"
     })
 }
 
-pub(crate) fn require_initial_message(message: &str) -> CliResult<()> {
-    if message.trim().is_empty() || message.contains('\0') {
-        return Err(CliError::new(
-            "invalid_arguments",
-            "首条消息 message 不能为空、全为空白或含有 NUL",
-        ));
-    }
-    Ok(())
+// Resume also supports desktop. Keep the wire type so an explicit desktop
+// start still receives the existing unsupported_target error.
+fn start_target_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string","enum":["embedded","terminal"]})
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -58,16 +54,38 @@ pub enum SessionTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartSession {
+    /// 默认用所属项目。与 cwd 同传时须匹配。
     pub project_id: Option<String>,
     pub tool: String,
+    /// 已登记的绝对目录。
     pub cwd: Option<String>,
     #[schemars(schema_with = "initial_message_schema")]
     pub message: String,
     pub runtime: Option<AgentRuntimeOverrides>,
+    /// 内嵌终端或系统终端。
     #[serde(default)]
+    #[schemars(schema_with = "start_target_schema")]
     pub target: SessionTarget,
     #[serde(skip)]
     pub(crate) verified_sender: Option<String>,
+}
+
+impl StartSession {
+    pub(crate) fn validate(&self) -> CliResult<()> {
+        if self.message.trim().is_empty() || self.message.contains('\0') {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "首条消息 message 不能为空、全为空白或含有 NUL",
+            ));
+        }
+        if self.target == SessionTarget::Desktop {
+            return Err(CliError::new(
+                "unsupported_target",
+                "桌面应用只支持续接，新建请选择终端",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Resolve only registered project directories; never teach the registry a
@@ -961,7 +979,7 @@ pub(crate) fn dispatch_verified(
             return Ok(result);
         }
         ControlCommand::Start(start) => {
-            require_initial_message(&start.message)?;
+            start.validate()?;
             start.cwd = Some(resolve_start_directory(db, home, session, start)?);
             start.verified_sender = Some(session.to_owned());
         }
@@ -1164,13 +1182,22 @@ pub(crate) fn dispatch(
             if let Some(sender) = options.verified_sender.as_deref() {
                 options.cwd = Some(resolve_start_directory(&state.db, &home, sender, &options)?);
             }
-            require_initial_message(&options.message)?;
+            options.validate()?;
             if options.target == SessionTarget::Terminal {
                 return Ok(crate::launcher::external::start_with_binding(
                     app, &options,
                 )?);
             }
-            let result = start_target(app, options, false)?;
+            let result = crate::commands::launch_embedded_new_with_origin(
+                app.clone(),
+                app.state(),
+                app.state(),
+                options.tool,
+                options.cwd,
+                Some(options.message),
+                options.runtime,
+                false,
+            )?;
             Ok(json!({"launch":result,"session_id":Value::Null,"binding":"pending"}))
         }
     }
@@ -1245,36 +1272,6 @@ fn identity(db: &crate::storage::Db, session: &str) -> CliResult<Value> {
     Ok(value)
 }
 
-fn start_target(
-    app: &tauri::AppHandle,
-    options: StartSession,
-    user_initiated: bool,
-) -> CliResult<crate::launcher::LaunchResult> {
-    require_initial_message(&options.message)?;
-    match options.target {
-        SessionTarget::Embedded => Ok(crate::commands::launch_embedded_new_with_origin(
-            app.clone(),
-            app.state(),
-            app.state(),
-            options.tool,
-            options.cwd,
-            Some(options.message),
-            options.runtime,
-            user_initiated,
-        )?),
-        SessionTarget::Terminal => Ok(crate::launcher::launch_external_new(
-            app.clone(),
-            options.tool,
-            options.cwd,
-            Some(options.message),
-            options.runtime,
-        )?),
-        SessionTarget::Desktop => Err(CliError::new(
-            "unsupported_target",
-            "桌面应用不支持携带首条消息新建会话，请选择终端",
-        )),
-    }
-}
 fn resume_target(
     app: &tauri::AppHandle,
     session: &str,

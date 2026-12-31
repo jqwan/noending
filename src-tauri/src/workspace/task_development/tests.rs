@@ -1,6 +1,9 @@
 use super::super::{
     dispatch,
-    item_worktrees::tests::{git_at, setup, SERIAL},
+    item_worktrees::{
+        tests::{git_at, setup},
+        SERIAL,
+    },
     task_space,
 };
 use super::*;
@@ -148,6 +151,12 @@ fn default_inherits_isolated_review_merges_only_into_task() {
         dispatch::claim(&db, &d, false).unwrap();
         dispatch::finish(&db, &d.id, "delivered", "ack").unwrap();
         let page = crate::mailbox::receive::batch(&db, "x", &d.id).unwrap();
+        let hint = page["hint"].as_str().unwrap();
+        assert!(hint.contains(if isolated {
+            "只暂存"
+        } else {
+            "负责人统一暂存"
+        }));
         let here = &page["items"][0]["worktree"];
         assert_eq!(here["path"] == tree["path"], !isolated, "{page}");
         let current = Path::new(here["path"].as_str().unwrap());

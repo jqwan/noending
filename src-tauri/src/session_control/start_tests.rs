@@ -1,8 +1,8 @@
 use super::*;
 
 #[test]
-fn start_wire_requires_message_and_has_one_explicit_target_contract() {
-    let start: StartSession =
+fn start_requires_message_and_desktop_is_resume_only() {
+    let mut start: StartSession =
         serde_json::from_value(json!({"tool":"codex","message":"hello"})).unwrap();
     assert_eq!(start.target, SessionTarget::Embedded);
     assert!(start.cwd.is_none() && start.project_id.is_none());
@@ -10,7 +10,15 @@ fn start_wire_requires_message_and_has_one_explicit_target_contract() {
         let command: ControlCommand =
             serde_json::from_value(json!({"action":"resume","session":"s","target":target}))
                 .unwrap();
-        assert!(matches!(command, ControlCommand::Resume { .. }));
+        let ControlCommand::Resume { target, .. } = command else {
+            panic!()
+        };
+        start.target = target;
+        if target == SessionTarget::Desktop {
+            assert_eq!(start.validate().unwrap_err().code, "unsupported_target");
+        } else {
+            start.validate().unwrap();
+        }
     }
     assert!(serde_json::from_value::<StartSession>(json!({"tool":"codex"})).is_err());
     assert!(serde_json::from_value::<StartSession>(
@@ -21,10 +29,11 @@ fn start_wire_requires_message_and_has_one_explicit_target_contract() {
         json!({"action":"start_agent","agent_id":"x","tool":"codex","message":"hi"})
     )
     .is_err());
+    start.target = SessionTarget::Embedded;
     for message in ["", " \n\t", "\u{3000}", "message\0"] {
-        assert!(require_initial_message(message).is_err());
+        start.message = message.into();
+        assert_eq!(start.validate().unwrap_err().code, "invalid_arguments");
     }
-    assert!(require_initial_message("\n完整首条消息\n").is_ok());
 }
 
 #[test]

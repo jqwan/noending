@@ -25,29 +25,7 @@ impl Client {
         Self::start(command)
     }
     pub fn start(command: Command) -> Self {
-        let external = command
-            .get_envs()
-            .any(|(key, value)| key == "NOENDING_EXTERNAL_HOST" && value.is_some());
-        let (client, initialized) = Self::connect(command);
-        if let Some(guidance) = initialized["result"]["instructions"].as_str() {
-            assert!(guidance.contains("inbox_receive") && guidance.contains("workspace_tools"));
-            assert!(guidance.contains("复杂工作") && guidance.contains("持续跟进"));
-            assert!(guidance.contains("并行") && guidance.contains("协作"));
-            assert!(guidance.contains("📩") && guidance.contains("想法"));
-            assert!(guidance.chars().count() <= 90);
-            for term in [
-                "默认用接口",
-                "用户本次明确授权",
-                "核心数据库",
-                "恢复快照",
-                "身份凭证",
-            ] {
-                assert!(guidance.contains(term), "missing guidance for {term}");
-            }
-        } else {
-            assert!(!external);
-        }
-        client
+        Self::connect(command).0
     }
     pub fn connect(mut command: Command) -> (Self, Value) {
         let mut child = command

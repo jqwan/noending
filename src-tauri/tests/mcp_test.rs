@@ -782,6 +782,16 @@ fn mcp_session_controls_replay_desktop_receipts_across_connections() {
         "request_id": "mcp-start"
     });
     check_prompt(&mut client, "session_start", &arguments);
+    let spec = client.ok("workspace_tools", json!({"name":"session_start"}));
+    let target = &spec["tool"]["arguments_schema"]["properties"]["target"];
+    assert_eq!(target["enum"], json!(["embedded", "terminal"]));
+    assert_eq!(target["default"], "embedded");
+    let mut desktop = arguments.clone();
+    desktop["target"] = json!("desktop");
+    assert_eq!(
+        client.call("session_start", desktop)["error"]["code"],
+        "unsupported_target"
+    );
     let start = client.ok("session_start", arguments.clone());
     assert_eq!(start["options"]["message"], arguments["message"]);
     let replay = reconnected.ok("session_start", arguments.clone());
@@ -1826,35 +1836,39 @@ fn service_catalog_and_probes_work_without_a_desktop_or_a_database() {
         if external {
             command.env("NOENDING_EXTERNAL_HOST", "codex");
         }
-        let mut client = Client::start(command);
+        let (mut client, initialized) = Client::connect(command);
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
-        assert!(!tools.iter().any(|t| t["name"] == "mailbox_mark"));
-        if external {
-            let read = tools.iter().find(|t| t["name"] == "mailbox_read").unwrap();
+        let guidance = initialized["result"]["instructions"].as_str();
+        assert_eq!(guidance.is_some(), external);
+        if let Some(guidance) = guidance {
+            let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+            for key in [
+                "inbox_receive",
+                "workspace_tools",
+                "核心数据库",
+                "恢复快照",
+                "身份凭证",
+                "本次明确授权",
+            ] {
+                assert!(guidance.contains(key), "missing {key}");
+            }
+            let lookup = tool("workspace_tools")["description"].as_str().unwrap();
+            for page in ["tasks", "ideas"] {
+                assert!(lookup.contains(&format!(r#""guide":"{page}""#)));
+            }
+            let read = tool("mailbox_read");
             assert_eq!(read["annotations"]["readOnlyHint"], false);
             assert_eq!(read["annotations"]["destructiveHint"], false);
-            for (name, term) in [
-                ("mailbox_send", "mailbox_peers"),
-                ("mailbox_read", "普通信"),
-                ("mailbox_reply", "reply_to"),
-                ("inbox_receive", "data.hint"),
-                ("inbox_receive", "因来信唤醒"),
-                ("inbox_receive", "一句话"),
-                ("inbox_receive", "用户主动查信"),
-                ("inbox_receive", "用户决策"),
-                ("mailbox_list", "pending_reply"),
-                ("mailbox_send", "reply_required"),
-                ("mailbox_reply", "reply_required"),
-                ("workspace_tools", "复杂工作"),
-                ("workspace_tools", "接续原任务"),
-                ("workspace_tools", r#""guide":"tasks""#),
-                ("workspace_tools", r#""guide":"ideas""#),
-            ] {
-                let tool = tools.iter().find(|t| t["name"] == name).unwrap();
-                assert!(
-                    tool["description"].as_str().unwrap().contains(term),
-                    "{name} missing {term}"
+            let receive = tool("inbox_receive");
+            assert_eq!(receive["annotations"]["readOnlyHint"], false);
+            assert_eq!(receive["inputSchema"]["required"], json!(["request_id"]));
+            assert!(receive["description"].as_str().unwrap().contains("接单"));
+            assert_eq!(tool("mailbox_list")["annotations"]["readOnlyHint"], true);
+            for (op, required) in [("mailbox_send", true), ("mailbox_reply", false)] {
+                assert_eq!(
+                    tool(op)["inputSchema"]["properties"]["reply_required"]["default"],
+                    required
                 );
             }
         }
@@ -2219,7 +2233,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     assert!(none.get("hint").is_none());
     let empty = lead.ok("task_list", list.clone());
     assert_eq!(empty["items"], json!([]));
-    assert!(empty["hint"].as_str().unwrap().contains("task_create"));
+    assert!(empty.get("hint").is_none());
     let lookup = json!({"name":"task_assign"});
     assert_eq!(
         lead.call("workspace_tools", lookup.clone())["error"]["code"],
@@ -2245,7 +2259,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
     assert_eq!(batch["assignments"][0]["delivery"], "queued");
     let personal = peer.ok("task_list", json!({"mine":true}));
     assert_eq!(personal["items"], json!([]));
-    assert!(personal["hint"].as_str().unwrap().contains("mine"));
+    assert!(personal.get("hint").is_none());
     let shared = peer.ok("task_list", list);
     assert_eq!(shared["items"].as_array().unwrap().len(), 1);
     assert_eq!(shared["items"][0]["id"], task["task_id"]);
@@ -2312,6 +2326,7 @@ fn ordinary_session_starts_collaboration_from_an_empty_project() {
         json!({"reply_to":help["message_id"],"instruction":"可以继续","request_id":"answer-1"});
     assert_eq!(peer.call("task_append", answer.clone())["ok"], false);
     let sent_answer = lead.ok("task_append", answer.clone());
+    assert!(sent_answer.get("hint").is_none());
     assert_eq!(sent_answer, lead.ok("task_append", answer));
     assert_eq!(
         lead.call(
