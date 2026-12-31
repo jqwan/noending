@@ -149,6 +149,9 @@ export default function ConversationRecall({ sessionId, generation, remote, anch
       });
     };
     return {
+      openPanel: remote ? undefined : url => {
+        window.dispatchEvent(new CustomEvent("ne-panel-open", { detail: { sessionId, url } }));
+      },
       canOpenLink: url => !!latestRef.current.scope && latestRef.current.available
         && !!resolveScopedMessageLink(url, latestRef.current.sources, latestRef.current.scope),
       open,

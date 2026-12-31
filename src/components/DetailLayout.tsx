@@ -2,6 +2,8 @@ import { createContext, useContext, useId, useLayoutEffect, useRef, useState, ty
 import { createPortal } from "react-dom";
 import { detailFilesKey, detailPanelPreference, drawerBreakpoint } from "./detailPreferences";
 import { useViewPreference, useViewState } from "../hooks/useViewState";
+import Workbench from "../features/workbench/Workbench";
+import FileCitation from "../features/workbench/FileCitation";
 import PanelToggle from "./PanelToggle";
 import PanelResizer from "./PanelResizer";
 import Icon from "./Icon";
@@ -25,6 +27,7 @@ type FileControls = {
 };
 
 type Panel = {
+  bench?: { sessionId: string; selected: string; select: (id:string) => void; expanded: boolean; expand: () => void };
   files?: FileControls;
   connectingSessionId?: string;
   kind: string;
@@ -51,7 +54,8 @@ const BadgeContext = createContext<HTMLElement | null>(null);
 const validWidth = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 280 && value <= 1000;
 const mainMinimum = 388;
 
-export function DetailPanelProvider({ kind, children, hint, enabled = true, temporaryDrawer = false, forceDrawer = false, fileContext, fileRequest, connectingSessionId, onShowDetails }: {
+export function DetailPanelProvider({ sessionId, kind, children, hint, enabled = true, temporaryDrawer = false, forceDrawer = false, fileContext, fileRequest, connectingSessionId, onShowDetails }: {
+  sessionId?: string | null;
   onShowDetails?: () => void;
   temporaryDrawer?: boolean;
   forceDrawer?: boolean;
@@ -66,6 +70,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const files = fileContext;
   const scope = files?.scopeKey ?? group;
   const [showFiles, setShowFiles] = useViewState(detailFilesKey(scope), false);
+  const [selected, selectTab] = useViewPreference("workbench.active." + (sessionId ?? ""), "", (v): v is string => typeof v === "string");
   const [focusScope, setFocusScope] = useState<string | null>(null);
   const [available, setAvailable] = useState(0);
   const [heading, setHeading] = useState<HTMLDivElement | null>(null);
@@ -125,6 +130,7 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
     if (trigger && (!showing || !inPanel(trigger))) origin.current = trigger;
     if (showing && open) focusFilePane();
     focusOnOpen.current = !showing || !open;
+    selectTab("");
     setShowFiles(true);
     if (!open) setOpen(true);
   };
@@ -145,11 +151,12 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   };
   const details = () => {
     setFocusScope(null);
+    selectTab("");
     setShowFiles(false);
     onShowDetails?.();
   };
   const close = () => {
-    if (focused) {
+    if (focused || focusScope === "bench:" + sessionId) {
       setFocusScope(null);
       (heading ?? element.current)?.querySelector<HTMLButtonElement>("[data-file-focus]")?.focus();
     } else if (showing) {
@@ -163,6 +170,12 @@ export function DetailPanelProvider({ kind, children, hint, enabled = true, temp
   const fileControls = files ? { context: files, request: fileRequest, showing, focused, onVisible, show: openFiles,
     details, focus: () => setFocusScope(focused ? null : scope) } : undefined;
   return <PanelContext.Provider value={enabled ? { kind, group, open, drawer, width, maxWidth, setAvailable, heading, setHeading, resize: setDetailWidth, id, button, element, close, hint,
+    bench: sessionId && !sessionId.startsWith("peer:") ? {
+      sessionId, selected: showing ? "" : selected,
+      select: id => { setFocusScope(null); setShowFiles(false); selectTab(id); if (id) setOpen(true); },
+      expanded: focusScope === "bench:" + sessionId,
+      expand: () => setFocusScope(focusScope === "bench:" + sessionId ? null : "bench:" + sessionId),
+    } : undefined,
     connectingSessionId, files: fileControls, show: () => setOpen(true), toggle: () => {
       if (open) {
         setFocusScope(null);
@@ -205,13 +218,17 @@ function DetailSidePanel({ children, alternate, label = "详情栏" }: {
   const panel = useContext(PanelContext);
   const [retained, setRetained] = useState<FilePanelContext | null>(null);
   const [pathActions, setPathActions] = useState<HTMLSpanElement | null>(null);
+  const [toolSlot, setToolSlot] = useState<HTMLDivElement | null>(null);
   const [badge, setBadge] = useState<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
     if (panel?.open && panel.files?.showing) panel.files.onVisible();
   }, [panel]);
   if (!panel) throw new Error("详情栏需要 DetailPanelProvider");
   const files = panel.files;
+  const bench = panel.bench;
+  const activeTool = !!bench?.selected;
   const fileView = files?.showing && panel.open;
+  const expanded = (fileView && files.focused) || (activeTool && bench?.expanded);
   // 资料页保留同一项目、会话的阅读器。终端连接时路由仅用于保留隐藏节点，
   // 等快照确认绑定后才会有 files，才能展示正文和提供文件操作。
   const context = files && "project" in files.context ? files.context : undefined;
@@ -224,10 +241,11 @@ function DetailSidePanel({ children, alternate, label = "详情栏" }: {
   const target = panel.open && !panel.drawer ? panel.heading : null;
   const tab = panel.kind === "terminal" ? "协作" : "资料";
   const tools = <div className="detail-panel-tools">
-    {files ? <div className="settings-seg" role="group" aria-label="右栏内容">
-      <button type="button" className={!fileView ? "on" : ""} aria-pressed={!fileView} onClick={files.details}>{tab}{fileView && <span ref={setBadge} />}</button>
-      <button type="button" className={fileView ? "on" : ""} aria-pressed={!!fileView} onClick={event => files.show(event.currentTarget)}>文件</button>
+    {files || bench ? <div className="settings-seg" role="group" aria-label="右栏内容">
+      <button type="button" className={!fileView && !activeTool ? "on" : ""} aria-pressed={!fileView && !activeTool} onClick={files?.details ?? (() => bench?.select(""))}>{tab}{(fileView || activeTool) && <span ref={setBadge} />}</button>
+      {files && <button type="button" className={fileView ? "on" : ""} aria-pressed={!!fileView} onClick={event => files.show(event.currentTarget)}>文件</button>}
     </div> : alternate?.tools ?? <span className="detail-panel-caption">{tab}</span>}
+    {bench && <div className="wb-slot" ref={setToolSlot} />}
     {fileView && context && <>
       <span ref={setPathActions} />
       <button type="button" className="btn ghost small icon-button" data-file-focus aria-pressed={files.focused}
@@ -237,8 +255,8 @@ function DetailSidePanel({ children, alternate, label = "详情栏" }: {
     </>}
   </div>;
   return <>
-    {fileView && files.focused && !panel.drawer && <div className="detail-panel-placeholder" aria-hidden="true" style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties} />}
-    <aside ref={panel.element} id={panel.id} className={`detail-panel${panel.drawer ? " detail-panel-drawer" : ""}${fileView && files.focused ? " detail-panel-focus" : ""}`} aria-label={label} hidden={!panel.open}
+    {expanded && !panel.drawer && <div className="detail-panel-placeholder" aria-hidden="true" style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties} />}
+    <aside ref={panel.element} id={panel.id} className={`detail-panel${panel.drawer ? " detail-panel-drawer" : ""}${expanded ? " detail-panel-focus" : ""}`} aria-label={label} hidden={!panel.open}
     style={{ "--detail-panel-width": `${panel.width}px` } as CSSProperties}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented && !(event.target as Element).closest('[role="dialog"]')) {
@@ -248,15 +266,19 @@ function DetailSidePanel({ children, alternate, label = "详情栏" }: {
     {!panel.drawer && <PanelResizer side="right" label="详情栏宽度" controls={panel.id} value={panel.width}
       min={280} max={panel.maxWidth} defaultValue={360} onResize={panel.resize} className="detail-panel-resizer" />}
     {target ? createPortal(tools, target) : panel.open && tools}
+    {bench && <Workbench key={bench.sessionId} {...bench} slot={toolSlot} open={panel.open}
+      pane={panel.element} projectId={context?.project.project.id}
+      cwd={context?.cwd || context?.project.workspace_paths?.find(p => p.exists)?.canonical_path || ""} />}
     {fileView && "placeholder" in files.context &&
       <div className="detail-panel-scroll" role="status">{files.context.placeholder}</div>}
     {mounted && <div className="detail-panel-file-view" hidden={!fileView}>
+      {bench && fileView && !mounted.reads && <FileCitation sessionId={bench.sessionId} pane={panel.element}/>}
       <ProjectFilesPane {...mounted} visible={!!fileView} request={files?.request} pathActions={fileView ? pathActions : null} />
     </div>}
     <BadgeContext.Provider value={badge}>
       <SectionKindContext.Provider value={panel.group}>
-        <div className="detail-panel-scroll" hidden={fileView || alternate?.visible}>{children}</div>
-        {alternate && <div className="detail-panel-scroll" hidden={fileView || !alternate.visible}>{alternate.content}</div>}
+        <div className="detail-panel-scroll" hidden={activeTool || fileView || alternate?.visible}>{children}</div>
+        {alternate && <div className="detail-panel-scroll" hidden={activeTool || fileView || !alternate.visible}>{alternate.content}</div>}
       </SectionKindContext.Provider>
     </BadgeContext.Provider>
   </aside></>;

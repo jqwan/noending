@@ -804,7 +804,7 @@ export default function SessionConversationView({
   }
 
   return (
-    <DetailPanelProvider kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
+    <DetailPanelProvider sessionId={sessionId} kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
       fileRequest={location && location.projectId === projectId && location.cwd === cwd ? location.request : null}><div className="main fill detail-page">
       <PageHeader
         title={displayTitle} icon={currentAgent ? <AgentToolIcon agent={currentAgent} size={18} /> : <Icon name="chat" />}

@@ -1,3 +1,4 @@
+import { canOpenPanel } from "../workbench/webAddress";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -17,6 +18,7 @@ export type MessageReferenceTarget =
   | { kind: "ordinal"; ordinal: number };
 
 export type MessageReferenceHandler = {
+  openPanel?: (url: string) => void;
   canOpenLink: (url: string) => boolean;
   open: (target: MessageReferenceTarget) => void;
 };
@@ -123,14 +125,24 @@ function FileReference({ raw, link = false, children }: { raw?: string; link?: b
     onClick={() => { if (!window.getSelection()?.toString()) open(path); }}>{children}</button>;
 }
 
+// A saved workbench tab can outlive the message that opened it.
 function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
-  return <button type="button" className="md-link message-link message-link-external"
-    title={"在浏览器打开 " + href}
-    onClick={() => {
-      if (!window.getSelection()?.toString()) void openRemoteUrl(href);
-    }}>
-    {children}<Icon name="arrowUpRight" className="message-link-icon" />
-  </button>;
+  const openPanel = useContext(MessageReferenceOpen)?.openPanel;
+  const url = openPanel && new URL(href);
+  return <>
+    <button type="button" className="md-link message-link message-link-external"
+      title={"在浏览器打开 " + href}
+      onClick={() => {
+        if (!window.getSelection()?.toString()) void openRemoteUrl(href);
+      }}>
+      {children}<Icon name="arrowUpRight" className="message-link-icon" />
+    </button>
+    {openPanel && url && canOpenPanel(url) && <button type="button" className="message-link message-panel-link"
+      title="在右侧打开" aria-label={"在右侧打开 " + url.host}
+      onClick={() => { if (!window.getSelection()?.toString()) openPanel(href); }}>
+      <Icon name="splitView" className="message-link-icon" />
+    </button>}
+  </>;
 }
 
 function MessageLink({ target, title, children }: {

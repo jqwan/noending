@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { showToast } from "../../components/Toast";
+import { clearPanelReferences } from "../workbench/references";
 import { viewState } from "../../hooks/useViewState";
 import { workspaceSettingsResource } from "../settings/settingsResources";
 
@@ -96,6 +97,7 @@ function subscribe(listener: () => void) {
 }
 
 export function clearMessageDraft(id: string) {
+  clearPanelReferences(id);
   viewState.delete(stateKey(id));
   const scope = currentScope();
   if (scope) persist(storageKey(scope, id), emptyMessage);

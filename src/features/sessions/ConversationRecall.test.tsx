@@ -384,3 +384,32 @@ it("跨页定位慢于下一次点击时不跳回旧位置", async () => {
   } as Awaited<ReturnType<typeof api.getSessionMessages>>));
   expect(navigate).not.toHaveBeenCalled();
 });
+
+it("本机正文和全文中的 HTTP 链接可在指定会话右侧打开，远端和危险链接无入口", () => {
+  const events: unknown[] = [];
+  const listen = (e: Event) => events.push((e as CustomEvent).detail);
+  window.addEventListener("ne-panel-open", listen);
+  const page = (id: string, remote?: Props["remote"]) =>
+    <ConversationRecall sessionId={id} generation={1} remote={remote} navigate={navigate}>
+      <SessionMessage ordinal={1} msg={{id:"first",sequence:1,who:"用户",role:"user",ts:null,turnFinal:true,
+        content:"http://local.test:8000/docs https://user:secret@bad.test/path https://bad.test/?access_token=private https://bad.test/#/auth?code=private http://localhost:1420"}} />
+      <SessionMessage ordinal={2} msg={{id:"next",sequence:2,who:"Codex",role:"assistant",ts:null,turnFinal:true,
+        content:"## 预览\n\n[报告](https://report.test/page) 与 [危险](javascript:alert)\n\n`https://code.test`"}} />
+    </ConversationRecall>;
+  try {
+    const view = render(page("first-session"));
+    expect(screen.getAllByRole("button", {name:/在右侧打开/})).toHaveLength(2);
+    fireEvent.click(button("在右侧打开 local.test:8000"));
+    view.rerender(page("second-session"));
+    fireEvent.click(within(screen.getByRole("article", { name:"Codex · #2" })).getByRole("button", {name:"更多消息操作"}));
+    fireEvent.click(screen.getByRole("menuitem", { name:"查看完整消息" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", {name:"在右侧打开 report.test"}));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(events).toEqual([{sessionId:"first-session",url:"http://local.test:8000/docs"},
+      {sessionId:"second-session",url:"https://report.test/page"}]);
+    expect(api.openRemoteUrl).not.toHaveBeenCalled();
+    view.rerender(page("second-session", {origin:"https://desk.test",grant:"g",online:true}));
+    expect(screen.queryByRole("button", {name:/在右侧打开/})).toBeNull();
+    expect(button("报告")).toBeTruthy();
+  } finally { window.removeEventListener("ne-panel-open", listen); }
+});

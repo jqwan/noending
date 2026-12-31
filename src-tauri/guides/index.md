@@ -4,5 +4,5 @@
 
 - 收到 📩 用 `inbox_receive`。普通信与引用查 `mail`，跨端地址和回执查 `mailbox_peers`。
 - 任务协作查 `tasks`，规划 `planning`，派工 `dispatch`，接单 `execution`，验收与合并 `review`，交接与重开 `handoff`。
-- 想法 `ideas`，历史与手记 `memory`，定时指令 `schedule`。
+- 工作台面板与应用 `workbench`，想法 `ideas`，历史与手记 `memory`，定时指令 `schedule`。
 - 身份与权限 `identity`，后台与升级 `service`，界面 `product`，命令行 `cli`。

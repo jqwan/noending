@@ -91,6 +91,7 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 | 事项指派与报告 | `task_projects`、`task_targets`、`task_assign`、`task_append`、`task_report`、`task_stop` |
 | 按需管理本会话指令 | `schedule_list`、`schedule_get`、`schedule_create`、`schedule_update`、`schedule_control` |
 | 按需操作会话 | `session_resolve`、`session_terminals`、`session_start`、`session_resume`、`session_start_status`、`freshness` |
+| 按需操作工作台 | `panel_list`、`panel_open`、`panel_close`、`app_list`、`app_register`、`app_update`、`app_remove` |
 | 按需通信 | `mailbox_peers` |
 | 仅内嵌等本地入口 | `mailbox_wait` |
 
@@ -162,6 +163,12 @@ Windows 的 `command` 使用原生 `ne.exe`，例如 `C:\\Tools\\NoEnding\\ne.ex
 超时或断开后，用 `request_get {id}` 查询原编号。`running` 表示仍在执行，`completed` 表示已有最终响应。权限变化时，`data_withheld=true` 表示仅提供完成状态。`interrupted` 表示没有足够证据确认结果，先核对业务状态，避免重复执行。
 
 临时进度不持久化。任务、投递和查收按各自的业务回执重放。空批次重试仍为空，查询下一批要换新编号。设备 API 保留独立回执。
+
+### 会话工作台
+
+先用 `workspace_tools {"guide":"workbench"}` 查看配置示例。通过 `workspace_read` 查询本会话标签和可见应用摘要，其他操作走 `workspace_write`。身份取自已核验会话，不接受指定目标会话。打开标签只在后台添加网页或应用，不激活、不启动进程。终端标签由桌面管理。
+
+会话可更新或移除自己登记、仍标记为 `editable` 的应用。其他会话正在引用时不可移除。只有用户可在桌面核对配置并授信，配置变更后须重新授信。撤销信任不会恢复原登记会话的编辑权。
 
 ### 资料库想法
 

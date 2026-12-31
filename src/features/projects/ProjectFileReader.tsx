@@ -357,7 +357,7 @@ export default function ProjectFileReader({ projectId, root, file, jump, scrollK
     showToast(await copyToClipboard(path + suffix) ? "已复制位置" : "无法复制位置");
   }
 
-  return <div className="project-files-reader" ref={reader} tabIndex={-1} onKeyDown={event => {
+  return <div className="project-files-reader" data-citation={fullPath} ref={reader} tabIndex={-1} onKeyDown={event => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const key = event.key.toLowerCase();
     if (visibleText && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "f" || key === "g")) {

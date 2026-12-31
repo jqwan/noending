@@ -185,6 +185,7 @@ function MessageModal({ who, stamp, text, previewable, onClose, pattern }: {
   const refs = useContext(MessageReferenceOpen);
   const modalRefs = useMemo<MessageReferenceHandler | null>(() => refs ? {
     canOpenLink: refs.canOpenLink,
+    openPanel: refs.openPanel && (url => { onClose(); refs.openPanel?.(url); }),
     open: target => { onClose(); refs.open(target); },
   } : null, [refs, onClose]);
 

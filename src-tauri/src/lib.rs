@@ -20,6 +20,10 @@ pub mod mailbox;
 mod mcp;
 pub mod operations;
 pub mod packages;
+mod panel_copy;
+mod panel_mcp;
+mod panel_runtime;
+mod panel_window;
 pub mod platform;
 mod remote;
 mod schedules;
@@ -28,6 +32,7 @@ pub mod session_control;
 pub mod skills;
 pub mod storage;
 pub mod terminal;
+mod workbench;
 pub mod workspace;
 
 use tauri::{Emitter, Manager};
@@ -103,6 +108,12 @@ pub fn run() {
             app.manage(commands::AppState {
                 db: std::sync::Arc::new(db),
                 ingestion: Default::default(),
+            });
+
+            workbench::attach(&app.state::<commands::AppState>().db);
+            workbench::on_revoke(|id| {
+                panel_runtime::stop_app(id);
+                panel_mcp::revoke(id);
             });
 
             // Probes may each wait seconds for a CLI subprocess. Keep serving the
@@ -253,6 +264,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            workbench::workbench,
+            panel_window::panel_mcp,
+            panel_window::panel_runtime,
+            panel_window::panel_window,
+            panel_window::panel_cite,
+            panel_window::panel_visible,
             background::background_status,
             background::take_background_settings_request,
             background::background_set_keep_running,
@@ -425,8 +442,13 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             background::on_event(app, &event);
+            if matches!(&event, tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
+                panel_window::clear();
+            }
             // Only a full runtime shutdown tears down the embedded agents.
             if let tauri::RunEvent::Exit = event {
+                panel_mcp::shutdown();
+                panel_runtime::shutdown();
                 if let Some(remote) = app.try_state::<remote::RemoteState>() {
                     let _ = remote.stop();
                 }

@@ -45,6 +45,7 @@ impl Fixture {
             .env_remove("NOENDING_EXTERNAL_HOST")
             .env_remove("NOENDING_CODEX_LAUNCH_KEY")
             .env_remove("NOENDING_TERMINAL_ID")
+            .env_remove("NOENDING_TERMINAL_RPC_SOCKET")
             .env_remove("NOENDING_SESSION_ACCESS");
         command
     }
@@ -2758,4 +2759,113 @@ fn library_is_shared_but_its_source_and_revisions_are_verified() {
         manager.ok("idea_list", json!({"after":1}))["items"][0]["id"],
         *id
     );
+}
+
+#[test]
+fn workbench_scopes_panels_and_registration_writes_to_verified_sessions() {
+    let f = Fixture::new();
+    let db = Db::open(&f.home.db_path).unwrap();
+    support::workspace_manager(&db, &f.home, "owner");
+    db.write()
+        .execute(
+            "INSERT INTO sessions(id,agent_tool,root_native_session_id,source_kind,source_path)
+        VALUES('other','codex','other','jsonl','other')",
+            [],
+        )
+        .unwrap();
+    let _host = support::session_desktop(&f.home, &["owner", "other"]);
+    let mut owner = f.start_as("owner");
+    let mut other = f.start_as("other");
+    let guide = owner.ok("workspace_tools", json!({"guide":"workbench"}));
+    let catalog = owner.ok("workspace_tools", json!({}));
+    for name in [
+        "panel_list",
+        "panel_open",
+        "panel_close",
+        "app_list",
+        "app_register",
+        "app_update",
+        "app_remove",
+    ] {
+        let via = if name.ends_with("_list") {
+            "workspace_read"
+        } else {
+            "workspace_write"
+        };
+        assert!(guide["body"].as_str().unwrap().contains(name));
+        assert!(catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name && t["via"] == via));
+    }
+    for name in ["app_trust", "panel_update"] {
+        assert_eq!(
+            owner.call("workspace_write", json!({"name":name}))["error"]["code"],
+            "tool_unavailable"
+        );
+    }
+    assert_eq!(
+        owner.call("panel_list", json!({"session_id":"other"}))["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        owner.call(
+            "panel_open",
+            json!({"panel":{"title":"shell","kind":"terminal"}})
+        )["error"]["code"],
+        "permission_denied"
+    );
+
+    let mut app = json!({"name":"图表","kind":"service","directory":f.root,"start":["server","{port}"],"url":"http://127.0.0.1:{port}/"});
+    app["trusted"] = json!(true);
+    assert_eq!(
+        owner.call("app_register", json!({"app":app}))["error"]["code"],
+        "invalid_arguments"
+    );
+    app.as_object_mut().unwrap().remove("trusted");
+    let register = json!({"request_id":"register-app","app":app});
+    let saved = owner.ok("app_register", register.clone());
+    assert_eq!(owner.ok("app_register", register), saved);
+    let id = &saved["id"];
+    let listed = other.ok("app_list", json!({}));
+    assert_eq!(listed["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["apps"][0]["trusted"], false);
+    assert_eq!(listed["apps"][0]["editable"], false);
+    for key in ["start", "directory", "url"] {
+        assert!(listed["apps"][0].get(key).is_none());
+    }
+    app["id"] = id.clone();
+    app["name"] = json!("分析");
+    assert_eq!(
+        other.call("app_update", json!({"app":app}))["error"]["code"],
+        "permission_denied"
+    );
+    owner.ok("app_update", json!({"app":app}));
+    assert_eq!(owner.ok("app_list", json!({}))["apps"][0]["name"], "分析");
+    let open = json!({"request_id":"open-tab","panel":{"kind":"app","title":"预览","app_id":id}});
+    let created = owner.ok("panel_open", open.clone());
+    assert_eq!(owner.ok("panel_open", open), created);
+    assert_eq!(
+        owner.ok("panel_list", json!({}))["panels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(other.ok("panel_list", json!({}))["panels"], json!([]));
+    assert_eq!(
+        other.call("panel_close", json!({"id":created["id"]}))["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        other.call("app_remove", json!({"id":id}))["error"]["code"],
+        "permission_denied"
+    );
+    owner.ok("panel_close", json!({"id":created["id"]}));
+    owner.ok("app_remove", json!({"id":id}));
+    assert_eq!(owner.ok("app_list", json!({}))["apps"], json!([]));
+    assert_eq!(owner.ok("panel_list", json!({}))["panels"], json!([]));
+    owner.finish();
+    other.finish();
 }

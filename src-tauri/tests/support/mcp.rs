@@ -105,7 +105,9 @@ impl Client {
         // Exercise the same on-demand envelope as an embedded host. Direct tools
         // remain direct and malformed public calls use request() below.
         let via = match name {
-            "idea_list"
+            "panel_list"
+            | "app_list"
+            | "idea_list"
             | "idea_get"
             | "object_list"
             | "object_get"
@@ -122,7 +124,8 @@ impl Client {
             | "task_targets"
             | "task_projects"
             | "task_list" => "workspace_read",
-            "idea_create" | "idea_update" | "upgrade_install" | "session_resume"
+            "panel_open" | "panel_close" | "app_register" | "app_update" | "app_remove"
+            | "idea_create" | "idea_update" | "upgrade_install" | "session_resume"
             | "session_start" | "schedule_create" | "task_create" | "task_update"
             | "task_transfer" | "item_create" | "item_update" | "task_review" | "task_assign"
             | "task_merge" | "task_close" | "task_report" | "task_append" | "task_stop" => {

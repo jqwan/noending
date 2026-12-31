@@ -458,7 +458,7 @@ export default function SessionTerminalView({ terminalId, initialTitle, initialT
   };
 
   return (
-    <DetailPanelProvider kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
+    <DetailPanelProvider sessionId={boundSessionId} kind="terminal" forceDrawer={pane.split} fileContext={fileContext}
       connectingSessionId={state.kind === "loading" ? initialSessionId : undefined}
       fileRequest={fileRequest?.revision === identity.revision && fileRequest.projectId === fileContext?.project.project.id ? fileRequest : null}
       hint={snapshot?.live && !exited && mailboxNotification?.managed

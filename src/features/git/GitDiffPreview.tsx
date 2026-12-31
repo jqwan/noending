@@ -92,7 +92,7 @@ export default function GitDiffPreview({ projectId, rootId, target, status, visi
       </span>}
     </div>
     {diff?.truncated && <Notice tone="warning">差异过长，仅显示部分内容。</Notice>}
-    <div className="project-files-content git-diff" tabIndex={0} ref={content} role="region" aria-label="文件差异"
+    <div className="project-files-content git-diff" data-citation={path} tabIndex={0} ref={content} role="region" aria-label="文件差异"
       onKeyDown={event => {
         if (event.key === "Backspace" && !event.nativeEvent.isComposing) { event.preventDefault(); close(); }
       }}>

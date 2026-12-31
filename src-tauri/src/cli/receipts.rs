@@ -251,7 +251,7 @@ impl Request<'_> {
                 )?)?;
                 return Ok(Some(Ok(sent)));
             }
-            "idea_create" | "idea_update" | "schedule" | "upgrade_install" => {}
+            "workbench" | "idea_create" | "idea_update" | "schedule" | "upgrade_install" => {}
             _ => return Err(interrupted()),
         }
         Ok(stored)
@@ -297,7 +297,8 @@ fn by_reference(operation: &str) -> bool {
     operation.starts_with("task:")
         || matches!(
             operation,
-            "idea_create"
+            "workbench"
+                | "idea_create"
                 | "idea_update"
                 | "mailbox_send"
                 | "mailbox_reply"
@@ -318,6 +319,22 @@ pub(crate) fn show_for(db: &Db, home: &NoEndingHome, id: &str, session: &str) ->
         Err(e) if e.code == "request_running" => Ok(json!({"request_id":id,"status":"running"})),
         result => Ok(status(id, result?)),
     }
+}
+
+pub(super) fn execute_workbench(
+    request: Request<'_>,
+    command: &[u8],
+    operation: crate::workbench::Operation,
+) -> CliResult<Value> {
+    request.execute("workbench", &Sha256::digest(command), None, || {
+        crate::workbench::agent(
+            request.db,
+            request.home,
+            request.session,
+            operation,
+            Some(request.id),
+        )
+    })
 }
 
 pub(super) fn execute_idea(

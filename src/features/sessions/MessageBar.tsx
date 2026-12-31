@@ -3,6 +3,7 @@ import { submitMessageOnEnter } from "../../components/common";
 import { showToast } from "../../components/Toast";
 import TerminalMessageActions from "../../components/TerminalMessageActions";
 import type { TerminalMessageDelivery } from "../../types";
+import type { PanelReferences } from "../workbench/references";
 import { useChatDraft } from "./ChatDraft";
 import { AttachmentButton, DraftParts, useAttachmentInput } from "./ChatAttachments";
 import { useChatCommands, type CommandScope } from "./ChatCommands";
@@ -12,6 +13,7 @@ import "./chatComposer.css";
 type Props = {
   label: string;
   value: MessageDraft;
+  panel?: PanelReferences;
   change: (value: MessageDraft) => void;
   delivery: TerminalMessageDelivery;
   setDelivery: (value: TerminalMessageDelivery) => void;
@@ -42,11 +44,16 @@ function filesFrom(data: DataTransfer) {
 export default function MessageBar(props: Props) {
   const { value, disabled, busy, error } = props;
   const { text, quotes, attachments } = value;
-  const body = messageBody(value);
+  const references = props.panel?.items;
+  const body = messageBody(references?.length
+    ? { ...value, quotes: [...quotes, ...references.map(item => item.text)] }
+    : value);
   const bytes = messageBytes(body);
   const oversize = bytes > MESSAGE_LIMIT;
   const locked = !!disabled || !!busy;
-  const blocked = props.disableSend || locked || oversize || !body.trim();
+  // Opening a panel alone must not turn an empty editor into a sendable draft.
+  const hasContent = text.trim() || quotes.length || attachments.length || references?.some(ref => ref.selection);
+  const blocked = props.disableSend || locked || oversize || !hasContent;
   const draft = useChatDraft();
   const chat = !!draft || !!props.allowFilePaths;
   const form = useRef<HTMLFormElement>(null);
@@ -153,7 +160,7 @@ export default function MessageBar(props: Props) {
           props.send(body);
         }
       }}>
-      <DraftParts draft={value} change={change} disabled={locked} />
+      <DraftParts panel={props.panel} draft={value} change={change} disabled={locked} />
       <textarea ref={input} aria-label={props.label} value={text} disabled={disabled} readOnly={busy} rows={1}
         aria-controls={commands.controls} aria-activedescendant={commands.selected}
         aria-autocomplete={props.commands ? "list" : undefined}

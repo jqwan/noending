@@ -4,6 +4,7 @@ import { DetailLoading, DetailSection } from "../../components/DetailSection";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../../api";
 import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } from "../../types";
+import { usePanelReferences } from "../workbench/references";
 import MessageBar from "./MessageBar";
 import { cacheImages } from "./ChatAttachments";
 import type { CommandScope } from "./ChatCommands";
@@ -108,7 +109,8 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
   onSubmitted?: (text: string) => void;
   inputRef?: RefObject<HTMLTextAreaElement>;
 }) {
-  const confirmedSession = notification?.session_id === session ? session : null;
+  const confirmedSession = notification?.session_id === session && notification.terminal_id === terminalId ? session : null;
+  const panel = usePanelReferences(live ? confirmedSession : session);
   const { busy, error, run, draft, change } = useMessageDraft(session, terminalId);
   const queue = useChatQueue(history ? session : null, terminalId, notification);
   const [delivery, setDelivery] = useViewState<TerminalMessageDelivery>(`mailbox.${session ?? terminalId}.delivery`, "queue");
@@ -130,14 +132,14 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
       return fitsMessage(next) ? next : draft;
     });
   };
-  return <MessageBar key={session ?? terminalId} label="发送消息" value={draft} change={change} delivery={delivery} setDelivery={setDelivery}
+  return <MessageBar key={session ?? terminalId} label="发送消息" panel={panel} value={draft} change={change} delivery={delivery} setDelivery={setDelivery}
     allowFilePaths={history} commands={commands} context={context} hideMode={!live} busy={busy} disabled={!canEdit && !busy}
     disableMode={!canEdit || !live} disableSend={!canSend} inputRef={inputRef}
     addImages={live || cacheImage ? addImages : undefined} error={error || (history && live && notification && !notification.managed ? "终端处于手动接管，请先开启自动托管。"
       : history && notification?.draft_revision != null ? "终端里有未提交的输入，请先在原终端处理。"
       : history && notification?.waiting && !context ? "请先在原终端处理确认请求。" : "")}
     send={submitted => {
-      if (!canSend) return;
+      if (!canSend || !panel.current()) return;
       let queued = false;
       void run(async () => {
         if (live && notification && history) queued = await queue.submit(submitted, delivery);
@@ -146,7 +148,9 @@ export function TerminalMessageComposer({ terminalId, sessionId: session, notifi
         else throw new Error("会话暂不可用");
         return emptyMessage;
       }).then(sent => {
-        if (sent && !queued) onSubmitted?.(submitted);
+        if (!sent) return;
+        panel.sent();
+        if (!queued) onSubmitted?.(submitted);
       }).finally(() => void refresh());
     }} />;
 }

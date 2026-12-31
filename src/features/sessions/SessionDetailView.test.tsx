@@ -408,6 +408,7 @@ it("blocks continue when working directory does not exist", async () => {
     },
   });
   await renderDetail(d);
+  await screen.findByLabelText("打开工具或应用");
 
   fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
   const desktopBtn = screen.getByRole("menuitem", { name: "在桌面应用中继续" }) as HTMLButtonElement;

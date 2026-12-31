@@ -59,3 +59,10 @@
   cursor: default;
   text-decoration: none;
 }
+
+button.message-panel-link .message-link-icon {
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
+  margin-inline: var(--space-xs);
+  vertical-align: text-bottom;
+}

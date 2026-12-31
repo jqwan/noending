@@ -1,3 +1,6 @@
+import { setPanelContext } from "../workbench/references";
+import { viewState } from "../../hooks/useViewState";
+import { TerminalMessageComposer } from "./TerminalMailbox";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -30,6 +33,8 @@ function open(t = terminal) {
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 beforeEach(() => {
   vi.resetAllMocks();
+  viewState.clear();
+  localStorage.clear();
   events.clear();
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   vi.mocked(invoke).mockResolvedValue([]);
@@ -106,5 +111,26 @@ it("previews the instruction after a quote and passes the observed activity revi
   click("继续排队");
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("chat_queue", { sessionId: "a",
     request: { action: "change", id: "q", revision: 5, edit: { resume: 19 } } }));
+  expect(api.terminalSendMessage).not.toHaveBeenCalled();
+});
+
+it("排队写入固定提交时的工作台目标，切换面板不会重写待发消息", async () => {
+  vi.unstubAllGlobals();
+  const panel = { id:"board", kind:"app", title:"图纸", target:"old" };
+  setPanelContext("a", panel);
+  const body = "> 工作台引用 · 图纸\n> 类型 app\n> 面板 board\n> 目标 old\n\n检查";
+  vi.mocked(invoke).mockResolvedValueOnce([{...entry, body}]);
+  render(<ChatQueue sessionId="a" terminal={terminal} onSubmitted={echo}>
+    <TerminalMessageComposer live history terminalId="t" sessionId="a" notification={notification}
+      refresh={async () => {}} onSubmitted={echo} />
+  </ChatQueue>);
+  fireEvent.change(screen.getByRole("textbox", {name:"发送消息"}), {target:{value:"检查"}});
+  click("发送");
+  act(() => setPanelContext("a", {...panel, target:"new"}));
+  expect(await screen.findByText("检查")).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith("chat_queue", {sessionId:"a",
+    request:{action:"enqueue", terminal_id:"t", identity_revision:2, body}});
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(echo).not.toHaveBeenCalled();
   expect(api.terminalSendMessage).not.toHaveBeenCalled();
 });

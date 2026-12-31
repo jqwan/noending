@@ -178,3 +178,9 @@ cargo test --locked --lib managed_release_wakes_only_the_registered_desktop -- -
 ```
 
 可选设置 `NE_WINDOWS_PREVIOUS_V1_CLI` 指向受信任的旧版 v1 `ne.exe`，额外验证旧路径升级和仍在运行的旧连接器。用例将本次构建的 `ne.exe` 和 `noending.exe` 复制到临时目录，使用隔离 Home 和独立安装标识。启动 MCP 后、首次工具调用前替换测试安装目录的 CLI。原 MCP 应能正常启动、查询和停止该临时后台。此用例不授予测试进程桌面会话权限。真实宿主验收还需在已接入的应用中验证原生会话身份和查信。
+
+## 会话工作台
+
+前端用 `pnpm test src/features/workbench src/features/sessions src/components/DetailLayout.test.tsx` 覆盖标签、引用发送和运行视图。桌面检查窄窗、深浅主题、分屏、独立窗口及返回原会话。用两个不同会话打开不同页面，分别验证收起取消自动引用、固定选区保持、后台开页不抢焦点。
+
+在隔离 Home 下执行 `cargo test --locked --lib -- workbench:: panel_runtime:: panel_copy:: panel_mcp::` 和 `cargo test --locked --test mcp_test -- workbench`。核对版本冲突、未授权不启动、撤销、移除与服务回收。真实 Live 测试另见[双画布验证](../guides/panel-live.md#验证)。

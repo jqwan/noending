@@ -1,3 +1,4 @@
+import { setPanelContext } from "../workbench/references";
 import { clearReadResources } from "../../hooks/readResource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -503,4 +504,20 @@ it("托管终端按需以浮层展示输入提示，并保留需处理的终端�
   rerender(<TerminalMessageComposer live history terminalId="t" sessionId="self"
     notification={{ ...notification, managed: true, draft_revision: 3 }} refresh={vi.fn()} />);
   expect(screen.getByRole("alert").textContent).toContain("未提交的输入");
+});
+
+it("内嵌终端发送时固定面板目标，回执到达后跟随当前面板", async () => {
+  const page = {id:"tab", kind:"app", title:"白板", target:"first"};
+  setPanelContext("self", page);
+  let finish!: () => void;
+  vi.mocked(api.terminalSendMessage).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mountComposer();
+  const input = screen.getByRole("textbox", {name:"发送消息"});
+  fireEvent.change(input, {target:{value:"继续"}});
+  fireEvent.keyDown(input, {key:"Enter"});
+  act(() => setPanelContext("self", {...page, title:"新白板", target:"second"}));
+  await act(async () => { finish(); });
+  expect(api.terminalSendMessage).toHaveBeenCalledWith("t", 2,
+    "> 工作台引用 · 白板\n> 类型 app\n> 面板 tab\n> 目标 first\n\n继续", "queue");
+  screen.getByRole("button", { name:"查看工作台引用 新白板" });
 });

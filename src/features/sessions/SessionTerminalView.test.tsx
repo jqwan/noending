@@ -1076,7 +1076,7 @@ it("collapses the status sidebar without changing ownership or losing a composer
   view.unmount();
   renderView();
   await screen.findByRole("button", { name: "展开详情栏" });
-  fireEvent.click(screen.getByRole("button", { name: "展开详情栏" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "展开详情栏" })); });
   expect((screen.getByRole("textbox", { name: "发送消息" }) as HTMLTextAreaElement).value).toBe("keep this draft");
 });
 it("managed terminals block user input but still answer terminal queries and restore manual input when the user takes control", async () => {

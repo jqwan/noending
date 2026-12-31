@@ -85,6 +85,9 @@ pub(crate) enum Command {
     Receipt {
         id: String,
     },
+    Workbench {
+        operation: crate::workbench::Operation,
+    },
     IdeaList(crate::workspace::ideas::List),
     IdeaGet {
         id: String,
@@ -183,6 +186,7 @@ impl Command {
                 | Search { .. }
                 | Show { .. }
                 | Messages(_)
+                | Workbench { .. }
                 | IdeaList(_)
                 | IdeaGet { .. }
                 | IdeaCreate(_)
@@ -195,6 +199,9 @@ impl Command {
     pub(crate) fn is_write(&self) -> bool {
         if let Self::Mcp { request } = self {
             return request.is_write();
+        }
+        if let Self::Workbench { operation } = self {
+            return operation.is_write();
         }
         if let Self::SessionControl { command } = self {
             return command.is_write();
@@ -559,6 +566,10 @@ impl Service {
                 }
             }
             Command::Messages(request) => super::messages::page(&self.db, request),
+            Command::Workbench { operation } => {
+                let session = self.verified_session(None)?;
+                crate::workbench::agent(&self.db, &self.home, &session, operation, None)
+            }
             Command::IdeaList(q) => crate::workspace::ideas::list(&self.db, q),
             Command::IdeaGet { id } => crate::workspace::ideas::detail(&self.db, &id),
             Command::IdeaCreate(_) | Command::IdeaUpdate(_) => {
@@ -611,6 +622,9 @@ impl Service {
             id,
         };
         match command {
+            Command::Workbench { operation } => {
+                super::receipts::execute_workbench(request, &payload, operation)
+            }
             Command::IdeaCreate(v) => {
                 super::receipts::execute_idea(request, &payload, Change::Create(v))
             }

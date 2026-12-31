@@ -7,6 +7,7 @@ import Icon from "../../components/Icon";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import { showToast } from "../../components/Toast";
 import { displayPath } from "../../pathDisplay";
+import type { PanelReferences } from "../workbench/references";
 import { validPath, type Attachment, type MessageDraft } from "./messageDraft";
 
 type AddPaths = (paths: string[], kind: "file" | "folder" | "path") => void;
@@ -119,24 +120,32 @@ function quoteLabel(quote: string) {
   return chars.length > 120 || quote.length > 512 ? chars.slice(0, 120).join("") + "…" : chars.join("");
 }
 
-export function DraftParts({ draft, change, disabled }: {
+export function DraftParts({ draft, change, panel, disabled }: {
+  panel?: PanelReferences;
   draft: MessageDraft; change: (value: MessageDraft) => void; disabled: boolean;
 }) {
   const { attachments, quotes } = draft;
   const parts = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Attachment | string>();
-  const previous = useRef({ quotes: 0, attachments: 0 });
+  const references = panel?.items.length ?? 0;
+  const previous = useRef({ quotes: 0, attachments: 0, references: 0 });
   useLayoutEffect(() => {
     const list = parts.current;
     if (list && attachments.length > previous.current.attachments) list.scrollTop = list.scrollHeight;
-    else if (list && quotes.length > previous.current.quotes) {
-      const last = list.children[quotes.length - 1] as HTMLElement;
+    else if (list && (quotes.length > previous.current.quotes || references > previous.current.references)) {
+      const addedPanel = references > previous.current.references;
+      const last = list.children[quotes.length + (addedPanel ? references : 0) - 1] as HTMLElement;
       list.scrollTop += last.getBoundingClientRect().top - list.getBoundingClientRect().top;
     }
-    previous.current = { quotes: quotes.length, attachments: attachments.length };
-  }, [quotes, attachments]);
+    previous.current = { quotes: quotes.length, attachments: attachments.length, references };
+  }, [quotes, attachments, references]);
+  useLayoutEffect(() => {
+    if (typeof preview === "string" && !quotes.includes(preview) && !panel?.items.some(item => item.text === preview)) {
+      setPreview(undefined);
+    }
+  }, [preview, quotes, panel]);
   const close = () => setPreview(undefined);
-  if (!quotes.length && !attachments.length) return null;
+  if (!quotes.length && !attachments.length && !panel?.items.length) return null;
   return <>
     <div ref={parts} className="chat-draft-parts" role="group" aria-label="随消息发送的内容">
       {quotes.map((quote, index) => <div className="chat-draft-part is-quote" key={index}>
@@ -148,6 +157,19 @@ export function DraftParts({ draft, change, disabled }: {
           title="移除引用" disabled={disabled} onClick={() => change({ ...draft, quotes: quotes.filter((_, i) => i !== index) })}>
           <Icon name="close" />
         </button>
+      </div>)}
+      {panel?.items.map(item => <div className="chat-draft-part is-quote" key={item.text}>
+        <button type="button" className="btn ghost small" aria-label={"查看工作台引用 " + item.title}
+          title={item.title} onClick={() => setPreview(item.text)}>
+          <Icon name={panel.automatic ? "splitView" : "pin"} /><span className="truncate">{item.title}</span>
+        </button>
+        {panel.automatic && <button type="button" className="btn ghost icon-button small"
+          aria-label="固定工作台引用" title="固定到本条消息，切换面板后仍保留" disabled={disabled} onClick={panel.pin}>
+          <Icon name="pin" />
+        </button>}
+        <button type="button" className="btn ghost icon-button small" disabled={disabled}
+          title="移除工作台引用" aria-label={"移除工作台引用 " + item.title}
+          onClick={() => panel.remove(item)}><Icon name="close" /></button>
       </div>)}
       {attachments.map(item => {
         const name = item.name ?? item.path.match(/[^\\/]+[\\/]*$/)?.[0] ?? item.path;

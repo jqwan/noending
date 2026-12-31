@@ -1,0 +1,18 @@
+.wb-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  flex: 1;
+  padding: var(--space-sm);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+.wb-terminal > .terminal-host {
+  overflow: hidden;
+}
+.wb-terminal .notice {
+  overflow-wrap: anywhere;
+}

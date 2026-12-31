@@ -131,7 +131,7 @@ export default function SessionDetailView({
   const workspacePath = detail.workspace_path;
 
   return (
-    <DetailPanelProvider kind="session" forceDrawer={pane.split} fileContext={fileContext}><div className="main session-detail detail-page">
+    <DetailPanelProvider sessionId={sessionId} kind="session" forceDrawer={pane.split} fileContext={fileContext}><div className="main session-detail detail-page">
       <PageHeader
         title={title} icon={<AgentToolIcon agent={session.agent} size={18} />}
         navigation={<SessionSubpageTabs

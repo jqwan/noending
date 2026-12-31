@@ -135,7 +135,8 @@ impl Service {
         access.check_read(&self.db, command)?;
         match command {
             TaskSpaceRead { .. } | TaskSpaceWrite { .. } => require(access.can_lead()),
-            IdeaList(_)
+            Workbench { .. }
+            | IdeaList(_)
             | IdeaGet { .. }
             | IdeaCreate(_)
             | IdeaUpdate(_)

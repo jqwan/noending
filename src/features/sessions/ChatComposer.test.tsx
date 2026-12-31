@@ -1,3 +1,6 @@
+import { citePanelSelection, setPanelContext } from "../workbench/references";
+import type { ComponentProps } from "react";
+import { LinkedComposer } from "../workspaces/LinkedMailbox";
 import { open } from "@tauri-apps/plugin-dialog";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -335,4 +338,111 @@ it("拒绝不支持的图片格式，不会覆盖正文或把文件内容当作�
   expect(api.chatCacheImage).not.toHaveBeenCalled();
   expect(editor().value).toBe("原草稿");
   expect(screen.queryByRole("group", { name: "随消息发送的内容" })).toBeNull();
+});
+
+it("随当前面板更新引用，可固定和检查，接续失败后重试仍指向原画板", async () => {
+  const page = { id: "tab-a", kind: "mcp", appId: "diagram", title: "设计图", target: "board-1",
+    url: "https://example.org/private-path?token=hidden#secret" };
+  setPanelContext("a", page);
+  render(composer());
+  expect(button("发送")).toHaveProperty("disabled", true);
+  act(() => setPanelContext("a", null));
+  expect(screen.queryByRole("button", { name: /查看工作台引用/ })).toBeNull();
+  act(() => setPanelContext("a", page));
+  fireEvent.click(button("固定工作台引用"));
+  act(() => setPanelContext("a", { ...page, target: "board-2" }));
+  fireEvent.click(button("查看工作台引用 设计图"));
+  const preview = screen.getByRole("dialog", { name: "引用内容" });
+  expect(preview.textContent).toContain("board-1");
+  expect(preview.textContent).not.toMatch(/board-2|private-path|hidden|secret/);
+  fireEvent.click(button("关闭弹窗"));
+  change("/review 这张图");
+  expect(JSON.stringify(localStorage)).not.toMatch(/board-1|private-path|hidden|secret/);
+  vi.mocked(api.historySendMessage).mockRejectedValueOnce("接续失败").mockResolvedValueOnce("t");
+  fireEvent.click(button("发送"));
+  await screen.findByText("接续失败");
+  fireEvent.click(button("发送"));
+  await waitFor(() => expect(editor().value).toBe(""));
+  const body = "/review 这张图\n\n> 工作台引用 · 设计图\n> 类型 mcp\n> 面板 tab-a\n> 应用 diagram\n> 目标 board-1\n> 来源 https://example.org";
+  expect(vi.mocked(api.historySendMessage).mock.calls).toEqual([["a", body], ["a", body]]);
+  fireEvent.click(button("查看工作台引用 设计图"));
+  expect(screen.getByRole("dialog").textContent).toContain("board-2");
+});
+
+it("移除只影响当前草稿，两个并排输入框不互带面板或选区，成功回执保留新选区", async () => {
+  setPanelContext("a", { id:"one", title:"甲", kind:"terminal" });
+  setPanelContext("b", { id:"two", title:"乙", kind:"web" });
+  render(<><section aria-label="左">{composer("a")}</section><section aria-label="右">{composer("b")}</section></>);
+  const left = within(screen.getByRole("region", { name:"左" }));
+  const right = within(screen.getByRole("region", { name:"右" }));
+  fireEvent.click(left.getByRole("button", { name:"移除工作台引用 甲" }));
+  act(() => setPanelContext("a", { id:"one", title:"甲", kind:"terminal" }));
+  expect(left.queryByRole("group", {name:"随消息发送的内容"})).toBeNull();
+  fireEvent.change(left.getByRole("textbox"), {target:{value:"仅正文"}});
+  fireEvent.click(left.getByRole("button", {name:"发送"}));
+  await left.findByRole("button", {name:"查看工作台引用 甲"});
+  expect(api.historySendMessage).toHaveBeenCalledWith("a", "仅正文");
+  act(() => {
+    citePanelSelection("b", "第一行\n第二行 https://site.test/path?token=test");
+    setPanelContext("b", null);
+  });
+  right.getByRole("button", {name:"查看工作台引用 选区 · 乙"});
+  expect(left.queryByRole("button", {name:/选区/})).toBeNull();
+  let finish!: (value:string) => void;
+  vi.mocked(api.historySendMessage).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(right.getByRole("button", {name:"发送"}));
+  act(() => citePanelSelection("b", "文件中选取的新文字"));
+  await act(async () => { finish("done"); });
+  expect(api.historySendMessage).toHaveBeenLastCalledWith("b",
+    "> 工作台引用 · 乙\n> 类型 web\n> 面板 two\n> 选区引用\n> 第一行\n> 第二行 https://site.test");
+  expect(right.queryByRole("button", {name:"查看工作台引用 选区 · 乙"})).toBeNull();
+  right.getByRole("button", {name:"查看工作台引用 选区 · 文件中选取的新文字"});
+  fireEvent.click(right.getByRole("button", {name:"移除工作台引用 选区 · 文件中选取的新文字"}));
+  expect(right.getByRole("button", {name:"发送"})).toHaveProperty("disabled",true);
+});
+
+it("面板内容计入消息限长，敏感标题与地址不进入待发正文", async () => {
+  setPanelContext("a", { id:"tab", kind:"web", title:"https://site.test/?key=secret",
+    url:"https://admin:password@site.test/path", target:"https://site.test/private?token=internal" });
+  render(composer());
+  change("x".repeat(16380));
+  expect(button("发送")).toHaveProperty("disabled",true);
+  expect(screen.getByRole("alert").textContent).toContain("16 KiB");
+  change("继续");
+  fireEvent.click(button("发送"));
+  await waitFor(() => expect(editor().value).toBe(""));
+  expect(api.historySendMessage).toHaveBeenCalledWith("a", "> 工作台引用 · 工作台\n> 类型 web\n> 面板 tab\n\n继续");
+});
+
+it("同名互联会话既不显示也不发送本地面板引用", () => {
+  setPanelContext("same", { id:"private", title:"本地", kind:"terminal" });
+  citePanelSelection("same", "本地选区");
+  type Props = ComponentProps<typeof LinkedComposer>;
+  const start = vi.fn(() => true);
+  const source = {memory:{ drafts:new Map(), sent:new Map() }} as Props["source"];
+  render(<LinkedComposer id="same" source={source} disabled={false}
+    intents={{ start } as unknown as Props["intents"]} />);
+  expect(screen.queryByRole("group", {name:"随消息发送的内容"})).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), {target:{value:"远端正文"}});
+  fireEvent.click(button("发送"));
+  expect(start).toHaveBeenCalledWith("same","message","远端正文","queue",true);
+});
+
+it("隐藏面板会解除自动引用，清理草稿不会留下已固定的选区", async () => {
+  setPanelContext("a", { id:"tab", kind:"web", title:"文档", url:"https://example.org/path" });
+  render(composer());
+  change("核对文档");
+  fireEvent.click(button("查看工作台引用 文档"));
+  screen.getByRole("dialog", { name:"引用内容" });
+  act(() => setPanelContext("a", null));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button("发送"));
+  await waitFor(() => expect(editor().value).toBe(""));
+  expect(api.historySendMessage).toHaveBeenCalledWith("a","核对文档");
+  act(() => citePanelSelection("a","文件选区"));
+  button("查看工作台引用 选区 · 文件选区");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  act(() => clearMessageDraft("a"));
+  expect(screen.queryByRole("group", {name:"随消息发送的内容"})).toBeNull();
+  expect(button("发送")).toHaveProperty("disabled",true);
 });

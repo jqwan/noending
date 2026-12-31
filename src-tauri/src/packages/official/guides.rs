@@ -19,6 +19,7 @@ pub(super) const PAGES: &[(&str, &str)] = pages![
     "handoff",
     "memory",
     "ideas",
+    "workbench",
     "identity",
     "schedule",
     "service",
