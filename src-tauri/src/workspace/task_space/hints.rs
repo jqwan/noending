@@ -5,7 +5,7 @@ use super::*;
 // An empty personal task list or a filtered page is not a project-wide duplicate check.
 // Keep listing read-only. Only a separate user request to collaborate calls for writes.
 pub(super) fn empty_list(args: &Value) -> Option<&'static str> {
-    if args["scope"] == "assigned"
+    if matches!(args["scope"].as_str(), Some("assigned" | "leading"))
         || args["after"].as_u64().unwrap_or(0) != 0
         || args["pending_changes"] == true
         || args["visibility"] == "archived"
@@ -136,9 +136,9 @@ pub(super) fn next(task: &Value) -> &'static str {
             .as_array()
             .is_some_and(|v| v.iter().any(|b| b["owned"] == true))
         {
-            "只暂存本轮成果。整体验收后用 task_close 自动提交到任务分支并交付。"
+            "按原场景验收，只暂存本轮成果。用 task_close 自动提交并交付，结论写结果与未验项。"
         } else {
-            "整体验收后用 task_close 交付。"
+            "按原场景验收后用 task_close 交付，结论写结果与未验项。"
         };
     }
     "事项已全部取消，请核对是否用 task_update 取消任务。"

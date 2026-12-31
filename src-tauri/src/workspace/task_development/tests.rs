@@ -247,6 +247,19 @@ fn delivery_commits_only_reviewed_changes_before_closing_and_stays_quiet_until_m
             .unwrap()
             .is_empty()
     );
+    let follow = |who: &str| {
+        task_space::read(&db, Some(who), "task_list", &json!({"scope":"leading"})).unwrap()["items"]
+            .clone()
+    };
+    let pending = follow("s");
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], "t");
+    assert_eq!(pending[0]["status"], "completed");
+    assert_eq!(pending[0]["pending_merge"], true);
+    assert!(pending[0].get("development").is_none());
+    assert!(pending[0].get("path").is_none());
+    assert!(!pending.to_string().contains(&dev["path"].to_string()));
+    assert_eq!(follow("s2"), json!([]));
     std::fs::write(path.join("scratch"), "not part of the delivery").unwrap();
     assert!(!tick(&db, &registry).unwrap());
     assert!(read(&db, "t")["cleanup_issue"].is_null());
@@ -258,10 +271,22 @@ fn delivery_commits_only_reviewed_changes_before_closing_and_stays_quiet_until_m
     let body = note["items"][0]["body"].as_str().unwrap();
     assert!(body.contains("交付不完整") && !body.contains("清理受阻"));
     assert_eq!(read(&db, "t")["delivery_incomplete"], true);
+    assert_eq!(follow("s")[0]["delivery_incomplete"], true);
     assert!(!tick(&db, &registry).unwrap());
     std::fs::write(path.join("feature"), "two").unwrap();
     assert!(tick(&db, &registry).unwrap());
     assert!(read(&db, "t")["cleanup_issue"].is_null());
+    // Resolving the late edit still leaves the delivered commit to merge.
+    let restored = follow("s");
+    assert!(restored[0]["delivery_incomplete"].is_null());
+    assert_eq!(restored[0]["pending_merge"], true);
+    git_at(
+        &repo,
+        &["merge", "--ff-only", dev["branch"].as_str().unwrap()],
+    );
+    assert_eq!(git::inspect(&repo).unwrap().0, head);
+    // A Git merge alone must suffice, even before the next cleanup tick.
+    assert_eq!(follow("s"), json!([]));
 }
 
 #[test]

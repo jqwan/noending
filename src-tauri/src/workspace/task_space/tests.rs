@@ -292,6 +292,11 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     let rows = list();
     let mine =
         || read(&db, Some("s"), "task_list", &json!({"mine":true})).unwrap()["items"].clone();
+    let leading = || read(&db, Some("s"), "task_list", &json!({"scope":"leading"})).unwrap();
+    let check = leading();
+    assert_eq!(check["items"].as_array().unwrap().len(), 1);
+    assert_eq!(check["items"][0]["id"], "t");
+    assert_eq!(check["items"][0]["counts"]["checks"], 1);
     assert_eq!(mine()[0]["status"], "cancelled");
     assert_eq!(mine()[0]["counts"]["checks"], 1);
     assert_eq!(rows.as_array().unwrap().len(), 6);
@@ -312,6 +317,8 @@ fn overview_bounds_history_but_keeps_cancelled_work_with_unresolved_delivery() {
     .unwrap();
     assert_eq!(list().as_array().unwrap().len(), 5);
     assert_eq!(mine()[0]["counts"]["checks"], 0);
+    assert_eq!(leading(), json!({"items":[], "next_cursor":null}));
+    assert!(read(&db, None, "task_list", &json!({"scope":"leading"})).is_err());
 }
 
 #[test]
@@ -395,6 +402,73 @@ fn direct_completion_and_cancellation_require_the_lead_and_current_revision() {
     assert_ne!(row["closed_at"], row["updated_at"]);
     assert!(t["items"][0].get("conclusion").is_none());
     assert!(t["items"][0].get("description").is_none());
+}
+
+#[test]
+fn lead_resume_pages_active_and_paused_work_without_archived_or_finished_history() {
+    let f = Space::new();
+    let (first, second, id, _) = start(&f);
+    let db = &f.db;
+    let cursor = read(db, Some(&first), "task_get", &json!({"task_id":id})).unwrap()
+        ["activity_cursor"]
+        .clone();
+    write(
+        db,
+        Some(&first),
+        "task_update",
+        &json!({"task_id":id,"version":1,"reviewed_through":cursor}),
+        &new_id(),
+    )
+    .unwrap();
+    db.tx(|c| {
+        for n in 0..42 {
+            c.execute("INSERT INTO workstreams(id,title,description,conclusion,status,lead_session_id,created_at,updated_at,change_seq)
+                VALUES (?1,?1,'history','old','completed',?2,'2030','2030',1)",params![format!("done{n}"),first])?;
+        }
+        c.execute("INSERT INTO workstreams(id,title,description,status,lead_session_id,created_at,updated_at)
+                VALUES ('busy','work','detail','active',?1,'2031','2031')",[&first])?;
+        Ok(())
+    }).unwrap();
+    db.write().execute(
+        "INSERT INTO workstreams(id,title,status,lead_session_id,visibility,created_at,updated_at)
+         VALUES ('paused','P','paused',?1,'normal','2032','2032'),
+                ('hidden','H','paused',?1,'archived','2033','2033')",
+        [&first],
+    ).unwrap();
+    let page = |who: &str, after| {
+        read(
+            db,
+            Some(who),
+            "task_list",
+            &json!({"scope":"leading","after":after,"limit":1}),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        read(
+            db,
+            Some(&first),
+            "task_list",
+            &json!({"mine":true,"pending_changes":true})
+        )
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        42
+    );
+    let first_page = page(&first, 0);
+    assert_eq!(first_page["items"][0]["id"], "paused");
+    assert_eq!(first_page["items"][0]["status"], "paused");
+    assert!(first_page["items"][0].get("description").is_none());
+    assert_eq!(first_page["next_cursor"], 1);
+    let active = page(&first, 1);
+    assert_eq!(active["items"][0]["id"], "busy");
+    assert_eq!(active["next_cursor"], 2);
+    let last = page(&first, 2);
+    assert_eq!(last["items"][0]["id"], id);
+    assert!(last["next_cursor"].is_null());
+    assert_eq!(page(&second, 0), json!({"items":[],"next_cursor":null}));
 }
 
 #[test]
@@ -1243,6 +1317,10 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     assert_eq!(own["lead_session_id"], alias);
     assert!(own.get("owner_agent_id").is_none());
     assert_eq!(own["project_ids"], json!(["q"]));
+    let mine_now = || {
+        read(db, Some(alias), "task_list", &json!({"scope":"leading"})).unwrap()["items"].clone()
+    };
+    assert_eq!(mine_now()[0]["id"], *id);
     assert_eq!(own["can_manage"], true);
     assert_eq!(own["needs_takeover"], false);
     assert_eq!(get("engineering").unwrap()["can_manage"], false);
@@ -1333,6 +1411,7 @@ fn ordinary_lead_runs_cross_project_rework_without_reading_other_history() {
     )
     .unwrap();
     assert!(rights(alias).can_launch_in("p"));
+    assert_eq!(mine_now(), json!([]));
 }
 
 #[test]

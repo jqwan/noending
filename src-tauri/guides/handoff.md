@@ -1,6 +1,6 @@
 # 交接与接续
 
-原会话用 `task_list {mine:true}` 查负责的任务，或用 `task_list {scope:"assigned"}` 查已接单未送验的轮次。缺工作信时用 `task_get {dispatch_id}` 回看本人已读反馈或指令、追加和工作目录。翻页将 `next_cursor` 传给 `after`。未读用 `inbox_receive`。先核对现场，勿重复执行。
+用 `task_list` 找回工作。`scope:"leading"` 查本人负责的未收尾任务。暂停或待合并仅供核对，不自动恢复或合并。`scope:"assigned"` 查本人已接单未送验的轮次。缺工作信时用 `task_get {dispatch_id}` 回看本人已读反馈或指令、追加和工作目录。翻页将 `next_cursor` 传给 `after`。未读用 `inbox_receive`。先核对现场，勿重复执行。
 
 修改已交付成果，先查 `task_list {mine:true,status:"completed",visibility:"normal",limit:5}`，未命中再按项目查。用 `task_get` 核对目标和负责人。本人负责时 `task_update {task_id,version,status:"active"}` 重开，原事项返工用 `item_update`，补充范围用 `item_create`。有开发目录再核对 `development`。合并与否不决定是否新建任务。
 

@@ -1915,6 +1915,16 @@ fn task_item_contract_separates_updates_from_review() {
     );
     let task = &created["task_id"];
     let internal = lead.ok("task_get", json!({"task_id":task}));
+    let work = lead.ok("task_list", json!({"scope":"leading"}));
+    assert!(work["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == *task && t.get("description").is_none()));
+    assert_eq!(
+        lead.call("task_list", json!({"scope":"leading","mine":true}))["error"]["code"],
+        "invalid_arguments"
+    );
     for args in [
         json!({}),
         json!({"session_id":"other","dispatch_id":"d"}),
