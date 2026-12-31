@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, listener:
   return () => events.delete(name);
 } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../api", () => ({ api: { terminalSendMessage: vi.fn() } }));
+vi.mock("../../api", () => ({ api: { terminalSendMessage: vi.fn(), listScheduleTemplates: vi.fn() } }));
 
 const binding = { session_id: "a", terminal_id: "t", identity_revision: 2 };
 const notification: TerminalNotifications = { ...binding, managed: true, waiting: false, draft_revision: null,
@@ -57,7 +57,11 @@ it("queues while working and atomically holds the entry before editing and resum
   expect(invoke).toHaveBeenLastCalledWith("chat_queue", { sessionId: "a",
     request: { action: "change", edit: "hold", id: "q", revision: 5 } });
   vi.mocked(invoke).mockResolvedValueOnce([{ ...entry, revision: 7, body: "只改标题" }]);
-  fireEvent.change(field, { target: { value: "只改标题" } });
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([{ id: "t", definition: { name: "精简", description: "只改标题", frequency: null } }]);
+  fireEvent.change(field, { target: { value: "/精简" } });
+  await screen.findByRole("option", { name: /精简/ });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field).toHaveProperty("value", "只改标题");
   click("保存并排队");
   await screen.findByText("只改标题");
   expect(invoke).toHaveBeenLastCalledWith("chat_queue", { sessionId: "a",

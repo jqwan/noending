@@ -195,7 +195,7 @@ pub fn run() {
                 {
                     eprintln!("[noending] NoEnding plugin unavailable: {error}");
                 }
-                if let Err(error) = packages::official::shortcuts::sync(&state.db, &home, None) {
+                if let Err(error) = packages::official::shortcuts::sync(&state.db, &home, packages::official::shortcuts::Sync::All) {
                     eprintln!("[noending] native shortcuts unavailable: {error}");
                 }
                 if let Err(error) = agent::retire_template_fields(&home) {

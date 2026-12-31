@@ -887,7 +887,7 @@ export interface ScheduleDefinition {
   description: string;
   frequency: ScheduleFrequency | null;
 }
-export interface ScheduleTemplate { id: string; definition: ScheduleDefinition }
+export interface ScheduleTemplate { id: string; shortcut?: string; definition: ScheduleDefinition }
 export interface SessionSchedule {
   id: string;
   definition: ScheduleDefinition;

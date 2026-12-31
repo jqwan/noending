@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWriteIntent } from "../../hooks/useWriteIntent";
 import { useChatCommands } from "./ChatCommands";
-import { Modal } from "../../components/common";
+import { Modal, submitMessageOnEnter } from "../../components/common";
 import DialogActions from "../../components/DialogActions";
 import Notice from "../../components/Notice";
 import Icon from "../../components/Icon";
@@ -133,7 +133,7 @@ export function MailboxCompose({ localTemplates, body, onChange, onSend, onClose
   disabled?: boolean; busy?: boolean; error?: string;
   reference?: MailboxReferenceChoice | null; onReferenceChange?: (reference: MailboxReferenceChoice | null) => void;
 }) {
-  const commands = useChatCommands(localTemplates && !busy ? "templates" : undefined, body, onChange);
+  const commands = useChatCommands(localTemplates && !busy ? "templates" : undefined, body, onChange, { onKeyDown: submitMessageOnEnter });
   const oversize = new TextEncoder().encode(body).length > 16384;
   return <Modal title="写信" closeDisabled={busy} onClose={onClose}>
     <form onSubmit={event => { event.preventDefault(); if (!disabled && !busy && body.trim() && !oversize) onSend(); }}>

@@ -174,13 +174,16 @@ it("refreshes visible data when a CLI business operation completes", async () =>
   expect(screen.getByRole("status", { name: "数据刷新次数" }).textContent).toBe("1");
 });
 
-it("reports reminder delivery separately from mail storage and opening a terminal", async () => {
+it("reports template and mail delivery failures without asking users to save again", async () => {
   render(<AppShell />);
   const event = "mailbox-notification-error";
   const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)?.[1];
   const payload = { session_id: "s", error: "请在原会话查信" };
   await act(async () => { listener!({ event, id: 1, payload }); });
   expect(showToast).toHaveBeenCalledWith("来信已保存，提醒可能未送达。请在原会话查信");
+  const sync = vi.mocked(listen).mock.calls.find(([name]) => name === "template-sync-error")?.[1];
+  await act(async () => { sync!({ event: "template-sync-error", id: 2, payload: "Pi 同名入口" }); });
+  expect(showToast).toHaveBeenCalledWith("模板已更新，部分运行工具的快捷入口未同步。Pi 同名入口");
 });
 
 it("keeps icon navigation fixed and allows toggling the session sidebar in any section", async () => {

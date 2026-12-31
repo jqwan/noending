@@ -1,5 +1,5 @@
 //! Keep official shortcuts out of the standalone skills catalog. Codex uses
-//! a group of links, while one-level scanners use individual stamped folders.
+//! links for built-ins. Templates and one-level scanners use stamped folders.
 pub(crate) use super::operations::is_link;
 use super::operations::{create_dir_link, remove_link, replace_dir_link};
 use crate::domain::AgentTool;
@@ -13,6 +13,8 @@ pub(crate) const NATIVE_MARKER: &str = ".noending-shortcut.json";
 pub(crate) struct Stamp {
     pub tool: AgentTool,
     pub skill: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
     pub files: BTreeMap<String, String>,
 }
 

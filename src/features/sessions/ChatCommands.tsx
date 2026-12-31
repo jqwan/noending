@@ -1,6 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from "react";
 import { api } from "../../api";
-import { submitMessageOnEnter } from "../../components/common";
 import Icon from "../../components/Icon";
 import PopupMenu, { PopupMenuItem } from "../../components/PopupMenu";
 import { entryState, isOfficial } from "../packages/packagePresentation";
@@ -61,7 +60,7 @@ async function loadCommands(scope: MenuScope) {
 }
 
 export function useChatCommands(scope: MenuScope | undefined, value: string, change: (text: string) => void,
-  { inputRef, canInsert, onKeyDown = submitMessageOnEnter }: {
+  { inputRef, canInsert, onKeyDown }: {
     inputRef?: RefObject<HTMLTextAreaElement>;
     canInsert?: (text: string) => boolean;
     onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -154,7 +153,7 @@ export function useChatCommands(scope: MenuScope | undefined, value: string, cha
       },
       onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
         keyDown(event);
-        if (!event.defaultPrevented) onKeyDown(event);
+        if (!event.defaultPrevented) onKeyDown?.(event);
       },
     },
     menu: active && <PopupMenu role="listbox" id={id} aria-label={label} className="chat-commands"

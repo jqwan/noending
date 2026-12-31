@@ -920,7 +920,7 @@ export default function SessionConversationView({
         terminal={terminal ?? undefined}
         local={projectId && fileContext ? { ...fileContext, show: rootId =>
           setLocation({ projectId, cwd, request: { rootId, changes: true } }) } : undefined} />}
-      {chat && <ChatQueue key={sessionId} sessionId={sessionId} terminal={terminal ?? undefined} onSubmitted={submitted}>
+      {chat && <ChatQueue key={sessionId} sessionId={sessionId} commands={session} terminal={terminal ?? undefined} onSubmitted={submitted}>
         <HistoryComposer mailbox={mailbox} session={session} onSubmitted={submitted}
         activity={terminal ? { terminal, since: reachesTail && !pending.length ? questionTime : null,
           open: () => navigate(terminalDestination(terminal)) } : undefined}

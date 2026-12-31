@@ -8,6 +8,7 @@ import Icon from "../../components/Icon";
 import { showToast } from "../../components/Toast";
 import type { TerminalMessageDelivery, TerminalNotifications, TerminalSummary } from "../../types";
 import { MESSAGE_LIMIT, messageBytes } from "./messageDraft";
+import { useChatCommands, type CommandScope } from "./ChatCommands";
 import "./chatQueue.css";
 
 type Entry = {
@@ -58,8 +59,8 @@ export function useChatQueue(sessionId: string | null, terminalId: string, notif
 
 // The backend owns the FIFO and the terminal binding. This view can unmount
 // at any time. Never replay a write in response to a transport error.
-export default function ChatQueue({ sessionId, terminal, onSubmitted, children }: {
-  sessionId: string; terminal?: TerminalSummary; onSubmitted: (text: string) => void; children: ReactNode;
+export default function ChatQueue({ sessionId, commands, terminal, onSubmitted, children }: {
+  sessionId: string; commands?: CommandScope; terminal?: TerminalSummary; onSubmitted: (text: string) => void; children: ReactNode;
 }) {
   const [rows, setRows] = useState<Entry[]>([]);
   const [collapsed, collapse] = useState(false);
@@ -142,7 +143,7 @@ export default function ChatQueue({ sessionId, terminal, onSubmitted, children }
       })}</ol>}
     </section>}
     {!editing && error && <div role="alert" className="small warning">{error}</div>}
-    {editing && <QueueEditor entry={editing} error={error} busy={busy} close={close}
+    {editing && <QueueEditor entry={editing} scope={commands} error={error} busy={busy} close={close}
       editable={editing.phase === "held" && editing.terminal_id === terminal?.terminal_id &&
         editing.identity_revision === terminal.identity_revision && !!terminal.live}
       save={replace => void change(editing, { replace })} />}
@@ -150,14 +151,15 @@ export default function ChatQueue({ sessionId, terminal, onSubmitted, children }
   </Queue.Provider>;
 }
 
-function QueueEditor({ entry, editable, error, busy, close, save }: {
-  entry: Entry; editable: boolean; error: string; busy: boolean; close: () => void; save: (body: string) => void;
+function QueueEditor({ entry, scope, editable, error, busy, close, save }: {
+  entry: Entry; scope?: CommandScope; editable: boolean; error: string; busy: boolean; close: () => void; save: (body: string) => void;
 }) {
   const [text, setText] = useState(entry.body);
+  const commands = useChatCommands(editable && !busy ? scope ?? "templates" : undefined, text, setText);
   const tooLong = messageBytes(text) > MESSAGE_LIMIT;
   return <Modal title={editable ? "编辑待发消息" : "待发消息"} onClose={close} closeDisabled={busy}>
-    <textarea className="queue-editor" aria-label="待发内容" rows={9} value={text} readOnly={!editable || busy} autoFocus
-      onChange={event => setText(event.target.value)} />
+    <textarea {...commands.editor} className="queue-editor" aria-label="待发内容" rows={9} readOnly={!editable || busy} autoFocus />
+    {commands.menu}
     {(error || tooLong) && <div className="small warning" role="alert">{error || "请将消息缩短至 16 KiB 以内"}</div>}
     <DialogActions>
       <button className="btn" type="button" onClick={close} disabled={busy}>{editable ? "保留原文并暂停" : "关闭"}</button>

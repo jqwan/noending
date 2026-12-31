@@ -49,6 +49,9 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
         {template && <DetailLayout panel={<>
           <DetailSection sectionId="properties" label="模板属性" title={<><Icon name="info" />属性</>}>
             <DetailFields>
+              {template.shortcut && <Field label="技能名称" copyValue={template.shortcut}>
+                <span className="mono">{template.shortcut}</span>
+              </Field>}
               <Field label="触发方式">{frequencyOptions.find(option => option.value === template.definition.frequency?.kind)?.label ?? "手动触发"}</Field>
               {template.definition.frequency && <Field label="触发规则">{frequencyLabel(template.definition.frequency)}</Field>}
               {template.definition.frequency?.kind === "custom" && <Field label="开始时间">
@@ -70,7 +73,7 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
             if (dialog.mode === "edit") {
               return <ScheduleForm initial={definition} busy={busy} onCancel={onCancel} onSave={updated => run(async () => {
                 await api.saveScheduleTemplate(id, updated);
-                updateCatalog((scheduleTemplates.get("catalog") ?? []).map(row => row.id === id ? { id, definition: updated } : row));
+                updateCatalog((scheduleTemplates.get("catalog") ?? []).map(row => row.id === id ? { ...row, definition: updated } : row));
               })} />;
             }
             return <ConfirmAction busy={busy} onCancel={onCancel} label="确认删除模板" danger
@@ -79,7 +82,7 @@ export default function ScheduleTemplateDetailView({ templateId, initialTitle }:
                 updateCatalog((scheduleTemplates.get("catalog") ?? []).filter(row => row.id !== id));
                 invalidateTargets({ scheduleTemplateIds: [id], replacement: { view: "templates", tab: "schedule-templates" } });
               })}>
-              删除「{definition.name}」？已添加到会话的指令会保留。
+              删除「{definition.name}」？运行工具中的快捷入口将移除，已添加到会话的指令会保留。
             </ConfirmAction>;
           }}
         </ActionDialog>}

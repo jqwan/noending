@@ -301,6 +301,9 @@ function LocalShell({ picker, connection }: {
     const un2 = listen("workspace-reconcile-completed", () => emitSynced());
     const unTasks = listen("tasks-changed", () => emitSynced());
     const unCli = listen("cli-data-changed", () => emitSynced());
+    const unTemplateError = listen<string>("template-sync-error", ({ payload }) => {
+      showToast(`模板已更新，部分运行工具的快捷入口未同步。${payload}`);
+    });
     const unMailboxError = listen<{ session_id: string; error: string }>("mailbox-notification-error", ({ payload }) => {
       showToast(`来信已保存，提醒可能未送达。${payload.error}`);
     });
@@ -318,6 +321,7 @@ function LocalShell({ picker, connection }: {
       un2.then((f) => f());
       unTasks.then(f => f());
       unCli.then((f) => f());
+      unTemplateError.then(f => f());
       unMailboxError.then(f => f());
       un3.then((f) => f());
     };

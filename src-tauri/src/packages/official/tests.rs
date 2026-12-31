@@ -1,7 +1,7 @@
 use super::*;
 use std::fs;
 
-fn fixture() -> (tempfile::TempDir, NoEndingHome, Db, std::path::PathBuf) {
+pub(super) fn fixture() -> (tempfile::TempDir, NoEndingHome, Db, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let home = NoEndingHome::new(root.to_str().unwrap(), None).unwrap();

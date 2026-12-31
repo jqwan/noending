@@ -22,6 +22,8 @@
 
 ### 用快捷指令调用技能
 
+Codex、Claude Code、Pi 和 Antigravity 的官方插件还会同步[指令模板](session-schedules.md#指令模板)。模板由资料库统一管理，技能看板和输入菜单不会重复列出生成的技能。停用某个工具的插件只撤下该工具的入口，重新启用时按最新模板恢复。请在资料库修改模板，直接编辑生成文件的改动可能在下次同步时被覆盖。遇到同名的独立技能，NoEnding 保留原文件并提示冲突。
+
 | 运行工具 | 调用方式 | 默认用户目录 |
 | --- | --- | --- |
 | Codex | 从技能菜单选择，或输入完整名称，如 `$noending:ne-task`。CLI 可用 `/skills` 搜索 `ne-` | `~/.codex/skills/noending-official` |

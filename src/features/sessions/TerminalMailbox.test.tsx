@@ -262,7 +262,13 @@ it("reports a successful history send only after the terminal accepts it", async
 });
 it("allows editing received unread content and requires a second inline delete action", async () => {
   mount(); await screen.findByText(message.body); fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "编辑来信" }), { target: { value: "edited" } }); fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([{ id: "edit", definition: { name: "纠错", description: "edited", frequency: null } }]);
+  const editor = screen.getByRole("textbox", { name: "编辑来信" });
+  fireEvent.change(editor, { target: { value: "/纠错" } });
+  fireEvent.click(await screen.findByRole("option", { name: /纠错/ }));
+  expect(editor).toHaveProperty("value", "edited");
+  expect(api.mailboxEdit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(api.mailboxEdit).toHaveBeenCalledWith("t", 2, "mail-1", 1, "edited"));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "编辑来信" })).toBeNull());
   vi.mocked(api.mailboxEdit).mockClear(); fireEvent.click(screen.getByRole("button", { name: "删除消息" }));

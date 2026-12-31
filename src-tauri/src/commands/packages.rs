@@ -138,7 +138,9 @@ async fn change_package(
                     result.message = format!("内置组件已更新，桌面连接器未改变。{}", e.message);
                 }
             }
-            if let Err(e) = official::shortcuts::sync(&db, &home, Some(agent)) {
+            if let Err(e) =
+                official::shortcuts::sync(&db, &home, official::shortcuts::Sync::Tool(agent))
+            {
                 result
                     .message
                     .push_str(&format!(" 快捷入口未完全更新。{e}"));

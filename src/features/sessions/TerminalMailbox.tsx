@@ -7,7 +7,7 @@ import type { MailboxMessage, TerminalMessageDelivery, TerminalNotifications } f
 import { usePanelReferences } from "../workbench/references";
 import MessageBar from "./MessageBar";
 import { cacheImages } from "./ChatAttachments";
-import type { CommandScope } from "./ChatCommands";
+import { useChatCommands, type CommandScope } from "./ChatCommands";
 import { useChatQueue } from "./ChatQueue";
 import { emptyMessage, fitsMessage, useMessageDraft } from "./messageDraft";
 import Icon from "../../components/Icon";
@@ -68,6 +68,8 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     setEditing(null); setDeleting(null);
   });
   const managed = notification?.managed ?? false;
+  const commands = useChatCommands(editing && !busy ? "templates" : undefined, editing?.text ?? "",
+    text => setEditing(current => current && { ...current, text }));
   const mutable = !!terminalId && !!notification && !!confirmedSession && !readOnly && !managed && !notification?.writing;
   return <WorkspaceMailProvider session={confirmedSession} latest={page?.items[0]?.id}>
     <DetailSection sectionId="mailbox" label="信箱" className="terminal-mailbox" actions={confirmedSession && <><WorkspaceReceipts /><MailboxWriteButton key={confirmedSession} sessionId={confirmedSession} disabled={readOnly} onSent={() => void refreshMessages()} /></>} title={<><Icon name="inbox" /><span>信箱{page ? `（${page.total}）` : ""}</span></>} status={<>
@@ -82,7 +84,8 @@ export default function TerminalMailbox({ terminalId, sessionId: session, notifi
     <div key={filter} className="mailbox-terminal-list" role="region" aria-label="来信列表" tabIndex={0}>
     {page?.items.map(m => <article className="mailbox-item" key={`${session}:${m.id}`} aria-label={m.read_at || m.replied ? "已读来信" : "未读来信"}>
       {editing?.message.id === m.id ? <div>
-        <textarea aria-label="编辑来信" value={editing.text} onChange={e => setEditing({ ...editing, text: e.target.value })} disabled={busy} />
+        <textarea {...commands.editor} aria-label="编辑来信" disabled={busy} />
+        {commands.menu}
         <div className="mailbox-actions"><button className="btn small" disabled={busy || !editing.text.trim()} onClick={() => void edit(editing.message, editing.text)}>保存</button><button className="btn small ghost" onClick={() => setEditing(null)}>取消</button></div>
       </div> : <MailboxMessagePreview message={m} navigate={navigate} />}
       {mutable && editable(m) && <div className="mailbox-actions">

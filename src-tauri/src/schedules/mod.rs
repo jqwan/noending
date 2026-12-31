@@ -5,13 +5,14 @@ mod worker;
 use crate::{
     commands::{run_on_blocking_worker, AppState},
     error::{other, Result},
+    packages::official::shortcuts,
     storage::Db,
 };
 use chrono::{Datelike, Days, Local, NaiveTime, TimeZone, Utc};
 use rmcp::schemars;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 pub(crate) use worker::{deliver_due, Scheduler};
 
@@ -170,6 +171,7 @@ pub(crate) fn pause_follow_ups(c: &Connection, task: &str) -> Result<()> {
 
 #[derive(Serialize)]
 pub(crate) struct Template {
+    pub(crate) shortcut: String,
     pub(crate) id: String,
     pub(crate) definition: PromptDefinition,
 }
@@ -195,8 +197,10 @@ pub(crate) fn templates(db: &Db) -> Result<Vec<Template>> {
     let mut rows = st.query([])?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
         result.push(Template {
-            id: row.get(0)?,
+            shortcut: shortcuts::template_name(&id),
+            id,
             definition: serde_json::from_str(&row.get::<_, String>(1)?)?,
         });
     }
@@ -211,9 +215,28 @@ fn require_row(changed: usize) -> Result<()> {
     }
 }
 
+// Commit before touching host files. A partial publication must not look
+// like a failed save (retrying a new template would create a duplicate).
+async fn change_template<T: Send + 'static>(
+    app: AppHandle,
+    change: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    run_on_blocking_worker(move || {
+        let db = &app.state::<AppState>().db;
+        let result = change(&db.write())?;
+        if let Some(home) = crate::commands::noending_home(&app) {
+            if let Err(error) = shortcuts::sync(db, &home, shortcuts::Sync::Templates) {
+                let _ = app.emit("template-sync-error", error.to_string());
+            }
+        }
+        Ok(result)
+    })
+    .await?
+}
+
 #[tauri::command]
-pub(crate) fn save_schedule_template(
-    state: State<AppState>,
+pub(crate) async fn save_schedule_template(
+    app: AppHandle,
     id: Option<String>,
     definition: PromptDefinition,
 ) -> Result<String> {
@@ -222,30 +245,30 @@ pub(crate) fn save_schedule_template(
     }
     definition.validate(Utc::now().timestamp())?;
     let raw = serde_json::to_string(&definition)?;
-    let conn = state.db.write();
-    if let Some(id) = id {
-        require_row(conn.execute(
-            "UPDATE schedule_templates SET definition=? WHERE id=?",
-            params![raw, id],
-        )?)?;
-        return Ok(id);
-    }
-    let id = Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO schedule_templates(id,definition) VALUES (?,?)",
-        params![id, raw],
-    )?;
-    Ok(id)
+    change_template(app, move |conn| {
+        if let Some(id) = id {
+            require_row(conn.execute(
+                "UPDATE schedule_templates SET definition=? WHERE id=?",
+                params![raw, id],
+            )?)?;
+            return Ok(id);
+        }
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO schedule_templates(id,definition) VALUES (?,?)",
+            params![id, raw],
+        )?;
+        Ok(id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_schedule_template(state: State<AppState>, id: String) -> Result<()> {
-    require_row(
-        state
-            .db
-            .write()
-            .execute("DELETE FROM schedule_templates WHERE id=?", [id])?,
-    )
+pub(crate) async fn delete_schedule_template(app: AppHandle, id: String) -> Result<()> {
+    change_template(app, move |conn| {
+        require_row(conn.execute("DELETE FROM schedule_templates WHERE id=?", [id])?)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -37,7 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.previewSchedule).mockReset();
   vi.mocked(api.getSessionTerminalStates).mockResolvedValue({ s: { available: true, reason: null } });
-  vi.mocked(api.listScheduleTemplates).mockResolvedValue([{ id: "template", definition: draft }]);
+  vi.mocked(api.listScheduleTemplates).mockResolvedValue([{ id: "template", shortcut: "ne-t-012345abcdef", definition: draft }]);
   vi.mocked(api.listSessionSchedules).mockResolvedValue([]);
 });
 afterEach(() => {
@@ -165,6 +165,7 @@ it("sets a custom monthly template with visual controls and previews it before s
   render(<Router route={route} actionSeq={0} navigate={vi.fn()} goBack={vi.fn()} />);
   expect(await screen.findByRole("heading", { name: "每日检查" })).toBeTruthy();
   expect(screen.getByText(draft.description)).toBeTruthy();
+  expect(screen.getByText("ne-t-012345abcdef")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "编辑指令模板" }));
   fireEvent.click(screen.getByRole("button", { name: /重复频率/ }));
   fireEvent.click(screen.getByRole("option", { name: "自定义重复" }));

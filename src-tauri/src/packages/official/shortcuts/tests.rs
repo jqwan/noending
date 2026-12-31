@@ -232,3 +232,112 @@ fn codex_keeps_only_current_manual_shortcuts() {
     assert!(fs::symlink_metadata(links.join("ne-idea")).is_err());
     assert_eq!(fs::read_to_string(links.join("note")).unwrap(), "keep");
 }
+
+#[test]
+fn templates_follow_the_plugin_and_stay_out_of_the_skill_catalog() {
+    let (tmp, home, db, exe) = super::super::tests::fixture();
+    let roots = roots(tmp.path());
+    let hosts = [
+        AgentTool::Codex,
+        AgentTool::Pi,
+        AgentTool::ClaudeCode,
+        AgentTool::Antigravity,
+    ];
+    for tool in hosts {
+        fs::create_dir_all(&roots_for(&roots, tool)[0]).unwrap();
+        Bundle::new(&home, tool, &exe).install().unwrap();
+    }
+    let save = |title: &str, prompt: &str| {
+        let definition = serde_json::json!({"name":title,"description":prompt,"frequency":{"kind":"interval","minutes":30}});
+        db.write()
+            .execute(
+                "INSERT OR REPLACE INTO schedule_templates(id,definition) VALUES('one',?)",
+                [definition.to_string()],
+            )
+            .unwrap();
+        sync_in(&db, &home, Sync::Templates, &roots, &exe).unwrap();
+    };
+    save(
+        "审查: \"方案\"\n---\ndisable-model-invocation: false",
+        "第一行\n第二行",
+    );
+    let name = crate::schedules::templates(&db).unwrap().remove(0).shortcut;
+    let dir = |tool| roots_for(&roots, tool)[0].join("skills").join(&name);
+    for tool in hosts {
+        let body = fs::read_to_string(dir(tool).join("SKILL.md")).unwrap();
+        let (header, text) = body
+            .strip_prefix("---\n")
+            .unwrap()
+            .split_once("\n---\n\n")
+            .unwrap();
+        let meta: serde_yaml::Value = serde_yaml::from_str(header).unwrap();
+        assert_eq!(meta["name"].as_str(), Some(name.as_str()));
+        assert_eq!(meta["disable-model-invocation"].as_bool(), Some(true));
+        assert_eq!(text, "第一行\n第二行\n");
+    }
+    assert!(skills::list(&roots, None).resources.is_empty());
+    let pi = dir(AgentTool::Pi);
+    let codex = dir(AgentTool::Codex);
+    fs::remove_file(codex.join("agents/openai.yaml")).unwrap();
+    fs::write(pi.join("SKILL.md"), "outdated").unwrap();
+    save("独立判断", "重新判断");
+    let policy: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(codex.join("agents/openai.yaml")).unwrap())
+            .unwrap();
+    assert_eq!(
+        policy["interface"]["display_name"].as_str(),
+        Some("独立判断")
+    );
+    assert_eq!(
+        policy["policy"]["allow_implicit_invocation"].as_bool(),
+        Some(false)
+    );
+    assert!(fs::read_to_string(pi.join("SKILL.md"))
+        .unwrap()
+        .ends_with("重新判断\n"));
+    db.set_setting("plugins.noending.pi", "disabled").unwrap();
+    sync_in(&db, &home, Sync::Tool(AgentTool::Pi), &roots, &exe).unwrap();
+    assert!(!pi.exists());
+    assert!(codex.exists());
+    db.set_setting("plugins.noending.pi", "enabled").unwrap();
+    sync_in(&db, &home, Sync::Tool(AgentTool::Pi), &roots, &exe).unwrap();
+    assert!(pi.join("SKILL.md").is_file());
+    db.write()
+        .execute("DELETE FROM schedule_templates", [])
+        .unwrap();
+    sync_in(&db, &home, Sync::Templates, &roots, &exe).unwrap();
+    for tool in hosts {
+        assert!(!dir(tool).exists());
+    }
+    assert!(roots.pi.join("skills/ne-task/SKILL.md").is_file());
+}
+
+#[test]
+fn template_sync_preserves_unowned_files_and_escapes_claude_preprocessing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let tool = AgentTool::ClaudeCode;
+    let row = |id: &str| crate::schedules::Template {
+        id: id.into(),
+        shortcut: template_name(id),
+        definition: crate::schedules::PromptDefinition {
+            name: "示例".into(),
+            description: "!`date`\n```!\ndate\n```".into(),
+            frequency: None,
+            task_id: None,
+        },
+    };
+    let rows = [row("user"), row("managed")];
+    let user = root.join("skills").join(&rows[0].shortcut);
+    fs::create_dir_all(&user).unwrap();
+    fs::write(user.join("SKILL.md"), "user").unwrap();
+    assert!(templates::publish(root, tool, &rows).is_err());
+    let managed = root.join("skills").join(&rows[1].shortcut);
+    let body = fs::read_to_string(managed.join("SKILL.md")).unwrap();
+    assert!(body.contains("\\!`date`\n```\\!"));
+    fs::write(managed.join("notes"), "keep").unwrap();
+    templates::publish(root, tool, &[]).unwrap();
+    assert_eq!(fs::read_to_string(user.join("SKILL.md")).unwrap(), "user");
+    assert_eq!(fs::read_to_string(managed.join("notes")).unwrap(), "keep");
+    assert!(!managed.join("SKILL.md").exists());
+}
