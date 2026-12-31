@@ -200,7 +200,7 @@ fn collaboration_capabilities(db: &Db, a: &Access) -> crate::error::Result<serde
     let tool = adapters::adapter_for(row.agent);
     let terminal = enabled && tool.has_terminal_cli();
     let supports_instruction = enabled && dispatch::supports_instruction(&conn, &a.session)?;
-    let managed = supports_instruction && !dispatch::unmanaged(&conn, &a.session)?;
+    let managed = supports_instruction && !dispatch::unmanaged(&conn, &a.session);
     drop(conn);
     let auto_resume = managed
         && uuid::Uuid::parse_str(&row.root_native_session_id).is_ok()

@@ -1165,6 +1165,9 @@ impl TerminalRegistry {
                 .pending_session
                 .take()
                 .is_some_and(|p| p.random_title);
+            if let Some(takeover) = &record.notification.takeover {
+                takeover.bind(&session.id);
+            }
             record.summary.session_id = Some(session.id.clone());
             record.summary.session_title = current.title;
             record.summary.identity_revision += 1;
@@ -4020,15 +4023,24 @@ mod tests {
             output().filter(|s| s.contains("INPUT_READY"))
         });
         let status = registry.notification_state(&id).unwrap();
+        let db = binding_db();
         registry
-            .set_managed(&binding_db(), &id, status.identity_revision, false)
+            .set_managed(&db, &id, status.identity_revision, false)
             .unwrap();
+        assert!(crate::workspace::dispatch::unmanaged(&db.read(), "s-bytes"));
         assert!(registry.write_binary(&id, "你").is_err());
         registry
             .write_binary(&id, "\u{1b}[M\u{80}\u{c8}\u{ff}")
             .unwrap();
         registry.write(&id, "你").unwrap();
         let dump = until("PTY byte dump", || output().filter(|s| s.contains("a0")));
+        until("PTY exit", || {
+            registry.attach(&id).ok().filter(|s| !s.summary.live)
+        });
+        assert!(!crate::workspace::dispatch::unmanaged(
+            &db.read(),
+            "s-bytes"
+        ));
         let hex: Vec<_> = dump
             .strip_prefix("INPUT_READY")
             .unwrap()
@@ -4352,9 +4364,14 @@ mod tests {
             ingested_native(&db, target.agent, "fresh");
             registry.report_native_identity(&db, &id, &native_event("fresh"));
             let bound = registry.notification_state(&id).unwrap();
-            assert!(bound.session_id.is_some());
+            let session = bound.session_id.as_deref().unwrap();
             assert_eq!(bound.managed, !takeover);
+            assert_eq!(
+                crate::workspace::dispatch::unmanaged(&db.read(), session),
+                takeover
+            );
             registry.close(&id).unwrap();
+            assert!(!crate::workspace::dispatch::unmanaged(&db.read(), session));
         }
     }
 
@@ -4526,6 +4543,45 @@ mod tests {
     }
 
     #[test]
+    fn manual_takeover_blocks_dispatch_only_until_the_terminal_closes() {
+        use crate::workspace::{dispatch, task_space};
+        let (_dir, db, _) = dispatch::tests::fixture();
+        let registry = registry();
+        let native = new_id();
+        db.write()
+            .execute(
+                "UPDATE sessions SET root_native_session_id=? WHERE id='x'",
+                [&native],
+            )
+            .unwrap();
+        let id = identity_terminal(&registry, AgentTool::Codex, Some(&native), Some("x"));
+        let revision = registry.for_session("x").unwrap().identity_revision;
+        registry.set_managed(&db, &id, revision, true).unwrap();
+        registry.set_managed(&db, &id, revision, false).unwrap();
+        let result = task_space::write(
+            &db,
+            Some("s"),
+            "task_assign",
+            &serde_json::json!({
+                "task_id":"t","assignments":[{"item_id":"i","project_id":"p","instruction":"check"}]
+            }),
+            &new_id(),
+        )
+        .unwrap();
+        let mid = result["assignments"][0]["message_id"].as_str().unwrap();
+        assert!(!dispatch::tests::peer_visible(&db, "x"));
+        assert!(dispatch::automatic::test_bind(&db, mid, "x").is_err());
+
+        registry.close(&id).unwrap();
+        assert!(dispatch::tests::peer_visible(&db, "x"));
+        dispatch::automatic::test_bind(&db, mid, "x").unwrap();
+        let order = dispatch::next(&db).unwrap().unwrap();
+        assert_eq!(order.target_session_id, "x");
+        assert_eq!(order.native_id, native);
+        dispatch::claim(&db, &order, true).unwrap();
+    }
+
+    #[test]
     fn dispatch_requires_verified_idle_and_no_draft_and_only_submits_once() {
         use crate::workspace::dispatch;
         use activity::ActivityState::*;
@@ -4574,14 +4630,14 @@ mod tests {
         registry
             .set_managed(&db, &id, terminal.identity_revision, false)
             .unwrap();
-        assert!(crate::workspace::dispatch::unmanaged(&db.read(), &session).unwrap());
+        assert!(dispatch::unmanaged(&db.read(), &session));
         denied();
         assert!(bytes.lock().unwrap().is_empty());
         let draft = registry.notification_state(&id).unwrap().draft_revision;
         registry
             .set_managed_with_confirmation(&db, &id, terminal.identity_revision, true, draft)
             .unwrap();
-        assert!(!crate::workspace::dispatch::unmanaged(&db.read(), &session).unwrap());
+        assert!(!dispatch::unmanaged(&db.read(), &session));
         assert!(registry
             .submit_work(&db, &terminal, &d, || dispatch::claim(&db, &d, false))
             .unwrap()

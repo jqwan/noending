@@ -24,9 +24,7 @@ pub(super) fn reason(code: &str) -> &'static str {
         "unverified_stop" => "上一轮尚未确认结束",
         "temporary_worktree" => "临时工作树会话",
         "session_blocked" => "会话暂时停用",
-        // A previous opt-out can remain after a new managed terminal starts.
-        // This is dispatch eligibility, not the current terminal's input mode.
-        "unmanaged" => "未参与自动派工",
+        "unmanaged" => "当前终端未开启自动托管",
         "manual_input" => "有手动输入",
         "pending_input" | "terminal_writing" => "有待处理输入",
         "delivery_error" => "上次投递异常",

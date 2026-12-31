@@ -15,6 +15,8 @@ struct Plan {
     add_table: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     merge_dispatch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    drop_dispatch_unmanaged: bool,
 }
 
 mod merge_dispatch;
@@ -69,6 +71,30 @@ fn table_ddl(target: &Connection, name: &str) -> Result<String> {
         .ok_or_else(|| other("新增表必须是无独立索引或触发器的普通表"))
 }
 
+// Reconstruct the one permitted predecessor on a fresh in-memory target.
+// DROP would also erase an unexpected index or trigger on the old table,
+// so comparing only the resulting catalog would not be sufficient.
+fn with_dispatch_unmanaged(target: &Connection) -> Result<String> {
+    target.execute(
+        "CREATE TABLE dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE)",
+        [],
+    )?;
+    let previous = catalog(target)?;
+    drop_dispatch_unmanaged(target)?;
+    Ok(previous)
+}
+
+fn drop_dispatch_unmanaged(conn: &Connection) -> Result<()> {
+    if conn
+        .prepare("PRAGMA main.foreign_key_check(dispatch_unmanaged)")?
+        .exists([])?
+    {
+        return Err(other("旧退出托管记录引用的会话不存在"));
+    }
+    conn.execute("DROP TABLE main.dispatch_unmanaged", [])?;
+    Ok(())
+}
+
 /// Only the schema compiled into this executable is visible. Never resolve a
 /// Home or accept a database path, even when called from an embedded terminal.
 pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
@@ -78,15 +104,17 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
     open_or_create(&conn)?;
     let before = catalog(&conn)?;
     let tx = conn.unchecked_transaction()?;
-    // Older binaries can only rehearse ALTER. Reconstruct the predecessor
-    // here, in memory, then execute the very same CREATE used during trial.
-    let mut previous = None;
-    let without_table = match clauses {
+    // Older binaries can only rehearse ALTER. Reconstruct other predecessors
+    // in memory and apply the same conversion used during trial.
+    let previous = match clauses {
+        [clause] if clause == "drop-dispatch-unmanaged" => {
+            Some(("with_dispatch_unmanaged", with_dispatch_unmanaged(&tx)?))
+        }
         [clause] if clause == "merge-dispatch" => {
             merge_dispatch::predecessor(&tx)?;
-            previous = Some(catalog(&tx)?);
+            let source = catalog(&tx)?;
             merge_dispatch::apply(&tx)?;
-            None
+            Some(("before_merge", source))
         }
         [clause] if clause.starts_with("add-table:") => {
             let name = &clause["add-table:".len()..];
@@ -94,7 +122,7 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
             tx.execute(&format!(r#"DROP TABLE "{name}""#), [])?;
             let source = catalog(&tx)?;
             tx.execute(&ddl, [])?;
-            Some(source)
+            Some(("without_table", source))
         }
         _ => {
             alter(&tx, clauses)?;
@@ -102,7 +130,7 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
         }
     };
     let after = catalog(&tx)?;
-    if (without_table.is_some() || previous.is_some()) && after != before {
+    if previous.is_some() && after != before {
         return Err(other("转换演练与目标构建不一致"));
     }
     tx.rollback()?;
@@ -116,11 +144,8 @@ pub(crate) fn preview(clauses: &[String]) -> Result<serde_json::Value> {
         "result": after,
         "embedded": embedded,
     });
-    if let Some(source) = without_table {
-        report["without_table"] = source.into();
-    }
-    if let Some(source) = previous {
-        report["before_merge"] = source.into();
+    if let Some((key, source)) = previous {
+        report[key] = source.into();
     }
     Ok(report)
 }
@@ -159,12 +184,23 @@ pub(super) fn convert(tx: &rusqlite::Transaction<'_>, source: &str, plan: &str) 
 
     let expected = Connection::open_in_memory()?;
     create(&expected)?;
-    match (plan.merge_dispatch, &plan.add_table, plan.alter.as_slice()) {
-        (true, None, []) => merge_dispatch::apply(tx)?,
-        (false, Some(name), []) => {
+    match (
+        plan.drop_dispatch_unmanaged,
+        plan.merge_dispatch,
+        &plan.add_table,
+        plan.alter.as_slice(),
+    ) {
+        (true, false, None, []) => {
+            if with_dispatch_unmanaged(&expected)? != plan.catalog {
+                return Err(other("源结构与移除退出托管表的方案不匹配"));
+            }
+            drop_dispatch_unmanaged(tx)?;
+        }
+        (false, true, None, []) => merge_dispatch::apply(tx)?,
+        (false, false, Some(name), []) => {
             tx.execute(&table_ddl(&expected, name)?, [])?;
         }
-        (false, None, [_, ..]) => {
+        (false, false, None, [_, ..]) => {
             retire_session_aliases(tx)?;
             alter(tx, &plan.alter)?;
         }
@@ -272,6 +308,95 @@ mod tests {
         assert_eq!(
             reopened
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            DATABASE_FORMAT_VERSION
+        );
+    }
+
+    #[test]
+    fn drop_dispatch_unmanaged_requires_exact_predecessor_and_preserves_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unmanaged.db");
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        open_or_create(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
+             INSERT INTO sessions(id,agent_tool,root_native_session_id,title,source_kind,source_path)
+                VALUES('s','pi','native','Original','test','source');
+             INSERT INTO dispatch_unmanaged VALUES('s');
+             INSERT INTO dispatch_exclusions(scope,kind,subject) VALUES('task','session','s');
+             UPDATE settings SET value='previous' WHERE key='database.definition';",
+        ).unwrap();
+        let report = preview(&["drop-dispatch-unmanaged".into()]).unwrap();
+        assert_eq!(catalog(&db).unwrap(), report["with_dispatch_unmanaged"]);
+        assert_eq!(report["result"], report["catalog"]);
+        let plan = serde_json::json!({
+            "source":"previous","target":report["definition"],"catalog":report["with_dispatch_unmanaged"],
+            "alter":[],"drop_dispatch_unmanaged":true
+        });
+        let run = |p: &serde_json::Value| open(&db, true, Some(&p.to_string()));
+        assert!(open(&db, false, Some(&plan.to_string())).is_err());
+        for (key, value) in [
+            ("merge_dispatch", serde_json::json!(true)),
+            ("add_table", serde_json::json!("ideas")),
+            ("alter", serde_json::json!(["settings DROP COLUMN value"])),
+            ("drop_dispatch_unmanaged", serde_json::json!("sessions")),
+        ] {
+            let mut mixed = plan.clone();
+            mixed[key] = value;
+            assert!(run(&mixed).is_err(), "{key}");
+        }
+        // This index would disappear with the table. A matching supplied
+        // catalog alone must not be enough to authorize its deletion.
+        db.execute_batch("CREATE INDEX unexpected ON dispatch_unmanaged(session_id)")
+            .unwrap();
+        let mut drift = plan.clone();
+        drift["catalog"] = catalog(&db).unwrap().into();
+        assert!(run(&drift).is_err());
+        db.execute_batch("DROP INDEX unexpected").unwrap();
+
+        // A check after DROP alone would miss dangling references.
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute("INSERT INTO dispatch_unmanaged VALUES('missing')", [])
+            .unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        assert!(run(&plan).unwrap_err().to_string().contains("会话不存在"));
+        db.execute(
+            "DELETE FROM dispatch_unmanaged WHERE session_id='missing'",
+            [],
+        )
+        .unwrap();
+
+        // Interrupt the last write, after DROP and the integrity checks.
+        db.execute_batch(
+            "CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON main.settings
+            WHEN new.key='database.definition' BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )
+        .unwrap();
+        assert!(run(&plan).unwrap_err().to_string().contains("interrupted"));
+        assert_eq!(catalog(&db).unwrap(), report["with_dispatch_unmanaged"]);
+        assert!(db
+            .prepare("SELECT 1 FROM dispatch_unmanaged WHERE session_id='s'")
+            .unwrap()
+            .exists([])
+            .unwrap());
+        db.execute_batch("DROP TRIGGER temp.interrupt").unwrap();
+        run(&plan).unwrap();
+        drop(db);
+
+        let db = Connection::open(&path).unwrap();
+        open_or_create(&db).unwrap();
+        open(&db, true, Some(&plan.to_string())).unwrap();
+        assert_eq!(catalog(&db).unwrap(), report["catalog"]);
+        let exists = |sql| db.prepare(sql).unwrap().exists([]).unwrap();
+        assert!(!exists(
+            "SELECT 1 FROM sqlite_schema WHERE name='dispatch_unmanaged'"
+        ));
+        assert!(exists("SELECT 1 FROM sessions WHERE id='s' AND title='Original' AND root_native_session_id='native'"));
+        assert!(exists("SELECT 1 FROM dispatch_exclusions WHERE scope='task' AND kind='session' AND subject='s'"));
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             DATABASE_FORMAT_VERSION
         );

@@ -19,6 +19,7 @@ use tauri::{Emitter, Manager};
 pub(super) struct NotificationState {
     pub(super) agy_paste_prefix: Option<usize>,
     pub managed: bool,
+    pub(super) takeover: Option<crate::workspace::dispatch::Takeover>,
     pub writing: bool,
     // A successful PTY write precedes the native start event. An earlier
     // turn completing in between must not make a queued prompt disposable.
@@ -75,6 +76,7 @@ impl NotificationState {
     pub fn reset(&mut self) {
         self.queued_inputs = 0;
         self.managed = false;
+        self.takeover = None;
         self.pending.clear();
         self.submitted.clear();
         self.awaiting_input_hook = None;
@@ -450,6 +452,8 @@ impl TerminalRegistry {
                 return Err(other("当前终端尚未确认会话授权"));
             }
         }
+        // Resolve the workspace before locking the terminal.
+        let workspace = (!managed).then(|| db.read().path().unwrap_or_default().to_owned());
         {
             let records = self.records.lock().map_err(|_| other("终端不可用"))?;
             let mut r = records
@@ -487,7 +491,8 @@ impl TerminalRegistry {
                 {
                     return Err(other("终端输入已变化，请重新开启托管并确认没有草稿。"));
                 }
-                let bound = session.map(str::to_owned);
+                let takeover = workspace
+                    .map(|path| crate::workspace::dispatch::Takeover::new(path, id, session));
                 r.notification.pending = if managed {
                     let session = session.ok_or_else(|| other("终端尚未绑定"))?;
                     delivery::backlog(db, session)?
@@ -501,12 +506,7 @@ impl TerminalRegistry {
                     r.notification.manual_input = false;
                     r.notification.awaiting_input_hook = None;
                 }
-                // Closing an explicitly unmanaged terminal must not let a cold
-                // work order retake it. Only this user action clears the veto.
-                if let Some(s) = bound.as_deref() {
-                    db.write().execute(if managed {"DELETE FROM dispatch_unmanaged WHERE session_id=?"}
-                      else {"INSERT OR IGNORE INTO dispatch_unmanaged SELECT id FROM sessions WHERE id=?"},[s])?;
-                }
+                r.notification.takeover = takeover;
                 r.notification.managed = managed;
                 r.notification.error = None;
                 r.notification.input_revision += 1;

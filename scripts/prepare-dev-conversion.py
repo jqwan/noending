@@ -14,7 +14,10 @@ def preview(binary, clauses=()):
     return json.loads(result.stdout)["data"]
 
 
-def prepare(previous, candidate, alter, verify=False, add_table=None, merge_dispatch=False):
+def prepare(previous, candidate, alter, verify=False, add_table=None, merge_dispatch=False,
+            drop_dispatch_unmanaged=False):
+    if drop_dispatch_unmanaged and (alter or add_table is not None or merge_dispatch):
+        raise ValueError("移除 dispatch_unmanaged 需要独立演练")
     if merge_dispatch and (alter or add_table is not None):
         raise ValueError("合并派工需要独立演练")
     if add_table is not None and (alter or not add_table):
@@ -23,10 +26,16 @@ def prepare(previous, candidate, alter, verify=False, add_table=None, merge_disp
     changes = [f"add-table:{add_table}"] if add_table else []
     if merge_dispatch:
         changes = ["merge-dispatch"]
+    if drop_dispatch_unmanaged:
+        changes = ["drop-dispatch-unmanaged"]
     new = preview(candidate, changes)
     if any(old[key] != new[key] for key in ("application_id", "format", "baseline")):
         raise ValueError("开发转换要求应用、基线和格式号一致")
-    if merge_dispatch:
+    if drop_dispatch_unmanaged:
+        if (old["catalog"] != new.get("with_dispatch_unmanaged")
+                or old["result"] != old["catalog"] or new["result"] != new["catalog"]):
+            raise ValueError("源构建与目标构建的差异不止移除 dispatch_unmanaged")
+    elif merge_dispatch:
         if old["catalog"] != new.get("before_merge") or new["result"] != new["catalog"]:
             raise ValueError("源结构与派工合并方案不符")
     elif add_table:
@@ -35,7 +44,7 @@ def prepare(previous, candidate, alter, verify=False, add_table=None, merge_disp
     elif old["result"] != new["catalog"]:
         raise ValueError("演练结果与目标构建不一致")
     if old["definition"] == new["definition"]:
-        if not verify or alter or add_table or old["catalog"] != new["catalog"]:
+        if not verify or alter or changes or old["catalog"] != new["catalog"]:
             raise ValueError("结构未改变，无需生成开发转换方案")
         plan = None
     else:
@@ -47,6 +56,8 @@ def prepare(previous, candidate, alter, verify=False, add_table=None, merge_disp
             plan["add_table"] = add_table
         if merge_dispatch:
             plan["merge_dispatch"] = True
+        if drop_dispatch_unmanaged:
+            plan["drop_dispatch_unmanaged"] = True
     if verify:
         if new["embedded"] != plan:
             raise ValueError("候选构建内嵌方案与演练结果不符")
@@ -57,6 +68,7 @@ def prepare(previous, candidate, alter, verify=False, add_table=None, merge_disp
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", action="store_true", help="比对最终候选构建内嵌方案")
+    parser.add_argument("--drop-dispatch-unmanaged", action="store_true", help="仅移除旧的 dispatch_unmanaged 表及其记录")
     parser.add_argument("--merge-dispatch", action="store_true", help="合并派工存储")
     parser.add_argument("--add-table", metavar="NAME", help="独立新增目标构建中定义的普通表，只传表名")
     parser.add_argument("previous", type=Path, help="原版本 ne 可执行文件")

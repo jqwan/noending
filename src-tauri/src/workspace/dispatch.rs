@@ -9,6 +9,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::{collections::BTreeMap, sync::Mutex};
 
 pub(crate) const SCHEMA: &str = r#"
 INSERT OR IGNORE INTO settings(key,value) VALUES('dispatch.workspace_id',lower(hex(randomblob(16))));
@@ -166,7 +167,6 @@ CREATE TRIGGER IF NOT EXISTS dispatch_remove_unsent AFTER UPDATE OF delivery ON 
  UPDATE mailbox_messages SET recipient_session_id=NULL WHERE id=new.message_id AND recipient_session_id=new.target_session_id
  AND read_at IS NULL AND reply_to IS NULL;
  END;
-CREATE TABLE IF NOT EXISTS dispatch_unmanaged (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS mailbox_delivery_receipts (
  k TEXT PRIMARY KEY,sequence_key TEXT UNIQUE,message_id TEXT NOT NULL,digest TEXT NOT NULL,created_at TEXT NOT NULL,
  recipient_session_id TEXT
@@ -239,11 +239,11 @@ pub(super) fn visit_targets(
     mut visit: impl FnMut(crate::domain::Session) -> bool,
 ) -> Result<()> {
     use TargetScope::*;
-    let filter=match scope {
-        Explicit(_)=>"s.id=?1",
-        Peer=>"NOT EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id)",
-        Local{..}=>"s.id!=?1 AND (?2 IS NULL OR p.id=?2)",
-        Linked{..}=>"s.id!=?1 AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
+    let filter = match scope {
+        Explicit(_) => "s.id=?1",
+        Peer => "1",
+        Local { .. } => "s.id!=?1 AND (?2 IS NULL OR p.id=?2)",
+        Linked { .. } => "s.id!=?1 AND EXISTS(SELECT 1 FROM workstream_projects l WHERE l.workstream_id=?2 AND l.project_id=p.id)",
     };
     let mut stmt = c.prepare_cached(&format!(
         "SELECT s.*,p.id AS project_id,a.agent_id IS NOT NULL AS is_profile
@@ -263,6 +263,9 @@ pub(super) fn visit_targets(
     let mut plugins = std::collections::HashMap::new();
     while let Some(r) = rows.next()? {
         let row = crate::storage::row_session(r)?;
+        if matches!(scope, Peer) && unmanaged(c, &row.id) {
+            continue;
+        }
         let enabled = match plugins.entry(row.agent.as_str()) {
             std::collections::hash_map::Entry::Occupied(v) => *v.get(),
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -611,7 +614,7 @@ pub(crate) fn verify_submission(db: &Db, d: &Delivery) -> Result<()> {
     let c = db.read();
     let tx = c.unchecked_transaction()?;
     verify(&tx, d, true)?;
-    if unmanaged(&tx, &d.target_session_id)? {
+    if unmanaged(&tx, &d.target_session_id) {
         return Err(other("用户已退出托管"));
     }
     Ok(())
@@ -621,7 +624,7 @@ pub(crate) fn verify_submission(db: &Db, d: &Delivery) -> Result<()> {
 // preference edit may have landed after selection but before this write.
 fn verify_claim(c: &Connection, d: &Delivery) -> Result<()> {
     verify(c, d, false)?;
-    if unmanaged(c, &d.target_session_id)? {
+    if unmanaged(c, &d.target_session_id) {
         return Err(other("用户已退出托管"));
     }
     if d.automatic {
@@ -815,12 +818,43 @@ pub(crate) fn link_reply(
     record(c, &id, "dispatch_feedback")
 }
 
-pub(crate) fn unmanaged(c: &Connection, session: &str) -> Result<bool> {
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM dispatch_unmanaged WHERE session_id=?)",
-        [session],
-        |r| r.get(0),
-    )?)
+// Peer discovery and dispatch claims run inside database transactions. They
+// cannot lock terminal records (the input path can hold them while reading
+// the database). Keep only explicit takeovers, owned by the live binding.
+static TAKEOVERS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+pub(crate) struct Takeover(String);
+
+impl Takeover {
+    pub(crate) fn new(workspace: String, terminal: &str, session: Option<&str>) -> Self {
+        TAKEOVERS.lock().unwrap().insert(
+            terminal.to_owned(),
+            (workspace, session.unwrap_or_default().to_owned()),
+        );
+        Self(terminal.to_owned())
+    }
+
+    // A user can take over during login, before the first session is bound.
+    pub(crate) fn bind(&self, session: &str) {
+        if let Some((_, id)) = TAKEOVERS.lock().unwrap().get_mut(&self.0) {
+            session.clone_into(id);
+        }
+    }
+}
+
+impl Drop for Takeover {
+    fn drop(&mut self) {
+        TAKEOVERS.lock().unwrap().remove(&self.0);
+    }
+}
+
+pub(crate) fn unmanaged(c: &Connection, session: &str) -> bool {
+    let workspace = c.path().unwrap_or_default();
+    TAKEOVERS
+        .lock()
+        .unwrap()
+        .values()
+        .any(|(path, id)| id == session && path == workspace)
 }
 
 // Only the addressed, attempted, still-authorized round
@@ -952,7 +986,7 @@ fn inbound(
 ) -> Result<()> {
     let online:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM task_peer_cache WHERE link=? AND unixepoch()-seen BETWEEN 0 AND 15)",[link],|r|r.get(0))?;
     if !online
-        || unmanaged(c, to)?
+        || unmanaged(c, to)
         || explicit_target(c, to)? != (project.into(), tool.into(), native.into(), path.into())
     {
         return Err(other("permission_denied: 个人互联授权或接收会话已变化"));
@@ -962,7 +996,7 @@ fn inbound(
 pub(crate) fn eligible(db: &Db, d: &Delivery) -> Result<bool> {
     let c = db.read();
     verify(&c, d, false)?;
-    Ok(!unmanaged(&c, &d.target_session_id)?)
+    Ok(!unmanaged(&c, &d.target_session_id))
 }
 
 pub(crate) fn release_unwritten(db: &Db, id: &str) -> Result<()> {
@@ -1003,6 +1037,16 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(written.len(), 1);
+    }
+
+    pub(crate) fn peer_visible(db: &Db, session: &str) -> bool {
+        let mut found = false;
+        visit_targets(&db.read(), TargetScope::Peer, |r| {
+            found |= r.id == session;
+            !found
+        })
+        .unwrap();
+        found
     }
 
     pub(crate) fn fixture() -> (tempfile::TempDir, Db, Value) {
@@ -1113,14 +1157,12 @@ pub(crate) mod tests {
             .is_err());
         assert!(db.mailbox_arrivals(0).unwrap().is_empty());
         assert!(eligible(&db, &d).unwrap());
-        db.write()
-            .execute("INSERT INTO dispatch_unmanaged VALUES('x')", [])
-            .unwrap();
-        assert!(!eligible(&db, &d).unwrap());
-        assert!(claim(&db, &d, false).is_err());
-        db.write()
-            .execute("DELETE FROM dispatch_unmanaged", [])
-            .unwrap();
+        {
+            let _takeover =
+                Takeover::new(db.read().path().unwrap().to_owned(), &new_id(), Some("x"));
+            assert!(!eligible(&db, &d).unwrap());
+            assert!(claim(&db, &d, false).is_err());
+        }
         claim(&db, &d, true).unwrap();
         assert!(claim(&db, &d, true).is_err());
         assert!(next(&db).unwrap().is_none());

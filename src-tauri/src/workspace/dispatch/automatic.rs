@@ -17,7 +17,6 @@ pub(crate) use monitor::{follow_recovery, observe_runtime, Monitor};
 // the exclusions of the actual task and the independent-review constraint.
 const CANDIDATE_BLOCK: &str = "CASE
  WHEN EXISTS(SELECT 1 FROM item_worktrees WHERE root_id=w.id) OR EXISTS(SELECT 1 FROM task_worktrees WHERE root_id=w.id AND owned=1) THEN 'temporary_worktree'
- WHEN EXISTS(SELECT 1 FROM dispatch_unmanaged u WHERE u.session_id=s.id) THEN 'unmanaged'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id AND x.active=1) THEN 'active_order'
  WHEN EXISTS(SELECT 1 FROM dispatches x WHERE x.target_session_id=s.id
    AND x.delivery IN ('uncertain','delivered') AND x.stop_verified=0) THEN 'unverified_stop'
@@ -256,6 +255,8 @@ impl Order {
             let id: String = row.get(0)?;
             if self.selection.exclude_session_ids.contains(&id) {
                 skip(id, "excluded_this_round".into());
+            } else if unmanaged(c, &id) {
+                skip(id, "unmanaged".into());
             } else if let Some(reason) = row.get(1)? {
                 skip(id, reason);
             } else if scope == Scope::Agent && !verified.contains(&id) {
@@ -300,7 +301,7 @@ impl Order {
             || row.root_native_session_id.is_empty()
             || session == self.lead
             || (!self.selection.tool.is_empty() && self.selection.tool != tool)
-            || unmanaged(c, session)?
+            || unmanaged(c, session)
             || !crate::packages::official::enabled_conn(c, row.agent)?
             || !c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM workspace_paths WHERE id=? AND project_id=?)",
